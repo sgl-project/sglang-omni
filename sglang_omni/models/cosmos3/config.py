@@ -17,6 +17,9 @@ XPU_REASONER_GPU_MEMORY_FRACTION = 0.80
 
 class Cosmos3PipelineConfig(NativeGenerationPipelineConfig):
     architecture: ClassVar[str] = "Cosmos3ForConditionalGeneration"
+    architecture_aliases: ClassVar[tuple[str, ...]] = (
+        "Cosmos3EdgeForConditionalGeneration",
+    )
 
     def model_post_init(self, __context: object = None) -> None:
         reasoner = next(

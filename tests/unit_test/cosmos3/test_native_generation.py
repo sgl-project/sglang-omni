@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import json
 import queue
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,7 @@ import pytest
 from sglang_omni.client.client import Client
 from sglang_omni.models.cosmos3.config import Cosmos3PipelineConfig
 from sglang_omni.native_generation.stage import (
+    COMMON_REQUEST_FIELDS,
     NativeGenerationScheduler,
     build_sampling_params,
 )
@@ -409,3 +412,71 @@ def test_stop_stops_waiting_on_native_shutdown_once_workers_exited(tmp_path):
     finally:
         release.set()
         worker.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "mode, source, delivered",
+    [("policy", "image_path", True), ("inverse_dynamics", "video_path", False)],
+)
+def test_sdk_action_uses_native_response_and_saved_media_ownership(
+    tmp_path: Path, mode: str, source: str, delivered: bool
+) -> None:
+    class ActionGenerator(Generator):
+        server_args = SimpleNamespace(
+            served_model_name="edge",
+            pipeline_config=SimpleNamespace(default_num_inference_steps=35),
+        )
+
+        def generate_action(
+            self, sampling_params_kwargs: dict[str, object]
+        ) -> dict[str, object]:
+            self.calls.append(sampling_params_kwargs)
+            return {"actions": [[1.0, 2.0]], "action_mode": mode}
+
+    generator = ActionGenerator(None)
+    scheduler = NativeGenerationScheduler(
+        generator, str(tmp_path), COMMON_REQUEST_FIELDS | {"action_mode"}
+    )
+    request = payload(
+        {
+            "action_mode": mode.upper(),
+            source: "observation",
+            "seed": 0,
+            "guidance_scale": 1.0,
+        }
+    )
+    result = scheduler.generate(request)
+    (params,) = generator.calls
+    assert params["prompt"] == ""
+    assert params["action_mode"] == mode
+    assert params["seed"] == 0 and params["guidance_scale"] == 1.0
+    (item,) = result.data["media"]
+    assert item["modality"] == "action"
+    path = Path(item["path"])
+    assert list(tmp_path.iterdir()) == [path]
+    response = json.loads(path.read_text())
+    assert response["object"] == "action.generation"
+    assert response["data"][0]["action"]["values"] == [[1.0, 2.0]]
+    assert scheduler.claim_result(result, terminal=True)
+    scheduler.release_result(result, delivered=delivered)
+    scheduler.stop()
+    assert path.exists() == delivered
+
+
+def test_action_requires_native_support_and_standalone_delivery(tmp_path: Path) -> None:
+    request = payload({"action_mode": "policy", "image_path": "observation"})
+    with pytest.raises(ValueError, match="cannot set action_mode"):
+        build_sampling_params(request, str(tmp_path))
+    fields = COMMON_REQUEST_FIELDS | {"action_mode"}
+    with pytest.raises(ValueError, match="one prediction"):
+        build_sampling_params(
+            payload({"action_mode": "policy", "num_outputs_per_prompt": 2}),
+            str(tmp_path),
+            fields,
+        )
+    scheduler = NativeGenerationScheduler(
+        Generator(None), str(tmp_path), fields, inline_media=True
+    )
+    with pytest.raises(ValueError, match="cannot return actions"):
+        scheduler.generate(request)
+    assert not scheduler.native_requests and not list(tmp_path.iterdir())

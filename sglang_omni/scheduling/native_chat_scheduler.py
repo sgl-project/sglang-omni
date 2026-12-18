@@ -27,6 +27,7 @@ from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.serve.openai_errors import generation_error_status_code
+from sglang_omni.utils.checkpoint import resolve_native_checkpoint
 
 if TYPE_CHECKING:
     from sglang import Engine
@@ -619,7 +620,7 @@ def native_chat_server_kwargs(
     else:
         pass
     kwargs.update(
-        model_path=model_path,
+        model_path=resolve_native_checkpoint(model_path, kwargs),
         base_gpu_id=gpu_id,
         gpu_id_step=step,
         tp_size=len(devices),

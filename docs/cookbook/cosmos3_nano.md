@@ -1,10 +1,10 @@
-# Cosmos3 Nano serving
+# Cosmos3 Nano and Edge serving
 
-Nano reuses native SGLang `Engine` and `OpenAIServingChat` for understanding and `multimodal_gen.DiffGenerator` for generation. Omni owns request routing, interleaving state and delivery. Native SGLang owns model loading, scheduling, KV caches, codecs and parallelism.
+Nano and Edge reuse native SGLang `Engine` and `OpenAIServingChat` for understanding and `multimodal_gen.DiffGenerator` for generation. Omni owns request routing, interleaving state and delivery. Native SGLang owns model loading, scheduling, KV caches, codecs and parallelism.
 
 ## Requirements
 
-The pinned SGLang release serves Nano. The generation stage provides the Omni generation plugin to the native workers it starts, so the plugin needs no installation step and no other SGLang process loads it. The plugin lets an aborted or disconnected request stop its native generation within about one denoising step, and lets a request fail promptly when the native generation worker dies. If `SGLANG_PLUGINS` is set, it must list `omni_generation_cancellation`. Without the plugin, or with more than one native GPU for generation, startup logs a warning that names the reason, and an aborted request keeps the generation stage busy until its native generation finishes. A later SGLang that cancels natively is used instead of the plugin.
+The pinned SGLang release serves Nano and Edge. The generation stage provides the Omni generation plugin to the native workers it starts, so the plugin needs no installation step and no other SGLang process loads it. The plugin lets an aborted or disconnected request stop its native generation within about one denoising step, and lets a request fail promptly when the native generation worker dies. If `SGLANG_PLUGINS` is set, it must list `omni_generation_cancellation`. Without the plugin, or with more than one native GPU for generation, startup logs a warning that names the reason, and an aborted request keeps the generation stage busy until its native generation finishes. A later SGLang that cancels natively is used instead of the plugin.
 
 Native Cosmos3 guardrails run when the `cosmos-guardrail` package is installed. Set `SGLANG_DISABLE_COSMOS3_GUARDRAILS=1` to turn them off, for example on hosts without network access to the guardrail checkpoint. Audiovisual generation requires the full Nano checkpoint and FFmpeg with AAC support. Keep checkpoint configuration and tokenizer files alongside the weights.
 
@@ -48,7 +48,7 @@ The orchestrator bounds each request under `stages.orchestrator.factory`: `max_d
 
 ## Direct generation
 
-For native generation without interleaving, change `config_cls` to `Cosmos3PipelineConfig`. This uses visible GPU 0 and serves the native image, video and action routes described in [native media routes](../basic_usage/native_media_routes.md). SDK generation returns caller-owned saved files. Actions are served by the native action route.
+For native generation without interleaving, change `config_cls` to `Cosmos3PipelineConfig`. This uses visible GPU 0 and serves the native image, video and action routes described in [native media routes](../basic_usage/native_media_routes.md). SDK generation returns caller-owned saved files. For action predictions, use the native action route or the standalone SDK example below.
 
 The Policy-DROID checkpoint uses `raw_action_dim=8` in the joint position action space, as NVIDIA's reference policy server does. Match observation layout, units and normalization to the checkpoint.
 
@@ -69,6 +69,69 @@ Measured on one Intel Arc Pro B60 per stage (23.91 GiB each), at the default 35 
 | Direct | `/v1/actions/generations`, inverse dynamics, 16 steps of 9 channels | 18.2 s |
 
 The generation stage holds about 26 GiB of pinned host memory for the streamed DiT, so leave that much host memory per generation stage. Seeded image generation repeats byte for byte across requests on one server. Audiovisual generation is untested on Intel GPUs, as are the action routes of the Policy-DROID checkpoint; `action_mode` `forward_dynamics` interleaving works with a `domain_name` the checkpoint knows.
+
+## Cosmos3 Edge
+
+Edge uses the same native stages and interleaved controller as Nano. Choose one deployment per server. Direct generation and the Reasoner each use one GPU. Interleaving places generation on GPU 0 and the Reasoner on GPU 1 by default.
+
+```bash
+edge=nvidia/Cosmos3-Edge@a9d944e2c6a1bf9f48b92ad16348e70c5f1836ba
+
+# Serve the native image, video and action routes.
+sgl-omni serve --model-path "$edge" --host 127.0.0.1 --port 8000
+
+# Serve the Reasoner at /v1/chat/completions.
+sgl-omni serve --config examples/configs/cosmos3_edge_reasoner.yaml --host 127.0.0.1 --port 8000
+
+# Serve interleaved requests at /generate and /v1/chat/completions.
+sgl-omni serve --model-path "$edge" --variant umm --host 127.0.0.1 --port 8000
+```
+
+The Reasoner example sets the context length to 131072, uses Triton attention and disables CUDA graphs. Use `--model-path "$edge" --text-only` for native defaults. A revision in the model path pins architecture discovery and both native stages to the same snapshot. A stage can also specify `revision` in its native server arguments. Conflicting pins fail at startup. Local directories containing `@` remain local.
+
+Use the interleaved request above to generate and inspect images or video. Edge does not generate sound. Forward dynamics takes actions as input and produces video. Policy and inverse dynamics produce actions, which the interleaved adapter does not accept as segments.
+
+### Edge action output
+
+Use the direct generation server for `GET /v1/actions/metadata` and `POST /v1/actions/generations`. For a DROID policy, load `nvidia/Cosmos3-Edge-Policy-DROID` and set `domain_name="droid_lerobot"` and `raw_action_dim=8` for joint positions. Validate the observation layout and normalization separately for each policy.
+
+With a standalone generation SDK client, request one prediction per input. The following example uses the Edge checkpoint's sample video for inverse dynamics. Set `video_path` to a file the server's media policy allows.
+
+```python
+import json
+from pathlib import Path
+
+from sglang_omni.client.types import GenerateRequest
+
+request = GenerateRequest(
+    prompt={
+        "action_mode": "inverse_dynamics",
+        "domain_name": "av",
+        "video_path": "/path/to/Cosmos3-Edge/assets/example_action_id_av_0_input.mp4",
+        "num_frames": 17,
+        "fps": 10,
+        "guidance_scale": 1.0,
+        "seed": 0,
+    },
+    stream=False,
+)
+result = await client.completion(request, request_id="edge-inverse")
+response = json.loads(Path(result.media[0]["path"]).read_text())
+print(response["data"][0]["action"]["shape"])
+```
+
+The SDK saves the native `action.generation` response as a caller-owned JSON file. With SGLang 1.0.0, use the SDK when you need an explicit action guidance scale. The native HTTP action parser applies Edge's video guidance default of 5.0 even when the request supplies another value.
+
+### Edge validation
+
+Run the visual test on one CUDA GPU and the interleaved test on two. Set `COSMOS3_EDGE_MODEL` to a local snapshot with the original assets for offline testing.
+
+```bash
+RUN_COSMOS3_EDGE_TESTS=1 python -m pytest tests/test_model/test_cosmos3_edge_generation.py -k visual
+RUN_COSMOS3_EDGE_UMM_TESTS=1 python -m pytest tests/test_model/test_cosmos3_edge_generation.py -k interleaved
+```
+
+The visual test compares decoded pixel hashes across two residency settings for images, text-to-video, image-to-video and video continuation. Set `COSMOS3_TEST_OUTPUT` to retain the outputs. The interleaved test checks the generated image, segment order and final text. These tests do not measure semantic quality or latency improvements.
 
 ## Reusing the serving pipeline
 
