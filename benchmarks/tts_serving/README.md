@@ -318,6 +318,8 @@ is given, and writes one `wer_<lang>` directory per language.
 
 ## Paired Listening Sample
 
+The steps below are device-independent and apply to any accelerator. Add device-specific results under a separate heading with the accelerator, software stack, exact revision, command, and artifact paths.
+
 ### Device-independent validation
 
 Run `speech_sample` once against each running `/v1/audio/speech` endpoint. Use the same input text, reference WAV and transcript, but a different output filename for each run. The client requires streamed 24 kHz PCM16, not a particular accelerator.
@@ -333,18 +335,6 @@ python -m benchmarks.tts_serving.speech_sample \
 ```
 
 For the second run, change `--url`, `--model` and `--output`. Compare the reported first-PCM latency and real-time factor, then listen to both WAVs for missing words, distortion and voice consistency. A successful capture does not establish speech quality. Use the WER evaluation above for a transcription score.
-
-### Validated S5000 comparison
-
-On one 80 GiB S5000 with MUSA 5.3.0, four sequential samples per model used
-the same text and reference recording:
-
-| Model | First PCM | Real-time factor |
-| --- | --- | --- |
-| Qwen3-TTS 1.7B Base | 0.486 s +/- 0.010 s | 0.26 +/- 0.02 |
-| FishAudio Drama 3 | 1.552 s +/- 0.363 s | 0.43 +/- 0.02 |
-
-Both recordings were non-silent. These sequential samples are not a load test, percentile estimate or cross-device performance claim.
 
 ## Results
 
