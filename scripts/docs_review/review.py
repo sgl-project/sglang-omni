@@ -126,6 +126,7 @@ def review_uncached(
                 ),
                 HttpChatSender(request.model_settings),
                 request.model_settings.max_tool_rounds,
+                max_tool_result_bytes=request.model_settings.max_tool_result_bytes,
             )
         else:
             pass
