@@ -134,12 +134,12 @@ curl -N http://localhost:8000/v1/chat/completions -H "Content-Type: application/
 
 ### Text-only serving with a DFlash draft
 
-A DFlash or DFlash2 draft trained for the checkpoint speeds up greedy text: transcripts, translations and chat answers. Pass the draft's directory with the speculative flags:
+A DFlash or DFlash2 draft trained for the checkpoint speeds up greedy transcription, translation and chat. This example assumes the target checkpoint is in a local directory named `Zonos3-Small`. Replace that path with your checkpoint directory. The server downloads the pinned DFlash2 draft when you opt in.
 
 ```bash
-sgl-omni serve --model-path <checkpoint> --port 8000 \
+sgl-omni serve --model-path Zonos3-Small --port 8000 \
     --tts_engine.engine.speculative_algorithm DFLASH \
-    --tts_engine.engine.speculative_draft_model_path <draft>
+    --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/Zonos3-Small-DFlash2-draft
 ```
 
 A drafted server serves greedy text only. It rejects with HTTP 400 every request for speech or sound, guidance (`reference_cfg`, `instruction_cfg`, `tag_cfg`), scripted text, `top_logprobs`, or a text `temperature` above 0. Text tasks decode greedily by default, so plain transcription and chat requests need no extra fields. Serve speech from a separate server without a draft.
