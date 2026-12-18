@@ -57,6 +57,7 @@ from sglang_omni.scheduling.session import (
     SessionContext,
     SessionScheduler,
 )
+from tests.unit_test.fixtures.cascade_backends import loopback_backends
 from tests.unit_test.fixtures.session_pipeline import LoudnessDetector, wait_until
 
 
@@ -875,7 +876,15 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
         ]
         assert messages[1][3]["content"] == '{"status": "completed"}'
         arguments = messages[1][2]["tool_calls"][0]["function"]["arguments"]
-        assert yaml.safe_load(arguments) == {"text": "Hello world."}
+        assert yaml.safe_load(arguments) == {
+            "text": "Hello world.",
+            "screen": "Full details.",
+        }
+        assert [
+            (o.turn, o.payload["text"])
+            for o in session.outputs
+            if control_type(o) == "reply.screen"
+        ] == [(1, "Full details."), (2, "Full details.")]
         replies = [
             (control_type(o), o.turn)
             for o in session.outputs
@@ -967,6 +976,32 @@ async def test_new_instructions_reach_the_prompt_for_the_next_utterance(backends
             "tool",
             "user",
         ]
+
+
+@pytest.mark.asyncio
+async def test_barge_in_closes_first_chat_stream_before_second_transcription():
+    closed = threading.Event()
+    with loopback_backends("streaming", [], first_chat_closed=closed) as services:
+        config, transcripts, _, messages = services
+        async with conversation(config) as session:
+            await session.audio()
+            await session.command(COMMIT)
+            await session.until(
+                lambda: any(
+                    o.turn == 1 and o.format == PCM_F32 for o in session.outputs
+                )
+            )
+            assert not closed.is_set()
+            await session.command(SPEECH_STARTED, t_ms=session.clock)
+            assert await asyncio.to_thread(closed.wait, 2), "first chat SSE still open"
+            assert len(transcripts) == len(messages) == 1
+            await session.audio()
+            await session.command(SPEECH_STOPPED, t_ms=session.clock)
+            await session.audio(eos=True)
+            assert any(o.turn == 2 and o.format == PCM_F32 for o in session.outputs)
+            assert any(
+                o.turn == 2 and control_type(o) == TURN_DONE for o in session.outputs
+            )
 
 
 @pytest.mark.asyncio
