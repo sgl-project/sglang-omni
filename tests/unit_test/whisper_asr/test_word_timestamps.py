@@ -103,6 +103,7 @@ class WordTokenizer:
             5: b"\xe4",
             6: b"\xb8\xad",
             7: "文".encode(),
+            8: b"\n",
         }
         return b"".join(pieces[token] for token in tokens).decode(errors="replace")
 
@@ -118,8 +119,14 @@ def hypothesis(tokens: list[int]) -> BeamHypothesis:
 
 
 def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -> None:
+    """A blank transcript, including a newline-only beam, must have no word timings."""
     prompt = [105, 6, 101, 102, 103, 104]
-    beams = [hypothesis([1, 2, 3, 100]), hypothesis([1, 2, 4, 3]), hypothesis([100])]
+    beams = [
+        hypothesis([1, 2, 3, 100]),
+        hypothesis([1, 2, 4, 3]),
+        hypothesis([100]),
+        hypothesis([8, 100]),
+    ]
     # note (zhumengzhiren): The diagonal starts at the final prompt row and advances one frame per token.
     diagonal = (
         -(torch.arange(10)[:, None] - len(prompt) + 1 - torch.arange(5)).abs().float()
@@ -127,7 +134,7 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
     with patch.object(
         word_timestamps,
         "alignment_matrices",
-        return_value=[diagonal, diagonal, diagonal],
+        return_value=[diagonal] * len(beams),
     ) as align:
         results = word_timestamps.align_beam_words(
             decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=10)),
@@ -144,6 +151,7 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
         prompt + [1, 2, 3, 100],
         prompt + [1, 2, 4, 3],
         prompt + [100],
+        prompt + [8, 100],
     ]
     assert align.call_args.args[4] == 5
     assert results == [
@@ -152,6 +160,7 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
             {"word": " Hello", "start": 0.0, "end": 0.04},
             {"word": " there.", "start": 0.04, "end": 0.06},
         ],
+        [],
         [],
     ]
 

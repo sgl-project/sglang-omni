@@ -176,6 +176,11 @@ def align_beam_words(
             prepend_punctuations="",
             append_punctuations="",
         )
+        if not any(word.strip() for word in words):
+            words_by_hypothesis.append([])
+            continue
+        else:
+            pass
         timings = [
             WordTiming(
                 word=word,
