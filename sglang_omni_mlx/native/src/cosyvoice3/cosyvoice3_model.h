@@ -171,6 +171,44 @@ GeneratedSpeech DecodeSpeechTokens(const omni_common::Qwen3Decoder &decoder,
                                    const std::atomic<bool> &cancel,
                                    const std::function<void(int)> &on_token);
 
+// The distributions [k + 1, 6761] the sampler draws each token of a draft
+// block from, after target_logits [k + 1, 6761]: row j follows the anchor,
+// the committed_count-th token, and the proposals [k] before j, which join
+// seen [6761] and recent [kRepetitionWindow].
+mlx::core::array BlockTargetProbabilities(const mlx::core::array &target_logits,
+                                          const mlx::core::array &proposed,
+                                          const mlx::core::array &seen,
+                                          const mlx::core::array &recent,
+                                          int committed_count, int min_tokens,
+                                          const SamplingOptions &options);
+
+struct BlockVerification {
+  // Whether each proposal [k] is accepted, bool.
+  mlx::core::array accepted;
+  // The token [k + 1], int32, committed at each row when its proposal is
+  // rejected, or at the last row after every proposal is accepted.
+  mlx::core::array tokens;
+};
+
+// Speculative rejection sampling: accepts each proposal x [k], drawn from
+// draft_probabilities [k, 6761], with probability min(1, p(x) / q(x)) under
+// target_probabilities [k + 1, 6761], draws each row's replacement from
+// max(p - q, 0), and the last row's token from p.
+BlockVerification RejectionSample(const mlx::core::array &target_probabilities,
+                                  const mlx::core::array &draft_probabilities,
+                                  const mlx::core::array &proposed,
+                                  const mlx::core::array &random_key);
+
+// Verifies the draft's proposals [k], drawn after draft_logits [k, 6761]
+// scaled by the temperature, against target_logits [k + 1, 6761] on the GPU,
+// so that the committed tokens are distributed as plain decoding's; a greedy
+// request accepts the proposals equal to the target's argmax.
+BlockVerification VerifyDraftBlock(
+    const mlx::core::array &target_logits, const mlx::core::array &draft_logits,
+    const mlx::core::array &proposed, const mlx::core::array &seen,
+    const mlx::core::array &recent, int committed_count, int min_tokens,
+    const SamplingOptions &options, const mlx::core::array &random_key);
+
 // The reference recording in WAV bytes at both encoders' rates; throws
 // std::invalid_argument for audio it cannot take.
 ReferenceAudio ReadReferenceAudio(std::string_view wav_bytes);

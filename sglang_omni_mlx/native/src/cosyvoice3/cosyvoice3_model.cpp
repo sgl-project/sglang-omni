@@ -7,11 +7,10 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -811,6 +810,206 @@ mx::array LastPosition(const mx::array &hidden_states) {
                    {1, length, hidden_states.shape(2)});
 }
 
+// The repetition penalty on the logits of each seen token, as the CUDA
+// sampler applies it.
+mx::array PenalizeRepetition(const mx::array &logits, const mx::array &seen,
+                             const mx::array &penalty) {
+  return mx::where(seen,
+                   mx::where(mx::greater(logits, mx::array(0.0f)),
+                             mx::divide(logits, penalty),
+                             mx::multiply(logits, penalty)),
+                   logits);
+}
+
+// The inputs of the block graphs, as BlockInputs orders them.
+enum BlockInput {
+  kTargetLogits,
+  kProposed,
+  kSeen,
+  kRecent,
+  kRowSuppressed,
+  kRepetitionPenalty,
+  kTemperature,
+  kTopP,
+  kTopK,
+  kBlockInputCount,
+};
+
+// The block graphs' inputs: the sampler's settings are arrays, so that one
+// compiled graph serves every request.
+std::vector<mx::array>
+BlockInputs(const mx::array &target_logits, const mx::array &proposed,
+            const mx::array &seen, const mx::array &recent, int committed_count,
+            int min_tokens, const SamplingOptions &options) {
+  const int row_count = target_logits.shape(0);
+  const std::unique_ptr<bool[]> row_suppressed(new bool[row_count]);
+  for (int row = 0; row < row_count; ++row) {
+    row_suppressed[row] = committed_count + row < min_tokens;
+  }
+  return {target_logits,
+          proposed,
+          seen,
+          recent,
+          mx::array(row_suppressed.get(), {row_count}),
+          mx::array(options.repetition_penalty),
+          mx::array(options.temperature),
+          mx::array(options.top_p),
+          mx::array(options.top_k > 0 ? options.top_k
+                                      : kTotalSpeechVocabularySize)};
+}
+
+// The logits [k + 1, 6761] the sampler draws a draft block's tokens from:
+// row j follows the anchor and the proposals before j, which join the seen
+// tokens.
+mx::array ShapeBlockLogits(const std::vector<mx::array> &inputs) {
+  const mx::array &proposed = inputs[kProposed];
+  const mx::array vocabulary =
+      mx::arange(kTotalSpeechVocabularySize, mx::int32);
+  const mx::array logits =
+      mx::where(mx::logical_and(
+                    mx::expand_dims(inputs[kRowSuppressed], 1),
+                    mx::greater_equal(vocabulary, mx::array(kSpeechTokenSize))),
+                mx::array(-std::numeric_limits<float>::infinity()),
+                mx::astype(inputs[kTargetLogits], mx::float32));
+  const mx::array proposal_rows = mx::concatenate(
+      {mx::astype(mx::equal(mx::expand_dims(proposed, 1), vocabulary),
+                  mx::int32),
+       mx::zeros({1, kTotalSpeechVocabularySize}, mx::int32)},
+      0);
+  return PenalizeRepetition(
+      logits,
+      mx::logical_or(inputs[kSeen],
+                     mx::greater(mx::cumsum(proposal_rows, 0, false,
+                                            /*inclusive=*/false),
+                                 mx::array(0))),
+      inputs[kRepetitionPenalty]);
+}
+
+// The distributions [k + 1, 6761] the sampler draws a draft block's tokens
+// from: top-k and top-p cut each row's tempered distribution, and a speech
+// token in the row's window, the recent tokens moved on by the proposals
+// before it, is drawn again from the tempered distribution without it.
+mx::array BlockProbabilities(const std::vector<mx::array> &inputs) {
+  const mx::array zero = mx::array(0.0f);
+  const mx::array scaled =
+      mx::divide(ShapeBlockLogits(inputs), inputs[kTemperature]);
+  const mx::array order = mx::argsort(mx::negative(scaled), -1);
+  const mx::array sorted_probabilities =
+      mx::softmax(mx::take_along_axis(scaled, order, -1), -1, true);
+  const mx::array keep = mx::logical_and(
+      mx::less_equal(mx::subtract(mx::cumsum(sorted_probabilities, -1),
+                                  sorted_probabilities),
+                     inputs[kTopP]),
+      mx::less(mx::arange(kTotalSpeechVocabularySize), inputs[kTopK]));
+  const mx::array kept = mx::where(keep, sorted_probabilities, zero);
+  const mx::array nucleus =
+      mx::put_along_axis(mx::zeros_like(kept), order,
+                         mx::divide(kept, mx::sum(kept, -1, true)), -1);
+
+  const mx::array windows =
+      mx::take(mx::concatenate({inputs[kRecent], inputs[kProposed]}, 0),
+               mx::add(mx::expand_dims(mx::arange(scaled.shape(0)), 1),
+                       mx::arange(kRepetitionWindow))); // [rows, W]
+  // Note (XXXXRT666): each repeated token's redraw is a softmax with that
+  // token masked, as the sampler draws it, not T / (1 - T(x)), which cancels
+  // when x holds nearly all the mass. A token repeated within the window
+  // counts once.
+  const mx::array is_window_token = mx::equal(
+      mx::expand_dims(windows, 2),
+      mx::arange(kTotalSpeechVocabularySize, mx::int32)); // [rows, W, V]
+  const mx::array positions = mx::arange(kRepetitionWindow);
+  const mx::array repeated_earlier = mx::any(
+      mx::logical_and(
+          mx::equal(mx::expand_dims(windows, 2), mx::expand_dims(windows, 1)),
+          mx::less(positions, mx::expand_dims(positions, 1))),
+      2);
+  const mx::array redrawn = mx::logical_and(
+      mx::logical_and(mx::greater_equal(windows, mx::array(0)),
+                      mx::less(windows, mx::array(kSpeechTokenSize))),
+      mx::logical_not(repeated_earlier)); // [rows, W]
+  const mx::array redrawn_mass =
+      mx::where(redrawn,
+                mx::take_along_axis(
+                    nucleus, mx::where(redrawn, windows, mx::array(0)), -1),
+                zero);
+  const mx::array redraws =
+      mx::softmax(mx::where(is_window_token,
+                            mx::array(-std::numeric_limits<float>::infinity()),
+                            mx::expand_dims(scaled, 1)),
+                  -1, true); // [rows, W, V]
+  const mx::array in_window =
+      mx::any(mx::logical_and(mx::expand_dims(redrawn, 2), is_window_token), 1);
+  return mx::add(
+      mx::where(in_window, zero, nucleus),
+      mx::sum(mx::where(mx::expand_dims(redrawn, 2),
+                        mx::multiply(mx::expand_dims(redrawn_mass, 2), redraws),
+                        zero),
+              1));
+}
+
+// {accepted [k], tokens [k + 1]} of speculative rejection sampling.
+std::vector<mx::array> Reject(const mx::array &target_probabilities,
+                              const mx::array &draft_probabilities,
+                              const mx::array &proposed,
+                              const mx::array &random_key) {
+  const int proposal_count = proposed.shape(0);
+  const int vocabulary_size = target_probabilities.shape(1);
+  const auto [accept_key, token_key] = mx::random::split(random_key);
+  const mx::array proposal_rows = mx::slice(target_probabilities, {0, 0},
+                                            {proposal_count, vocabulary_size});
+  const mx::array proposed_column = mx::expand_dims(proposed, 1);
+  const mx::array accepted = mx::less(
+      mx::multiply(
+          mx::random::uniform({proposal_count}, mx::float32, accept_key),
+          mx::reshape(
+              mx::take_along_axis(draft_probabilities, proposed_column, -1),
+              {proposal_count})),
+      mx::reshape(mx::take_along_axis(proposal_rows, proposed_column, -1),
+                  {proposal_count}));
+  const mx::array residual = mx::maximum(
+      mx::subtract(proposal_rows, draft_probabilities), mx::array(0.0f));
+  // A row the draft matches exactly accepts every proposal; its replacement
+  // is never used.
+  const mx::array replacement =
+      mx::where(mx::greater(mx::sum(residual, -1, true), mx::array(0.0f)),
+                residual, proposal_rows);
+  const mx::array weights = mx::concatenate(
+      {replacement, mx::slice(target_probabilities, {proposal_count, 0},
+                              {proposal_count + 1, vocabulary_size})},
+      0);
+  return {accepted,
+          mx::astype(mx::random::categorical(mx::log(weights), -1, token_key),
+                     mx::int32)};
+}
+
+std::vector<mx::array>
+BlockProbabilitiesGraph(const std::vector<mx::array> &inputs) {
+  return {BlockProbabilities(inputs)};
+}
+
+std::vector<mx::array> RejectGraph(const std::vector<mx::array> &inputs) {
+  return Reject(inputs[0], inputs[1], inputs[2], inputs[3]);
+}
+
+// The block inputs, then the draft's logits and a random key.
+std::vector<mx::array>
+SampledVerifyGraph(const std::vector<mx::array> &inputs) {
+  return Reject(
+      BlockProbabilities(inputs),
+      mx::softmax(mx::divide(mx::astype(inputs[kBlockInputCount], mx::float32),
+                             inputs[kTemperature]),
+                  -1, true),
+      inputs[kProposed], inputs[kBlockInputCount + 1]);
+}
+
+std::vector<mx::array> GreedyVerifyGraph(const std::vector<mx::array> &inputs) {
+  const mx::array &proposed = inputs[kProposed];
+  const mx::array tokens =
+      mx::astype(mx::argmax(ShapeBlockLogits(inputs), -1), mx::int32);
+  return {mx::equal(proposed, mx::slice(tokens, {0}, {proposed.shape(0)})),
+          tokens};
+}
+
 // One request's plain decoding: its sampler, drawing on the GPU from its own
 // random key, and the loop that queues each token's draw before the token
 // before it is read.
@@ -840,12 +1039,8 @@ public:
     } else {
     }
     if (options_.repetition_penalty != 1.0f) {
-      const mx::array penalty = mx::array(options_.repetition_penalty);
-      row = mx::where(seen,
-                      mx::where(mx::greater(row, mx::array(0.0f)),
-                                mx::divide(row, penalty),
-                                mx::multiply(row, penalty)),
-                      row);
+      row =
+          PenalizeRepetition(row, seen, mx::array(options_.repetition_penalty));
     } else {
     }
     if (greedy_) {
@@ -941,13 +1136,14 @@ public:
     }
   }
 
-private:
+  // A key no other draw of the request uses.
   mx::array NextKey() {
     const auto [carried, drawn] = mx::random::split(random_key_);
     random_key_ = carried;
     return drawn;
   }
 
+private:
   const omni_common::Qwen3Decoder &decoder_;
   const omni_common::Checkpoint &checkpoint_;
   const SamplingOptions &options_;
@@ -1025,7 +1221,6 @@ DecodeWithDraft(const CosyVoice3DSparkDraft &draft, PlainDecoding &plain,
   check_alignment();
 
   mx::array draft_random_key = mx::random::key(options.seed ^ kDraftSeedSalt);
-  std::mt19937_64 verify_rng(options.seed);
   omni_common::DraftBackoff backoff(draft.plain_seconds_per_token());
   while (!finished) {
     if (cancel.load()) {
@@ -1041,54 +1236,58 @@ DecodeWithDraft(const CosyVoice3DSparkDraft &draft, PlainDecoding &plain,
     const int proposal_count = std::max(
         0, std::min({draft.block_size() - 1, max_tokens - committed_count - 1,
                      context_room - 1}));
-    const int verify_count = proposal_count + 1;
+    const mx::array seen_mask = seen_array();
+    const mx::array recent_ids = recent_array();
     mx::array verify_ids = mx::array(&anchor_id, {1}, mx::int32);
-    std::optional<mx::array> proposed_ids;
-    std::optional<mx::array> draft_logits;
+    std::optional<std::pair<mx::array, mx::array>> proposal;
     if (proposal_count > 0) {
-      std::tie(proposed_ids, draft_logits) = draft.ProposeBlock(
-          anchor_id, proposal_count, seen, committed_count, options, min_tokens,
-          draft_random_key, draft_caches);
+      proposal = draft.ProposeBlock(anchor_id, proposal_count, seen_mask,
+                                    committed_count, options, min_tokens,
+                                    draft_random_key, draft_caches);
       // The draft runs while the target's verify pass is built.
-      mx::async_eval({*proposed_ids, *draft_logits});
-      verify_ids = mx::concatenate({verify_ids, *proposed_ids}, 0);
+      mx::async_eval(proposal->first);
+      verify_ids = mx::concatenate({verify_ids, proposal->first}, 0);
     } else {
     }
     aux_hidden_states.clear();
-    const mx::array target_logits = mx::astype(
-        SpeechLogits(
-            decoder, checkpoint,
-            ForwardSpeech(
-                decoder,
-                checkpoint.Embed(mx::reshape(verify_ids, {1, verify_count}),
-                                 "speech_embedding"),
-                caches, draft.aux_layers(), &aux_hidden_states)),
-        mx::float32);
+    const mx::array target_logits = SpeechLogits(
+        decoder, checkpoint,
+        ForwardSpeech(
+            decoder,
+            checkpoint.Embed(mx::reshape(verify_ids, {1, proposal_count + 1}),
+                             "speech_embedding"),
+            caches, draft.aux_layers(), &aux_hidden_states));
+    int accepted_count = 0;
     if (proposal_count > 0) {
-      mx::eval({*proposed_ids, *draft_logits, target_logits});
-    } else {
-      mx::eval(target_logits);
-    }
-    const int32_t *proposed =
-        proposal_count > 0 ? proposed_ids->data<int32_t>() : nullptr;
-    const BlockVerification verified = VerifyDraftBlock(
-        target_logits.data<float>(),
-        proposal_count > 0 ? draft_logits->data<float>() : nullptr, proposed,
-        verify_count, kSpeechTokenSize, kTotalSpeechVocabularySize, seen,
-        recent, committed_count, options, min_tokens, verify_rng);
-    for (int i = 0; i < verified.accepted_count && !finished; ++i) {
-      commit(proposed[i]);
-    }
-    if (!finished) {
-      anchor_id = verified.bonus_token;
-      commit(anchor_id);
-    } else {
-    }
-    if (proposal_count > 0) {
+      // Note (XXXXRT666): the target's distributions and the rejection
+      // sampling run on the GPU after its pass; only the proposals, which
+      // are accepted, and the replacements come back.
+      const BlockVerification verified = VerifyDraftBlock(
+          target_logits, proposal->second, proposal->first, seen_mask,
+          recent_ids, committed_count, min_tokens, options, plain.NextKey());
+      mx::eval({proposal->first, verified.accepted, verified.tokens});
+      const int32_t *proposed = proposal->first.data<int32_t>();
+      const bool *accepted = verified.accepted.data<bool>();
+      while (accepted_count < proposal_count && accepted[accepted_count]) {
+        ++accepted_count;
+      }
+      for (int i = 0; i < accepted_count && !finished; ++i) {
+        commit(proposed[i]);
+      }
+      if (!finished) {
+        anchor_id = verified.tokens.data<int32_t>()[accepted_count];
+        commit(anchor_id);
+      } else {
+      }
       ++statistics.verify_round_count;
       statistics.proposed_token_count += proposal_count;
-      statistics.accepted_token_count += verified.accepted_count;
+      statistics.accepted_token_count += accepted_count;
     } else {
+      // The budget's last token follows the anchor alone.
+      anchor_id =
+          plain.Draw(target_logits, committed_count, seen_mask, recent_ids)
+              .item<int>();
+      commit(anchor_id);
     }
     if (finished) {
       break;
@@ -1098,10 +1297,9 @@ DecodeWithDraft(const CosyVoice3DSparkDraft &draft, PlainDecoding &plain,
     // proposals; the committed positions' hidden states become the draft's
     // context.
     for (omni_common::KVCache &cache : caches) {
-      cache.Trim(proposal_count - verified.accepted_count);
+      cache.Trim(proposal_count - accepted_count);
     }
-    draft.AppendContext(aux_hidden_states, verified.accepted_count + 1,
-                        draft_caches);
+    draft.AppendContext(aux_hidden_states, accepted_count + 1, draft_caches);
     check_alignment();
 
     if (draft.policy() == omni_common::DraftPolicy::kFixed ||
@@ -1109,7 +1307,7 @@ DecodeWithDraft(const CosyVoice3DSparkDraft &draft, PlainDecoding &plain,
       continue;
     } else {
     }
-    backoff.RecordRound(verified.accepted_count + 1,
+    backoff.RecordRound(accepted_count + 1,
                         std::chrono::duration<double>(
                             std::chrono::steady_clock::now() - round_started)
                             .count());
@@ -1217,6 +1415,50 @@ GeneratedSpeech DecodeSpeechTokens(const omni_common::Qwen3Decoder &decoder,
                  0, seen, recent),
       0, seen, recent, caches, commit, cancel);
   return generated;
+}
+
+// Note (XXXXRT666): the verify graphs are compiled once per block size, which
+// fuses their elementwise steps; they run on the GPU behind the target's pass.
+mx::array BlockTargetProbabilities(const mx::array &target_logits,
+                                   const mx::array &proposed,
+                                   const mx::array &seen,
+                                   const mx::array &recent, int committed_count,
+                                   int min_tokens,
+                                   const SamplingOptions &options) {
+  static const auto compiled = mx::compile(BlockProbabilitiesGraph);
+  return compiled(BlockInputs(target_logits, proposed, seen, recent,
+                              committed_count, min_tokens, options))[0];
+}
+
+BlockVerification RejectionSample(const mx::array &target_probabilities,
+                                  const mx::array &draft_probabilities,
+                                  const mx::array &proposed,
+                                  const mx::array &random_key) {
+  static const auto compiled = mx::compile(RejectGraph);
+  const std::vector<mx::array> verified = compiled(
+      {target_probabilities, draft_probabilities, proposed, random_key});
+  return {verified[0], verified[1]};
+}
+
+BlockVerification
+VerifyDraftBlock(const mx::array &target_logits, const mx::array &draft_logits,
+                 const mx::array &proposed, const mx::array &seen,
+                 const mx::array &recent, int committed_count, int min_tokens,
+                 const SamplingOptions &options, const mx::array &random_key) {
+  static const auto greedy = mx::compile(GreedyVerifyGraph);
+  static const auto sampled = mx::compile(SampledVerifyGraph);
+  std::vector<mx::array> inputs =
+      BlockInputs(target_logits, proposed, seen, recent, committed_count,
+                  min_tokens, options);
+  std::vector<mx::array> verified;
+  if (options.temperature < kGreedyTemperature || options.top_k == 1) {
+    verified = greedy(inputs);
+  } else {
+    inputs.push_back(draft_logits);
+    inputs.push_back(random_key);
+    verified = sampled(inputs);
+  }
+  return {verified[0], verified[1]};
 }
 
 mx::array CosyVoice3Model::Mel(const std::vector<int> &speech_tokens,

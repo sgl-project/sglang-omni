@@ -284,7 +284,7 @@ void TestVocabRemappingAndMaskIsolation() {
   options.temperature = 1.0f;
   options.top_k = 0;
   options.repetition_penalty = 1.0f;
-  std::vector<uint8_t> seen(kTotalVocabSize, 0);
+  const mx::array seen = mx::zeros({kTotalVocabSize}, mx::bool_);
   mx::array random_key = mx::random::key(5);
   for (int trial = 0; trial < 32; ++trial) {
     std::vector<omni_common::KVCache> draft_caches = draft.NewCaches();
@@ -299,100 +299,260 @@ void TestVocabRemappingAndMaskIsolation() {
   }
 }
 
-void TestTargetProbabilitiesExactRasAndStability() {
-  // 4-token toy vocab: speech tokens 0, 1, 2; control token 3.
-  // Case 1: stop_suppressed masks control token 3; recent = {0} triggers exact
-  // analytical RAS redraw with dominant token 0 (testing float64 stability).
-  const std::vector<float> logits = {14.0f, 1.0f, 0.0f, 5.0f};
-  const std::vector<uint8_t> seen = {0, 0, 0, 0};
-  const std::vector<int> recent = {0, 0, -1}; // duplicate 0 + padding -1
-  const auto probs = cosyvoice3::ComputeTargetProbabilities(
-      logits.data(), /*speech_token_size=*/3, /*total_vocab_size=*/4, seen,
-      /*stop_suppressed=*/true, /*repetition_penalty=*/1.0f,
-      /*temperature=*/1.0f, /*top_k=*/2, /*top_p=*/0.99f, recent);
-
-  Require(probs.size() == 4, "probs size");
-  const double sum = std::accumulate(probs.begin(), probs.end(), 0.0);
-  Require(std::fabs(sum - 1.0) < 1e-9,
-          "probabilities must sum to 1, got " + std::to_string(sum));
-  Require(probs[3] == 0.0, "stop token must be masked when stop_suppressed");
-  // Token 0 has ~1.0 nucleus mass and is in recent window -> almost all mass
-  // redraws onto tokens 1 and 2 in ratio exp(1) : exp(0)!
-  const double expected_p1 = std::exp(1.0) / (std::exp(1.0) + 1.0);
-  const double expected_p2 = 1.0 / (std::exp(1.0) + 1.0);
-  Require(probs[0] < 1e-5, "repeated dominant token 0 should redraw away");
-  Require(std::fabs(probs[1] - expected_p1) < 1e-4,
-          "RAS redraw p1 mismatch: " + std::to_string(probs[1]));
-  Require(std::fabs(probs[2] - expected_p2) < 1e-4,
-          "RAS redraw p2 mismatch: " + std::to_string(probs[2]));
+// The sampler's distribution after one row of logits, in float64 from its
+// definition: stops suppressed, the repetition penalty on seen, temperature,
+// top-k and top-p, then each distinct speech token of recent drawn again from
+// the tempered distribution without it.
+std::vector<double>
+ReferenceProbabilities(const float *logits, const std::vector<uint8_t> &seen,
+                       const std::vector<int> &recent, bool stop_suppressed,
+                       const cosyvoice3::SamplingOptions &options) {
+  const double negative_infinity = -std::numeric_limits<double>::infinity();
+  std::vector<double> scaled(kTotalVocabSize);
+  for (int v = 0; v < kTotalVocabSize; ++v) {
+    double value = logits[v];
+    if (stop_suppressed && v >= kSpeechTokenSize) {
+      value = negative_infinity;
+    } else if (options.repetition_penalty != 1.0f && seen[v] != 0) {
+      value = value > 0.0 ? value / options.repetition_penalty
+                          : value * options.repetition_penalty;
+    } else {
+    }
+    scaled[v] = value / options.temperature;
+  }
+  const auto softmax_without = [&](int excluded) {
+    double maximum = negative_infinity;
+    for (int v = 0; v < kTotalVocabSize; ++v) {
+      if (v != excluded) {
+        maximum = std::max(maximum, scaled[v]);
+      } else {
+      }
+    }
+    std::vector<double> probabilities(kTotalVocabSize, 0.0);
+    double total = 0.0;
+    for (int v = 0; v < kTotalVocabSize; ++v) {
+      if (v != excluded) {
+        probabilities[v] = std::exp(scaled[v] - maximum);
+        total += probabilities[v];
+      } else {
+      }
+    }
+    for (double &probability : probabilities) {
+      probability /= total;
+    }
+    return probabilities;
+  };
+  const std::vector<double> tempered = softmax_without(-1);
+  std::vector<int> order(kTotalVocabSize);
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(),
+                   [&](int a, int b) { return scaled[a] > scaled[b]; });
+  std::vector<double> nucleus(kTotalVocabSize, 0.0);
+  double cumulative = 0.0;
+  for (int rank = 0; rank < kTotalVocabSize; ++rank) {
+    if ((options.top_k > 0 && rank >= options.top_k) ||
+        cumulative > options.top_p) {
+      break;
+    } else {
+    }
+    nucleus[order[rank]] = tempered[order[rank]];
+    cumulative += tempered[order[rank]];
+  }
+  for (double &probability : nucleus) {
+    probability /= cumulative;
+  }
+  std::vector<int> repeated;
+  for (const int token_id : recent) {
+    if (token_id >= 0 && token_id < kSpeechTokenSize &&
+        std::find(repeated.begin(), repeated.end(), token_id) ==
+            repeated.end()) {
+      repeated.push_back(token_id);
+    } else {
+    }
+  }
+  std::vector<double> probabilities = nucleus;
+  for (const int token_id : repeated) {
+    probabilities[token_id] = 0.0;
+  }
+  for (const int token_id : repeated) {
+    const std::vector<double> redraw = softmax_without(token_id);
+    for (int v = 0; v < kTotalVocabSize; ++v) {
+      probabilities[v] += nucleus[token_id] * redraw[v];
+    }
+  }
+  return probabilities;
 }
 
-void TestStochasticRejectionSamplingLossless() {
-  // Verify VerifyDraftBlock recovers exact TargetProbabilities (including RAS
-  // redraw and repetition penalty) even with a heavily mismatched draft!
-  constexpr int kSpeech = 5;
-  constexpr int kVocab = 6;
-  const std::vector<float> target_row = {2.0f, 1.4f, 0.8f, 0.2f, -0.5f, 1.0f};
-  // Verify 1 proposal -> 2 rows of target_logits.
-  std::vector<float> target_logits;
-  target_logits.insert(target_logits.end(), target_row.begin(),
-                       target_row.end());
-  target_logits.insert(target_logits.end(), target_row.begin(),
-                       target_row.end());
-  // Skewed draft logits that strongly prefer token 3 instead of token 0.
-  const std::vector<float> draft_logits = {0.1f, 0.2f,  0.3f,
-                                           2.5f, -0.2f, -1e9f};
-  const std::vector<uint8_t> seen = {0, 1, 0, 0, 0, 0};
-  const std::vector<int> recent = {0, -1, -1};
-  cosyvoice3::SamplingOptions cfg;
-  cfg.temperature = 0.8f;
-  cfg.top_p = 0.9f;
-  cfg.top_k = 4;
-  cfg.repetition_penalty = 1.21f;
-  const int min_tokens = 5;
+mx::array SeenMask(const std::vector<uint8_t> &seen) {
+  return mx::astype(mx::array(seen.data(), {kTotalVocabSize}, mx::uint8),
+                    mx::bool_);
+}
 
-  const auto exact = cosyvoice3::ComputeTargetProbabilities(
-      target_row.data(), kSpeech, kVocab, seen, /*stop_suppressed=*/true,
-      cfg.repetition_penalty, cfg.temperature, cfg.top_k, cfg.top_p, recent);
+void TestBlockTargetProbabilities() {
+  // A block of three proposals, one a stop, after an anchor: each row's
+  // distribution on the GPU against the float64 reference with that row's
+  // seen tokens, window and stop suppression. The last case puts nearly all
+  // of a repeated token's mass on it, where 1 - T(x) would cancel.
+  std::mt19937 rng(17);
+  std::normal_distribution<float> normal(0.0f, 2.0f);
+  const std::vector<int> proposals = {11, 42, kSpeechTokenSize};
+  const int row_count = static_cast<int>(proposals.size()) + 1;
+  std::vector<float> logits(static_cast<size_t>(row_count) * kTotalVocabSize);
+  for (float &logit : logits) {
+    logit = normal(rng);
+  }
+  for (int row = 0; row < row_count; ++row) {
+    float *row_logits = logits.data() + row * kTotalVocabSize;
+    row_logits[7] = 9.0f;
+    row_logits[11] = 8.5f;
+    row_logits[42] = 8.0f - row;
+    row_logits[5] = 7.5f;
+    row_logits[kSpeechTokenSize] = 8.8f;
+  }
+  std::vector<uint8_t> seen(kTotalVocabSize, 0);
+  seen[5] = 1;
+  seen[7] = 1;
+  const std::vector<int> recent = {-1, -1, -1, -1, -1, 7, 11, 7, 3, 9};
 
-  // Build draft distribution q = softmax(draft_logits / temperature).
-  std::vector<double> q(kVocab);
-  double max_q = -1e30;
-  for (int v = 0; v < kVocab; ++v) {
-    max_q =
-        std::max(max_q, static_cast<double>(draft_logits[v]) / cfg.temperature);
+  struct Case {
+    std::string label;
+    float temperature;
+    int top_k;
+    float top_p;
+    float repetition_penalty;
+    int committed_count;
+    int min_tokens;
+    float dominant_logit;
+  };
+  const std::vector<Case> cases = {
+      {"default", 0.7f, 20, 0.8f, 1.21f, 1, 3, 0.0f},
+      {"no cut", 1.0f, 0, 1.0f, 1.0f, 4, 3, 0.0f},
+      {"top_k 4", 0.8f, 4, 0.9f, 1.21f, 0, 2, 0.0f},
+      {"dominant repeat", 0.7f, 20, 0.8f, 1.0f, 5, 3, 60.0f},
+  };
+  for (const Case &test_case : cases) {
+    std::vector<float> case_logits = logits;
+    if (test_case.dominant_logit != 0.0f) {
+      for (int row = 0; row < row_count; ++row) {
+        case_logits[row * kTotalVocabSize + 7] = test_case.dominant_logit;
+      }
+    } else {
+    }
+    cosyvoice3::SamplingOptions options;
+    options.temperature = test_case.temperature;
+    options.top_k = test_case.top_k;
+    options.top_p = test_case.top_p;
+    options.repetition_penalty = test_case.repetition_penalty;
+    const mx::array probabilities = cosyvoice3::BlockTargetProbabilities(
+        mx::array(case_logits.data(), {row_count, kTotalVocabSize}),
+        mx::array(proposals.data(), {row_count - 1}, mx::int32), SeenMask(seen),
+        mx::array(recent.data(), {10}, mx::int32), test_case.committed_count,
+        test_case.min_tokens, options);
+    mx::eval(probabilities);
+    std::vector<uint8_t> row_seen = seen;
+    std::vector<int> row_recent = recent;
+    for (int row = 0; row < row_count; ++row) {
+      const std::vector<double> expected = ReferenceProbabilities(
+          case_logits.data() + row * kTotalVocabSize, row_seen, row_recent,
+          test_case.committed_count + row < test_case.min_tokens, options);
+      const float *actual = probabilities.data<float>() + row * kTotalVocabSize;
+      double total = 0.0;
+      for (int v = 0; v < kTotalVocabSize; ++v) {
+        total += actual[v];
+        Require(std::fabs(actual[v] - expected[v]) < 2e-5,
+                test_case.label + " row " + std::to_string(row) + " token " +
+                    std::to_string(v) + ": got " + std::to_string(actual[v]) +
+                    ", expected " + std::to_string(expected[v]));
+      }
+      Require(std::fabs(total - 1.0) < 1e-4,
+              test_case.label + " row " + std::to_string(row) + " sums to " +
+                  std::to_string(total));
+      if (row + 1 < row_count) {
+        row_seen[proposals[row]] = 1;
+        row_recent.erase(row_recent.begin());
+        row_recent.push_back(proposals[row]);
+      } else {
+      }
+    }
   }
-  double sum_q = 0.0;
-  for (int v = 0; v < kVocab; ++v) {
-    q[v] = std::exp(static_cast<double>(draft_logits[v]) / cfg.temperature -
-                    max_q);
-    sum_q += q[v];
-  }
-  for (double &p : q) {
-    p /= sum_q;
-  }
+}
 
+void TestRejectionSamplingLossless() {
+  // Independent trials stacked as rows: each proposal drawn from a draft that
+  // prefers token 3, then accepted or replaced. The committed tokens must be
+  // distributed as the target's, with its repetition-aware redraw.
+  std::vector<float> target_logits(kTotalVocabSize, -12.0f);
+  const std::vector<float> leading = {2.0f, 1.4f, 0.8f, 0.2f, -0.5f};
+  std::copy(leading.begin(), leading.end(), target_logits.begin());
+  target_logits[kSpeechTokenSize] = 1.0f;
+  std::vector<uint8_t> seen(kTotalVocabSize, 0);
+  seen[1] = 1;
+  cosyvoice3::SamplingOptions options;
+  options.temperature = 0.8f;
+  options.top_p = 0.9f;
+  options.top_k = 4;
+  options.repetition_penalty = 1.21f;
+  const std::vector<double> target = ReferenceProbabilities(
+      target_logits.data(), seen, {0}, /*stop_suppressed=*/true, options);
+
+  std::vector<double> draft(kTotalVocabSize);
+  const std::vector<double> draft_leading = {0.1, 0.2, 0.3, 2.5, -0.2};
+  double draft_total = 0.0;
+  for (int v = 0; v < kTotalVocabSize; ++v) {
+    const double logit =
+        v < 5 ? draft_leading[v] : (v >= kSpeechTokenSize ? -1e9 : -12.0);
+    draft[v] = std::exp(logit / options.temperature);
+    draft_total += draft[v];
+  }
+  for (double &probability : draft) {
+    probability /= draft_total;
+  }
+  const std::vector<float> target_row(target.begin(), target.end());
+  const std::vector<float> draft_row(draft.begin(), draft.end());
+
+  constexpr int kTrialsPerCall = 2048;
+  constexpr int kCalls = 12;
   std::mt19937_64 draft_rng(123);
-  std::mt19937_64 verify_rng(456);
-  std::discrete_distribution<int> draft_dist(q.begin(), q.end());
-  constexpr int kTrials = 30000;
-  std::vector<int> counts(kVocab, 0);
-  for (int t = 0; t < kTrials; ++t) {
-    const int32_t proposed = static_cast<int32_t>(draft_dist(draft_rng));
-    const auto res = cosyvoice3::VerifyDraftBlock(
-        target_logits.data(), draft_logits.data(), &proposed,
-        /*verify_count=*/2, kSpeech, kVocab, seen, recent,
-        /*committed_token_count=*/1, cfg, min_tokens, verify_rng);
-    const int emitted = (res.accepted_count >= 1) ? proposed : res.bonus_token;
-    Require(emitted >= 0 && emitted < kVocab, "invalid emitted token");
-    ++counts[static_cast<size_t>(emitted)];
+  std::discrete_distribution<int> draw_draft(draft.begin(), draft.end());
+  // Tokens 0..4, then every other token together.
+  std::vector<int> counts(6, 0);
+  for (int call = 0; call < kCalls; ++call) {
+    std::vector<int32_t> proposed(kTrialsPerCall);
+    for (int32_t &token_id : proposed) {
+      token_id = draw_draft(draft_rng);
+    }
+    const cosyvoice3::BlockVerification verified = cosyvoice3::RejectionSample(
+        mx::broadcast_to(mx::array(target_row.data(), {1, kTotalVocabSize}),
+                         {kTrialsPerCall + 1, kTotalVocabSize}),
+        mx::broadcast_to(mx::array(draft_row.data(), {1, kTotalVocabSize}),
+                         {kTrialsPerCall, kTotalVocabSize}),
+        mx::array(proposed.data(), {kTrialsPerCall}, mx::int32),
+        mx::random::key(call));
+    mx::eval({verified.accepted, verified.tokens});
+    for (int t = 0; t < kTrialsPerCall; ++t) {
+      const int emitted = verified.accepted.data<bool>()[t]
+                              ? proposed[t]
+                              : verified.tokens.data<int32_t>()[t];
+      Require(emitted >= 0 && emitted < kTotalVocabSize,
+              "invalid emitted token");
+      ++counts[std::min(emitted, 5)];
+    }
   }
-  for (int v = 0; v < kVocab; ++v) {
-    const double empirical = static_cast<double>(counts[v]) / kTrials;
-    Require(std::fabs(empirical - exact[v]) < 0.015,
-            "rejection sampling distribution mismatch at token " +
-                std::to_string(v) + ": got " + std::to_string(empirical) +
-                ", expected " + std::to_string(exact[v]));
+  constexpr double kTrials = static_cast<double>(kTrialsPerCall) * kCalls;
+  for (int bucket = 0; bucket < 6; ++bucket) {
+    double expected = 0.0;
+    if (bucket < 5) {
+      expected = target[bucket];
+    } else {
+      for (int v = 5; v < kTotalVocabSize; ++v) {
+        expected += target[v];
+      }
+    }
+    const double empirical = counts[bucket] / kTrials;
+    Require(std::fabs(empirical - expected) < 0.012,
+            "rejection sampling distribution mismatch at bucket " +
+                std::to_string(bucket) + ": got " + std::to_string(empirical) +
+                ", expected " + std::to_string(expected));
   }
 }
 
@@ -559,8 +719,8 @@ void TestAdaptivePolicyAndStopOnAcceptedProposal() {
 int main() {
   TestValidationRejectsInvalidCheckpoints();
   TestVocabRemappingAndMaskIsolation();
-  TestTargetProbabilitiesExactRasAndStability();
-  TestStochasticRejectionSamplingLossless();
+  TestBlockTargetProbabilities();
+  TestRejectionSamplingLossless();
   TestGreedyExactParity();
   TestStochasticDecodeDeterminismAndCancellation();
   TestAdaptivePolicyAndStopOnAcceptedProposal();
