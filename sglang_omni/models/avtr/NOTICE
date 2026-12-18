@@ -1,0 +1,9 @@
+This directory is a Derivative of AVTR-1 (Goodsize Inc.) under the AVTR-1 Community License Agreement in LICENSE-AVTR-1, whose paragraph 4 and Attachment A bind every user and recipient of it.
+
+Modification notice (section 3(c)): motion.py and renderer.py are an independent implementation of the AVTR-1 inference recipe, written from a written specification of the released network, its checkpoint tensors and its numeric conventions. No code of the AVTR-1 renderer or streamer (src/avtr1_renderer, src/avaturn_live_streamer, PolyForm Noncommercial 1.0.0) was copied or adapted, so that license's Required Notice does not apply to this code. The renderer's and streamer's notices state that their patent licenses do not extend to independent reimplementations; this implementation carries that risk.
+
+Weights this code downloads and their terms:
+- avaturn-live/avtr-1: the motion model, the fine-tuned HuBERT and the release's MODNet export, AVTR-1 Community License (entities with annual revenue of USD 10 million or more need a paid commercial license; Attachment A restricts uses, among them unlabelled machine-generated content, impersonation without consent, and products that compete with the licensor's). HuBERT is Apache-2.0 from Meta before Goodsize's fine-tuning; MODNet is Apache-2.0.
+- digital-avatar/ditto-talkinghead: LivePortrait networks (MIT, Kuaishou) as Ditto repackages them (Apache-2.0), the InsightFace SCRFD and 2d106det detectors the preparation step runs, whose pretrained models are for non-commercial research only, and MediaPipe's face landmarker (Apache-2.0, Google), which it runs instead with --face-finder mediapipe.
+
+liveportrait.py and prepare.py adapt LivePortrait (MIT, LICENSE-LIVEPORTRAIT); modnet.py adapts MODNet (Apache-2.0); face_insightface.py decodes InsightFace outputs as its MIT code does.

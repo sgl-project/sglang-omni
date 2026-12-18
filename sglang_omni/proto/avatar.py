@@ -1,14 +1,44 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The avatar a Session sets for a node that renders a talking picture: its picture, prompt and seed."""
+"""The avatar a Session sets for a node that renders a talking picture."""
 
 import base64
 import binascii
 import io
-from typing import Literal
+from typing import Annotated, Literal
 
 from PIL import Image
+from pydantic import ConfigDict, Field, with_config
+from typing_extensions import TypedDict
 
-AvatarSetting = Literal["image", "prompt", "seed"]
+AvatarSetting = Literal[
+    "image", "prompt", "seed", "portrait", "background", "guidance", "noise"
+]
+# Note (Junnan Li): A stage lists the names a Session may pick a portrait or a background by under these keys of its plugin port's params.
+AVATAR_NAME_LISTS: dict[AvatarSetting, str] = {
+    "portrait": "portraits",
+    "background": "backgrounds",
+}
+AvatarNumber = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+# note (ratish): A TypedDict with a config of its own does not take the strictness of the request model around it.
+@with_config(ConfigDict(extra="forbid", strict=True))
+class AvatarGuidance(TypedDict, total=False):
+    """The weights of the agent's speech, the user's speech and the portrait's identity."""
+
+    own_speech: AvatarNumber
+    other_speech: AvatarNumber
+    identity: AvatarNumber
+
+
+@with_config(ConfigDict(extra="forbid", strict=True))
+class AvatarNoise(TypedDict, total=False):
+    """The pull of each frame's starting noise toward the previous frame's, and the bound of the noise."""
+
+    alpha: AvatarNumber
+    truncation: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+
+
 AVATAR_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
 # Note (Junnan Li): A node scales the picture down to its frame, so the limits only have to hold a phone camera's photo.
 MAX_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024
@@ -88,6 +118,9 @@ def params_without_avatar_image(params: dict[str, object]) -> dict[str, object]:
 
 __all__ = [
     "AVATAR_IMAGE_FORMATS",
+    "AVATAR_NAME_LISTS",
+    "AvatarGuidance",
+    "AvatarNoise",
     "AvatarSetting",
     "MAX_AVATAR_IMAGE_ASPECT_RATIO",
     "MAX_AVATAR_IMAGE_BYTES",

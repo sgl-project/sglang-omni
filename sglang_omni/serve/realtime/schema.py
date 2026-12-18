@@ -22,6 +22,8 @@ from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
 from sglang_omni.proto.avatar import (
     MAX_AVATAR_PROMPT_CHARACTERS,
     MAX_AVATAR_SEED,
+    AvatarGuidance,
+    AvatarNoise,
     AvatarSetting,
     check_avatar_image,
     decode_avatar_image,
@@ -219,6 +221,10 @@ class AvatarConfig(TypedDict, total=False):
     image: AvatarImage
     prompt: Annotated[str, Field(max_length=MAX_AVATAR_PROMPT_CHARACTERS)]
     seed: Annotated[int, Field(ge=0, le=MAX_AVATAR_SEED)]
+    portrait: str
+    background: str
+    guidance: AvatarGuidance
+    noise: AvatarNoise
 
 
 class SessionExtension(TypedDict, total=False):
