@@ -88,6 +88,7 @@ class SGLangARRequestData(ARRequestData):
     """Per-request state for SGLang-backed AR stages."""
 
     req: Req | None = None
+    prompt_cache_key: str | None = field(default=None, kw_only=True)
     # note (Junnan Li): The bridge binds unit-relative spans to retained session history.
     unit_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     session_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)

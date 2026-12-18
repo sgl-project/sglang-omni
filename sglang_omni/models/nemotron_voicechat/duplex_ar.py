@@ -41,6 +41,7 @@ from sglang_omni.proto.streams import TOOL_RESPONSE
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
+    SessionUnit,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -203,6 +204,27 @@ class DuplexTalkerRunner(UnitDecodeRunner, VoiceChatTalkerModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
+        if (
+            forward_batch.forward_mode.is_extend()
+            and schedule_batch.tree_cache.supports_prefix_sharing()
+        ):
+            prompt_length = self.model.audio_prompt_latent.shape[0]
+            for request in requests:
+                history: FrameHistory = request.data.talker_model_inputs[
+                    "duplex_history"
+                ]
+                req = request.data.req
+                if (
+                    history.position_count == prompt_length + 1
+                    and req.kv.cache_protected_len < prompt_length <= req.extend_end
+                ):
+                    # note (wirybeaver): Sessions on this talker share the speaker prefix. The final input row depends on the caller's first text token.
+                    schedule_batch.tree_cache.checkpoint(req, up_to=prompt_length)
+                else:
+                    pass
+        else:
+            pass
+
         for index, request in enumerate(requests):
             request.data.talker_model_inputs["duplex_codes"] = self.generate_codes(
                 index
@@ -428,6 +450,16 @@ class ThinkerAdapter(FrameAdapter):
 class TalkerAdapter(FrameAdapter):
     runner: DuplexTalkerRunner
 
+    def bind_request(
+        self,
+        session_identity: SessionIdentity,
+        request_data: SGLangARRequestData,
+        unit: SessionUnit,
+    ) -> None:
+        # note (wirybeaver): Placeholder token IDs cannot identify caller-specific fused inputs on release or abort.
+        req = request_data.req
+        req.skip_radix_cache_insert = True
+
     @torch.inference_mode()
     def build(
         self,
@@ -446,13 +478,15 @@ class TalkerAdapter(FrameAdapter):
             opening_token_ids = [0] * rows.shape[0]
         else:
             rows, opening_token_ids = row, []
-        return self.build_unit_request(
+        request_data = self.build_unit_request(
             session_identity,
             payload,
             opening_token_ids,
             rows.to(runner.model.fusion_buffer.dtype),
             runner.model.config.vocab_size,
         )
+        request_data.prompt_cache_key = "voicechat-duplex-talker-prompt"
+        return request_data
 
     def result(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
