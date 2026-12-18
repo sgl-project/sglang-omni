@@ -38,6 +38,11 @@ from sglang_omni.models.yue2.request import (
     build_request,
 )
 from sglang_omni.models.yue2.runtime import Yue2Runtime, load_weights
+from sglang_omni.models.yue2.sampling import (
+    multinomial_with_seed_npu,
+    murmur_hash32,
+    seeded_multinomial,
+)
 from sglang_omni.models.yue2.shared_weights import (
     bind_ar_weights,
     drop_ar_weights,
@@ -269,6 +274,139 @@ def test_window_penalty_matches_full_vocabulary_penalty(
     )
 
 
+def reference_murmur_hash32(
+    seeds: list[int], positions: list[int], columns: list[int]
+) -> torch.Tensor:
+    """Arbitrary-precision reference for SGLang's Triton murmur_hash32."""
+    mask = (1 << 32) - 1
+
+    def rotate_left(value: int, bits: int) -> int:
+        return ((value << bits) | (value >> (32 - bits))) & mask
+
+    rows = []
+    for seed, position in zip(seeds, positions):
+        row = []
+        for column in columns:
+            state = 0
+            for block in (
+                seed & mask,
+                (seed >> 32) & mask,
+                position & mask,
+                column & mask,
+            ):
+                key = (block * 0xCC9E2D51) & mask
+                key = rotate_left(key, 15)
+                key = (key * 0x1B873593) & mask
+                state ^= key
+                state = rotate_left(state, 13)
+                state = (state * 5 + 0xE6546B64) & mask
+            state ^= 16
+            state ^= state >> 16
+            state = (state * 0x85EBCA6B) & mask
+            state ^= state >> 13
+            state = (state * 0xC2B2AE35) & mask
+            state ^= state >> 16
+            row.append(state)
+        rows.append(row)
+    return torch.tensor(rows, dtype=torch.int64)
+
+
+def test_npu_murmur_hash_matches_reference() -> None:
+    seeds = torch.tensor(
+        [0, 831001, 831019, (1 << 40) + 7, (1 << 63) - 1], dtype=torch.long
+    )
+    positions = torch.tensor([0, 1, 9000, 3, 24575], dtype=torch.long)
+    columns = torch.arange(32, dtype=torch.long)
+    assert torch.equal(
+        murmur_hash32(seeds, positions, columns),
+        reference_murmur_hash32(seeds.tolist(), positions.tolist(), columns.tolist()),
+    )
+
+
+def test_npu_murmur_hash_matches_sglang_golden() -> None:
+    """Pin SGLang's own reference values, not only our own reference.
+
+    The values come from SGLang's test/registered/cpu/test_sampling.py, so this
+    fails when the mirror drifts from the algorithm rather than from our reading
+    of it. The last seed exercises the high 32 bits of a 64-bit seed.
+    """
+    seeds = torch.tensor([0, 1, 42, 0x123456789ABCDEF0], dtype=torch.long)
+    positions = torch.tensor([0, 7, 123, 456], dtype=torch.long)
+    columns = torch.tensor([0, 1, 2, 17], dtype=torch.long)
+    expected = torch.tensor(
+        [
+            [2167721464, 10027521, 2423355346, 2203067026],
+            [3755322398, 4196701286, 1002451629, 183234019],
+            [772287619, 548237471, 2740678348, 3656549299],
+            [3746406971, 2891010872, 104055988, 3372550890],
+        ],
+        dtype=torch.int64,
+    )
+    assert torch.equal(murmur_hash32(seeds, positions, columns), expected)
+
+
+def test_npu_murmur_hash_matches_sglang_u1_bucket() -> None:
+    """SGLang's u == 1 bucket (test_deterministic_gumbel_u1.py) hashes to 0xFFFFFFFF."""
+    hashed = murmur_hash32(
+        torch.tensor([6469398791980356130], dtype=torch.long),
+        torch.tensor([7371], dtype=torch.long),
+        torch.tensor([248146], dtype=torch.long),
+    )
+    assert int(hashed[0, 0]) == 0xFFFFFFFF
+
+
+def test_npu_sampling_picks_the_only_finite_token_and_repeats() -> None:
+    logprobs = torch.tensor(
+        [[0.0, -torch.inf, -torch.inf], [-torch.inf, 0.0, -torch.inf]]
+    )
+    seeds = torch.tensor([831001, 831001])
+    positions = torch.tensor([0, 0])
+    first = multinomial_with_seed_npu(logprobs, seeds, positions)
+    second = multinomial_with_seed_npu(logprobs, seeds, positions)
+    assert first.tolist() == [[0], [1]]
+    assert torch.equal(first, second)
+
+
+def test_npu_sampling_varies_with_position() -> None:
+    logprobs = torch.zeros(256, 16)
+    seeds = torch.full((256,), 831001, dtype=torch.long)
+    positions = torch.arange(256)
+    sampled = multinomial_with_seed_npu(logprobs, seeds, positions)
+    assert sampled.shape == (256, 1)
+    assert len(set(sampled.view(-1).tolist())) > 1
+
+
+def test_seeded_multinomial_dispatches_by_platform(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sglang_omni.models.yue2.sampling as yue2_sampling
+
+    sampled = torch.tensor([[3]], dtype=torch.long)
+    monkeypatch.setattr(yue2_sampling, "multinomial_with_seed", lambda *args: sampled)
+    monkeypatch.setattr(current_platform, "is_npu", lambda: False, raising=False)
+    assert (
+        seeded_multinomial(
+            torch.zeros(1, 4),
+            torch.zeros(1, dtype=torch.long),
+            torch.zeros(1, dtype=torch.long),
+        )
+        is sampled
+    )
+    npu_sampled = torch.tensor([[1]], dtype=torch.long)
+    monkeypatch.setattr(
+        yue2_sampling, "multinomial_with_seed_npu", lambda *args: npu_sampled
+    )
+    monkeypatch.setattr(current_platform, "is_npu", lambda: True, raising=False)
+    assert (
+        seeded_multinomial(
+            torch.zeros(1, 4),
+            torch.zeros(1, dtype=torch.long),
+            torch.zeros(1, dtype=torch.long),
+        )
+        is npu_sampled
+    )
+
+
 def test_acoustic_context_overflow_fails_before_prefill(
     model: Yue2Model, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -462,7 +600,8 @@ def test_acoustic_model_reads_ar_weights_from_engine_storage(
 
 
 @pytest.mark.parametrize(
-    "device_type,should_share_ar_weights", [("cuda", True), ("xpu", False)]
+    "device_type,should_share_ar_weights",
+    [("cuda", True), ("xpu", False), ("npu", False)],
 )
 def test_stages_share_ar_weights_only_on_one_cuda_gpu(
     monkeypatch: pytest.MonkeyPatch, device_type: str, should_share_ar_weights: bool

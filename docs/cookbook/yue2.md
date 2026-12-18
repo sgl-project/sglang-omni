@@ -6,7 +6,7 @@ The YuE2 and YuE2-Vae weights are CC BY-NC 4.0; commercial use is not permitted.
 
 ## Start the server
 
-Install SGLang-Omni following [Installation](../get_started/installation.md). For Intel GPUs, follow the [YuE2 XPU recipe](../other_platforms/installation_xpu.md#yue2-text-to-music-single-xpu).
+Install SGLang-Omni following [Installation](../get_started/installation.md). For Intel GPUs, follow the [YuE2 XPU recipe](../other_platforms/installation_xpu.md#yue2-text-to-music-single-xpu). For Ascend NPUs, follow [Installation — NPU](../other_platforms/installation_npu.md).
 
 Start one CUDA worker:
 
@@ -16,7 +16,19 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
+On Ascend NPU, expose the device and reuse the command (stage GPU indices are relative to visible devices):
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 sgl-omni serve \
+  --model-path m-a-p/YuE2-3B \
+  --port 8000
+```
+
+Or use the NPU example config: `sgl-omni serve --config examples/configs/yue2_npu.yaml`.
+
 The pipeline has two stages, both on GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to a second GPU. The AR stage runs the BF16 transformer on the SGLang engine with continuous batching, paged KV cache and CUDA graphs; it generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding. On one GPU it reads the transformer's AR weights from the AR stage's memory instead of loading a second copy, which saves about 3.3 GiB; `--yue2_acoustic.factory.share_ar_weights false` makes it load its own. `--yue2_ar.factory.max_concurrency` sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. The KV cache holds 65,536 tokens by default, enough for several full songs at once; requests beyond it wait for a free slot, and a request too large to ever fit is rejected. Raise it with `--yue2_ar.engine.max_total_tokens`, or size it in bytes with `--yue2_ar.engine.kv_cache_bytes`.
+
+On Ascend NPU both stages run on `npu:0`; CUDA IPC weight sharing is unavailable, so the acoustic stage loads its own transformer copy. NPU decode graphs stay enabled, and the seeded sampler uses a PyTorch hash implementation (the Triton kernel differs on NPU); the CUDA path is unchanged. Validated on Ascend 910 A3 / CANN 9.1.0 / torch_npu 2.10.0.post6 / SGLang 0.5.23.
 
 Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is `m-a-p/YuE2-Vae`. Select the benchmark decoder with `--yue2_acoustic.factory.vae_path m-a-p/YuE2-Vae-legacy`. Checkpoint identifiers can pin a revision with `repository@revision`.
 
@@ -80,7 +92,7 @@ sgl-omni serve --model-path m-a-p/YuE2-3B \
   --yue2_acoustic.factory.fused_kernels true
 ```
 
-`fused_kernels` uses `sgl_kernel` for RMS normalization, residual addition with normalization, Q/K normalization with RoPE, and SiLU activation with gating, and also fuses the QKV and gate/up projections (`fuse_projections` enables only the projection fusion). Fused kernels change BF16 rounding and acoustic latents.
+`fused_kernels` uses `sgl_kernel` for RMS normalization, residual addition with normalization, Q/K normalization with RoPE, and SiLU activation with gating, and also fuses the QKV and gate/up projections (`fuse_projections` enables only the projection fusion). Fused kernels change BF16 rounding and acoustic latents. This option is CUDA-only; on Ascend NPU the acoustic stage runs unfused.
 
 ## Limitations
 
@@ -98,12 +110,12 @@ Run the CPU regression suite with:
 pytest tests/unit_test/yue2 -q
 ```
 
-Run the real-checkpoint smoke tests on one CUDA GPU with:
+Run the real-checkpoint smoke tests on one CUDA GPU or Ascend NPU with:
 
 ```bash
 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
 ```
 
-These short tests start a server and cover the score modes, external ABC, CFG, concurrent requests, invalid requests, client disconnection and seeded reproducibility. They do not measure song quality. The tests are skipped unless `YUE2_MODEL_PATH` is set; it and `YUE2_VAE_PATH` accept local directories or revision-pinned identifiers.
+These short tests start a server and cover the score modes, external ABC, CFG, concurrent requests, invalid requests, client disconnection and seeded reproducibility. They do not measure song quality. The tests are skipped unless `YUE2_MODEL_PATH` is set; it and `YUE2_VAE_PATH` accept local directories or revision-pinned identifiers. The CUDA fused-kernel cases are skipped on NPU.
 
 Quality comparisons must use the same transformer revision, VAE revision, prompts, seeds and generation settings. The official [WildSongBench protocol](https://huggingface.co/datasets/m-a-p/WildSongBench) uses `YuE2-Vae-legacy`; scores from the standard decoder are not directly comparable to that baseline. Keep truncated outputs in evaluation and report them separately.

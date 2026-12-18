@@ -1,0 +1,25 @@
+# Launch on one Ascend NPU:
+#   ASCEND_RT_VISIBLE_DEVICES=0 sgl-omni serve --config examples/configs/yue2_npu.yaml
+config_cls: Yue2PipelineConfig
+model_path: m-a-p/YuE2-3B
+
+stages:
+  yue2_ar:
+    gpu: 0
+    factory:
+      max_concurrency: 16
+    engine:
+      attention_backend: ascend
+      sampling_backend: pytorch
+      disable_cuda_graph: false        # NPU decode graph
+      cuda_graph_max_bs: 16
+      enable_torch_compile: false
+      max_running_requests: 16
+      mem_fraction_static: 0.5
+      max_total_tokens: 65536
+  yue2_acoustic:
+    gpu: 0
+    factory:
+      vae_path: m-a-p/YuE2-Vae         # WSB reproduction: m-a-p/YuE2-Vae-legacy
+      fused_kernels: false             # CUDA-only
+      share_ar_weights: false          # NPU has no CUDA IPC
