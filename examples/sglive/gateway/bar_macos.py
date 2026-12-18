@@ -29,6 +29,8 @@ from gateway.bar import (
 
 MARGIN = 12
 POLL_SECONDS = 0.05
+# Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
+SCREEN_POLL_SECONDS = 0.5
 # The material alone turns light gray over a bright window, where the colored text is hard to read.
 GLASS_OPACITY = 0.8
 Frame = tuple[tuple[float, float], tuple[float, float]]
@@ -80,21 +82,56 @@ def label(frame: Frame, font: AppKit.NSFont) -> AppKit.NSTextField:
     return field
 
 
+def screen_in_use() -> AppKit.NSScreen | None:
+    """The screen with most of the frontmost application's window, which is the one the executor captures. None if that application shows no window."""
+    app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+    if app is None:
+        return None
+    windows = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly
+        | Quartz.kCGWindowListExcludeDesktopElements,
+        Quartz.kCGNullWindowID,
+    )
+    for window in windows or []:
+        if (
+            window["kCGWindowOwnerPID"] == app.processIdentifier()
+            and window["kCGWindowLayer"] == 0
+        ):
+            rect = window["kCGWindowBounds"]
+            x1, y1 = rect["X"], rect["Y"]
+            x2, y2 = x1 + rect["Width"], y1 + rect["Height"]
+
+            def overlap(screen: AppKit.NSScreen) -> float:
+                # Note (Yanchuan Tang): a window's bounds and a display's bounds share one coordinate space; a screen's own frame is in another.
+                display = Quartz.CGDisplayBounds(
+                    int(screen.deviceDescription()["NSScreenNumber"])
+                )
+                left, top = display.origin.x, display.origin.y
+                right, bottom = left + display.size.width, top + display.size.height
+                return max(0, min(right, x2) - max(left, x1)) * max(
+                    0, min(bottom, y2) - max(top, y1)
+                )
+
+            return max(AppKit.NSScreen.screens(), key=overlap)
+    return None
+
+
 def main() -> None:
     views = start_reading()
     app = AppKit.NSApplication.sharedApplication()
     # An accessory application has no Dock icon and never becomes the foreground application the executor acts on.
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
 
-    def bar_origin() -> tuple[float, float]:
-        # The main screen is the one whose window has the keyboard, which is where the agent acts. Its visible frame leaves out the Dock, so the bar sits just above it.
-        visible = AppKit.NSScreen.mainScreen().visibleFrame()
+    def bar_origin(screen: AppKit.NSScreen) -> tuple[float, float]:
+        # The visible frame leaves out the Dock, so the bar sits just above it.
+        visible = screen.visibleFrame()
         return (
             visible.origin.x + (visible.size.width - WIDTH) / 2,
             visible.origin.y + MARGIN,
         )
 
-    placed = bar_origin()
+    placed = bar_origin(screen_in_use() or AppKit.NSScreen.mainScreen())
+    checked_at = time.monotonic()
     panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
         (placed, (WIDTH, BAR_HEIGHT + GAP + CARD_HEIGHT)),
         AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
@@ -166,10 +203,14 @@ def main() -> None:
     phase = Phase.IDLE
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal phase, placed
-        if AppKit.NSScreen.mainScreen() is not None and bar_origin() != placed:
-            placed = bar_origin()
-            panel.setFrameOrigin_(placed)
+        nonlocal phase, placed, checked_at
+        now = time.monotonic()
+        if now - checked_at >= SCREEN_POLL_SECONDS:
+            checked_at = now
+            screen = screen_in_use()
+            if screen is not None and bar_origin(screen) != placed:
+                placed = bar_origin(screen)
+                panel.setFrameOrigin_(placed)
         while True:
             try:
                 view = views.get_nowait()
@@ -190,7 +231,7 @@ def main() -> None:
             circle.layer().setBackgroundColor_(layer_color(tint, 0.18))
             for wave in waves:
                 wave.layer().setBackgroundColor_(layer_color(tint))
-        for index, height in enumerate(wave_heights(phase, time.monotonic())):
+        for index, height in enumerate(wave_heights(phase, now)):
             waves[index].setFrame_(
                 (
                     (

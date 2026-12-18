@@ -130,6 +130,33 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             Phase.FAILED,
             "ReadTimeout: no reply",
         ),
+        # Words said while a screen task runs can fail to transcribe; the task goes on, and so must its steps on the bar.
+        (
+            [LOOK, {"type": "error", "message": "ReadTimeout"}, CLICK],
+            Phase.WORKING,
+            "Step 3 · click Send",
+        ),
+        # A request that follows a screen task which did end in an error is not a step of that task.
+        (
+            [
+                LOOK,
+                {"type": "error", "message": "ReadTimeout"},
+                {"type": "task", "text": "press enter", "route": "press_key"},
+                {
+                    "type": "action",
+                    "step": 0,
+                    "action": {"action": "press_key", "key": "Enter"},
+                },
+            ],
+            Phase.IDLE,
+            "✓ press_key Enter",
+        ),
+        # Words the router ignores while a screen task runs do not stop it, so the bar keeps showing the task.
+        (
+            [LOOK, CLICK, {"type": "ignored", "text": "嗯"}],
+            Phase.WORKING,
+            "Step 3 · click Send",
+        ),
         (
             [{"type": "dictation", "on": True}],
             Phase.DICTATING,

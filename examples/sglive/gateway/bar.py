@@ -110,7 +110,8 @@ class Bar:
         elif kind == "done":
             self.is_looking, self.phase = False, Phase.IDLE
             self.status = f"✓ {event['answer'] or 'Done'}"
-        elif kind == "ignored":
+        elif kind == "ignored" and not self.is_looking:
+            # Note (Yanchuan Tang): words the router ignores do not stop a screen task that is running, so they do not change what the bar says of it.
             self.phase, self.status = Phase.IDLE, "Ignored: not a request"
         elif kind == "stopped" and (self.phase is not Phase.IDLE or self.is_hearing):
             self.is_looking = self.is_hearing = False
@@ -123,8 +124,8 @@ class Bar:
                 'Say "结束听写" to leave' if event["on"] else "Dictation ended"
             )
         elif kind == "error":
-            self.is_looking, self.phase = False, Phase.FAILED
-            self.status = event["message"]
+            # Note (Yanchuan Tang): an error does not always end the screen task, for example when words said meanwhile fail to transcribe, and no event tells the two apart. The next step or the next request settles it.
+            self.phase, self.status = Phase.FAILED, event["message"]
         return self.view()
 
     def view(self) -> BarView:
