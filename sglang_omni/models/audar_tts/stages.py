@@ -525,10 +525,7 @@ def create_tts_engine_executor(
             pass
         llm.reset()
         seed = state.generation_kwargs.get("seed")
-        if seed is not None:
-            llm.set_seed(int(seed))
-        else:
-            pass
+        llm.set_seed(int(seed) if seed is not None else llama_cpp.LLAMA_DEFAULT_SEED)
 
         generated: list[int] = []
         pieces: list[str] = []
