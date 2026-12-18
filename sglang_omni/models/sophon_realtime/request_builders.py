@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Thinker requests of Sophon-Realtime (speech in, reply text out) and their results.
 
-A request is either one speech clip with optional instructions (system prompt) and prompt (text before the speech), or a chat conversation in which every input_audio part stands where it was said. A thinker option turn_question asks the turn question instead, assistant_prefix continues words already spoken, and say makes the reply exactly the given text.
+A request is either one speech clip with optional instructions (system prompt) and prompt (text before the speech), or a chat conversation in which every input_audio part stands where it was said. A thinker option turn_question asks the turn question instead (turn_question_version 3: the six-option question), assistant_prefix continues words already spoken, and say makes the reply exactly the given text. For a conversation, enable_thinking opens a thought, and assistant_reasoning puts a thought in the reply's think block, closed (the reply goes on after it) or, with reasoning_open, open (the thought goes on).
 """
 
 from __future__ import annotations
@@ -106,6 +106,24 @@ def sophon_audio_source(payload: StagePayload) -> object:
     return resolve_audio_source(payload)
 
 
+THINK_OPEN = "<think>\n"
+EMPTY_THOUGHT = "<think>\n\n</think>\n\n"
+
+
+def with_reasoning(prompt: str, reasoning: str, is_closed: bool) -> str:
+    """The generation prompt with this thought in its think block: closed, the reply goes on after it (Sophon-Realtime v2's speaker); open, the thought goes on."""
+    if prompt.endswith(EMPTY_THOUGHT):
+        head = prompt[: -len(EMPTY_THOUGHT)]
+    elif prompt.endswith(THINK_OPEN):
+        head = prompt[: -len(THINK_OPEN)]
+    else:
+        head = prompt
+    if is_closed:
+        return head + THINK_OPEN + reasoning.strip() + "\n</think>\n\n"
+    else:
+        return head + THINK_OPEN + reasoning
+
+
 @dataclass(kw_only=True)
 class RenderedPrompt:
     text: str
@@ -123,9 +141,14 @@ class SophonThinkerRequestBuilder:
     context_length: int
     stop_token_ids: list[int]
 
-    def chat_template(self, messages: list[dict[str, str]]) -> str:
+    def chat_template(
+        self, messages: list[dict[str, str]], enable_thinking: bool = False
+    ) -> str:
         return self.tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
         )
 
     def single_clip_prompt(
@@ -142,6 +165,7 @@ class SophonThinkerRequestBuilder:
             question, option_order = turn_question(
                 str(params.get("language") or DEFAULT_LANGUAGE),
                 str(params.get("assistant_said") or ""),
+                int(params.get("turn_question_version") or 1),
             )
             return RenderedPrompt(
                 text=self.chat_template([{"role": "user", "content": question}]),
@@ -208,7 +232,17 @@ class SophonThinkerRequestBuilder:
             )
         else:
             pass
-        text = self.chat_template(rendered) + str(params.get("assistant_prefix") or "")
+        text = self.chat_template(
+            rendered, enable_thinking=bool(params.get("enable_thinking"))
+        )
+        reasoning = params.get("assistant_reasoning")
+        if isinstance(reasoning, str):
+            text = with_reasoning(
+                text, reasoning, is_closed=not params.get("reasoning_open")
+            )
+        else:
+            pass
+        text += str(params.get("assistant_prefix") or "")
         return RenderedPrompt(
             text=text, clips=clips, is_conversation=True, option_order=None
         )
@@ -276,6 +310,11 @@ class SophonThinkerRequestBuilder:
                 mm_items=audio_items, num_image_tokens=audio_tokens
             )
             mm_inputs.audio_token_id = self.audio_token_id
+            # note (BKtensor): the Qwen3.5 backbone of v2 rotates by multimodal positions; speech takes text positions, as in training.
+            mm_inputs.mrope_positions = (
+                torch.arange(len(input_ids), dtype=torch.int64).unsqueeze(0).repeat(3, 1)
+            )
+            mm_inputs.mrope_position_delta = torch.zeros((1, 1), dtype=torch.int64)
         else:
             mm_inputs = None
         # A turn question is read greedily from its first token and a said text is forced, so only a free reply takes the sampling options.
