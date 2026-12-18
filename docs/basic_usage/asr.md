@@ -2,7 +2,7 @@
 
 This guide uses [Qwen3-ASR](../cookbook/qwen3_asr.md) as the example. The same
 `/v1/audio/transcriptions` endpoint also serves Whisper ASR, Fun-ASR-Nano,
-ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
+ARK-ASR-3B, GLM-ASR-Nano-2512, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
 Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Every ASR pipeline accepts one
 uploaded audio file per request and returns text.
 
@@ -40,6 +40,7 @@ packages a pipeline imports beyond the base installation.
 | [Ming-3.0-ASR](../cookbook/ming3_asr.md) | `--model-path` only | Chinese and English only; splits uploads longer than 30 s; `srt` and `vtt` rejected |
 | [Fun-ASR-Nano](../cookbook/fun_asr.md) | `--model-path` only | Multilingual transcription; `language` also selects the output language; no translation route |
 | [ARK-ASR-3B](../cookbook/arkasr.md) | `--model-path` only | Multilingual transcription; `language` is recorded but does not change its fixed prompt; prefill coalescing is tuned per GPU |
+| [GLM-ASR-Nano-2512](../cookbook/glm_asr.md) | `--model-path` only | Transcription instruction override via `prompt`, file streaming up to 30 s, longer uploads split into clips |
 | [Nemotron 3.5 ASR](../cookbook/nemotron3_5_asr.md) | `--model-path` only | Multilingual RNN-T transcription; greedy decoding only; native PCM streaming through `/v1/realtime` without VAD or manual commit |
 | [Nemotron Transcribe](../cookbook/nemotron_transcribe.md) | `--model-path` only | Whole-file transcription up to one hour as one decoder request; no realtime, timestamps, or translation; validated on one H100 80 GB |
 | [MOSS-Transcribe-Diarize](../cookbook/moss_transcribe_diarize.md) | `--model-path` only | Multi-speaker transcription, diarization and timestamps in one pass; up to ~90 minutes; `verbose_json` speaker segments and `srt`/`vtt` from real timestamps |
@@ -217,7 +218,7 @@ The session takes PCM16 packets as they arrive, so decode other formats first.
 Fields beyond this set belong to individual pipelines instead of the shared
 schema: `prompt` means vocabulary or hotword biasing on Qwen3-ASR, Fun-ASR-Nano
 and MOSS-Transcribe-Diarize, previous-text conditioning on Whisper, and an
-instruction override on Nemotron Transcribe, while Nemotron 3.5 ASR rejects it.
+instruction override on GLM-ASR and Nemotron Transcribe, while Nemotron 3.5 ASR rejects it.
 `repetition_penalty` and `max_new_tokens` exist only on some pipelines — for
 example Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize — with different
 defaults and bounds. Each cookbook lists the fields its pipeline accepts, their
@@ -232,15 +233,16 @@ The field is model-specific in both its values and its effect: Qwen3-ASR takes
 30 codes and their canonical names, Ming-3.0-ASR takes only `en` and `zh`,
 Cohere Transcribe 2 Nano takes its 14 checkpoint languages,
 Fun-ASR-Nano uses it to select the output language, ARK-ASR records it without
-changing its fixed prompt, Nemotron 3.5 ASR takes `auto` or a checkpoint locale,
-and Nemotron Transcribe exposes no language field at all. Unsupported values
-fail the request rather than falling back to English.
+changing its fixed prompt, and Nemotron 3.5 ASR takes `auto` or a checkpoint locale.
+GLM-ASR ignores the hint and omits the language label from its response.
+Nemotron Transcribe exposes no language field. Models that validate language
+hints reject unsupported values.
 
 ## Long Audio
 
 Pipelines that can transcribe an isolated clip accept long uploads by splitting
 them, running each chunk as its own engine request, and joining the transcripts
-in order. Qwen3-ASR and Whisper ASR share this splitting path, and with it the
+in order. Qwen3-ASR, GLM-ASR and Whisper ASR share this splitting path, and with it the
 same four `audio_chunking` flags:
 
 | Name | Meaning |

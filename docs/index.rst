@@ -216,6 +216,7 @@ Community & Resources
    cookbook/companies/qwen.md
    cookbook/companies/soul_ai_lab.md
    cookbook/companies/tencent.md
+   cookbook/companies/z_ai.md
    cookbook/companies/zyphra.md
    cookbook/companies/other.md
 
