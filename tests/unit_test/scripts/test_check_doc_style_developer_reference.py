@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise the Developer Reference H2 section categorization linter."""
+"""Exercise Developer Reference H2 section categorization in check_doc_style."""
 
 from __future__ import annotations
 
@@ -10,17 +10,16 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check_developer_reference_sections import (
+pytest.importorskip("emoji")
+
+from scripts.check_doc_style import (
     CANONICAL_SECTIONS,
     DOCS_ROOT,
     check_developer_reference,
+    check_docs,
 )
 
-SCRIPT = (
-    Path(__file__).resolve().parents[3]
-    / "scripts"
-    / "check_developer_reference_sections.py"
-)
+SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "check_doc_style.py"
 
 
 def write_document(docs_root: Path, relative_path: str, source: str) -> Path:
@@ -143,6 +142,7 @@ def test_categorized_articles_across_supported_toctree_forms_pass(
     )
 
     assert check_developer_reference(docs_root) == []
+    assert check_docs(docs_root) == []
 
 
 def test_transitive_nested_pages_assets_exemptions_and_sidecars_pass(
@@ -179,6 +179,148 @@ def test_transitive_nested_pages_assets_exemptions_and_sidecars_pass(
     sidecar_path.write_bytes(bytes.fromhex("0005160700020000") + b"\x00" * 16)
 
     assert check_developer_reference(docs_root) == []
+    assert check_docs(docs_root) == []
+
+
+@pytest.mark.parametrize(
+    "exempt_entry",
+    [
+        "../mlx.md",
+        "../mlx",
+        "/developer_reference/mlx.md",
+        "MLX Redirect <../mlx>",
+    ],
+)
+def test_explicit_exempt_doc_reference_is_rejected_and_not_traversed(
+    tmp_path: Path, exempt_entry: str
+) -> None:
+    docs_root = tmp_path / "docs"
+    create_valid_docs_fixture(docs_root)
+    write_document(
+        docs_root,
+        "developer_reference/mlx.md",
+        "# Redirect\n\n```{toctree}\n\nhidden_child.md\n```\n",
+    )
+    hidden_child = write_document(
+        docs_root,
+        "developer_reference/hidden_child.md",
+        "# Hidden Child\n",
+    )
+    section_path = write_document(
+        docs_root,
+        "developer_reference/sections/model_and_feature_guides.md",
+        (
+            "# Model & Feature Guides\n\n"
+            "```{toctree}\n\n"
+            "../full_duplex_guide.md\n"
+            f"{exempt_entry}\n"
+            "```\n"
+        ),
+    )
+
+    violations = check_developer_reference(docs_root)
+
+    assert [
+        (violation.path, violation.line_number, violation.rule)
+        for violation in violations
+    ] == [
+        (section_path.resolve(), 6, "exempt-toctree-target"),
+        (hidden_child.resolve(), 1, "uncategorized-developer-reference-doc"),
+    ]
+
+
+def test_glob_toctree_skips_exempt_docs_and_does_not_traverse_them(
+    tmp_path: Path,
+) -> None:
+    docs_root = tmp_path / "docs"
+    create_valid_docs_fixture(docs_root)
+    write_document(
+        docs_root,
+        "developer_reference/mlx.md",
+        "# Redirect\n\n```{toctree}\n\nsub/hidden_child.md\n```\n",
+    )
+    hidden_child = write_document(
+        docs_root,
+        "developer_reference/sub/hidden_child.md",
+        "# Hidden Child\n",
+    )
+    write_document(
+        docs_root,
+        "developer_reference/sections/model_and_feature_guides.md",
+        (
+            "# Model & Feature Guides\n\n"
+            "```{toctree}\n"
+            ":glob:\n\n"
+            "../full_duplex_*\n"
+            "../mlx*\n"
+            "```\n"
+        ),
+    )
+
+    violations = check_developer_reference(docs_root)
+
+    assert [
+        (violation.path.relative_to(docs_root).as_posix(), violation.rule)
+        for violation in violations
+    ] == [
+        (
+            "developer_reference/sections/model_and_feature_guides.md",
+            "broken-toctree-target",
+        ),
+        (
+            hidden_child.resolve().relative_to(docs_root.resolve()).as_posix(),
+            "uncategorized-developer-reference-doc",
+        ),
+    ]
+
+
+def test_broad_glob_matches_non_exempt_docs_while_skipping_exempt_doc(
+    tmp_path: Path,
+) -> None:
+    docs_root = tmp_path / "docs"
+    create_valid_docs_fixture(docs_root)
+    write_document(
+        docs_root,
+        "developer_reference/mlx.md",
+        "# Redirect\n\n```{toctree}\n\nsub/hidden_child.md\n```\n",
+    )
+    write_document(
+        docs_root,
+        "developer_reference/extra_guide.md",
+        "# Extra Guide\n",
+    )
+    hidden_child = write_document(
+        docs_root,
+        "developer_reference/sub/hidden_child.md",
+        "# Hidden Child\n",
+    )
+    write_document(
+        docs_root,
+        "developer_reference/sections/model_and_feature_guides.md",
+        (
+            "# Model & Feature Guides\n\n"
+            "```{toctree}\n"
+            ":glob:\n\n"
+            "../full_duplex_guide.md\n"
+            "../[em]*\n"
+            "```\n"
+        ),
+    )
+
+    violations = check_developer_reference(docs_root)
+
+    # extra_guide.md matches ../[em]*, while main.md is already in Architecture & Runtime
+    # and mlx.md is skipped because it is exempt (so sub/hidden_child.md is not traversed).
+    assert [
+        (violation.path.relative_to(docs_root).as_posix(), violation.rule)
+        for violation in violations
+    ] == [
+        (
+            hidden_child.resolve().relative_to(docs_root.resolve()).as_posix(),
+            "uncategorized-developer-reference-doc",
+        ),
+        ("developer_reference/main.md", "duplicate-section-assignment"),
+    ]
 
 
 def test_uncategorized_new_articles_fail_across_bypasses(tmp_path: Path) -> None:
@@ -493,13 +635,12 @@ def test_cyclic_nested_toctrees_terminate_without_duplicate_assignment(
     )
 
     assert check_developer_reference(docs_root) == []
+    assert check_docs(docs_root) == []
 
 
-def test_cli_reports_violations_and_rejects_unexpected_arguments(
-    tmp_path: Path,
-) -> None:
+def test_cli_reports_developer_reference_violations(tmp_path: Path) -> None:
     repository_root = tmp_path / "repo"
-    script_path = repository_root / "scripts" / "check_developer_reference_sections.py"
+    script_path = repository_root / "scripts" / "check_doc_style.py"
     script_path.parent.mkdir(parents=True)
     shutil.copy2(SCRIPT, script_path)
     docs_root = repository_root / "docs"
@@ -530,15 +671,3 @@ def test_cli_reports_violations_and_rejects_unexpected_arguments(
         "docs/developer_reference/unlisted.md:1: uncategorized-developer-reference-doc:"
         in failing_result.stderr
     )
-    assert "1 Developer Reference section violation(s)." in failing_result.stderr
-
-    bad_args_result = subprocess.run(
-        [sys.executable, str(script_path), "--unexpected"],
-        cwd=repository_root,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert bad_args_result.returncode == 2
-    assert "unrecognized arguments" in bad_args_result.stderr
