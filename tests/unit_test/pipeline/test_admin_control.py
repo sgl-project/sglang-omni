@@ -537,6 +537,7 @@ def test_omni_scheduler_abort_pause_ends_each_dropped_request() -> None:
     aborted: list[str] = []
     scheduler = object.__new__(OmniScheduler)
     scheduler.admin_lock = threading.Lock()
+    scheduler.request_admission_lock = threading.RLock()
     scheduler.pause_state = PauseState()
     scheduler.resolve_pending_async = lambda: None
     scheduler.active_request_ids = lambda: ["req-1", "req-2"]
