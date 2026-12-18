@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from scripts.docs_review.developer_reference import strip_doc_suffix
 from scripts.docs_review.models import (
     CheckFreshness,
     CheckRecord,
@@ -17,9 +18,12 @@ from scripts.docs_review.models import (
     ReviewChanges,
 )
 
-POLICY_VERSION = "2026-12-14.1"
+POLICY_VERSION = "2026-12-15.1"
 CONTRIBUTOR_CHECKLIST = "CONTRIBUTOR_CHECKLIST"
 PERFORMANCE_EVIDENCE = "PERFORMANCE_EVIDENCE"
+DEVELOPER_REFERENCE_H2_SCOPE = "DEVELOPER_REFERENCE_H2_SCOPE"
+DEVELOPER_REFERENCE_CONCISENESS = "DEVELOPER_REFERENCE_CONCISENESS"
+DEVELOPER_REFERENCE_NECESSITY_FIELD = "Developer Reference necessity"
 
 CHECKLIST_HEADING = "## Contributor checklist"
 PERFORMANCE_CLAIM = re.compile(
@@ -57,8 +61,142 @@ def audit_changes(changes: ReviewChanges, pull_request_text: str) -> list[Findin
     findings: list[Finding] = []
     if changes.reviewed_paths:
         findings.extend(audit_checklist(changes, pull_request_text))
+        findings.extend(audit_developer_reference(changes, pull_request_text))
     else:
         pass
+    return findings
+
+
+def audit_developer_reference(
+    changes: ReviewChanges, pull_request_text: str
+) -> list[Finding]:
+    """Flag ungrouped or unjustified Developer Reference H2 sidebar and document additions."""
+    dev_ref = changes.developer_reference
+    findings: list[Finding] = []
+    fields = parse_checklist(pull_request_text) or {}
+    has_necessity_rationale = bool(
+        fields.get(DEVELOPER_REFERENCE_NECESSITY_FIELD, "").strip()
+    )
+    covered_targets: set[str] = set()
+
+    for entry in dev_ref.direct_leaf_index_entries_when_grouped():
+        covered_targets.add(entry.target_path)
+        findings.append(
+            developer_reference_finding(
+                file_path=entry.file_path,
+                line_number=entry.line_number,
+                quote=entry.raw_entry,
+                claim=(
+                    f"Adds a direct top-level Developer Reference entry ({entry.raw_entry!r}) "
+                    f"in {entry.file_path} while Developer Reference uses grouped H2 sections. "
+                    "Should this page live under an existing docs/developer_reference/sections/*.md "
+                    "H2 section instead?"
+                ),
+                impact=(
+                    "Direct entries bypass the Developer Reference H2 section groups and "
+                    "clutter the top-level sidebar."
+                ),
+                suggested_fix=(
+                    "Move this entry into an existing docs/developer_reference/sections/*.md "
+                    "toctree, or explain why a new top-level Developer Reference H2 section is "
+                    "required in '- Developer Reference necessity: ...'. This is a follow-up, not a rejection."
+                ),
+            )
+        )
+
+    if has_necessity_rationale:
+        return findings
+    else:
+        pass
+
+    for entry in dev_ref.expanding_index_entries():
+        if entry.target_path in covered_targets:
+            continue
+        else:
+            covered_targets.add(entry.target_path)
+        findings.append(
+            developer_reference_finding(
+                file_path=entry.file_path,
+                line_number=entry.line_number,
+                quote=entry.raw_entry,
+                claim=(
+                    f"Adds a new Developer Reference H2 sidebar entry ({entry.raw_entry!r}) "
+                    "without stating its purpose and necessity. Clarify: (1) what concrete "
+                    "developer task requires this addition, (2) why an existing Developer "
+                    "Reference section or page cannot cover it, and (3) whether the added "
+                    "content is concise rather than redundant or AI-generated boilerplate."
+                ),
+                impact=(
+                    "Unbounded additions under Developer Reference expand the sidebar and "
+                    "accumulate redundant or low-signal documentation."
+                ),
+                suggested_fix=(
+                    "Add '- Developer Reference necessity: <reason>' to the Contributor checklist "
+                    "explaining the purpose, why an existing page/section is insufficient, and "
+                    "how the content stays concise, or fold the essentials into an existing "
+                    "Developer Reference page. This is a follow-up, not a rejection."
+                ),
+            )
+        )
+
+    for entry in dev_ref.added_section_entries:
+        if entry.target_path in covered_targets:
+            continue
+        else:
+            covered_targets.add(entry.target_path)
+        findings.append(
+            developer_reference_finding(
+                file_path=entry.file_path,
+                line_number=entry.line_number,
+                quote=entry.raw_entry,
+                claim=(
+                    f"Adds a new document ({entry.raw_entry!r}) under Developer Reference H2 "
+                    f"section '{entry.section_title}' without stating its purpose and necessity. "
+                    "Clarify: (1) what concrete developer task this document enables, (2) why "
+                    f"it cannot be added concisely to an existing page in '{entry.section_title}', "
+                    "and (3) confirm the text is concise and free of AI-generated filler."
+                ),
+                impact=(
+                    "Adding standalone documents under Developer Reference without clear "
+                    "necessity fragments developer docs and increases maintenance drift."
+                ),
+                suggested_fix=(
+                    "Add '- Developer Reference necessity: <reason>' to the Contributor checklist, "
+                    "or merge the concise technical details into an existing page under this "
+                    "section. This is a follow-up, not a rejection."
+                ),
+            )
+        )
+
+    for document in dev_ref.reviewable_added_documents():
+        doc_target = strip_doc_suffix(document.file_path)
+        if doc_target in covered_targets:
+            continue
+        else:
+            covered_targets.add(doc_target)
+        findings.append(
+            developer_reference_finding(
+                file_path=document.file_path,
+                line_number=1,
+                quote=document.title,
+                claim=(
+                    f"Adds a new Developer Reference document ({document.file_path}, "
+                    f"{document.line_count} lines) without stating its purpose and necessity. "
+                    "Clarify: (1) what concrete developer task it unblocks, (2) why an existing "
+                    "Developer Reference page cannot cover this topic, and (3) confirm the content "
+                    "is concise rather than AI-generated boilerplate."
+                ),
+                impact=(
+                    "New standalone Developer Reference pages require clear justification to "
+                    "avoid redundant or bloated documentation."
+                ),
+                suggested_fix=(
+                    "Add '- Developer Reference necessity: <reason>' to the Contributor checklist, "
+                    "or consolidate the concrete technical details into an existing Developer "
+                    "Reference page. This is a follow-up, not a rejection."
+                ),
+            )
+        )
     return findings
 
 
@@ -263,6 +401,33 @@ def performance_finding(
     changes: ReviewChanges, claim: str, impact: str, suggested_fix: str
 ) -> Finding:
     return anchored_finding(changes, PERFORMANCE_EVIDENCE, claim, impact, suggested_fix)
+
+
+def developer_reference_finding(
+    file_path: str,
+    line_number: int,
+    quote: str,
+    claim: str,
+    impact: str,
+    suggested_fix: str,
+) -> Finding:
+    safe_line = max(1, line_number)
+    return Finding(
+        rule_id=DEVELOPER_REFERENCE_H2_SCOPE,
+        file_path=file_path,
+        line_start=safe_line,
+        line_end=safe_line,
+        quote=quote,
+        claim=claim,
+        evidence_file_path=file_path,
+        evidence_line_start=safe_line,
+        evidence_line_end=safe_line,
+        evidence_quote=quote,
+        impact=impact,
+        suggested_fix=suggested_fix,
+        change_relation="introduced",
+        certainty="supported",
+    )
 
 
 def anchored_finding(
