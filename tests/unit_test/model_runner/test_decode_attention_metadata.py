@@ -11,6 +11,7 @@ import torch
 from sglang.srt.layers.attention import flashinfer_backend
 from sglang.srt.layers.attention.flashinfer_backend import (
     FlashInferAttnBackend,
+    FlashInferIndicesUpdaterDecode,
     WrapperDispatch,
 )
 from sglang.srt.mem_cache.kv.alloc.iteration_ids import IterationIds
@@ -50,7 +51,7 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             encoder_lens=torch.tensor([3, 4, 5], dtype=torch.int32)
         ),
     )
-    return SimpleNamespace(
+    model_runner = SimpleNamespace(
         model=SimpleNamespace(),
         model_config=SimpleNamespace(
             get_max_num_attention_heads=lambda: 1,
@@ -63,6 +64,10 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         eager_runner=SimpleNamespace(load_batch=Mock()),
         decode_cuda_graph_runner=graph,
     )
+    backend.indices_updater_decode = FlashInferIndicesUpdaterDecode(
+        model_runner, backend
+    )
+    return model_runner
 
 
 def replay(
@@ -92,6 +97,28 @@ def replay(
         plan=batch.iteration_ids if same_iteration else Mock(spec=IterationIds),
         req_pool_indices=torch.tensor(rows + [0] * (3 - len(rows))),
     )
+
+
+def test_host_lengths_preserve_custom_cross_attention_planning(
+    runner: SimpleNamespace,
+) -> None:
+    """A specialized planner can skip the cross-attention wrapper during capture."""
+
+    class SharedUpdater(FlashInferIndicesUpdaterDecode):
+        pass
+
+    backend = runner.attn_backend
+    updater = SharedUpdater(runner, backend)
+    backend.indices_updater_decode = updater
+    graph_gate = runner.decode_cuda_graph_runner.can_run_graph
+    load_batch = runner.eager_runner.load_batch
+
+    install_decode_host_lengths(runner, reuse_cross_attention_plan=False)
+
+    assert backend.indices_updater_decode is updater
+    assert runner.decode_cuda_graph_runner.can_run_graph is graph_gate
+    assert runner.eager_runner.load_batch is load_batch
+    assert not hasattr(runner.model, "decode_attention_metadata")
 
 
 def test_beam_replans_changed_rows_and_tracks_padding(runner: SimpleNamespace) -> None:

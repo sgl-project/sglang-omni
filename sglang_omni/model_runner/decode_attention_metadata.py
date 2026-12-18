@@ -297,6 +297,9 @@ def install_decode_host_lengths(
     if (
         not isinstance(attn_backend, FlashInferAttnBackend)
         or attn_backend.dispatch_reason != WrapperDispatch.CROSS_ATTENTION
+        # note (zhumengzhiren): A custom updater may have captured graphs without the FlashInfer cross-attention wrapper.
+        or type(attn_backend.indices_updater_decode)
+        is not FlashInferIndicesUpdaterDecode
         or not isinstance(graph_runner, DecodeCudaGraphRunner)
         or graph_runner.attn_backend is not attn_backend
         or not graph_runner.is_encoder_decoder
