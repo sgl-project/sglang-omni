@@ -641,7 +641,7 @@ Suppose a client streams a recording that asks “Name three planets.” The rec
 3. The server supplies silence one unit at a time so the model can finish speaking. In this example it processes up to 12 one-second units and stops early if the reply finishes. The client can omit padding entirely.
 4. For an active reply, read `response.status` and `response.status_details.reason` in its `response.done` event. A natural stop reports `completed` / `stop`. Reaching the tail cap or output token budget reports `incomplete` / `max_output_tokens`. Once input has drained and the reply has ended, send `session.close`.
 
-MiniCPM-o also reports the runtime trigger in the optional top-level `sglang.ended_by` field on `response.done`. Its values are `model_turn_end`, `input_end`, `tail_cap`, `talker_budget`, and `client_cancel`. A model can end a turn mid-sentence. If new user speech or another reply interrupts the talker's drain, the field is omitted. Other unit metadata can still appear in `sglang`.
+MiniCPM-o also reports the runtime trigger in the optional top-level `sglang.ended_by` field on `response.done`. When several causes apply, `client_cancel` takes precedence, followed by `tail_cap` and `input_end`. If none of these applies, the result depends on whether speech was cut short. For a cut reply, the adapter reports `talker_budget` only when the talker confirms that it exhausted its drain budget. It omits the field for other cuts, such as when new user speech or another reply interrupts the drain. For an uncut reply, the adapter reports `model_turn_end`, even if the model stops mid-sentence. Other unit metadata can still appear in `sglang`.
 
 ## Full-Duplex-Bench runbook
 
