@@ -22,7 +22,6 @@
 #include "common/text.h"
 #include "common/tokenizer.h"
 #include "cosyvoice3/cosyvoice3_audio.h"
-#include "cosyvoice3/cosyvoice3_dspark.h"
 #include "cosyvoice3/cosyvoice3_vocoder.h"
 #include "mlx/mlx.h"
 
@@ -36,6 +35,10 @@ inline constexpr int kTaskTokenId = kSpeechTokenSize + 2;
 inline constexpr int kMaxSpeechTokens = 2048;
 // The decoder's context: SOS, text, TASK and speech tokens.
 inline constexpr int kMaxContextTokens = 32768;
+// The recent speech tokens a sampled token must not repeat, else it is drawn
+// again from the whole distribution without it.
+inline constexpr int kRepetitionWindow = 10;
+inline constexpr float kGreedyTemperature = 1e-6f;
 
 // The sampler's settings; the defaults are the CUDA server's.
 struct SamplingOptions {
@@ -82,10 +85,13 @@ struct GeneratedSpeech {
   omni_common::DraftStatistics draft_statistics;
 };
 
+class CosyVoice3DSparkDraft;
+
 class CosyVoice3Model {
 public:
   explicit CosyVoice3Model(const std::filesystem::path &model_directory,
                            const omni_common::DraftOptions &draft = {});
+  ~CosyVoice3Model();
   CosyVoice3Model(const CosyVoice3Model &) = delete;
   CosyVoice3Model &operator=(const CosyVoice3Model &) = delete;
 
@@ -149,6 +155,21 @@ private:
   std::filesystem::path speech_tokenizer_directory_;
   std::unique_ptr<CosyVoice3DSparkDraft> draft_;
 };
+
+// Speech tokens the language model samples after prompt_embeddings [1,
+// length, hidden]: decoder is its Qwen2 layers, checkpoint holds its
+// speech_embedding, model.norm and llm_decoder. A stop is suppressed before
+// min_tokens tokens and at most max_tokens are sampled; with a draft, each
+// round verifies the draft's block. Calls on_token with each token and throws
+// GenerationCancelled once cancel is set.
+GeneratedSpeech DecodeSpeechTokens(const omni_common::Qwen3Decoder &decoder,
+                                   const omni_common::Checkpoint &checkpoint,
+                                   const mlx::core::array &prompt_embeddings,
+                                   const SamplingOptions &options,
+                                   int min_tokens, int max_tokens,
+                                   const CosyVoice3DSparkDraft *draft,
+                                   const std::atomic<bool> &cancel,
+                                   const std::function<void(int)> &on_token);
 
 // The reference recording in WAV bytes at both encoders' rates; throws
 // std::invalid_argument for audio it cannot take.

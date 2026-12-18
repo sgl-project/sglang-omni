@@ -3,16 +3,23 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
 #include <limits>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
+#include "common/draft_backoff.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/reference_audio.h"
+#include "cosyvoice3/cosyvoice3_dspark.h"
 #include "cosyvoice3/cosyvoice3_speech_tokenizer.h"
 
 namespace cosyvoice3 {
@@ -36,11 +43,7 @@ constexpr int kMlpQuantizationBits = 4;
 constexpr int kQuantizationGroupSize = 64;
 constexpr float kRmsNormEpsilon = 1e-6f;
 constexpr float kRopeTheta = 1000000.0f;
-// The recent speech tokens a sampled token must not repeat, else it is drawn
-// again from the whole distribution without it.
-constexpr size_t kRepetitionWindow = 10;
 constexpr int kMaxSilentRun = 5;
-constexpr float kGreedyTemperature = 1e-6f;
 // The longest reference the speech tokenizer takes, as on CUDA.
 constexpr double kMaxReferenceSeconds = 30.0;
 // The shortest reference the prompt mel's reflect padding takes, with margin.
@@ -579,22 +582,19 @@ CosyVoice3Model::CosyVoice3Model(const std::filesystem::path &model_directory,
     : checkpoint_(LoadCheckpoint(model_directory)),
       decoder_(checkpoint_, "model",
                {kLayerCount, kAttentionHeadCount, kKeyValueHeadCount,
-                kHeadDimension, kRmsNormEpsilon, kRopeTheta, false, false}),
+                kHeadDimension, kRmsNormEpsilon, kRopeTheta, false, false,
+                kHiddenSize}),
       tokenizer_(std::make_unique<omni_common::Tokenizer>(model_directory)),
       flow_(checkpoint_), hift_(checkpoint_),
       speaker_encoder_(SpeakerWeights(checkpoint_)),
       speech_tokenizer_directory_(model_directory / "speech_tokenizer"),
-      draft_(
-          draft.directory.empty()
-              ? nullptr
-              : std::make_unique<CosyVoice3DSparkDraft>(
-                    draft, DSparkTargetSpec{
-                               kHiddenSize, kLayerCount, kSpeechTokenSize,
-                               kTotalSpeechVocabularySize, kUnifiedSpeechOffset,
-                               kMaxPositionEmbeddings, kRepetitionWindow,
-                               kRmsNormEpsilon, kGreedyTemperature})) {
+      draft_(draft.directory.empty() ? nullptr
+                                     : std::make_unique<CosyVoice3DSparkDraft>(
+                                           draft, decoder_.config())) {
   CheckSpeechTokenizer(speech_tokenizer_directory_);
 }
+
+CosyVoice3Model::~CosyVoice3Model() = default;
 
 std::vector<int> CosyVoice3Model::Encode(const std::string &text) const {
   // Note (Jiaxin Deng): as Hugging Face splits added tokens out first,
@@ -761,60 +761,86 @@ CosyVoice3Model::Generate(const std::vector<int> &prompt_text_ids,
   const int max_tokens = options.max_new_tokens.value_or(
       std::min(kMaxSpeechTokens, 20 * target_token_count));
   const int min_tokens = std::min(2 * target_token_count, max_tokens);
-  // Note (Jiaxin Deng): as SGLang, a temperature this low samples greedily
-  // rather than overflow the scaled logits.
-  const bool greedy =
-      options.temperature < kGreedyTemperature || options.top_k == 1;
-
   std::vector<int> text_ids = prompt_text_ids;
   text_ids.insert(text_ids.end(), target_text_ids.begin(),
                   target_text_ids.end());
-  if (draft_ != nullptr) {
-    DSparkSamplingConfig sampling;
-    sampling.temperature = options.temperature;
-    sampling.top_p = options.top_p;
-    sampling.top_k = options.top_k;
-    sampling.repetition_penalty = options.repetition_penalty;
-    sampling.seed = options.seed;
-    sampling.min_tokens = min_tokens;
-    sampling.max_tokens = max_tokens;
-    DSparkDecodeResult decoded =
-        draft_->Decode(decoder_, checkpoint_,
-                       BuildPromptEmbeddings(text_ids, prompt_speech_tokens),
-                       sampling, cancel, on_token);
-    GeneratedSpeech generated;
-    generated.speech_tokens = std::move(decoded.speech_tokens);
-    generated.finish_reason = decoded.finish_reason;
-    generated.draft_statistics = decoded.statistics;
-    return generated;
+  return DecodeSpeechTokens(
+      decoder_, checkpoint_,
+      BuildPromptEmbeddings(text_ids, prompt_speech_tokens), options,
+      min_tokens, max_tokens, draft_.get(), cancel, on_token);
+}
+
+namespace {
+
+// Seeds the draft's proposals apart from the target's draws.
+constexpr uint64_t kDraftSeedSalt = 0x9e3779b97f4a7c15ULL;
+// Plain tokens an adaptive draft's probe times, after one untimed step.
+constexpr int kPlainProbeTokenCount = 4;
+
+// The language model's hidden states after embeddings [1, tokens, hidden],
+// appended to caches; the hidden states entering capture_layers are appended
+// to captured.
+mx::array ForwardSpeech(const omni_common::Qwen3Decoder &decoder,
+                        const mx::array &embeddings,
+                        std::vector<omni_common::KVCache> &caches,
+                        const std::vector<int> &capture_layers = {},
+                        std::vector<mx::array> *captured = nullptr) {
+  if (embeddings.shape(1) > kMaxContextTokens - caches.front().offset()) {
+    throw std::invalid_argument(
+        "CosyVoice3 input exceeds the 32768-token context");
   } else {
   }
-  std::vector<omni_common::KVCache> caches = NewCaches();
-  mx::array logits = ForwardEmbeddings(
-      BuildPromptEmbeddings(text_ids, prompt_speech_tokens), caches);
-  const mx::array vocabulary =
-      mx::arange(kTotalSpeechVocabularySize, mx::int32);
-  const mx::array is_control =
-      mx::greater_equal(vocabulary, mx::array(kSpeechTokenSize));
-  const mx::array negative_infinity =
-      mx::array(-std::numeric_limits<float>::infinity());
-  mx::array random_key = mx::random::key(options.seed);
-  const auto next_key = [&]() {
-    const auto [carried, drawn] = mx::random::split(random_key);
-    random_key = carried;
-    return drawn;
-  };
-  // A token, int32 [], from logits after generated_count tokens, which are
-  // seen and end in recent [kRepetitionWindow].
-  const auto draw = [&](const mx::array &logits, int generated_count,
-                        const mx::array &seen, const mx::array &recent) {
+  return decoder.Forward(embeddings, caches, capture_layers, captured);
+}
+
+// Logits [rows, 6761] of the language model's hidden states [1, rows,
+// hidden].
+mx::array SpeechLogits(const omni_common::Qwen3Decoder &decoder,
+                       const omni_common::Checkpoint &checkpoint,
+                       const mx::array &hidden_states) {
+  return mx::reshape(
+      checkpoint.Linear(checkpoint.RmsNorm(hidden_states, "model.norm",
+                                           decoder.config().rms_norm_eps),
+                        "llm_decoder"),
+      {hidden_states.shape(1), kTotalSpeechVocabularySize});
+}
+
+mx::array LastPosition(const mx::array &hidden_states) {
+  const int length = hidden_states.shape(1);
+  return mx::slice(hidden_states, {0, length - 1, 0},
+                   {1, length, hidden_states.shape(2)});
+}
+
+// One request's plain decoding: its sampler, drawing on the GPU from its own
+// random key, and the loop that queues each token's draw before the token
+// before it is read.
+class PlainDecoding {
+public:
+  PlainDecoding(const omni_common::Qwen3Decoder &decoder,
+                const omni_common::Checkpoint &checkpoint,
+                const SamplingOptions &options, int min_tokens, int max_tokens)
+      : decoder_(decoder), checkpoint_(checkpoint), options_(options),
+        min_tokens_(min_tokens), max_tokens_(max_tokens),
+        // Note (Jiaxin Deng): as SGLang, a temperature this low samples
+        // greedily rather than overflow the scaled logits.
+        greedy_(options.temperature < kGreedyTemperature || options.top_k == 1),
+        vocabulary_(mx::arange(kTotalSpeechVocabularySize, mx::int32)),
+        is_control_(
+            mx::greater_equal(vocabulary_, mx::array(kSpeechTokenSize))),
+        negative_infinity_(mx::array(-std::numeric_limits<float>::infinity())),
+        random_key_(mx::random::key(options.seed)) {}
+
+  // A token, int32 [], from logits [1, 6761] after generated_count tokens,
+  // which are seen and end in recent [kRepetitionWindow].
+  mx::array Draw(const mx::array &logits, int generated_count,
+                 const mx::array &seen, const mx::array &recent) {
     mx::array row = mx::astype(mx::reshape(logits, {-1}), mx::float32);
-    if (generated_count < min_tokens) {
-      row = mx::where(is_control, negative_infinity, row);
+    if (generated_count < min_tokens_) {
+      row = mx::where(is_control_, negative_infinity_, row);
     } else {
     }
-    if (options.repetition_penalty != 1.0f) {
-      const mx::array penalty = mx::array(options.repetition_penalty);
+    if (options_.repetition_penalty != 1.0f) {
+      const mx::array penalty = mx::array(options_.repetition_penalty);
       row = mx::where(seen,
                       mx::where(mx::greater(row, mx::array(0.0f)),
                                 mx::divide(row, penalty),
@@ -822,11 +848,11 @@ CosyVoice3Model::Generate(const std::vector<int> &prompt_text_ids,
                       row);
     } else {
     }
-    if (greedy) {
+    if (greedy_) {
       return mx::astype(mx::argmax(row), mx::int32);
     } else {
     }
-    const mx::array scaled = mx::divide(row, mx::array(options.temperature));
+    const mx::array scaled = mx::divide(row, mx::array(options_.temperature));
     // Note (Jiaxin Deng): top-k and top-p both cut the sorted probabilities
     // of the whole row, as the CUDA sampler does.
     const mx::array order = mx::argsort(mx::negative(scaled));
@@ -834,17 +860,17 @@ CosyVoice3Model::Generate(const std::vector<int> &prompt_text_ids,
     const mx::array probabilities = mx::softmax(sorted, -1, true);
     mx::array keep =
         mx::less_equal(mx::subtract(mx::cumsum(probabilities), probabilities),
-                       mx::array(options.top_p));
-    if (options.top_k > 0) {
+                       mx::array(options_.top_p));
+    if (options_.top_k > 0) {
       keep =
           mx::logical_and(keep, mx::less(mx::arange(kTotalSpeechVocabularySize),
-                                         mx::array(options.top_k)));
+                                         mx::array(options_.top_k)));
     } else {
     }
     const mx::array token = mx::astype(
         mx::take(order, mx::random::categorical(
-                            mx::where(keep, sorted, negative_infinity), -1,
-                            next_key())),
+                            mx::where(keep, sorted, negative_infinity_), -1,
+                            NextKey())),
         mx::int32);
     // Note (yexiaodong): a speech token among the last ten is drawn again
     // from the whole distribution without it, as the reference sampler does
@@ -854,56 +880,342 @@ CosyVoice3Model::Generate(const std::vector<int> &prompt_text_ids,
                         mx::any(mx::equal(recent, token)));
     return mx::where(is_repeated,
                      mx::astype(mx::random::categorical(
-                                    mx::where(mx::equal(vocabulary, token),
-                                              negative_infinity, scaled),
-                                    -1, next_key()),
+                                    mx::where(mx::equal(vocabulary_, token),
+                                              negative_infinity_, scaled),
+                                    -1, NextKey()),
                                 mx::int32),
                      token);
+  }
+
+  // The logits [1, 6761] after token, a single id of any shape, whose keys
+  // and values are appended to caches; the hidden states entering
+  // capture_layers are appended to captured.
+  mx::array Step(const mx::array &token,
+                 std::vector<omni_common::KVCache> &caches,
+                 const std::vector<int> &capture_layers = {},
+                 std::vector<mx::array> *captured = nullptr) const {
+    return SpeechLogits(
+        decoder_, checkpoint_,
+        ForwardSpeech(
+            decoder_,
+            checkpoint_.Embed(mx::reshape(token, {1, 1}), "speech_embedding"),
+            caches, capture_layers, captured));
+  }
+
+  // Commits token, drawn after generated_count tokens (seen and recent hold
+  // them), and each token after it, until commit returns true or max_tokens
+  // tokens are committed. Note (XXXXRT666): each step is queued before the
+  // token before it is read, so the GPU runs while the host waits; when
+  // commit stops early, the token queued after the last committed one is
+  // returned, its step already in caches and captured.
+  std::optional<mx::array>
+  Continue(mx::array token, int generated_count, mx::array seen,
+           mx::array recent, std::vector<omni_common::KVCache> &caches,
+           const std::function<bool(int)> &commit,
+           const std::atomic<bool> &cancel,
+           const std::vector<int> &capture_layers = {},
+           std::vector<std::vector<mx::array>> *captured = nullptr) {
+    while (true) {
+      if (cancel.load()) {
+        throw omni_common::GenerationCancelled();
+      } else {
+      }
+      seen = mx::logical_or(seen, mx::equal(vocabulary_, token));
+      recent = mx::concatenate({mx::slice(recent, {1}, {kRepetitionWindow}),
+                                mx::reshape(token, {1})});
+      std::optional<mx::array> next_token;
+      if (generated_count + 1 < max_tokens_) {
+        next_token = Draw(
+            Step(token, caches, capture_layers,
+                 captured != nullptr ? &captured->emplace_back() : nullptr),
+            generated_count + 1, seen, recent);
+        mx::async_eval({token, *next_token});
+      } else {
+      }
+      ++generated_count;
+      if (commit(token.item<int>()) || !next_token.has_value()) {
+        return next_token;
+      } else {
+        token = *next_token;
+      }
+    }
+  }
+
+private:
+  mx::array NextKey() {
+    const auto [carried, drawn] = mx::random::split(random_key_);
+    random_key_ = carried;
+    return drawn;
+  }
+
+  const omni_common::Qwen3Decoder &decoder_;
+  const omni_common::Checkpoint &checkpoint_;
+  const SamplingOptions &options_;
+  int min_tokens_;
+  int max_tokens_;
+  bool greedy_;
+  mx::array vocabulary_;
+  mx::array is_control_;
+  mx::array negative_infinity_;
+  mx::array random_key_;
+};
+
+// Decodes after the prompt with the draft: each round the target verifies
+// the draft's block in one pass, accepting proposals as its own sampler
+// would draw them, and commits the accepted proposals plus a token of its
+// own. Under the adaptive policy a probe times plain decoding and, while the
+// draft is slower, the rest decodes plainly.
+omni_common::DraftStatistics
+DecodeWithDraft(const CosyVoice3DSparkDraft &draft, PlainDecoding &plain,
+                const omni_common::Qwen3Decoder &decoder,
+                const omni_common::Checkpoint &checkpoint,
+                const mx::array &prompt_embeddings,
+                const SamplingOptions &options, int min_tokens, int max_tokens,
+                std::vector<omni_common::KVCache> &caches,
+                const std::function<bool(int)> &commit_token,
+                const std::atomic<bool> &cancel) {
+  const int prompt_length = prompt_embeddings.shape(1);
+  std::vector<omni_common::KVCache> draft_caches = draft.NewCaches();
+  // The committed tokens as the sampler shapes the logits after them.
+  std::vector<uint8_t> seen(kTotalSpeechVocabularySize, 0);
+  std::vector<int> recent(kRepetitionWindow, -1);
+  int committed_count = 0;
+  bool finished = false;
+  const auto commit = [&](int token_id) {
+    ++committed_count;
+    seen[token_id] = 1;
+    std::rotate(recent.begin(), recent.begin() + 1, recent.end());
+    recent.back() = token_id;
+    finished = commit_token(token_id);
+    return finished;
+  };
+  const auto seen_array = [&]() {
+    return mx::astype(
+        mx::array(seen.data(), {kTotalSpeechVocabularySize}, mx::uint8),
+        mx::bool_);
+  };
+  const auto recent_array = [&]() {
+    return mx::array(recent.data(), {kRepetitionWindow}, mx::int32);
+  };
+  const auto check_alignment = [&]() {
+    omni_common::CheckDraftAlignment(caches, draft_caches,
+                                     prompt_length + committed_count - 1);
   };
 
-  GeneratedSpeech generated;
-  generated.finish_reason = omni_common::FinishReason::kLength;
-  // Note (XXXXRT666): tokens are drawn on the GPU and each step is queued
-  // before the token before it is read, so the GPU runs while the host waits;
-  // a stop discards the queued step.
-  mx::array seen = mx::zeros({kTotalSpeechVocabularySize}, mx::bool_);
-  mx::array recent =
-      mx::full({static_cast<int>(kRepetitionWindow)}, -1, mx::int32);
-  mx::array token = draw(logits, 0, seen, recent);
-  while (static_cast<int>(generated.speech_tokens.size()) < max_tokens) {
+  std::vector<mx::array> aux_hidden_states;
+  const mx::array prompt_hidden =
+      ForwardSpeech(decoder, prompt_embeddings, caches, draft.aux_layers(),
+                    &aux_hidden_states);
+  draft.AppendContext(aux_hidden_states, prompt_length, draft_caches);
+  const mx::array first_token =
+      plain.Draw(SpeechLogits(decoder, checkpoint, LastPosition(prompt_hidden)),
+                 0, seen_array(), recent_array());
+  std::vector<mx::array> evaluated = {first_token};
+  for (const omni_common::KVCache &cache : draft_caches) {
+    const auto arrays = cache.Arrays();
+    evaluated.insert(evaluated.end(), arrays.begin(), arrays.end());
+  }
+  mx::eval(evaluated);
+  int anchor_id = first_token.item<int>();
+  omni_common::DraftStatistics statistics;
+  if (commit(anchor_id)) {
+    return statistics;
+  } else {
+  }
+  check_alignment();
+
+  mx::array draft_random_key = mx::random::key(options.seed ^ kDraftSeedSalt);
+  std::mt19937_64 verify_rng(options.seed);
+  omni_common::DraftBackoff backoff(draft.plain_seconds_per_token());
+  while (!finished) {
     if (cancel.load()) {
       throw omni_common::GenerationCancelled();
     } else {
     }
-    const int generated_count =
-        static_cast<int>(generated.speech_tokens.size());
-    seen = mx::logical_or(seen, mx::equal(vocabulary, token));
-    recent = mx::concatenate(
-        {mx::slice(recent, {1}, {static_cast<int>(kRepetitionWindow)}),
-         mx::reshape(token, {1})});
-    std::optional<mx::array> next_token;
-    if (generated_count + 1 < max_tokens) {
-      next_token =
-          draw(ForwardEmbeddings(checkpoint_.Embed(mx::reshape(token, {1, 1}),
-                                                   "speech_embedding"),
-                                 caches),
-               generated_count + 1, seen, recent);
-      mx::async_eval({token, *next_token});
+    const auto round_started = std::chrono::steady_clock::now();
+    // note (wilsonzheng0327): the block is cut to the tokens the budget and
+    // the context still allow, so the caches never hold a position plain
+    // decoding would not have reached, and a request runs out of context
+    // where plain decoding would.
+    const int context_room = kMaxContextTokens - caches.front().offset();
+    const int proposal_count = std::max(
+        0, std::min({draft.block_size() - 1, max_tokens - committed_count - 1,
+                     context_room - 1}));
+    const int verify_count = proposal_count + 1;
+    mx::array verify_ids = mx::array(&anchor_id, {1}, mx::int32);
+    std::optional<mx::array> proposed_ids;
+    std::optional<mx::array> draft_logits;
+    if (proposal_count > 0) {
+      std::tie(proposed_ids, draft_logits) = draft.ProposeBlock(
+          anchor_id, proposal_count, seen, committed_count, options, min_tokens,
+          draft_random_key, draft_caches);
+      // The draft runs while the target's verify pass is built.
+      mx::async_eval({*proposed_ids, *draft_logits});
+      verify_ids = mx::concatenate({verify_ids, *proposed_ids}, 0);
     } else {
     }
-    const int token_id = token.item<int>();
-    if (token_id >= kSpeechTokenSize) {
-      generated.finish_reason = omni_common::FinishReason::kStop;
+    aux_hidden_states.clear();
+    const mx::array target_logits = mx::astype(
+        SpeechLogits(
+            decoder, checkpoint,
+            ForwardSpeech(
+                decoder,
+                checkpoint.Embed(mx::reshape(verify_ids, {1, verify_count}),
+                                 "speech_embedding"),
+                caches, draft.aux_layers(), &aux_hidden_states)),
+        mx::float32);
+    if (proposal_count > 0) {
+      mx::eval({*proposed_ids, *draft_logits, target_logits});
+    } else {
+      mx::eval(target_logits);
+    }
+    const int32_t *proposed =
+        proposal_count > 0 ? proposed_ids->data<int32_t>() : nullptr;
+    const BlockVerification verified = VerifyDraftBlock(
+        target_logits.data<float>(),
+        proposal_count > 0 ? draft_logits->data<float>() : nullptr, proposed,
+        verify_count, kSpeechTokenSize, kTotalSpeechVocabularySize, seen,
+        recent, committed_count, options, min_tokens, verify_rng);
+    for (int i = 0; i < verified.accepted_count && !finished; ++i) {
+      commit(proposed[i]);
+    }
+    if (!finished) {
+      anchor_id = verified.bonus_token;
+      commit(anchor_id);
+    } else {
+    }
+    if (proposal_count > 0) {
+      ++statistics.verify_round_count;
+      statistics.proposed_token_count += proposal_count;
+      statistics.accepted_token_count += verified.accepted_count;
+    } else {
+    }
+    if (finished) {
       break;
     } else {
     }
-    generated.speech_tokens.push_back(token_id);
-    on_token(token_id);
-    if (next_token.has_value()) {
-      token = *next_token;
+    // note (wilsonzheng0327): the caches keep the anchor and the accepted
+    // proposals; the committed positions' hidden states become the draft's
+    // context.
+    for (omni_common::KVCache &cache : caches) {
+      cache.Trim(proposal_count - verified.accepted_count);
+    }
+    draft.AppendContext(aux_hidden_states, verified.accepted_count + 1,
+                        draft_caches);
+    check_alignment();
+
+    if (draft.policy() == omni_common::DraftPolicy::kFixed ||
+        proposal_count == 0) {
+      continue;
     } else {
     }
+    backoff.RecordRound(verified.accepted_count + 1,
+                        std::chrono::duration<double>(
+                            std::chrono::steady_clock::now() - round_started)
+                            .count());
+    if (!backoff.ShouldMeasurePlain() ||
+        max_tokens - committed_count <= kPlainProbeTokenCount + 1) {
+      continue;
+    } else {
+    }
+    // note (ZaneZhang-67): measure completed work with the same queued
+    // lookahead as ordinary decoding, not the host's lazy graph construction.
+    std::vector<std::vector<mx::array>> probe_hidden_states;
+    const mx::array probe_token = plain.Draw(
+        plain.Step(mx::array(anchor_id, mx::int32), caches, draft.aux_layers(),
+                   &probe_hidden_states.emplace_back()),
+        committed_count, seen_array(), recent_array());
+    mx::eval(probe_token);
+    int measured_count = 0;
+    const auto probe_started = std::chrono::steady_clock::now();
+    const std::optional<mx::array> next_token = plain.Continue(
+        probe_token, committed_count, seen_array(), recent_array(), caches,
+        [&](int token_id) {
+          ++measured_count;
+          return commit(token_id) || measured_count == kPlainProbeTokenCount;
+        },
+        cancel, draft.aux_layers(), &probe_hidden_states);
+    if (finished) {
+      break;
+    } else {
+    }
+    mx::eval(*next_token);
+    const double plain_seconds_per_token =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                      probe_started)
+            .count() /
+        measured_count;
+    draft.RememberPlainSpeed(plain_seconds_per_token);
+    if (backoff.ObservePlain(plain_seconds_per_token)) {
+      std::cerr << "CosyVoice3 DSpark backoff after "
+                << statistics.verify_round_count << " rounds: plain "
+                << plain_seconds_per_token * 1000.0
+                << " ms/token; continuing with target KV cache\n";
+      probe_hidden_states.clear();
+      draft_caches.clear();
+      plain.Continue(*next_token, committed_count, seen_array(), recent_array(),
+                     caches, commit, cancel);
+      break;
+    } else {
+      // note (ZaneZhang-67): plain queued the committed anchor's successor;
+      // speculation needs that anchor uncached, and must not append its aux.
+      for (omni_common::KVCache &cache : caches) {
+        cache.Trim(1);
+      }
+      probe_hidden_states.pop_back();
+      for (const auto &captured : probe_hidden_states) {
+        draft.AppendContext(captured, 1, draft_caches);
+      }
+      anchor_id = recent.back();
+      check_alignment();
+    }
   }
+  return statistics;
+}
+
+} // namespace
+
+GeneratedSpeech DecodeSpeechTokens(const omni_common::Qwen3Decoder &decoder,
+                                   const omni_common::Checkpoint &checkpoint,
+                                   const mx::array &prompt_embeddings,
+                                   const SamplingOptions &options,
+                                   int min_tokens, int max_tokens,
+                                   const CosyVoice3DSparkDraft *draft,
+                                   const std::atomic<bool> &cancel,
+                                   const std::function<void(int)> &on_token) {
+  GeneratedSpeech generated;
+  generated.finish_reason = omni_common::FinishReason::kLength;
+  const auto commit = [&](int token_id) {
+    if (token_id >= kSpeechTokenSize) {
+      generated.finish_reason = omni_common::FinishReason::kStop;
+      return true;
+    } else {
+      generated.speech_tokens.push_back(token_id);
+      on_token(token_id);
+      return static_cast<int>(generated.speech_tokens.size()) >= max_tokens;
+    }
+  };
+  if (max_tokens <= 0) {
+    return generated;
+  } else {
+  }
+  PlainDecoding plain(decoder, checkpoint, options, min_tokens, max_tokens);
+  std::vector<omni_common::KVCache> caches = decoder.NewCaches();
+  if (draft != nullptr) {
+    generated.draft_statistics = DecodeWithDraft(
+        *draft, plain, decoder, checkpoint, prompt_embeddings, options,
+        min_tokens, max_tokens, caches, commit, cancel);
+    return generated;
+  } else {
+  }
+  const mx::array seen = mx::zeros({kTotalSpeechVocabularySize}, mx::bool_);
+  const mx::array recent = mx::full({kRepetitionWindow}, -1, mx::int32);
+  plain.Continue(
+      plain.Draw(SpeechLogits(decoder, checkpoint,
+                              LastPosition(ForwardSpeech(
+                                  decoder, prompt_embeddings, caches))),
+                 0, seen, recent),
+      0, seen, recent, caches, commit, cancel);
   return generated;
 }
 
