@@ -47,6 +47,7 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import get_decode_cuda_graph_max_bs
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
     def adjust_overrides(
         self, overrides: dict[str, int | float | str | bool | None]
     ) -> None:
+        """Pin the talker's engine invariants and cap the host-RAM-sized CPU KV pool."""
         if int(overrides.get("tp_size", 1)) != 1:
             raise ValueError("FireRedTTS3 supports tp_size=1 only")
         else:
@@ -185,6 +187,14 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
         if not bool(overrides.get("disable_cuda_graph", True)):
             # note (kermit): Decode replay requires the captured and requested hidden modes to match.
             overrides["enable_return_hidden_states"] = True
+        else:
+            pass
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = requested * self.context_length
         else:
             pass
 
