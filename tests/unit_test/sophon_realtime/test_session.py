@@ -12,6 +12,10 @@ import numpy as np
 import pytest
 import yaml
 
+from sglang_omni.models.sophon_realtime.cascade import (
+    SOPHON_CASCADE_FACTORY,
+    SophonRealtimeCascadePipelineConfig,
+)
 from sglang_omni.models.sophon_realtime.history import CUT_MARK
 from sglang_omni.models.sophon_realtime.policy import SophonPolicy
 from sglang_omni.models.sophon_realtime.policy_config import SophonPolicyConfig
@@ -27,7 +31,6 @@ from sglang_omni.models.sophon_realtime.speaker import (
     SophonReplyConfig,
 )
 from sglang_omni.models.streaming_cascade.base import control_chunk, text_chunk
-from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.models.streaming_cascade.session import ComponentSession
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
@@ -343,7 +346,7 @@ def test_speaker_holds_a_draft_until_released() -> None:
 
 def test_a_session_sets_only_the_tuning_options_of_the_sophon_nodes() -> None:
     profile = yaml.safe_load(PROFILE.read_text())
-    settings = StreamingCascadePipelineConfig(
+    settings = SophonRealtimeCascadePipelineConfig(
         model_path="m",
         session_nodes=profile["session_nodes"],
         session_publish=profile["session_publish"],
@@ -372,7 +375,7 @@ def test_a_session_sets_only_the_tuning_options_of_the_sophon_nodes() -> None:
 
 def profile_settings():
     profile = yaml.safe_load(PROFILE.read_text())
-    return StreamingCascadePipelineConfig(
+    return SophonRealtimeCascadePipelineConfig(
         model_path="m",
         session_nodes=profile["session_nodes"],
         session_publish=profile["session_publish"],
@@ -500,3 +503,19 @@ def test_a_failed_speech_request_ends_the_turn_with_speech_error(
         assert done.payload.get(SPEECH_ERROR)
 
     asyncio.run(scenario())
+
+
+def test_the_profile_starts_its_cascade_stages_from_the_sophon_module() -> None:
+    """A spawned cascade stage imports the Sophon module, which registers the Sophon kinds, before it parses the graph."""
+    profile = yaml.safe_load(PROFILE.read_text())
+    assert profile["config_cls"] == "SophonRealtimeCascadePipelineConfig"
+    config = SophonRealtimeCascadePipelineConfig(
+        model_path="m",
+        session_nodes=profile["session_nodes"],
+        session_publish=profile["session_publish"],
+    )
+    cascade_stages = [
+        stage for stage in config.stages if "cascade" in str(stage.factory_path)
+    ]
+    assert cascade_stages
+    assert all(stage.factory_path == SOPHON_CASCADE_FACTORY for stage in cascade_stages)

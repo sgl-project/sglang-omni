@@ -7,7 +7,7 @@
 #   vad     - Silero VAD; its speech start stops a reply that is playing (barge-in, as the product does)
 #   speaker - streams each reply (text + 24 kHz speech) from the service and ends the turn
 # For a local copy of the checkpoint, put its root (config.json with thinker/talker/voices) after --model-path.
-config_cls: StreamingCascadePipelineConfig
+config_cls: SophonRealtimeCascadePipelineConfig
 model_path: examples/sophon_realtime
 unit_ms: 100
 
