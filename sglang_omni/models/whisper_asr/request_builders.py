@@ -380,9 +380,13 @@ def make_whisper_scheduler_adapters(
                 raise ValueError(
                     "return_word_timestamps requires enable_pre_lm_encoder"
                 )
-            elif word_aligner is None:
+            elif not getattr(generation_config, "alignment_heads", None):
                 raise ValueError(
                     "return_word_timestamps requires a Whisper checkpoint with alignment heads"
+                )
+            elif word_aligner is None:
+                raise ValueError(
+                    "return_word_timestamps requires the openai-whisper package"
                 )
             else:
                 pass

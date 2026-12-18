@@ -316,7 +316,7 @@ Add `-F return_word_timestamps=true` to the beam request above to get a `words` 
 ]
 ```
 
-Use `beam_width` from 2 to 16 and `response_format=json` or `verbose_json` on `/v1/audio/transcriptions`. This option needs the pre-LM encoder and a checkpoint with `alignment_heads`. After beam search finishes, Whisper reuses the encoded audio and runs an extra decoder pass over the final hypotheses, then aligns each one with dynamic time warping. This adds latency and memory use. The default skips alignment and omits `words`.
+Use `beam_width` from 2 to 16 and `response_format=json` or `verbose_json` on `/v1/audio/transcriptions`. This option needs the `openai-whisper` package, the pre-LM encoder and a checkpoint with `alignment_heads`. If your CPU or NPU installation omits `openai-whisper`, install it before requesting word timestamps. After beam search finishes, Whisper reuses the encoded audio and runs an extra decoder pass over the final hypotheses, then aligns each one with dynamic time warping. This adds latency and memory use. The default skips alignment and omits `words`.
 
 ## No-Speech and Language Probabilities
 
