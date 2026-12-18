@@ -25,7 +25,7 @@ from sglang_omni.models.whisper_asr.start_of_transcript import (
     WhisperStartOfTranscript,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.scheduling.types import BeamHypothesis
+from sglang_omni.scheduling.types import BeamHypothesis, DeferredResult
 from sglang_omni.serve.openai_errors import generation_error_status_code
 
 SOT_PREV = 50361
@@ -815,7 +815,9 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
         adapted = adapt(data)
         if requested:
             assert data.alignment_encoder_states is encoder
-            assert adapted is align.return_value
+            assert isinstance(adapted, DeferredResult)
+            align.assert_not_called()
+            assert adapted.prepare() is align.return_value.finish
             result = align.call_args.kwargs["result"].data["n_best"]
             assert all("words" not in entry for entry in result)
             assert [entry["score"] for entry in result] == [-0.2, -0.5]

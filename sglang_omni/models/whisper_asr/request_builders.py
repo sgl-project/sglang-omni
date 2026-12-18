@@ -7,8 +7,9 @@ import math
 import numbers
 import time
 from dataclasses import dataclass
+from functools import partial
 from threading import Lock
-from typing import Callable, Literal, Protocol
+from typing import Callable, Literal
 
 import torch
 from sglang.srt.managers.schedule_batch import (
@@ -217,10 +218,9 @@ def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
         )
 
 
-class WordAligner(Protocol):
-    def __call__(
-        self, data: WhisperASRRequestData, result: StagePayload
-    ) -> DeferredResult: ...
+WordAligner = Callable[
+    [WhisperASRRequestData, StagePayload], Callable[[], StagePayload]
+]
 
 
 def make_whisper_scheduler_adapters(
@@ -647,7 +647,7 @@ def make_whisper_scheduler_adapters(
 
         if data.alignment_encoder_states is not None and n_best is not None:
             assert word_aligner is not None
-            return word_aligner(data, result)
+            return DeferredResult(prepare=partial(word_aligner, data, result))
         else:
             return result
 

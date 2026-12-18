@@ -3,8 +3,7 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import (
@@ -49,11 +48,11 @@ class SchedulerRequest:
 ValueT = TypeVar("ValueT", default=object)
 
 
-class DeferredResult(ABC):
-    """Host work that can finish after the scheduler releases a request."""
+@dataclass(slots=True, frozen=True)
+class DeferredResult:
+    """After admission, prepare on the decode thread and return a host-only callback."""
 
-    @abstractmethod
-    def finish(self) -> StagePayload: ...
+    prepare: Callable[[], Callable[[], StagePayload]]
 
 
 class CompletionFuture(Protocol):
