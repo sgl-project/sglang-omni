@@ -714,6 +714,63 @@ void TestAdaptivePolicyAndStopOnAcceptedProposal() {
   }
 }
 
+// The tokens streamed before decoding fails for want of context.
+std::vector<int>
+StreamedBeforeContextError(const SyntheticTarget &target,
+                           const mx::array &prompt_embeddings, int max_tokens,
+                           const cosyvoice3::CosyVoice3DSparkDraft *draft,
+                           const std::string &label) {
+  cosyvoice3::SamplingOptions options;
+  options.temperature = 0.0f;
+  options.top_k = 1;
+  options.repetition_penalty = 1.0f;
+  const std::atomic<bool> cancel(false);
+  std::vector<int> streamed;
+  try {
+    Decode(target, prompt_embeddings, options, 0, max_tokens, draft, cancel,
+           [&](int token_id) { streamed.push_back(token_id); });
+  } catch (const std::invalid_argument &error) {
+    Require(std::string(error.what()).find("32768-token context") !=
+                std::string::npos,
+            label + ": unexpected error " + error.what());
+    return streamed;
+  }
+  throw std::runtime_error(label + ": decoded past the context");
+}
+
+void TestContextLimit() {
+  // Every proposal is accepted, so without the cut the second 4-token block
+  // would not fit the 2 positions left. With it, the drafted run fills the
+  // context as plain decoding does; it has also committed the anchor whose
+  // own step overflows, one token more than plain.
+  const SyntheticTarget target(1001, /*forced_token=*/5);
+  omni_test::TempDir dir("sglang_omni_cosyvoice3_dspark_test", "context");
+  WriteSyntheticDraftDir(dir.path(), {5}, 1002);
+  const cosyvoice3::CosyVoice3DSparkDraft draft = LoadDraft(dir.path());
+
+  const mx::array oversized = PromptEmbeddings(
+      target, std::vector<int>(cosyvoice3::kMaxContextTokens + 1, 1));
+  Require(StreamedBeforeContextError(target, oversized, 4, &draft, "oversized")
+              .empty(),
+          "an oversized prompt streamed tokens");
+
+  constexpr int kRoom = 6;
+  const mx::array prompt = PromptEmbeddings(
+      target, std::vector<int>(cosyvoice3::kMaxContextTokens - kRoom, 1));
+  const std::vector<int> plain =
+      StreamedBeforeContextError(target, prompt, 20, nullptr, "plain");
+  Require(static_cast<int>(plain.size()) == kRoom,
+          "plain decoding streamed " + std::to_string(plain.size()) +
+              " tokens in a room of " + std::to_string(kRoom));
+  const std::vector<int> drafted =
+      StreamedBeforeContextError(target, prompt, 20, &draft, "drafted");
+  Require(drafted.size() == plain.size() + 1,
+          "drafted decoding streamed " + std::to_string(drafted.size()) +
+              " tokens, plain " + std::to_string(plain.size()));
+  RequireTokensEqual(std::vector<int>(drafted.begin(), drafted.end() - 1),
+                     plain, "context limit");
+}
+
 } // namespace
 
 int main() {
@@ -724,6 +781,7 @@ int main() {
   TestGreedyExactParity();
   TestStochasticDecodeDeterminismAndCancellation();
   TestAdaptivePolicyAndStopOnAcceptedProposal();
+  TestContextLimit();
   std::cout << "cosyvoice3 dspark tests passed\n";
   return 0;
 }
