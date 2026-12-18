@@ -508,6 +508,7 @@ def evaluate_trace(
             elif turn_based and event_type in (
                 "sglang.response.progress",
                 "sglang.response.heard",
+                "sglang.response.screen",
             ):
                 # note (luojiaxuan): a server with an alignment node reports how far
                 # a reply's delivered audio covers its text; it changes no state.
