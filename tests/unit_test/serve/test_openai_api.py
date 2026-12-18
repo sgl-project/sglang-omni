@@ -30,6 +30,7 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.config import ResolvedAudioChunking
+from sglang_omni.models.minicpm_o.speech_validation import MiniCPMOSpeechValidator
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
@@ -2112,6 +2113,7 @@ def test_raw_audio_send_failure_aborts_inner_speech_stream(
             stream_format="audio",
             enable_speech_sse_named_events=False,
             return_spec_tokens_details=False,
+            continuous_speed=False,
         )
 
         async def receive() -> Message:
@@ -2157,6 +2159,7 @@ def test_raw_pcm_response_disconnect_before_first_chunk_aborts_request() -> None
                 stream_format="audio",
                 enable_speech_sse_named_events=False,
                 return_spec_tokens_details=False,
+                continuous_speed=False,
             )
         )
         await client.started.wait()
@@ -2183,6 +2186,7 @@ def test_sse_speech_response_close_aborts_inner_speech_stream() -> None:
             speech_stream_outcomes=SpeechStreamOutcomes(max_entries=8),
             enable_speech_sse_named_events=False,
             return_spec_tokens_details=False,
+            continuous_speed=False,
         )
         body = response.body_iterator
         assert (await anext(body)).startswith("data: ")
@@ -2207,6 +2211,104 @@ def parse_speech_sse_events(
             assert frame_lines == [data_line]
         events.append(event)
     return events
+
+
+@pytest.mark.parametrize("speech_first", [False, True])
+def test_speech_and_chat_keep_their_own_terminal_metadata(speech_first: bool) -> None:
+    """A later terminal must neither replace speech usage nor leak text statistics."""
+    samples = np.array([0.0, 0.25, -0.25], dtype=np.float32)
+    speech_details = SPEC_TOKENS_DETAILS if speech_first else None
+    text_details = None if speech_first else SPEC_TOKENS_DETAILS
+
+    class TerminalCoordinator:
+        async def stream(
+            self, request_id: str, request: OmniRequest
+        ) -> AsyncIterator[CompleteMessage | StreamMessage]:
+            yield StreamMessage(
+                request_id,
+                "code2wav",
+                {"audio_waveform": samples.tobytes(), "sample_rate": 24000},
+                modality="audio",
+            )
+            text = CompleteMessage(
+                request_id,
+                "decode",
+                True,
+                {
+                    "modality": "text",
+                    "finish_reason": "length",
+                    "prompt_tokens": 6,
+                    "completion_tokens": 3,
+                    "spec_tokens_details": text_details,
+                },
+            )
+            speech = CompleteMessage(
+                request_id,
+                "code2wav",
+                True,
+                {
+                    "type": "audio_stream_done",
+                    "finish_reason": "stop",
+                    "speech_input_tokens": 3,
+                    "speech_output_tokens": 5,
+                    "prompt_tokens": 3,
+                    "completion_tokens": 5,
+                    "spec_tokens_details": speech_details,
+                },
+            )
+            for terminal in (speech, text) if speech_first else (text, speech):
+                yield terminal
+
+    client = TestClient(
+        create_app(
+            Client(TerminalCoordinator()),
+            model_name="minicpm-o",
+            speech_request_validator_cls=MiniCPMOSpeechValidator,
+        )
+    )
+    options = {"stream": True, "return_spec_tokens_details": True}
+    body = {
+        **options,
+        "input": "hello",
+        "response_format": "pcm",
+        "speed": 1.5,
+        "sample_rate": 36000,
+    }
+    sse = client.post("/v1/audio/speech", json={**body, "stream_format": "sse"})
+    raw = client.post("/v1/audio/speech", json=body)
+    assert sse.status_code == raw.status_code == 200
+    delta, done = parse_speech_sse_events(sse.text, False)
+    assert base64.b64decode(delta["audio"]) == raw.content == encode_pcm(samples, 36000)
+    assert done["type"] == "speech.audio.done"
+    assert done["usage"] == {"input_tokens": 3, "output_tokens": 5, "total_tokens": 8}
+    outcome = client.get(f"/v1/audio/speech/{raw.headers['x-sglang-omni-speech-id']}")
+    assert outcome.status_code == 200
+    assert outcome.json()["usage"]["completion_tokens"] == 5
+    assert outcome.json()["usage"]["total_tokens"] == 8
+    for result in (done, outcome.json()):
+        assert result["finish_reason"] == "stop"
+        assert result.get("sglext", {}).get("spec_tokens_details") == speech_details
+
+    chat = client.post(
+        "/v1/chat/completions",
+        json={**options, "messages": [{"role": "user", "content": "hello"}]},
+    )
+    assert chat.status_code == 200
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in chat.iter_lines()
+        if line and line != "data: [DONE]"
+    ]
+    (finish,) = [
+        event
+        for event in events
+        if event.get("choices") and event["choices"][0]["finish_reason"]
+    ]
+    assert finish["choices"][0]["finish_reason"] == "length"
+    assert finish["usage"]["completion_tokens"] == 3
+    assert [
+        event["sglext"]["spec_tokens_details"] for event in events if "sglext" in event
+    ] == ([text_details] if text_details else [])
 
 
 @pytest.mark.parametrize(

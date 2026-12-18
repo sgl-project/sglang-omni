@@ -45,6 +45,26 @@ def should_generate_audio_output(
     return modalities is None or "audio" in modalities
 
 
+def uses_streaming_speech(payload: StagePayload) -> bool:
+    return bool(
+        (payload.request.params or {}).get("stream")
+    ) and should_generate_audio_output(payload)
+
+
+def thinker_stream_targets(request_id: str, payload: StagePayload) -> list[str]:
+    """Select Thinker stream targets from the payload alone. The routing interface also supplies request_id."""
+    return (
+        [DECODE_STAGE, TALKER_STAGE]
+        if uses_streaming_speech(payload)
+        else [DECODE_STAGE]
+    )
+
+
+def talker_stream_targets(request_id: str, payload: StagePayload) -> list[str]:
+    """Select Talker stream targets from the payload alone. The routing interface also supplies request_id."""
+    return [CODE2WAV_STAGE] if uses_streaming_speech(payload) else []
+
+
 def code2wav_reference_audio(payload: StagePayload) -> bytes | None:
     """Read an explicit, inline speaker reference from request parameters."""
     from sglang_omni.utils.audio import decode_audio_data_uri
@@ -132,6 +152,8 @@ def resolve_speech_preprocessing_next_stages(
     stages = resolve_preprocessing_next_stages(request_id, output)
     if should_generate_audio_output(output) and has_inline_reference_audio(output):
         stages.append(REFERENCE_STAGE)
+    elif uses_streaming_speech(output):
+        stages.append(CODE2WAV_STAGE)
     else:
         pass
     return stages
@@ -145,7 +167,9 @@ def resolve_code2wav_wait_sources(
     request_id: str, from_stage: str, payload: StagePayload
 ) -> list[str] | None:
     """Select fan-in sources; request_id is required by the wait-source interface."""
-    if from_stage != TALKER_STAGE:
+    if uses_streaming_speech(payload):
+        return [from_stage]
+    elif from_stage != TALKER_STAGE:
         return None
     elif has_inline_reference_audio(payload):
         return [TALKER_STAGE, REFERENCE_STAGE]
@@ -209,14 +233,20 @@ def project_thinker_to_talker(payload: StagePayload) -> StagePayload:
     """Project prompt ids, output ids, and captured hidden states for speech."""
     state = MiniCPMOPipelineState.from_dict(payload.data)
     thinker_out = state.thinker_out if isinstance(state.thinker_out, dict) else {}
-    extra = thinker_out.get("extra_model_outputs") or {}
+    extra_model_outputs = thinker_out.get("extra_model_outputs") or {}
     projected = MiniCPMOPipelineState(
         prompt=dict(state.prompt) if isinstance(state.prompt, dict) else None,
         thinker_out={
             "output_ids": list(thinker_out.get("output_ids") or []),
-            "extra_model_outputs": {
-                "hidden_states_seq": extra.get("hidden_states_seq", []),
-            },
+            "extra_model_outputs": (
+                {"condition_rows": extra_model_outputs["condition_rows"]}
+                if "condition_rows" in extra_model_outputs
+                else {
+                    "hidden_states_seq": extra_model_outputs.get(
+                        "hidden_states_seq", []
+                    )
+                }
+            ),
         },
     )
     return payload_with_state(payload, projected)
@@ -225,7 +255,7 @@ def project_thinker_to_talker(payload: StagePayload) -> StagePayload:
 def project_talker_to_code2wav(payload: StagePayload) -> StagePayload:
     state = MiniCPMOPipelineState.from_dict(payload.data)
     projected = MiniCPMOPipelineState(
-        engine_outputs={TALKER_STAGE: state.engine_outputs.get(TALKER_STAGE) or {}},
+        engine_outputs={TALKER_STAGE: state.engine_outputs[TALKER_STAGE]},
     )
     return payload_with_state(payload, projected)
 

@@ -14,16 +14,18 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import logging
 import queue as queue_mod
 import threading
 import time
-from collections.abc import Coroutine, Sequence
+from collections.abc import Coroutine, Iterator, Sequence
 from typing import Callable
 
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.simple_scheduler import RequestArrivalHook
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +65,9 @@ class StreamingSimpleScheduler:
             | None
         ) = None,
         max_batch_size: int = 1,
-        max_batch_wait_ms: int = 0,
+        max_batch_wait_ms: float = 0,
+        batch_wait_when_idle: bool = True,
+        request_arrival_hook: RequestArrivalHook | None = None,
         request_cost_fn: Callable[[StagePayload], int] | None = None,
         max_batch_cost: int | None = None,
         abort_callback: Callable[[str], None] | None = None,
@@ -81,15 +85,29 @@ class StreamingSimpleScheduler:
             max(int(max_batch_cost), 0) if max_batch_cost is not None else None
         )
         self.abort_callback = abort_callback
+        self.batch_wait_when_idle = batch_wait_when_idle
+        self.request_arrival_hook = request_arrival_hook
 
         self.running = False
         self.pending_messages: collections.deque[IncomingMessage] = collections.deque()
         self.pending_done: set[str] = set()
         self.stream_payloads: dict[str, StagePayload] = {}
         self.aborted_request_ids: set[str] = set()
+        self.pending_abort_cleanup: queue_mod.SimpleQueue[str] = queue_mod.SimpleQueue()
+        self.serving_thread: threading.Thread | None = None
         self.completed_non_streaming_request_ids: set[str] = set()
+        self.completed_stream_request_ids: dict[str, None] = {}
         self.state_lock = threading.RLock()
         self.abort_lock = threading.Lock()
+        self.active_work = 0
+        self.pending_abort_count = 0
+
+    def enqueue(self, message: IncomingMessage) -> None:
+        if message.type == "new_request" and self.request_arrival_hook is not None:
+            self.request_arrival_hook(message.data)
+        else:
+            pass
+        self.inbox.put(message)
 
     def is_streaming_payload(
         self,
@@ -163,12 +181,30 @@ class StreamingSimpleScheduler:
     def warm_up_serving_thread(self) -> None:
         pass
 
+    @contextlib.contextmanager
+    def active_work_scope(self) -> Iterator[None]:
+        with self.abort_lock:
+            self.active_work += 1
+        try:
+            yield
+        finally:
+            with self.abort_lock:
+                self.active_work -= 1
+
+    def has_pending_cache_writes(self) -> bool:
+        """Report in-flight compute or queued abort cleanup that still touches stage caches."""
+        with self.abort_lock:
+            return self.active_work > 0 or self.pending_abort_count > 0
+
     def start(self) -> None:
+        self.serving_thread = threading.current_thread()
         self.running = True
         loop = asyncio.new_event_loop()
         try:
             while self.running:
-                ran_ready_step = self.service_deferred_work(loop)
+                self.drain_abort_cleanup()
+                with self.active_work_scope():
+                    ran_ready_step = self.service_deferred_work(loop)
                 if self.has_ready_work():
                     # note (ratish): drain queued messages into state before a
                     # step, so ranking never sees a stale inbox
@@ -176,7 +212,8 @@ class StreamingSimpleScheduler:
                         msg = self.get_batch_message()
                     except queue_mod.Empty:
                         if not ran_ready_step:
-                            self.run_ready_step()
+                            with self.active_work_scope():
+                                self.run_ready_step()
                         else:
                             pass
                         continue
@@ -186,33 +223,67 @@ class StreamingSimpleScheduler:
                         continue
                     else:
                         pass
-                if self.is_aborted(msg.request_id):
+                if msg.type == "wakeup":
                     continue
                 else:
                     pass
-                try:
-                    self.handle_message(msg, loop)
-                except Exception as exc:
-                    logger.exception(
-                        "%s failed for %s",
-                        self.__class__.__name__,
-                        msg.request_id,
-                    )
-                    self.emit_error(msg.request_id, exc)
-                    self.abort(msg.request_id)
+                with self.active_work_scope():
+                    if self.is_aborted(msg.request_id):
+                        continue
+                    else:
+                        pass
+                    try:
+                        self.handle_message(msg, loop)
+                    except Exception as exc:
+                        logger.exception(
+                            "%s failed for %s",
+                            self.__class__.__name__,
+                            msg.request_id,
+                        )
+                        self.emit_error(msg.request_id, exc)
+                        self.abort(msg.request_id)
         finally:
+            self.serving_thread = None
+            self.drain_abort_cleanup()
             loop.close()
 
     def stop(self) -> None:
         self.running = False
 
     def abort(self, request_id: str) -> None:
-        self.abort_state(request_id)
+        # note (goldenfox2025): the stage event loop must be able to cancel a decoder that holds state_lock across windows.
+        self.record_aborted_request_id(request_id)
+        external_abort = (
+            self.serving_thread is not None
+            and self.serving_thread is not threading.current_thread()
+        )
+        if external_abort or not self.state_lock.acquire(blocking=False):
+            with self.abort_lock:
+                self.pending_abort_count += 1
+            self.pending_abort_cleanup.put(request_id)
+            self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
+            return
+        else:
+            pass
+        try:
+            self.clear_request_state(request_id)
+        finally:
+            self.state_lock.release()
         self.cleanup_aborted_request(request_id)
+
+    def drain_abort_cleanup(self) -> None:
+        while not self.pending_abort_cleanup.empty():
+            request_id = self.pending_abort_cleanup.get_nowait()
+            try:
+                self.clear_request_state(request_id)
+                self.cleanup_aborted_request(request_id)
+            finally:
+                with self.abort_lock:
+                    self.pending_abort_count = max(self.pending_abort_count - 1, 0)
 
     def abort_state(self, request_id: str) -> None:
         self.record_aborted_request_id(request_id)
-        self.clear_request_state(request_id, keep_aborted=True)
+        self.clear_request_state(request_id)
 
     def handle_message(
         self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop
@@ -232,6 +303,10 @@ class StreamingSimpleScheduler:
             pass
         if msg.type == "stream_done":
             self.handle_stream_done(msg.request_id)
+            return
+        else:
+            pass
+        if msg.type == "wakeup":
             return
         else:
             pass
@@ -264,18 +339,11 @@ class StreamingSimpleScheduler:
         with self.abort_lock:
             return request_id in self.aborted_request_ids
 
-    def clear_request_state(
-        self, request_id: str, *, keep_aborted: bool = False
-    ) -> None:
+    def clear_request_state(self, request_id: str) -> None:
         with self.state_lock:
             self.stream_payloads.pop(request_id, None)
             self.pending_done.discard(request_id)
             self.clear_stream_state(request_id)
-            if not keep_aborted:
-                with self.abort_lock:
-                    self.aborted_request_ids.discard(request_id)
-            else:
-                pass
 
     def record_completed_non_streaming_request_id(self, request_id: str) -> None:
         with self.state_lock:
@@ -332,11 +400,19 @@ class StreamingSimpleScheduler:
 
         deferred: list[IncomingMessage] = []
         batch_cost = self.message_cost(first_msg)
-        deadline = time.monotonic() + self.max_batch_wait_s
+        deadline = (
+            time.monotonic() + self.max_batch_wait_s
+            if self.batch_wait_when_idle
+            else None
+        )
         while len(batch) < self.max_batch_size:
             try:
                 msg = self.get_batch_message()
             except queue_mod.Empty:
+                if deadline is None:
+                    break
+                else:
+                    pass
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -347,7 +423,9 @@ class StreamingSimpleScheduler:
                 except queue_mod.Empty:
                     break
 
-            if self.is_aborted(msg.request_id):
+            if msg.type == "wakeup":
+                continue
+            elif self.is_aborted(msg.request_id):
                 continue
             else:
                 pass
@@ -393,6 +471,10 @@ class StreamingSimpleScheduler:
             else:
                 pass
             batch.append(msg)
+            if deadline is None:
+                deadline = time.monotonic() + self.max_batch_wait_s
+            else:
+                pass
         # note (ratish): restore deferred messages in arrival order ahead of
         # anything still sitting in pending or the inbox
         self.pending_messages.extendleft(reversed(deferred))
@@ -419,7 +501,9 @@ class StreamingSimpleScheduler:
                 msg = self.get_batch_message()
             except queue_mod.Empty:
                 break
-            if msg.type != "stream_chunk":
+            if msg.type == "wakeup":
+                continue
+            elif msg.type != "stream_chunk":
                 self.pending_messages.appendleft(msg)
                 break
             else:
@@ -612,9 +696,11 @@ class StreamingSimpleScheduler:
         request_id: str,
         payload: StagePayload,
     ) -> None:
-        with self.abort_lock:
-            self.aborted_request_ids.discard(request_id)
         with self.state_lock:
+            if self.is_aborted(request_id):
+                return
+            else:
+                pass
             self.completed_non_streaming_request_ids.discard(request_id)
             self.stream_payloads[request_id] = payload
             self.on_streaming_new_request(request_id, payload)
@@ -659,8 +745,13 @@ class StreamingSimpleScheduler:
 
     def handle_stream_done(self, request_id: str) -> None:
         with self.state_lock:
-            if request_id not in self.stream_payloads:
-                if request_id in self.completed_non_streaming_request_ids:
+            if self.is_aborted(request_id):
+                return
+            elif request_id not in self.stream_payloads:
+                if (
+                    request_id in self.completed_non_streaming_request_ids
+                    or request_id in self.completed_stream_request_ids
+                ):
                     return
                 else:
                     pass

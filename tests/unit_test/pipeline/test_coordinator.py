@@ -327,12 +327,16 @@ def test_coordinator_fail_pending_requests_resolves_waiters(stopping: bool) -> N
             "inproc://abort",
             entry_stage="preprocess",
             terminal_stages=["decode", "code2wav"],
+            isolate_stream_request_ids=True,
         )
         coordinator.control_plane = RecordingCoordinatorControlPlane()
         coordinator.register_stage("preprocess", "inproc://preprocess")
         await coordinator.start()
 
-        await coordinator.submit_request("req-1", "hello")
+        request = OmniRequest(inputs="hello", params={"stream": True})
+        await coordinator.submit_request("req-1", request)
+        stage_id = coordinator.control_plane.submitted[0][2].request_id
+        assert stage_id != "req-1"
         future = coordinator.completion_futures["req-1"]
 
         expected_error = "Coordinator stopped" if stopping else "stage died"
@@ -345,6 +349,8 @@ def test_coordinator_fail_pending_requests_resolves_waiters(stopping: bool) -> N
             await asyncio.wait_for(future, timeout=1)
         assert coordinator.requests == {}
         assert coordinator.partial_results == {}
+        assert not coordinator.request_id_is_reserved(stage_id)
+        assert coordinator.public_request_id("req-1") == "req-1"
 
         # Later work is rejected instead of being sent to a pipeline that is gone.
         with pytest.raises(RuntimeError, match=expected_error):
@@ -783,11 +789,13 @@ def test_failed_submission_releases_its_request(streaming: bool, failure: str) -
         def __init__(self) -> None:
             super().__init__()
             self.send_started = asyncio.Event()
+            self.failed_id = ""
 
         async def submit_to_stage(self, stage: str, endpoint: str, msg) -> None:
-            if msg.request_id != "failed":
-                await super().submit_to_stage(stage, endpoint, msg)
-            elif failure == "serialization":
+            if msg.request_id == "healthy":
+                return await super().submit_to_stage(stage, endpoint, msg)
+            self.failed_id = msg.request_id
+            if failure == "serialization":
                 raise TypeError("cannot serialize request")
             else:
                 self.send_started.set()
@@ -799,15 +807,17 @@ def test_failed_submission_releases_its_request(streaming: bool, failure: str) -
             "inproc://abort",
             entry_stage="preprocess",
             max_in_flight=1,
+            isolate_stream_request_ids=True,
         )
         control_plane = FailingSendControlPlane()
         coordinator.control_plane = control_plane
         coordinator.register_stage("preprocess", "inproc://preprocess")
 
+        request = OmniRequest(inputs="hello", params={"stream": streaming})
         operation = (
-            anext(coordinator.stream("failed", "hello"))
+            anext(coordinator.stream("failed", request))
             if streaming
-            else coordinator.submit("failed", "hello")
+            else coordinator.submit("failed", request)
         )
         task = asyncio.create_task(operation)
         if failure == "serialization":
@@ -825,7 +835,10 @@ def test_failed_submission_releases_its_request(streaming: bool, failure: str) -
         # A send that raised queued nothing, so no abort retires the ID at the
         # stages. A cancelled send may already be queued for the stage, so that
         # request is aborted before its ID and admission slot are released.
-        expected_aborts = [] if failure == "serialization" else ["failed"]
+        stage_id = control_plane.failed_id
+        assert stage_id and (stage_id != "failed") == streaming
+        assert not coordinator.request_id_is_reserved(stage_id)
+        expected_aborts = [] if failure == "serialization" else [stage_id]
         assert [msg.request_id for msg in control_plane.aborts] == expected_aborts
         assert not coordinator.request_id_is_reserved("failed")
         assert coordinator.stream_backlogs == {}
@@ -1527,6 +1540,7 @@ def backlog_coordinator(
     *,
     max_total_backlog_bytes: int | None = None,
     terminal_stages: list[str] | None = None,
+    isolate_stream_request_ids: bool = False,
 ) -> tuple[Coordinator, RecordingCoordinatorControlPlane]:
     coordinator = Coordinator(
         "inproc://complete",
@@ -1534,11 +1548,82 @@ def backlog_coordinator(
         entry_stage="preprocess",
         terminal_stages=terminal_stages or ["decode"],
         max_total_backlog_bytes=max_total_backlog_bytes,
+        isolate_stream_request_ids=isolate_stream_request_ids,
     )
     control_plane = RecordingCoordinatorControlPlane()
     coordinator.control_plane = control_plane
     coordinator.register_stage("preprocess", "inproc://preprocess")
     return coordinator, control_plane
+
+
+@pytest.mark.parametrize("previous_stream", [False, True])
+def test_reused_public_id_ignores_late_stage_events(previous_stream: bool) -> None:
+    async def run() -> None:
+        coordinator, control = backlog_coordinator(
+            terminal_stages=["decode", "code2wav"], isolate_stream_request_ids=True
+        )
+        previous_id = None
+        for streaming in (previous_stream, True):
+            queue = asyncio.Queue()
+            request = OmniRequest(inputs="hello", params={"stream": streaming})
+            await coordinator.submit_request("speech", request, stream_queue=queue)
+            submitted = control.submitted[-1][2]
+            stage_id = submitted.request_id
+            assert stage_id == submitted.data.request_id
+            assert (stage_id != "speech") == streaming
+            assert coordinator.request_id_is_reserved(stage_id)
+            future = coordinator.completion_futures["speech"]
+            if previous_id is not None:
+                assert stage_id != previous_id
+                await coordinator.handle_stream(audio_chunk(previous_id, 4))
+                await coordinator.handle_completion(audio_completion(previous_id, 4))
+                assert queue.empty() and not future.done()
+            await coordinator.handle_stream(audio_chunk(stage_id, 8))
+            assert queue.get_nowait().request_id == "speech"
+            await coordinator.handle_completion(
+                CompleteMessage(stage_id, "decode", True, "text")
+            )
+            assert not future.done()
+            await coordinator.handle_completion(
+                CompleteMessage(stage_id, "code2wav", True, "audio")
+            )
+            assert future.result() == {"decode": "text", "code2wav": "audio"}
+            finished = [queue.get_nowait(), queue.get_nowait()]
+            assert [event.request_id for event in finished] == ["speech", "speech"]
+            await coordinator.release_submission("speech", future)
+            assert not coordinator.request_id_is_reserved(stage_id)
+            assert not coordinator.request_id_is_reserved("speech")
+            previous_id = stage_id
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+def test_stream_abort_targets_stage_id_and_releases_both_ids(overflow: bool) -> None:
+    async def run() -> None:
+        coordinator, control = backlog_coordinator(
+            max_total_backlog_bytes=1, isolate_stream_request_ids=True
+        )
+        request = OmniRequest(inputs="hello", params={"stream": True})
+        stream = coordinator.stream("speech", request)
+        first = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        stage_id = control.submitted[-1][2].request_id
+        assert stage_id != "speech"
+        if overflow:
+            await coordinator.handle_stream(audio_chunk(stage_id, 2))
+            with pytest.raises(QueueFullError, match=QueueFullError.MESSAGE):
+                await first
+        else:
+            await coordinator.handle_stream(audio_chunk(stage_id, 1))
+            assert (await first).request_id == "speech"
+            await stream.aclose()
+        (abort,) = control.aborts
+        assert abort.request_id == stage_id
+        assert not coordinator.request_id_is_reserved(stage_id)
+        assert not coordinator.request_id_is_reserved("speech")
+
+    asyncio.run(run())
 
 
 async def open_stream(coordinator: Coordinator, request_id: str) -> tuple[

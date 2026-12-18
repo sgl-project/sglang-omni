@@ -14,10 +14,14 @@ from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
+from sglang_omni.models.minicpm_o.request_builders import build_thinker_stream_output
 from sglang_omni.models.minicpm_o.routing import (
+    TALKER_STAGE,
     THINKER_STAGE,
     should_generate_audio_output,
+    uses_streaming_speech,
 )
+from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.types import (
     RequestOutput,
     SchedulerOutput,
@@ -39,6 +43,10 @@ if TYPE_CHECKING:
     from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 else:
     pass
+
+
+# note (goldenfox2025): chunking bounds per-request CUDA IPC handles while streaming conditioning incrementally.
+STREAM_CONDITION_BLOCK_ROWS = 32
 
 
 def thinker_length_penalty(sched_req: SchedulerRequest) -> float:
@@ -275,6 +283,11 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
             return
         else:
             pass
+        if rows.is_cuda:
+            # note (goldenfox2025): rows originate on forward_stream while clone runs on current_stream.
+            rows.record_stream(torch.cuda.current_stream(rows.device))
+        else:
+            pass
         sequence = self.pending_hidden.setdefault(scheduler_request.request_id, [])
         # Row views would keep this step's whole block alive until the request ends.
         sequence.extend(rows[: len(token_ids)].clone().unbind(0))
@@ -292,27 +305,168 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
             if sched_req.data.req is chunked_request
         }
 
+    def emit_condition_message(
+        self,
+        request_id: str,
+        request_data: SGLangARRequestData,
+        *,
+        flush: bool,
+    ) -> list[OutgoingMessage]:
+        """Emit a bounded conditioning block during decode or flush the remaining tail."""
+        payload = request_data.stage_payload
+        prompt = (payload.data or {}).get("prompt") or {}
+        known_tts_output_ids = prompt.get("known_tts_output_ids")
+        buffered_hidden = self.pending_hidden.get(request_id)
+        if not buffered_hidden:
+            if flush:
+                request_data.extra_model_outputs.setdefault("condition_rows", 0)
+            else:
+                pass
+            return []
+        else:
+            pass
+        if (
+            not flush
+            and known_tts_output_ids is None
+            and len(buffered_hidden) < STREAM_CONDITION_BLOCK_ROWS
+        ):
+            return []
+        else:
+            pass
+        hidden_sequence = self.pending_hidden.pop(request_id)
+        condition_rows = self.condition_rows(hidden_sequence, known_tts_output_ids)
+        if condition_rows.shape[0] == 0:
+            if flush:
+                request_data.extra_model_outputs.setdefault("condition_rows", 0)
+            else:
+                pass
+            return []
+        else:
+            pass
+        start_row = int(request_data.extra_model_outputs.get("condition_rows", 0))
+        request_data.extra_model_outputs["condition_rows"] = (
+            start_row + condition_rows.shape[0]
+        )
+        metadata: dict[str, int | str | torch.Event] = {
+            "start": start_row,
+            "modality": "speech_condition",
+        }
+        if condition_rows.is_cuda:
+            metadata["producer_ready"] = torch.cuda.current_stream(
+                condition_rows.device
+            ).record_event()
+        else:
+            pass
+        return [
+            OutgoingMessage(
+                request_id=request_id,
+                type="stream",
+                target=TALKER_STAGE,
+                data=condition_rows,
+                metadata=metadata,
+            )
+        ]
+
+    def stream_output(
+        self,
+        request_id: str,
+        request_data: SGLangARRequestData,
+        output: RequestOutput,
+    ) -> list[OutgoingMessage]:
+        payload = request_data.stage_payload
+        if not self.hands_hidden_to_talker or not uses_streaming_speech(payload):
+            return build_thinker_stream_output(request_id, request_data, output)
+        else:
+            pass
+        known_tts_output_ids = ((payload.data or {}).get("prompt") or {}).get(
+            "known_tts_output_ids"
+        )
+        messages = (
+            []
+            if known_tts_output_ids is not None
+            else build_thinker_stream_output(request_id, request_data, output)
+        )
+        messages.extend(
+            self.emit_condition_message(request_id, request_data, flush=False)
+        )
+        return messages
+
+    def flush_stream_output(
+        self, request_id: str, request_data: SGLangARRequestData
+    ) -> list[OutgoingMessage]:
+        """Flush any remaining buffered speech conditioning rows before terminal result."""
+        payload = request_data.stage_payload
+        if not self.hands_hidden_to_talker or not uses_streaming_speech(payload):
+            return []
+        else:
+            return self.emit_condition_message(request_id, request_data, flush=True)
+
+    @staticmethod
+    def condition_rows(
+        hidden_sequence: list[torch.Tensor],
+        known_tts_output_ids: list[int] | None,
+    ) -> torch.Tensor:
+        if known_tts_output_ids is not None:
+            hidden_sequence = hidden_sequence[-len(known_tts_output_ids) - 1 : -1]
+        else:
+            pass
+        if not hidden_sequence:
+            return torch.empty((0, 0))
+        else:
+            pass
+        for hidden_row in hidden_sequence:
+            if hidden_row.is_cuda:
+                # note (goldenfox2025): rows may originate on forward_stream while stack reads on current_stream.
+                hidden_row.record_stream(torch.cuda.current_stream(hidden_row.device))
+            else:
+                pass
+        return torch.stack(hidden_sequence)
+
     def on_request_finished(
-        self, request_id: str, req_data: SGLangARRequestData
+        self, request_id: str, request_data: SGLangARRequestData
     ) -> None:
-        """Flush the request's hidden accumulator with a single D2H copy."""
+        """Publish the whole conditioning span for an offline request."""
         self.speculative_hidden_queue.pop(request_id, None)
-        seq = self.pending_hidden.pop(request_id, None)
-        if not seq:
+        payload = request_data.stage_payload
+        if uses_streaming_speech(payload) and self.hands_hidden_to_talker:
+            # note (goldenfox2025): leave buffered tail rows for flush_stream_output and record 0 when empty.
+            request_data.extra_model_outputs.setdefault("condition_rows", 0)
             return
         else:
             pass
-        payload = req_data.stage_payload
-        prompt = MiniCPMOPipelineState.from_dict(payload.data).prompt or {}
-        known_tts_output_ids = prompt.get("known_tts_output_ids")
-        if known_tts_output_ids is not None:
-            # Keep only the text rows, excluding <|tts_eos|>.
-            seq = seq[-len(known_tts_output_ids) - 1 : -1]
+        hidden_sequence = self.pending_hidden.pop(request_id, None)
+        if not hidden_sequence:
+            return
         else:
             pass
-        req_data.extra_model_outputs["hidden_states_seq"] = torch.stack(seq).to("cpu")
+        prompt = MiniCPMOPipelineState.from_dict(payload.data).prompt or {}
+        known_tts_output_ids = prompt.get("known_tts_output_ids")
+        # note (goldenfox2025): buffered speech hands the Talker a complete CPU tensor.
+        request_data.extra_model_outputs["hidden_states_seq"] = self.condition_rows(
+            hidden_sequence, known_tts_output_ids
+        ).cpu()
 
     def reset_request(self, request_id: str) -> None:
         """Drop accumulated hidden states on abort (no terminal flush runs)."""
         self.speculative_hidden_queue.pop(request_id, None)
         self.pending_hidden.pop(request_id, None)
+
+
+class ThinkerSpeechStreamOutput:
+    """Forward text tokens per step and flush buffered speech conditioning rows on finish."""
+
+    def __init__(self, runner: MiniCPMOThinkerModelRunner) -> None:
+        self.runner = runner
+
+    def __call__(
+        self,
+        request_id: str,
+        request_data: SGLangARRequestData,
+        output: RequestOutput,
+    ) -> list[OutgoingMessage]:
+        return self.runner.stream_output(request_id, request_data, output)
+
+    def flush(
+        self, request_id: str, request_data: SGLangARRequestData
+    ) -> list[OutgoingMessage]:
+        return self.runner.flush_stream_output(request_id, request_data)

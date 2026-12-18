@@ -15,16 +15,24 @@ import torch
 from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
     UpsampleConformerEncoderV2,
 )
+from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
+    ConformerState,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
 from sglang_omni.models.minicpm_o.components.token2wav.flow import (
     CausalConditionalCFM,
     CausalMaskedDiffWithXvec,
+)
+from sglang_omni.models.minicpm_o.components.token2wav.hift import (
+    ConvRNNF0Predictor,
+    HiFTGenerator,
 )
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     FLOW_CACHE_TAIL_FRAMES,
     MEL_CACHE_FRAMES,
     SAMPLES_PER_MEL_FRAME,
     SpeakerPrompt,
+    StreamChunk,
     Token2Wav,
 )
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
@@ -32,6 +40,7 @@ from sglang_omni.models.minicpm_o.components.tts_runtime import (
     SILENCE_PREFIX_LENGTH,
     MiniCPMOVocoderRuntime,
     SynthesisRequest,
+    clone_caches,
 )
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
@@ -141,7 +150,8 @@ def warmed_caches(
 
 
 @pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)]
+    "device",
+    ["cpu", pytest.param("cuda", marks=[pytest.mark.accelerator, pytest.mark.serial])],
 )
 @pytest.mark.parametrize("is_channels_last", [False, True])
 @pytest.mark.parametrize(
@@ -161,6 +171,8 @@ def test_ragged_chunks_match_each_stream_alone(
     is_last_chunk: list[bool],
     warmup_chunks: list[int],
 ) -> None:
+    if device == "cuda":
+        require_cuda()
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     cublas_flags("allow_tf32", False)
     flow = tiny_flow()
@@ -218,6 +230,7 @@ def test_ragged_chunks_match_each_stream_alone(
 
 
 @pytest.mark.accelerator
+@pytest.mark.serial
 @pytest.mark.parametrize("enable_fused_qkv", [False, True])
 def test_a_chunk_after_a_short_one_in_chunk_graphs_matches_the_plain_flow(
     enable_fused_qkv: bool,
@@ -444,6 +457,135 @@ def tiny_token2wav() -> Token2Wav:
         np.hamming(2 * token2wav.source_cache_len)
     )
     return token2wav
+
+
+@torch.inference_mode()
+def test_dense_dit_dispatch_leaves_streaming_blocks_eager() -> None:
+    flow = tiny_flow()
+    estimator = flow.decoder.estimator
+    mel = torch.randn(1, MEL_CHANNELS, 4)
+    args = (mel, torch.ones(1, 1, 4), mel, torch.ones(1), mel[:, :, 0], mel)
+    expected = estimator(*args)
+    dense = [Mock(wraps=block) for block in estimator.blocks]
+    estimator.dense_blocks = dense
+    torch.testing.assert_close(estimator(*args), expected)
+    warmed_caches(flow, [1])
+    for block in dense:
+        block.assert_called_once()
+
+
+@torch.inference_mode()
+def test_long_stream_retains_prompt_and_newest_attention_rows() -> None:
+    """A short third window cuts through the oldest of two 50-frame windows."""
+    vocoder = tiny_token2wav()
+    prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(75, 1),
+        prompt_token_lengths=torch.tensor([75]),
+        speaker_embedding=speaker_embedding(1),
+        prompt_mel=torch.zeros(1, 150, MEL_CHANNELS),
+    )
+    caches = vocoder.open_stream(prompt)
+    prompt_rows = caches[0]["estimator_attention_cache"]
+
+    def conformer(cache: dict[str, torch.Tensor]) -> ConformerState:
+        return ConformerState.from_packed(
+            cache["conformer_convolution_cache"],
+            cache["conformer_attention_cache"],
+            1,
+            UP_RATE,
+        )
+
+    for step, tokens in enumerate((25, 25, 19, 25)):
+        ids = random_token_ids(tokens + vocoder.flow.pre_lookahead_len, step)
+        chunk = StreamChunk(
+            token_ids=ids[0].tolist(), prompt=prompt, caches=caches, is_last_chunk=False
+        )
+        previous = caches[0]["estimator_attention_cache"]
+        before = conformer(caches[0])
+        ((_, caches),) = vocoder.stream_waveforms([chunk])
+        estimator = caches[0]["estimator_attention_cache"]
+        assert torch.equal(estimator[..., -150:, :], prompt_rows)
+        if step < 2:
+            assert torch.equal(estimator[..., 50:, :], previous)
+            continue
+        # note (goldenfox2025): only the oldest window loses its first 38 frames.
+        frames = tokens * UP_RATE
+        newer = 50 if step == 2 else 38
+        expected = torch.cat(
+            (previous[..., :newer, :], previous[..., newer + 38 : newer + 50, :]), dim=4
+        )
+        assert torch.equal(estimator[..., frames:-150, :], expected)
+        after = conformer(caches[0])
+        for old, new, prefix, added in (
+            (before.attention, after.attention, 75, tokens),
+            (before.up_attention, after.up_attention, 150, frames),
+        ):
+            history = old[0].history
+            retained = torch.cat(
+                (history[:, :, :prefix], history[:, :, prefix + added :]), dim=2
+            )
+            assert torch.equal(new[0].history[:, :, :-added], retained)
+
+
+@torch.inference_mode()
+def test_stream_waveforms_preserves_float_samples_until_session_encoding() -> None:
+    vocoder = tiny_token2wav()
+    (prompt,) = TinyCode2Wav(vocoder).prepare_references([b"1"])
+    caches = vocoder.open_stream(prompt)
+
+    def chunk() -> StreamChunk:
+        return StreamChunk(
+            token_ids=[7, 8],
+            prompt=prompt,
+            caches=clone_caches(caches),
+            is_last_chunk=True,
+        )
+
+    ((waveform, _),) = vocoder.stream_waveforms([chunk()])
+    ((encoded, _),) = vocoder.stream_batch([chunk()])
+    assert waveform.dtype == np.float32
+    scaled = waveform * 32767.0
+    assert np.any(scaled != np.trunc(scaled))
+    np.testing.assert_array_equal(np.frombuffer(encoded, dtype="<i2"), np.trunc(scaled))
+
+
+@torch.inference_mode()
+def test_seeded_hift_rows_match_single_streams_and_bypass_session_decoder() -> None:
+    vocoder = tiny_token2wav()
+    hift = HiFTGenerator(
+        in_channels=MEL_CHANNELS,
+        base_channels=32,
+        f0_predictor=ConvRNNF0Predictor(in_channels=MEL_CHANNELS, cond_channels=16),
+    ).eval()
+    vocoder.hift = hift
+    hift.compiled_decode_body = Mock(wraps=hift.decode_body)
+    (prompt,) = TinyCode2Wav(vocoder).prepare_references([b"1"])
+    caches = vocoder.open_stream(prompt)
+
+    def chunk(seed: int | None) -> StreamChunk:
+        return StreamChunk(
+            token_ids=[7, 8],
+            prompt=prompt,
+            caches=clone_caches(caches),
+            is_last_chunk=True,
+            noise_generator=(
+                torch.Generator().manual_seed(seed) if seed is not None else None
+            ),
+        )
+
+    batched = vocoder.stream_batch([chunk(11), chunk(None), chunk(12)])
+    assert batched[0][0] != batched[2][0]
+    session_rng = hift.noise_generator.get_state()
+    for index, seed in ((0, 11), (2, 12)):
+        ((single, _),) = vocoder.stream_batch([chunk(seed)])
+        np.testing.assert_allclose(
+            np.frombuffer(batched[index][0], dtype="<i2"),
+            np.frombuffer(single, dtype="<i2"),
+            atol=1,
+            rtol=0,
+        )
+    hift.compiled_decode_body.assert_called_once()
+    assert torch.equal(hift.noise_generator.get_state(), session_rng)
 
 
 class TinyCode2Wav:

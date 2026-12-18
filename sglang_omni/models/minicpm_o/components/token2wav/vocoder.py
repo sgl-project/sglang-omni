@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
@@ -73,7 +74,7 @@ class SpeakerPrompt:
 
 
 StreamCaches = tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]
-HiftBatchKey = tuple[int, bool, int, int, int]
+HiftBatchKey = tuple[int, bool, int, int, int, bool]
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -82,6 +83,7 @@ class StreamChunk:
     prompt: SpeakerPrompt
     caches: StreamCaches
     is_last_chunk: bool
+    noise_generator: torch.Generator | None = None
 
 
 FLOW_TYPES = {
@@ -379,7 +381,7 @@ class Token2Wav(torch.nn.Module):
             dtype=prompt_speech_tokens.dtype,
         )
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             flow_cache = self.flow.setup_cache(
                 torch.cat([prompt_speech_tokens, right_pad_speech_tokens], dim=1),
@@ -438,13 +440,83 @@ class Token2Wav(torch.nn.Module):
                     torch.zeros(rows, 1, 0, device=self.device),
                 )
 
+    def trim_attention_history(
+        self,
+        chunk: StreamChunk,
+        new_frames: int,
+        flow_cache: dict[str, torch.Tensor],
+    ) -> None:
+        prompt_mel_frames = chunk.prompt.prompt_mel.shape[1]
+        estimator = flow_cache["estimator_attention_cache"]
+        prompt_start = estimator.shape[4] - prompt_mel_frames
+        # note (goldenfox2025): the estimator prepends windows but keeps rows within each window chronological, so a partial window must keep its suffix.
+        window_ends = [new_frames]
+        previous_ends = chunk.caches[0].get("estimator_window_ends")
+        if previous_ends is not None:
+            window_ends.extend(new_frames + end for end in previous_ends.tolist())
+        else:
+            pass
+        if prompt_start > FLOW_CACHE_TAIL_FRAMES:
+            oldest = bisect_left(window_ends, FLOW_CACHE_TAIL_FRAMES)
+            window_start = window_ends[oldest - 1] if oldest else 0
+            window_end = window_ends[oldest]
+            skipped_frames = window_end - FLOW_CACHE_TAIL_FRAMES
+            flow_cache["estimator_attention_cache"] = torch.cat(
+                (
+                    estimator[..., :window_start, :],
+                    estimator[..., window_start + skipped_frames : window_end, :],
+                    estimator[..., prompt_start:, :],
+                ),
+                dim=4,
+            )
+            window_ends = window_ends[:oldest] + [FLOW_CACHE_TAIL_FRAMES]
+        else:
+            pass
+        flow_cache["estimator_window_ends"] = torch.tensor(window_ends, device="cpu")
+        conformer = flow_cache["conformer_attention_cache"]
+        if conformer.shape[3] > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES:
+            # note (goldenfox2025): lower-rate layers pack repeated whole histories, so trim in token units before repeating.
+            stride = self.flow.up_rate
+            lower_layers = len(self.flow.encoder.encoders)
+            prompt_tokens = prompt_mel_frames // stride
+            history_tokens = FLOW_CACHE_TAIL_FRAMES // stride
+            lower_history = torch.cat(
+                (
+                    conformer[:lower_layers, :, :, :prompt_tokens],
+                    conformer[:lower_layers, :, :, -history_tokens:],
+                ),
+                dim=3,
+            )
+            upper_history = torch.cat(
+                (
+                    conformer[lower_layers:, :, :, :prompt_mel_frames],
+                    conformer[lower_layers:, :, :, -FLOW_CACHE_TAIL_FRAMES:],
+                ),
+                dim=3,
+            )
+            flow_cache["conformer_attention_cache"] = torch.cat(
+                (lower_history.repeat(1, 1, 1, stride, 1), upper_history)
+            )
+        else:
+            pass
+
     @torch.inference_mode()
     def stream_batch(
         self, chunks: list[StreamChunk]
     ) -> list[tuple[bytes, StreamCaches]]:
-        """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
+        """Encode the session runtime's signed 16-bit PCM once at its byte boundary."""
+        return [
+            ((waveform * 32767.0).astype("<i2").tobytes(), caches)
+            for waveform, caches in self.stream_waveforms(chunks)
+        ]
+
+    @torch.inference_mode()
+    def stream_waveforms(
+        self, chunks: list[StreamChunk]
+    ) -> list[tuple[np.ndarray, StreamCaches]]:
+        """Decode one chunk per stream, keeping float32 samples for downstream audio processing."""
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             decoded = self.flow.inference_chunks(
                 token_ids=[
@@ -464,41 +536,7 @@ class Token2Wav(torch.nn.Module):
         for index, (chunk, (predicted_mel, flow_cache)) in enumerate(
             zip(chunks, decoded, strict=True)
         ):
-            prompt_mel_frames = chunk.prompt.prompt_mel.shape[1]
-            if (
-                flow_cache["estimator_attention_cache"].shape[4]
-                > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
-            ):
-                flow_cache["estimator_attention_cache"] = torch.cat(
-                    [
-                        flow_cache["estimator_attention_cache"][
-                            :, :, :, :, :prompt_mel_frames
-                        ],
-                        flow_cache["estimator_attention_cache"][
-                            :, :, :, :, -FLOW_CACHE_TAIL_FRAMES:
-                        ],
-                    ],
-                    dim=4,
-                )
-            else:
-                pass
-            if (
-                flow_cache["conformer_attention_cache"].shape[3]
-                > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
-            ):
-                flow_cache["conformer_attention_cache"] = torch.cat(
-                    [
-                        flow_cache["conformer_attention_cache"][
-                            :, :, :, :prompt_mel_frames, :
-                        ],
-                        flow_cache["conformer_attention_cache"][
-                            :, :, :, -FLOW_CACHE_TAIL_FRAMES:, :
-                        ],
-                    ],
-                    dim=3,
-                )
-            else:
-                pass
+            self.trim_attention_history(chunk, predicted_mel.shape[2], flow_cache)
             hift_cache = chunk.caches[1]
             groups[
                 (
@@ -507,9 +545,10 @@ class Token2Wav(torch.nn.Module):
                     hift_cache["mel"].shape[2],
                     hift_cache["source"].shape[2],
                     hift_cache["speech"].shape[1],
+                    chunk.noise_generator is not None,
                 )
             ].append(index)
-        results: dict[int, tuple[bytes, StreamCaches]] = {}
+        results: dict[int, tuple[np.ndarray, StreamCaches]] = {}
         for indices in groups.values():
             is_last_chunk = chunks[indices[0]].is_last_chunk
             hift_cache = {
@@ -519,8 +558,20 @@ class Token2Wav(torch.nn.Module):
             predicted_mel = torch.cat([decoded[index][0] for index in indices])
             hift_cache_speech = hift_cache["speech"]
             mel = torch.concat([hift_cache["mel"], predicted_mel], dim=2)
+            noise_generators = [
+                chunks[index].noise_generator
+                for index in indices
+                if chunks[index].noise_generator is not None
+            ]
+            assert len(noise_generators) in (0, len(indices))
             padding_rows = hift_batch_rows(len(indices)) - len(indices)
-            if padding_rows:
+            if noise_generators:
+                speech, source = self.hift(
+                    mel.float(),
+                    hift_cache["source"],
+                    noise_generators=noise_generators,
+                )
+            elif padding_rows:
                 # note (Junnan Li): Padding rows repeat the last row; HiFT treats rows independently and their output is dropped.
                 speech, source = self.hift(
                     torch.cat((mel, mel[-1:].expand(padding_rows, -1, -1))).float(),
@@ -557,11 +608,10 @@ class Token2Wav(torch.nn.Module):
                 speech = speech[:, : -self.source_cache_len]
             else:
                 pass
-            waveform = np.clip(speech.cpu().numpy(), -1.0, 1.0)
-            pcm = (waveform * 32767.0).astype("<i2")
+            waveform = np.clip(speech.float().cpu().numpy(), -1.0, 1.0)
             for position, index in enumerate(indices):
                 results[index] = (
-                    pcm[position].tobytes(),
+                    waveform[position],
                     (
                         decoded[index][1],
                         {

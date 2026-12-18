@@ -3213,6 +3213,16 @@ class Stage:
             metadata.get("modality") if isinstance(metadata, dict) else None
         )
         self.record_nonlocal_stream_target(request_id, target)
+        producer_ready_event = (
+            metadata.get("producer_ready") if isinstance(metadata, dict) else None
+        )
+        if (
+            isinstance(producer_ready_event, torch.Event)
+            and not producer_ready_event.query()
+        ):
+            await asyncio.to_thread(producer_ready_event.synchronize)
+        else:
+            pass
         metadata = stage_io.strip_process_local_metadata(metadata)
         if not isinstance(data, torch.Tensor):
             raise TypeError(

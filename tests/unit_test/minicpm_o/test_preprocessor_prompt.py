@@ -33,7 +33,11 @@ from sglang_omni.models.minicpm_o.components.preprocessor import (
     tts_read_prompt,
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
-from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_request
+from sglang_omni.models.minicpm_o.request_builders import (
+    build_sglang_thinker_request,
+    make_thinker_scheduler_adapters,
+)
+from sglang_omni.models.minicpm_o.routing import project_thinker_to_talker
 from sglang_omni.models.minicpm_o.talker_request import (
     build_sglang_talker_request,
     build_talker_request,
@@ -41,6 +45,7 @@ from sglang_omni.models.minicpm_o.talker_request import (
 from sglang_omni.models.minicpm_o.thinker_model_runner import MiniCPMOThinkerModelRunner
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.types import RequestOutput
 
 # The generation suffix from MiniCPM-o-4_5's tokenizer template.
 GENERATION_TEMPLATE = """
@@ -281,7 +286,30 @@ def test_speech_read_prompt_follows_the_language_then_the_text(
     assert tts_read_prompt(text, language) == prompt
 
 
-def test_speech_request_prefills_its_text() -> None:
+@pytest.mark.parametrize(
+    "reference, error",
+    [
+        ("voice.wav", "MiniCPM-o ref_audio must be inline audio bytes"),
+        ("data:audio/wav;base64,!!!", "Invalid base64 audio data URI"),
+    ],
+)
+def test_streaming_speech_rejects_invalid_reference_before_routing(
+    reference: str, error: str
+) -> None:
+    preprocessor = object.__new__(MiniCPMOPreprocessor)
+    preprocessor.speech_enabled = True
+    preprocessor.tokenizer = SpeechTokenizer()
+    request = OmniRequest(
+        inputs="你好",
+        params={"stream": True, "ref_audio": reference},
+        metadata={"task": "tts"},
+    )
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(preprocessor(StagePayload("speech", request, None)))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_speech_request_prefills_its_text(stream: bool) -> None:
     preprocessor = object.__new__(MiniCPMOPreprocessor)
     preprocessor.tokenizer = SpeechTokenizer()
     preprocessor.speech_enabled = True
@@ -289,6 +317,7 @@ def test_speech_request_prefills_its_text() -> None:
         request_id="speech",
         request=OmniRequest(
             inputs="你好",
+            params={"stream": stream},
             metadata={
                 "task": "tts",
                 "output_modalities": ["audio"],
@@ -306,10 +335,9 @@ def test_speech_request_prefills_its_text() -> None:
     runner = object.__new__(MiniCPMOThinkerModelRunner)
     runner.pending_hidden = {}
     runner.speculative_hidden_queue = {}
-    thinker_request = SimpleNamespace(
-        stage_payload=result,
-        extra_model_outputs={},
-        req=SimpleNamespace(),
+    runner.hands_hidden_to_talker = True
+    thinker_request = SGLangARRequestData(
+        stage_payload=result, req=SimpleNamespace(), output_ids=[999]
     )
     # The six-token prompt prefills in two chunks, one hidden row per token.
     for rows, chunked_request in (
@@ -323,28 +351,38 @@ def test_speech_request_prefills_its_text() -> None:
                 chunked_request=chunked_request,
             ),
             {
-                "speech": SimpleNamespace(
-                    extra={"hidden_states": torch.tensor([[row] * 4 for row in rows])}
+                "speech": RequestOutput(
+                    "speech",
+                    extra={"hidden_states": torch.tensor([[row] * 4 for row in rows])},
                 )
             },
         )
+    messages = runner.stream_output(
+        "speech", thinker_request, RequestOutput("speech", 999)
+    )
     runner.on_request_finished("speech", thinker_request)
-    state = MiniCPMOPipelineState.from_dict(result.data)
-    state.thinker_out = {
-        "output_ids": [999],
-        "extra_model_outputs": thinker_request.extra_model_outputs,
-    }
-    assert thinker_request.extra_model_outputs["hidden_states_seq"].shape == (2, 4)
-    span = build_talker_request(
-        state,
-        tts_bos_token_id=151703,
-        tts_eos_token_id=151704,
+    assert runner.flush_stream_output("speech", thinker_request) == []
+    _, adapt = make_thinker_scheduler_adapters(
+        tokenizer=preprocessor.tokenizer, vocab_size=151705
     )
-    assert span["tts_token_ids"].tolist() == [100, 101]
-    torch.testing.assert_close(
-        span["tts_hidden"],
-        torch.tensor([[3, 3, 3, 3], [4, 4, 4, 4]]),
-    )
+    projected = project_thinker_to_talker(adapt(thinker_request))
+    output = projected.data["thinker_out"]
+    assert output["output_ids"] == [100, 101]
+    if stream:
+        (condition,) = messages
+        assert condition.target == "talker" and condition.metadata["start"] == 0
+        assert output["extra_model_outputs"] == {"condition_rows": 2}
+        hidden = condition.data
+    else:
+        assert messages == []
+        span = build_talker_request(
+            MiniCPMOPipelineState.from_dict(projected.data),
+            tts_bos_token_id=151703,
+            tts_eos_token_id=151704,
+        )
+        assert span["tts_token_ids"].tolist() == [100, 101]
+        hidden = span["tts_hidden"]
+    torch.testing.assert_close(hidden, torch.tensor([[3] * 4, [4] * 4]))
 
 
 def speech_state_with_hidden(

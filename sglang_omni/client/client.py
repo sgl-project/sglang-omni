@@ -32,6 +32,7 @@ from sglang_omni.client.types import (
     DiarizationResult,
     GenerateChunk,
     GenerateRequest,
+    SpeechGeneration,
     SpeechResult,
     TranscriptHypothesis,
     UMMCompletionResult,
@@ -249,6 +250,8 @@ class Client:
         sample_rate: int | None = None
         last_chunk: GenerateChunk | None = None
         finish_reason: str | None = None
+        usage: UsageInfo | None = None
+        media: dict[str, object] | None = None
         logprobs_parts: list[list[float | int]] = []
         saw_output_token_logprobs = False
         omni_rollout: dict[str, object] | None = None
@@ -287,6 +290,14 @@ class Client:
                 pass
             if chunk.finish_reason is not None:
                 finish_reason = chunk.finish_reason
+            else:
+                pass
+            if chunk.usage is not None:
+                usage = chunk.usage
+            else:
+                pass
+            if chunk.media is not None:
+                media = chunk.media
             else:
                 pass
             if chunk.output_token_logprobs is not None:
@@ -358,9 +369,9 @@ class Client:
             request_id=request_id,
             text=full_text,
             audio=audio,
-            media=last_chunk.media,
+            media=media,
             finish_reason=finish_reason or "stop",
-            usage=last_chunk.usage,
+            usage=usage,
             output_token_logprobs=(
                 logprobs_parts if saw_output_token_logprobs else None
             ),
@@ -836,7 +847,20 @@ class Client:
         else:
             pass
         if isinstance(result, dict):
-            if result.get("type") == "umm_result":
+            if result.get("type") == "audio_stream_done":
+                audio_terminal = GenerateChunk(request_id=request_id, modality="audio")
+                usage = Client.build_usage_info(result)
+                if usage is not None and usage.speech_output_tokens is not None:
+                    audio_terminal.speech_generation = SpeechGeneration(
+                        finish_reason=result.get("finish_reason")
+                        or UNKNOWN_FINISH_REASON,
+                        usage=usage,
+                        spec_tokens_details=result.get("spec_tokens_details"),
+                    )
+                else:
+                    pass
+                return audio_terminal
+            elif result.get("type") == "umm_result":
                 return umm_result_chunk(request_id, result)
             else:
                 pass

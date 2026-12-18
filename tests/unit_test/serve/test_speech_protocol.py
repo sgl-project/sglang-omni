@@ -9,11 +9,14 @@ from typing import Literal
 from unittest.mock import Mock
 
 import httpx
+import numpy as np
 import pytest
+import soxr
 from pydantic import ValidationError
 
 from sglang_omni.client import audio as client_audio
 from sglang_omni.client.client import build_params
+from sglang_omni.client.types import GenerateChunk
 from sglang_omni.config import CustomVoiceConfig
 from sglang_omni.preprocessing import resource_connector
 from sglang_omni.serve import speech_service
@@ -24,6 +27,7 @@ from sglang_omni.serve.protocol import (
 )
 from sglang_omni.serve.speech_errors import SpeechAPIError
 from sglang_omni.serve.speech_service import SpeechRequestValidator
+from sglang_omni.serve.speech_streaming import SpeechAudioStream
 
 
 class MockHTTPConnection:
@@ -1391,3 +1395,22 @@ def test_speech_rejects_unsupported_encoder_sample_rates(
             service.parse_request({**payload, "input": "Hello."})
     assert error.value.status_code == 400
     assert error.value.param == "sample_rate"
+
+
+def test_continuous_speed_preserves_resampling_phase_across_pcm_chunks() -> None:
+    signal = np.sin(np.arange(4801, dtype=np.float32) / 8)
+    encoder = SpeechAudioStream(
+        output_sample_rate=16000, speed=1.25, continuous_speed=True
+    )
+    packets = [
+        encoder.push(
+            GenerateChunk(request_id="speech", audio_data=block, sample_rate=24000)
+        )
+        for block in np.split(signal, [97, 1633, 3271])
+    ]
+    assert any(packets)
+    tail = encoder.finish()
+    assert tail and encoder.finish() is None
+    expected = soxr.resample(signal, 30000, 16000)
+    audio = b"".join(packet for packet in packets if packet) + tail
+    assert audio == client_audio.encode_pcm(expected, 16000)

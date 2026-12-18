@@ -51,6 +51,7 @@ class MiniCPMOCode2Wav(nn.Module):
         device: str = "cuda",
         dtype: str | torch.dtype | None = None,
         n_timesteps: int = 10,
+        request_streaming: bool = False,
         prompt_wav: str | None = None,
         enable_dit_torch_compile: bool = False,
         enable_hift_torch_compile: bool = False,
@@ -166,10 +167,19 @@ class MiniCPMOCode2Wav(nn.Module):
             flow = self.token2wav.flow
             # note (Dayuxiaoshui): compile the dense blocks only; the packed path
             # slices by data-dependent lengths and would recompile per length.
-            for block in flow.decoder.estimator.blocks:
-                block.forward = torch.compile(
+            compiled_blocks = [
+                torch.compile(
                     block.forward, dynamic=True, options={"triton.cudagraphs": False}
                 )
+                for block in flow.decoder.estimator.blocks
+            ]
+            if request_streaming:
+                flow.decoder.estimator.dense_blocks = compiled_blocks
+            else:
+                for block, compiled_forward in zip(
+                    flow.decoder.estimator.blocks, compiled_blocks, strict=True
+                ):
+                    block.forward = compiled_forward
             warmup_prompt = SpeakerPrompt(
                 prompt_tokens=torch.zeros(
                     1, FLOW_WARMUP_TOKENS, dtype=torch.int32, device=resolved_device
@@ -223,7 +233,7 @@ class MiniCPMOCode2Wav(nn.Module):
         if enable_hift_torch_compile:
             hift = self.token2wav.hift
             # note (0xtoward): STFT and iSTFT stay eager; the real-valued body compiles.
-            hift.decode_body = torch.compile(
+            hift.compiled_decode_body = torch.compile(
                 hift.decode_body,
                 dynamic=True,
                 fullgraph=True,
@@ -245,7 +255,7 @@ class MiniCPMOCode2Wav(nn.Module):
                         batch_size, mel_bins, mel_frames, device=resolved_device
                     )
                     with torch.inference_mode():
-                        hift.decode_body(
+                        hift.compiled_decode_body(
                             mel,
                             torch.zeros(
                                 batch_size,
@@ -259,7 +269,12 @@ class MiniCPMOCode2Wav(nn.Module):
 
         if hift_cuda_graph_capture_shapes and resolved_device.type == "cuda":
             hift = self.token2wav.hift
-            runner = HiftBodyCudaGraphRunner(hift.decode_body)
+            decode_body = (
+                hift.compiled_decode_body
+                if hift.compiled_decode_body is not None
+                else hift.decode_body
+            )
+            runner = HiftBodyCudaGraphRunner(decode_body)
             with self.device_context:
                 self.decode_stream.wait_stream(
                     torch.cuda.current_stream(resolved_device)
@@ -354,18 +369,18 @@ class MiniCPMOCode2Wav(nn.Module):
                 del self.pending_references[reference_key]
             else:
                 pass
-            if future.exception() is not None:
-                pass
-            elif (
+            if (
                 reference_key in self.prepared_reference_keys
                 and reference_key not in self.reference_reservations
             ):
                 # note (0xtoward): every request that asked for this clone is gone, so the
                 # prompt it waited for is dropped instead of kept for a later request.
                 self.prepared_reference_keys.discard(reference_key)
-            else:
+            elif not future.cancelled() and future.exception() is None:
                 self.prompt_cache[reference_key] = future.result()
                 self.prompt_cache.move_to_end(reference_key)
+            else:
+                pass
             self.evict_unreserved_references()
 
     def evict_unreserved_references(self) -> None:
@@ -388,8 +403,8 @@ class MiniCPMOCode2Wav(nn.Module):
         reference: str | bytes | None,
         *,
         features: SpeakerReferenceFeatures | None = None,
-    ) -> None:
-        """Start preparing a queued request's reference and pin it until release."""
+    ) -> Future[SpeakerPrompt]:
+        """Pin the reference and return its pending or cached speaker prompt."""
         reference_key, resolved = self.resolve_reference_key(reference)
         with self.reference_lock:
             self.reserved_reference_keys_by_request[request_id] = reference_key
@@ -402,10 +417,13 @@ class MiniCPMOCode2Wav(nn.Module):
                 self.prepared_reference_keys.add(reference_key)
             if reference_key in self.prompt_cache:
                 self.prompt_cache.move_to_end(reference_key)
+                cached_prompt_future: Future[SpeakerPrompt] = Future()
+                cached_prompt_future.set_result(self.prompt_cache[reference_key])
+                return cached_prompt_future
             elif reference_key not in self.pending_references:
-                self.submit_reference(reference_key, resolved, features)
+                return self.submit_reference(reference_key, resolved, features)
             else:
-                pass
+                return self.pending_references[reference_key]
 
     def release_reference(self, request_id: str) -> None:
         """Unpin a request's prompt once its batch consumed it or it was aborted."""

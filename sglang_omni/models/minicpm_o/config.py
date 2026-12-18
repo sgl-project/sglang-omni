@@ -95,7 +95,10 @@ def thinker_stage(
         route_fn=(
             f"{PKG}.routing.resolve_thinker_next_stages" if speech_enabled else None
         ),
-        stream_to=["decode"],
+        stream_to=["decode", "talker"] if speech_enabled else ["decode"],
+        stream_done_to_fn=(
+            f"{PKG}.routing.thinker_stream_targets" if speech_enabled else None
+        ),
         project_payload={
             "decode": f"{PKG}.routing.project_thinker_to_decode",
             **(
@@ -128,6 +131,9 @@ def talker_stage(
         factory=FactoryArgs(max_seq_len=4096),
         gpu=gpu,
         next="code2wav",
+        stream_to=["code2wav"],
+        stream_done_to_fn=f"{PKG}.routing.talker_stream_targets",
+        can_accept_stream_before_payload=True,
         project_payload={
             "code2wav": f"{PKG}.routing.project_talker_to_code2wav",
         },
@@ -184,7 +190,8 @@ def code2wav_stage(*, gpu: int, process: str) -> MiniCPMOCode2WavStageConfig:
         # As SGLang Omni Runtime moves better, we shall probably wait several
         # ms for grouping the batchs, but right now, set it to 0.0.
         gpu=gpu,
-        wait_for=["talker", "reference"],
+        can_accept_stream_before_payload=True,
+        wait_for=["talker", "reference", "preprocessing"],
         wait_for_fn=f"{PKG}.routing.resolve_code2wav_wait_sources",
         merge_fn=f"{PKG}.merge.merge_for_code2wav",
         terminal=True,
@@ -204,7 +211,10 @@ def text_stages() -> list[StageConfig]:
 
 def speech_stages() -> list[StageConfig]:
     preprocessing = preprocessing_stage(gpu=0, process="pipeline")
-    preprocessing.next.append("reference")
+    preprocessing.next.extend(["reference", "code2wav"])
+    preprocessing.project_payload["code2wav"] = (
+        f"{PKG}.routing.project_preprocessing_to_reference"
+    )
     preprocessing.route_fn = f"{PKG}.routing.resolve_speech_preprocessing_next_stages"
     preprocessing.project_payload["reference"] = (
         f"{PKG}.routing.project_preprocessing_to_reference"
@@ -260,6 +270,9 @@ class MiniCPMOPipelineConfig(PipelineConfig):
 class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
     """Text and speech pipeline producing one waveform per request."""
 
+    # note (goldenfox2025): both Talker and Code2Wav can receive chunks before any payload identifies a new submission.
+    isolate_stream_request_ids: ClassVar[bool] = True
+
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         THINKER_STAGE: EngineStageConfig,
         "talker": EngineStageConfig,
@@ -273,6 +286,9 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
         )
     )
 
+    speech_request_validator_factory: ClassVar[str] = (
+        f"{PKG}.speech_validation.MiniCPMOSpeechValidator"
+    )
     terminal_stages_fn: str | None = f"{PKG}.routing.resolve_terminal_stages"
     stages: list[StageConfig] = Field(default_factory=speech_stages)
     mps: Literal["off", "on", "auto"] = "auto"

@@ -59,6 +59,7 @@ class SpeechAudioStream:
 
     output_sample_rate: int | None
     speed: float
+    continuous_speed: bool = False
     emitted_samples: int = field(default=0, init=False)
     source_sample_rate: int | None = field(default=None, init=False)
     resampler: soxr.ResampleStream | None = field(default=None, init=False)
@@ -74,9 +75,14 @@ class SpeechAudioStream:
         assert source_sample_rate > 0
         if self.source_sample_rate is None:
             self.source_sample_rate = source_sample_rate
-            if self.sample_rate != source_sample_rate:
+            input_rate = (
+                source_sample_rate * self.speed
+                if self.continuous_speed
+                else source_sample_rate
+            )
+            if self.sample_rate != input_rate:
                 self.resampler = soxr.ResampleStream(
-                    source_sample_rate, self.sample_rate, num_channels=1
+                    input_rate, self.sample_rate, num_channels=1
                 )
             else:
                 pass
@@ -114,7 +120,7 @@ class SpeechAudioStream:
             return None
         else:
             pass
-        if self.speed != 1.0:
+        if self.speed != 1.0 and not self.continuous_speed:
             audio, _ = apply_speed(audio, self.speed, source_sample_rate)
         else:
             pass

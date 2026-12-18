@@ -135,6 +135,8 @@ class PreparedSpeechReferences:
 class SpeechRequestValidator:
     """Validate and lower OpenAI-compatible TTS requests."""
 
+    continuous_stream_speed: bool = False
+
     def __init__(
         self,
         *,

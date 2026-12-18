@@ -14,13 +14,14 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from sglang_omni.client import GenerateChunk
-from sglang_omni.client.audio import encode_audio
+from sglang_omni.client.audio import encode_audio, encode_pcm
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateRequest, SpeechResult
 from sglang_omni.config import CustomVoiceConfig
 from sglang_omni.models.firered_tts3.speech_validation import (
     FireRedTTS3SpeechRequestValidator,
 )
+from sglang_omni.models.minicpm_o.speech_validation import MiniCPMOSpeechValidator
 from sglang_omni.serve import create_app
 from sglang_omni.serve import speech_ws as speech_ws_module
 from sglang_omni.serve.protocol import SpeechStreamSessionConfig
@@ -1281,16 +1282,22 @@ async def wait_for_buffered_receive(session: SpeechWebSocketSession) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sample_rate", "stream_audio"),
-    [(8000, False), (44100, True)],
+    ("sample_rate", "stream_audio", "speed"),
+    [(8000, False, 1.0), (44100, True, 1.0), (36000, True, 1.5)],
 )
 def test_speech_websocket_resamples_audio_and_reports_output_rate(
-    sample_rate: int, stream_audio: bool
+    sample_rate: int, stream_audio: bool, speed: float
 ) -> None:
-    """WebSocket audio metadata and payload must use the requested rate in both modes."""
-    audio = np.linspace(-0.5, 0.5, 24001, dtype=np.float32)
-    speech_client = FixedSpeechClient(audio)
-    client = TestClient(create_app(speech_client, model_name="tts"))
+    """At 1.5x, 24 kHz samples play at 36 kHz without any interpolation."""
+    audio = np.linspace(-0.5, 0.5, 4801, dtype=np.float32)
+    validator = MiniCPMOSpeechValidator if speed != 1.0 else SpeechRequestValidator
+    client = TestClient(
+        create_app(
+            FixedSpeechClient(audio),
+            model_name="tts",
+            speech_request_validator_cls=validator,
+        )
+    )
     audio_bytes = bytearray()
     with client.websocket_connect("/v1/audio/speech/stream") as websocket:
         websocket.send_json(
@@ -1298,6 +1305,7 @@ def test_speech_websocket_resamples_audio_and_reports_output_rate(
                 response_format="pcm",
                 stream_audio=stream_audio,
                 sample_rate=sample_rate,
+                speed=speed,
             )
         )
         assert websocket.receive_json()["type"] == "session.configured"
@@ -1314,8 +1322,12 @@ def test_speech_websocket_resamples_audio_and_reports_output_rate(
                 assert done["type"] == "audio.done" and done["error"] is False
                 assert done["total_bytes"] == len(audio_bytes)
                 break
-    expected_pcm = encode_audio(
-        audio, response_format="pcm", output_sample_rate=sample_rate
-    ).audio_bytes
+    expected_pcm = (
+        encode_pcm(audio, sample_rate)
+        if speed != 1.0
+        else encode_audio(
+            audio, response_format="pcm", output_sample_rate=sample_rate
+        ).audio_bytes
+    )
     assert audio_bytes == expected_pcm
-    assert len(audio_bytes) == round(audio.size * sample_rate / 24000) * 2
+    assert len(audio_bytes) == round(audio.size * sample_rate / (24000 * speed)) * 2

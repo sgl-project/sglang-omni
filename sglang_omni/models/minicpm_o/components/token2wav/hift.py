@@ -29,6 +29,7 @@ from torch.nn.utils.parametrizations import weight_norm
 
 from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
     HiftBodyCudaGraphRunner,
+    HiftDecodeBody,
 )
 from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
     ResBlock,
@@ -228,6 +229,7 @@ class HiFTGenerator(nn.Module):
             ConvRNNF0Predictor() if f0_predictor is None else f0_predictor
         )
         self.noise_generator: torch.Generator | None = None
+        self.compiled_decode_body: HiftDecodeBody | None = None
         self.body_graph_runner: HiftBodyCudaGraphRunner | None = None
 
     def stft(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -265,13 +267,19 @@ class HiFTGenerator(nn.Module):
             pass
         return inverse_transform
 
-    def decode(self, x: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+    def decode(
+        self, x: torch.Tensor, s: torch.Tensor, *, eager: bool = False
+    ) -> torch.Tensor:
         s_stft_real, s_stft_imag = self.stft(s.squeeze(1))
         s_stft = torch.cat([s_stft_real, s_stft_imag], dim=1)
-        if self.body_graph_runner is None:
+        if eager:
             magnitude, phase = self.decode_body(x, s_stft)
-        else:
+        elif self.body_graph_runner is not None:
             magnitude, phase = self.body_graph_runner.run(x, s_stft)
+        elif self.compiled_decode_body is not None:
+            magnitude, phase = self.compiled_decode_body(x, s_stft)
+        else:
+            magnitude, phase = self.decode_body(x, s_stft)
         x = self.istft(magnitude, phase)
         x = torch.clamp(x, -self.audio_limit, self.audio_limit)
         return x
@@ -319,23 +327,38 @@ class HiFTGenerator(nn.Module):
 
     @torch.inference_mode()
     def forward(
-        self, speech_feat: torch.Tensor, cache_source: torch.Tensor | None = None
+        self,
+        speech_feat: torch.Tensor,
+        cache_source: torch.Tensor | None = None,
+        *,
+        noise_generators: list[torch.Generator] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.noise_generator is None:
+        fundamental_frequency = self.f0_predictor(speech_feat)
+        frequencies = self.f0_upsamp(fundamental_frequency[:, None]).transpose(1, 2)
+        if noise_generators is not None:
+            source_signal = torch.cat(
+                [
+                    self.m_source(row, generator)[0]
+                    for row, generator in zip(
+                        frequencies.split(1), noise_generators, strict=True
+                    )
+                ]
+            )
+        elif self.noise_generator is None:
             # note (zhaochenyang20): vocoder noise must not advance a colocated sampler's RNG.
             # note (0xtoward): fixed seed keeps waveforms repeatable when code2wav owns a process.
             noise_generator = torch.Generator(device=speech_feat.device)
             noise_generator.manual_seed(HIFT_NOISE_SEED)
             self.noise_generator = noise_generator
+            source_signal = self.m_source(frequencies, noise_generator)[0]
         else:
-            noise_generator = self.noise_generator
-        fundamental_frequency = self.f0_predictor(speech_feat)
-        source_signal = self.f0_upsamp(fundamental_frequency[:, None]).transpose(1, 2)
-        source_signal, _, _ = self.m_source(source_signal, noise_generator)
+            source_signal = self.m_source(frequencies, self.noise_generator)[0]
         source_signal = source_signal.transpose(1, 2)
         if cache_source is not None and cache_source.shape[2]:
             source_signal[:, :, : cache_source.shape[2]] = cache_source
         else:
             pass
-        generated_speech = self.decode(x=speech_feat, s=source_signal)
+        generated_speech = self.decode(
+            x=speech_feat, s=source_signal, eager=noise_generators is not None
+        )
         return (generated_speech, source_signal)

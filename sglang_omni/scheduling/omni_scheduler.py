@@ -6285,7 +6285,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         if len(self.completed_request_ids) >= _COMPLETED_REQUEST_ID_LIMIT:
-            del self.completed_request_ids[next(iter(self.completed_request_ids))]
+            self.completed_request_ids.pop(next(iter(self.completed_request_ids)))
         else:
             pass
         self.completed_request_ids[request_id] = None
@@ -6306,7 +6306,7 @@ class OmniScheduler(Generic[RequestDataT]):
         # admitted.
         evict_count = len(pending) - _PENDING_STREAM_REQUEST_RETAINED + 1
         for stale_request_id in list(islice(pending, evict_count)):
-            del pending[stale_request_id]
+            pending.pop(stale_request_id)
         logger.warning(
             "OmniScheduler evicted %d pending stream request(s) after reaching "
             "the %d-request limit",
