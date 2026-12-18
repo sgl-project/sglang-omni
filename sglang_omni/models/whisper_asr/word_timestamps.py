@@ -131,11 +131,14 @@ class BeamWordAlignment:
     tokenizer: WhisperTokenizer
     language: str
 
-    def finish(self) -> StagePayload:
+    def wait_for_copy(self) -> None:
         if self.copied is not None:
             self.copied.synchronize()
         else:
             pass
+
+    def finish(self) -> StagePayload:
+        self.wait_for_copy()
         response = self.result.data
         assert isinstance(response, dict)
         hypotheses = response["n_best"]

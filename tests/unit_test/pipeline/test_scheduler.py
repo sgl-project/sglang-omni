@@ -111,6 +111,7 @@ from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleSched
 from sglang_omni.scheduling.types import (
     DeferredResult,
     ModelRunnerOutput,
+    PreparedResult,
     RequestOutput,
     SchedulerOutput,
     SchedulerRequest,
@@ -4046,9 +4047,11 @@ def test_stream_output_sets_finish_reason_and_drains_runner_before_terminal() ->
 
 
 @pytest.mark.parametrize(
-    "outcome", ["complete", "abort", "pause", "error", "prepare_error"]
+    "outcome", ["complete", "abort", "pause", "error", "prepare_error", "bytes", "stop"]
 )
-def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
+def test_slow_host_result_does_not_hold_up_other_requests(
+    outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A slow result must release its request and let ordinary results overtake it."""
     scheduler = object.__new__(OmniScheduler)
     init_terminal_output_state(scheduler)
@@ -4067,11 +4070,25 @@ def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
     scheduler.async_d2h_worker = None
     scheduler.running = True
     scheduler.max_running_requests = 2 if outcome == "pause" else 1
+    if outcome == "bytes":
+        scheduler.max_running_requests = 8
+        scheduler.max_pending_result_bytes = 15
+    else:
+        pass
+    traces = []
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "_emit_model_path_end",
+        lambda rid, *, status: traces.append((rid, status)),
+    )
     started = threading.Event()
     release = threading.Event()
 
     prepared = []
     finished = []
+    discarded = []
+    discard_started = threading.Event()
+    copy_done = threading.Event()
 
     def prepare(rid: str):
         prepared.append(rid)
@@ -4089,9 +4106,15 @@ def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
             else:
                 return new_stage_payload(rid)
 
-        return finish
+        def discard() -> None:
+            discarded.append(rid)
+            discard_started.set()
+            assert copy_done.wait(timeout=5)
+
+        return PreparedResult(finish=finish, discard=discard)
 
     def completed_request(request_id: str) -> SimpleNamespace:
+        scheduler.prefill_start_done.add(request_id)
         data = SimpleNamespace(prefill_input_embeds=None, decode_input_embeds=None)
         data.req = SimpleNamespace(
             rid=request_id,
@@ -4106,7 +4129,7 @@ def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
 
     slow = completed_request("slow")
     scheduler.result_adapter = lambda data: DeferredResult(
-        lambda: prepare(data.req.rid)
+        lambda: prepare(data.req.rid), buffer_bytes=8
     )
     try:
         if outcome == "prepare_error":
@@ -4115,7 +4138,9 @@ def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
             assert failed.type == "error"
             assert str(failed.data) == "preparation failed"
             assert scheduler.active_request_ids() == []
-            assert not scheduler.pending_result_cancellations
+            assert not scheduler.pending_results
+            assert traces == [("failed", "error")]
+            traces.clear()
             prepared.clear()
         else:
             pass
@@ -4128,7 +4153,9 @@ def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
             assert scheduler.active_request_ids() == ["queued", "slow"]
         else:
             pass
+        assert not traces
         scheduler.stream_output([completed_request("overflow")])
+        assert traces == [("overflow", "error")]
         assert prepared == (["slow", "queued"] if outcome == "pause" else ["slow"])
         rejected = scheduler.outbox.get_nowait()
         assert rejected.request_id == "overflow"
@@ -4140,7 +4167,21 @@ def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
         assert plain.request_id == "plain"
         assert plain.type == "result"
         assert scheduler.outbox.empty()
-        if outcome == "abort":
+        assert traces == [("overflow", "error"), ("plain", "success")]
+        if outcome == "stop":
+            scheduler.scheduler_thread_id = threading.get_ident()
+            stopped = threading.Event()
+
+            def stop_from_stage() -> None:
+                scheduler.stop()
+                stopped.set()
+
+            stage = threading.Thread(target=stop_from_stage)
+            stage.start()
+            assert stopped.wait(timeout=2)
+            stage.join(timeout=2)
+            assert scheduler.result_executor is not None
+        elif outcome == "abort":
             scheduler.enable_overlap = True
             scheduler.abort("slow")
             assert scheduler.active_request_ids() == []
@@ -4160,17 +4201,32 @@ def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
                 ]
                 == 0
             )
+            release.set()
+            assert discard_started.wait(timeout=5)
+            assert "queued" in scheduler.pending_results
+            assert scheduler.pending_results["queued"].buffer_bytes == 8
+            scheduler.max_running_requests = 1
+            with pytest.raises(QueueFullError):
+                scheduler.reserve_request_result("over-limit", 1)
         else:
             pass
     finally:
+        copy_done.set()
         release.set()
         scheduler.shutdown_resources()
+    assert discarded == (["queued"] if outcome == "pause" else [])
     assert finished == ["slow"]
-    assert not scheduler.pending_result_cancellations
+    assert not scheduler.pending_results
     assert scheduler.active_request_ids() == []
-    if outcome in {"abort", "pause"}:
+    if outcome in {"abort", "pause", "stop"}:
         assert scheduler.outbox.empty()
+        assert sorted(traces[2:]) == (
+            [("queued", "aborted"), ("slow", "aborted")]
+            if outcome == "pause"
+            else [("slow", "aborted")]
+        )
     else:
+        assert traces[2:] == [("slow", "error" if outcome == "error" else "success")]
         terminal = scheduler.outbox.get_nowait()
         assert terminal.request_id == "slow"
         if outcome == "error":

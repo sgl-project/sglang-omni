@@ -49,10 +49,19 @@ ValueT = TypeVar("ValueT", default=object)
 
 
 @dataclass(slots=True, frozen=True)
-class DeferredResult:
-    """After admission, prepare on the decode thread and return a host-only callback."""
+class PreparedResult:
+    """Finish or discard on the host worker, waiting for any outstanding copy."""
 
-    prepare: Callable[[], Callable[[], StagePayload]]
+    finish: Callable[[], StagePayload]
+    discard: Callable[[], None]
+
+
+@dataclass(slots=True, frozen=True)
+class DeferredResult:
+    """Reserve host memory before preparing a result on the decode thread."""
+
+    prepare: Callable[[], PreparedResult]
+    buffer_bytes: int
 
 
 class CompletionFuture(Protocol):

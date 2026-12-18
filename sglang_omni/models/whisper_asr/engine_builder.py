@@ -704,13 +704,13 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
 
         def align_words(
             data: WhisperASRRequestData, result: StagePayload
-        ) -> Callable[[], StagePayload]:
+        ) -> scheduling_types.PreparedResult:
             assert (
                 data.prompt_token_ids is not None and data.beam_hypotheses is not None
             )
             assert data.alignment_encoder_states is not None and alignment_heads
             assert prepare_beam_alignment is not None
-            return prepare_beam_alignment(
+            alignment = prepare_beam_alignment(
                 result=result,
                 engine_start_s=data.engine_start_s,
                 decoder=model.model.decoder,
@@ -722,7 +722,10 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
                 audio_duration_s=data.audio_duration_s,
                 alignment_heads=alignment_heads,
                 median_filter_width=model.config.median_filter_width,
-            ).finish
+            )
+            return scheduling_types.PreparedResult(
+                finish=alignment.finish, discard=alignment.wait_for_copy
+            )
 
         return request_builders.make_whisper_scheduler_adapters(
             has_alignment_heads=valid_heads,
