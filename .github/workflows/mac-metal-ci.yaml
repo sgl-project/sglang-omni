@@ -208,9 +208,13 @@ jobs:
           developer_dir="$(xcode-select -p 2>/dev/null || true)"
           echo "Active developer dir: ${developer_dir:-<unset>}"
           if ! metal_version="$(xcrun -sdk macosx metal --version 2>&1)"; then
-            echo "::error::Metal shader compiler (xcrun -sdk macosx metal) is unavailable (developer dir: ${developer_dir:-unset}). Install Xcode and the Metal Toolchain on this runner."
             echo "${metal_version}"
-            exit 1
+            if [[ "${metal_version}" != *"-downloadComponent MetalToolchain"* ]]; then
+              echo "::error::Metal shader compiler unavailable (developer dir: ${developer_dir:-unset})."
+              exit 1
+            fi
+            xcodebuild -downloadComponent MetalToolchain
+            metal_version="$(xcrun -sdk macosx metal --version)"
           fi
           sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
           echo "macOS SDK version: ${sdk_version}"
