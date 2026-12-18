@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Literal
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.environ import envs
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.utils import is_flashinfer_available
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
@@ -58,6 +57,8 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.utils.cpu import effective_cpu_count
 
 if is_flashinfer_available():
+    from sglang.srt.environ import envs
+
     from sglang_omni.model_runner.decode_attention_metadata import (
         install_decode_host_lengths,
     )
@@ -438,11 +439,16 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         else:
             return super().make_model_runner(model_worker, output_proc)
 
-    def post_cuda_graph_setup(
-        self, model: torch.nn.Module, server_args: ServerArgs
+    def setup_model_resources(
+        self,
+        model: WhisperForConditionalGeneration | None,
+        server_args: object,
+        *,
+        generation_cuda_graph_enabled: bool,
     ) -> None:
         if (
-            self.sglang_runner is not None
+            generation_cuda_graph_enabled
+            and self.sglang_runner is not None
             and not self.speculative_num_steps
             and is_flashinfer_available()
             and not envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.get()
@@ -454,13 +460,6 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         else:
             pass
 
-    def setup_model_resources(
-        self,
-        model: WhisperForConditionalGeneration | None,
-        server_args: object,
-        *,
-        generation_cuda_graph_enabled: bool,
-    ) -> None:
         if not generation_cuda_graph_enabled or (
             not self.enable_encoder_cuda_graph
             and not (
