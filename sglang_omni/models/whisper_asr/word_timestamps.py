@@ -176,11 +176,6 @@ def align_beam_words(
         ]
         # note (zhumengzhiren): Merging a standalone space before timing would give the next word the space's start frame.
         words, word_tokens, groups = split_tokens(tokenizer, tokens)
-        if not any(word.strip() for word in words):
-            words_by_hypothesis.append([])
-            continue
-        else:
-            pass
         timings = [
             WordTiming(
                 word=word,
@@ -192,11 +187,18 @@ def align_beam_words(
             for word, pieces, group in zip(words, word_tokens, groups, strict=True)
         ]
         merge_punctuations(timings, "\"'“¿([{-", "\"'.。,，!！?？:：”)]}、")
-        words_by_hypothesis.append(
-            [
-                TranscriptWord(word=item.word, start=item.start, end=item.end)
-                for item in timings
-                if item.word
-            ]
-        )
+        # note (zhumengzhiren): Preserve separators inside the transcript without giving whitespace its own timestamp.
+        aligned_words: list[TranscriptWord] = []
+        separator = ""
+        for timing in timings:
+            if not timing.word.strip():
+                separator += timing.word
+            else:
+                aligned_words.append(
+                    TranscriptWord(
+                        word=separator + timing.word, start=timing.start, end=timing.end
+                    )
+                )
+                separator = ""
+        words_by_hypothesis.append(aligned_words)
     return words_by_hypothesis
