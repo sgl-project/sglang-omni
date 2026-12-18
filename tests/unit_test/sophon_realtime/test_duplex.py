@@ -446,3 +446,43 @@ def test_blips_far_apart_do_not_add_up_to_a_fallback() -> None:
         assert session.of(ResponseStarted) == []
 
     asyncio.run(scenario())
+
+
+def test_a_turn_question_in_flight_at_close_starts_no_reply() -> None:
+    """close does not wait for a hanging turn question; its answer, coming after the close, must not start a reply nobody would abort."""
+
+    class SlowIdle(FakeBackend):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            self.asking = asyncio.Event()
+            self.answer = asyncio.Event()
+
+        async def turn_probabilities(
+            self, samples: np.ndarray, language: str, assistant_said: str, state: str
+        ) -> list[float]:
+            if state == "idle":
+                self.asking.set()
+                await self.answer.wait()
+                return FINISHED
+            else:
+                return await super().turn_probabilities(
+                    samples, language, assistant_said, state
+                )
+
+    async def scenario() -> None:
+        backend = SlowIdle([])
+        session = Session(backend, language="en", evidence_bound=0.5)
+        await session.open()
+        feeding = asyncio.create_task(session.feed(0.6, voiced=True))
+        await backend.asking.wait()
+        await session.adapter.close()
+        backend.answer.set()
+        await feeding
+        assert backend.requests == []
+        assert session.of(ResponseStarted) == []
+        assert session.adapter.reply_task is None
+        # Units after the close are taken and ignored.
+        await session.feed(0.4, voiced=True)
+        assert backend.requests == []
+
+    asyncio.run(scenario())

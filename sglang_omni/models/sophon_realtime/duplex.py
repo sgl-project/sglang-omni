@@ -86,6 +86,8 @@ class SophonDuplexAdapter(InteractionAdapter):
         self.playback_control: PlaybackControlSink | None = None
         # The units, a client cancel and a truncate change the reply one at a time.
         self.lock = asyncio.Lock()
+        # note (BKtensor): close does not wait for the lock, a turn question can hang until its timeout; once closed, nothing starts a reply.
+        self.is_closed = False
         self.session_id = ""
         self.system_prompt = ""
         self.voice: str | None = None
@@ -144,7 +146,10 @@ class SophonDuplexAdapter(InteractionAdapter):
 
     async def process(self, unit: Unit) -> int:
         async with self.lock:
-            await self.listen(unit)
+            if self.is_closed:
+                pass
+            else:
+                await self.listen(unit)
         return unit.real_samples
 
     async def listen(self, unit: Unit) -> None:
@@ -311,6 +316,11 @@ class SophonDuplexAdapter(InteractionAdapter):
 
     async def start_reply(self, fallback: bool = False) -> None:
         assert self.emit is not None
+        if self.is_closed:
+            # A question that was in flight when the session closed: its answer starts nothing.
+            return
+        else:
+            pass
         self.turns += 1
         self.is_voice_heard = False
         self.heard_voice_ms = 0.0
@@ -530,6 +540,7 @@ class SophonDuplexAdapter(InteractionAdapter):
                 )
 
     async def close(self) -> None:
+        self.is_closed = True
         task, self.reply_task = self.reply_task, None
         if task is not None and not task.done():
             task.cancel()
