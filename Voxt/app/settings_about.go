@@ -37,6 +37,7 @@ func aboutDetails(c *ui.Context, state settingsAboutViewState) {
 // aboutDiagnostics is Settings → About's self-check and problem reporting.
 func aboutDiagnostics(c *ui.Context, state settingsAboutViewState, actions settingsAboutActions) {
 	t := c.Theme()
+	buttonWidth := widestButton(c, i18n.T("Run check"), i18n.T("Copy"), i18n.T("Save"), i18n.T("Report"))
 	if state.WhatsNew != "" {
 		settingRow(c, "about-whats-new", state.WhatsNew, "", func() {
 			if ui.Button(c.Key("about-whats-new"), i18n.T("Read")).Clicked() {
@@ -49,7 +50,7 @@ func aboutDiagnostics(c *ui.Context, state settingsAboutViewState, actions setti
 		if state.SelfChecking {
 			ui.Spinner(c)
 		}
-		if ui.Button(c.Key("about-check"), i18n.T("Run check")).Disabled(state.SelfChecking).Clicked() {
+		if ui.Button(c.Key("about-check"), i18n.T("Run check")).MinWidth(buttonWidth).Disabled(state.SelfChecking).Clicked() {
 			actions.runSelfCheck()
 		}
 	})
@@ -70,17 +71,17 @@ func aboutDiagnostics(c *ui.Context, state settingsAboutViewState, actions setti
 
 	sectionTitle(c, i18n.T("Report a problem"))
 	settingRow(c, "about-copy", i18n.T("Copy diagnostics"), i18n.T("Versions, the Mac, models, folders and self-check results. No text or audio."), func() {
-		if ui.Button(c.Key("about-copy"), i18n.T("Copy")).Clicked() {
+		if ui.Button(c.Key("about-copy"), i18n.T("Copy")).MinWidth(buttonWidth).Clicked() {
 			actions.copyDiagnostics(c.Services())
 		}
 	})
 	settingRow(c, "about-bundle", i18n.T("Save a diagnostic bundle"), i18n.T("A ZIP of the diagnostics, logs and settings to attach to a report."), func() {
-		if ui.Button(c.Key("about-bundle"), i18n.T("Save…")).Clicked() {
+		if ui.Button(c.Key("about-bundle"), i18n.T("Save")).MinWidth(buttonWidth).Clicked() {
 			actions.saveBundle()
 		}
 	})
 	settingRow(c, "about-bug", i18n.T("Report a bug"), i18n.T("Opens a new issue on GitHub in your browser, with the diagnostics filled in. Nothing is sent until you submit it."), func() {
-		if ui.Button(c.Key("about-bug"), i18n.T("Report…")).Clicked() {
+		if ui.Button(c.Key("about-bug"), i18n.T("Report")).MinWidth(buttonWidth).Clicked() {
 			actions.reportBug(c.Services())
 		}
 	})

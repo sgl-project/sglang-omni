@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Protocol
 
 import pytest
 import yaml
@@ -31,6 +32,7 @@ ENTRY_WORKFLOWS = (
     ".github/workflows/omni-ci.yaml",
     ".github/workflows/omni-cpu-ci.yaml",
     ".github/workflows/omni-xpu-ci.yaml",
+    ".github/workflows/omni-npu-ci.yaml",
     ".github/workflows/mac-ci.yaml",
     ".github/workflows/mac-metal-ci.yaml",
 )
@@ -187,6 +189,21 @@ class FakeRepository:
             raise AssertionError(f"Unexpected API path: {path}")
 
 
+class SlashCommandRunner(Protocol):
+    def __call__(
+        self,
+        pull_request: SimpleNamespace,
+        comment: SimpleNamespace,
+        repository: FakeRepository,
+        comment_body: str,
+        *,
+        comment_action: str = "created",
+        actor_login: str = "maintainer",
+        user_login: str = "maintainer",
+        user_permissions: dict[str, bool | str] | None = None,
+    ) -> None: ...
+
+
 def load_module(module_name: str, file_path: Path) -> ModuleType:
     specification = importlib.util.spec_from_file_location(module_name, file_path)
     assert specification is not None and specification.loader is not None
@@ -209,7 +226,7 @@ def parse_key_value_file(path: Path) -> dict[str, str]:
 def make_label_event(actor: str | None, action: str = "labeled") -> dict[str, object]:
     return {
         "event": action,
-        "label": {"name": "ci-approved"},
+        "label": {"name": "approved-to-run-ci"},
         "actor": {"login": actor} if actor else None,
     }
 
@@ -314,7 +331,9 @@ def assert_verified_checkout(
 
 
 @pytest.fixture
-def approval_module() -> ModuleType:
+def approval_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    load_module("resolve_ci_labels", SCRIPTS_DIR / "resolve_ci_labels.py")
     return load_module("pr_ci_approval", SCRIPTS_DIR / "pr_ci_approval.py")
 
 
@@ -340,6 +359,66 @@ def slash_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     else:
         pass
     return load_module("slash_command_handler", SLASH_HANDLER_PATH)
+
+
+@pytest.fixture
+def slash_command_runner(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> SlashCommandRunner:
+    def run(
+        pull_request: SimpleNamespace,
+        comment: SimpleNamespace,
+        repository: FakeRepository,
+        comment_body: str,
+        *,
+        comment_action: str = "created",
+        actor_login: str = "maintainer",
+        user_login: str = "maintainer",
+        user_permissions: dict[str, bool | str] | None = None,
+    ) -> None:
+        comment.id = 9001
+        repository.get_issue = lambda number: SimpleNamespace(
+            get_comment=lambda comment_id: comment
+        )
+        monkeypatch.setattr(
+            slash_module,
+            "Github",
+            lambda auth: SimpleNamespace(get_repo=lambda name: repository),
+        )
+        selected_permissions = (
+            user_permissions
+            if user_permissions is not None
+            else (
+                {"can_tag_run_ci_label": True, "can_rerun_failed_ci": True}
+                if user_login == "maintainer"
+                else None
+            )
+        )
+        monkeypatch.setattr(
+            slash_module,
+            "load_permissions",
+            lambda username: selected_permissions,
+        )
+        monkeypatch.setattr(slash_module.time, "sleep", lambda seconds: None)
+        monkeypatch.setattr(
+            sys.modules["pr_ci_approval"],
+            "github_api_json",
+            repository.github_api_json,
+        )
+        for name, value in {
+            "REPO_FULL_NAME": repository.full_name,
+            "PR_NUMBER": str(pull_request.number),
+            "COMMENT_ID": "1",
+            "COMMENT_BODY": comment_body,
+            "COMMENT_ACTION": comment_action,
+            "USER_LOGIN": user_login,
+            "ACTOR_LOGIN": actor_login,
+        }.items():
+            monkeypatch.setenv(name, value)
+        slash_module.main()
+
+    return run
 
 
 @pytest.mark.parametrize(
@@ -373,7 +452,7 @@ def test_run_check_approval_enforces_event_source_and_pr_approval(
     write_pull_request_event(tmp_path, monkeypatch, event_name, head_repo)
     pull_request, _ = make_pull_request()
     if approved:
-        pull_request.add_to_labels("ci-approved")
+        pull_request.add_to_labels("approved-to-run-ci")
     else:
         pass
     repository = FakeRepository({"maintainer": "write"}, [], pull_request)
@@ -413,7 +492,7 @@ def test_live_label_requires_latest_authorized_actor_across_pages(
     configured: bool,
     expected: bool,
 ) -> None:
-    pull_request, _ = make_pull_request(initial_labels=("ci-approved",))
+    pull_request, _ = make_pull_request(initial_labels=("approved-to-run-ci",))
     pull_request.label_events = (
         [make_label_event("github-actions[bot]")]
         + [{"event": "commented"}] * 99
@@ -436,6 +515,38 @@ def test_live_label_requires_latest_authorized_actor_across_pages(
         )
     else:
         pass
+
+
+def test_legacy_approval_label_alone_grants_nothing(
+    approval_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pull_request, _ = make_pull_request(
+        initial_labels=("run-unit-test-ci-only", "ci-approved")
+    )
+    pull_request.label_events.append(
+        {
+            "event": "labeled",
+            "label": {"name": "ci-approved"},
+            "actor": {"login": "github-actions[bot]"},
+        }
+    )
+    repository = FakeRepository({}, [], pull_request)
+    monkeypatch.setattr(approval_module, "github_api_json", repository.github_api_json)
+
+    assert not approval_module.has_authorized_approval_label(
+        "token", repository.full_name, 42, HEAD_SHA
+    )
+    approved, needs_secbot, reason, _ = approval_module.evaluate_mode_approval(
+        "token",
+        repository.full_name,
+        42,
+        HEAD_SHA,
+        approval_mode="commit",
+        base_sha=BASE_SHA,
+    )
+    assert approved is False
+    assert needs_secbot is False
+    assert "lacks authorized approved-to-run-ci" in reason
 
 
 def test_pr_ci_gate_executes_for_pull_request_target(
@@ -520,7 +631,7 @@ def test_approve_pull_request_ci_checks_provenance_permissions_and_explicit_sha(
     )
 
     assert result is expected
-    assert ("ci-approved" in pull_request.labels) is expected
+    assert ("approved-to-run-ci" in pull_request.labels) is expected
     assert repository.statuses == {}
 
 
@@ -620,7 +731,7 @@ def test_rerun_matching_workflows_prefers_pull_request_target_over_legacy_pull_r
         created_at=COMMENT_TIME,
         skipped_for_approval=False,
     )
-    pull_request.add_to_labels("ci-approved")
+    pull_request.add_to_labels("approved-to-run-ci")
     repository = FakeRepository(
         {"maintainer": "write"}, [target_run, legacy_run], pull_request
     )
@@ -660,7 +771,7 @@ def test_legacy_voxt_nightly_pull_request_runs_refuse_reruns(
 ) -> None:
     pull_request, _ = make_pull_request()
     if approved:
-        pull_request.add_to_labels("ci-approved")
+        pull_request.add_to_labels("approved-to-run-ci")
     else:
         pass
     nightly_run = FakeWorkflowRun(
@@ -691,7 +802,7 @@ def test_legacy_mac_ci_pull_request_failure_refuses_rerun_failed_ci_with_reason(
 ) -> None:
     pull_request, comment = make_pull_request()
     comment.id = 9001
-    pull_request.add_to_labels("ci-approved")
+    pull_request.add_to_labels("approved-to-run-ci")
     mac_run = FakeWorkflowRun(
         30,
         workflow_id=6,
@@ -771,7 +882,7 @@ def test_legacy_mac_ci_pull_request_success_refuses_tag_and_rerun_ci_with_reason
     slash_module.main()
 
     assert "run-mac-ci" in pull_request.labels
-    assert "ci-approved" in pull_request.labels
+    assert "approved-to-run-ci" in pull_request.labels
     assert (mac_run.full_reruns, mac_run.failed_reruns) == (0, 0)
     assert comment.reactions == ["confused"]
     assert len(pull_request.comments) == 1
@@ -824,8 +935,8 @@ def test_one_command_approves_future_heads_and_label_removal_revokes_ci(
 
     slash_module.main()
 
-    assert "ci-approved" in pull_request.labels
-    assert "ci-approved" in repository.repository_labels
+    assert "approved-to-run-ci" in pull_request.labels
+    assert "approved-to-run-ci" in repository.repository_labels
     assert repository.runs[0].full_reruns == 1
     assert comment.reactions == ["+1"]
     for commit_sha in (HEAD_SHA, OTHER_SHA):
@@ -846,7 +957,7 @@ def test_one_command_approves_future_heads_and_label_removal_revokes_ci(
     assert not approval.has_authorized_approval_label(
         "token", repository.full_name, 42, HEAD_SHA
     )
-    pull_request.remove_from_labels("ci-approved")
+    pull_request.remove_from_labels("approved-to-run-ci")
     output_path = tmp_path / "revoked"
     assert approval.run_check_approval(output_path) == 0
     assert parse_key_value_file(output_path)["approved"] == "false"
@@ -859,15 +970,207 @@ def test_one_command_approves_future_heads_and_label_removal_revokes_ci(
     assert repository.runs[0].failed_reruns == 0
     repository.runs[0].conclusion = "cancelled"
     slash_module.main()
-    assert "ci-approved" in pull_request.labels
+    assert "approved-to-run-ci" in pull_request.labels
     assert repository.runs[0].full_reruns == 2
+
+
+def test_tag_and_rerun_lint_reruns_only_omni_gate_without_authorizing(
+    slash_command_runner: SlashCommandRunner,
+) -> None:
+    pull_request, comment = make_pull_request(initial_labels=())
+    omni_run = FakeWorkflowRun(10, skipped_for_approval=False, conclusion="failure")
+    repository = FakeRepository({}, [omni_run], pull_request)
+
+    slash_command_runner(pull_request, comment, repository, "/tag-and-rerun-ci lint")
+
+    assert "run-lint-only" in pull_request.labels
+    assert "approved-to-run-ci" not in pull_request.labels
+    assert omni_run.full_reruns == 1
+    assert comment.reactions == ["+1"]
+
+
+def test_tag_and_rerun_lint_keeps_an_existing_authorized_label(
+    slash_command_runner: SlashCommandRunner,
+) -> None:
+    pull_request, comment = make_pull_request(initial_labels=("approved-to-run-ci",))
+    pull_request.label_events.append(make_label_event("maintainer"))
+    omni_run = FakeWorkflowRun(10, skipped_for_approval=False)
+    repository = FakeRepository({}, [omni_run], pull_request)
+
+    slash_command_runner(pull_request, comment, repository, "/tag-and-rerun-ci lint")
+
+    assert {"run-lint-only", "approved-to-run-ci"}.issubset(pull_request.labels)
+    assert omni_run.full_reruns == 1
+
+
+def test_tag_and_rerun_lint_does_not_authorize_or_rerun_preexisting_hardware(
+    slash_command_runner: SlashCommandRunner,
+) -> None:
+    pull_request, comment = make_pull_request(initial_labels=("run-tts-ci",))
+    omni_run = FakeWorkflowRun(10, skipped_for_approval=False)
+    repository = FakeRepository({}, [omni_run], pull_request)
+
+    slash_command_runner(pull_request, comment, repository, "/tag-and-rerun-ci lint")
+
+    assert "run-lint-only" in pull_request.labels
+    assert "run-tts-ci" in pull_request.labels
+    assert "approved-to-run-ci" not in pull_request.labels
+    assert omni_run.full_reruns == 0
+    assert any("not authorized or rerun" in body for body in pull_request.comments)
+
+
+def test_tag_and_rerun_mixed_lint_and_hardware_uses_normal_authorization(
+    slash_command_runner: SlashCommandRunner,
+) -> None:
+    pull_request, comment = make_pull_request(initial_labels=())
+    omni_run = FakeWorkflowRun(10, skipped_for_approval=False)
+    repository = FakeRepository({"maintainer": "write"}, [omni_run], pull_request)
+
+    slash_command_runner(
+        pull_request, comment, repository, "/tag-and-rerun-ci lint tts"
+    )
+
+    assert {"run-lint-only", "run-tts-ci", "approved-to-run-ci"}.issubset(
+        pull_request.labels
+    )
+    assert omni_run.full_reruns == 1
+    assert comment.reactions == ["+1"]
+
+
+@pytest.mark.parametrize(
+    ("comment_action", "actor_login"),
+    [("edited", "maintainer"), ("created", "outsider")],
+    ids=["edited", "spoofed_actor"],
+)
+def test_tag_and_rerun_lint_requires_new_comment_from_actor(
+    slash_command_runner: SlashCommandRunner,
+    comment_action: str,
+    actor_login: str,
+) -> None:
+    pull_request, comment = make_pull_request(initial_labels=())
+    omni_run = FakeWorkflowRun(10, skipped_for_approval=False)
+    repository = FakeRepository({}, [omni_run], pull_request)
+
+    slash_command_runner(
+        pull_request,
+        comment,
+        repository,
+        "/tag-and-rerun-ci lint",
+        comment_action=comment_action,
+        actor_login=actor_login,
+    )
+
+    assert "run-lint-only" not in pull_request.labels
+    assert "approved-to-run-ci" not in pull_request.labels
+    assert omni_run.full_reruns == 0
+    assert comment.reactions == ["confused"]
+
+
+def test_lint_only_rerun_flag_does_not_bypass_mixed_hardware_selection(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pull_request, _ = make_pull_request(initial_labels=("run-lint-only", "run-tts-ci"))
+    omni_run = FakeWorkflowRun(10, skipped_for_approval=False)
+    repository = FakeRepository({"maintainer": "write"}, [omni_run], pull_request)
+    monkeypatch.setattr(
+        sys.modules["pr_ci_approval"], "github_api_json", repository.github_api_json
+    )
+
+    outcome = slash_module.rerun_matching_workflows(
+        repository,
+        pull_request,
+        full_rerun_workflows=frozenset({"Omni CI"}),
+        allow_lint_only_omni_rerun=True,
+    )
+
+    assert outcome.rerun_count == 0
+    assert omni_run.full_reruns == 0
+
+
+@pytest.mark.parametrize(
+    ("has_secbot_gate", "expected_reruns", "expected_rejections"),
+    [(True, 1, 0), (False, 0, 1)],
+    ids=["gated", "pre_gate"],
+)
+def test_lint_only_omni_rerun_still_enforces_commit_pre_gate_check(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    has_secbot_gate: bool,
+    expected_reruns: int,
+    expected_rejections: int,
+) -> None:
+    monkeypatch.setenv("CI_APPROVAL_MODE", "commit")
+    pull_request, _ = make_pull_request(initial_labels=("run-lint-only",))
+    omni_run = FakeWorkflowRun(
+        10, skipped_for_approval=True, has_secbot_gate=has_secbot_gate
+    )
+    repository = FakeRepository({}, [omni_run], pull_request)
+    monkeypatch.setattr(
+        sys.modules["pr_ci_approval"], "github_api_json", repository.github_api_json
+    )
+
+    outcome = slash_module.rerun_matching_workflows(
+        repository,
+        pull_request,
+        full_rerun_workflows=frozenset({"Omni CI"}),
+        allow_lint_only_omni_rerun=True,
+    )
+
+    assert outcome.rerun_count == expected_reruns
+    assert omni_run.full_reruns == expected_reruns
+    assert len(outcome.rejected_workflows) == expected_rejections
+    if expected_rejections:
+        assert "predates secbot-gate" in outcome.rejection_reasons[0]
+    else:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("labels", "expected_approved", "expected_needs_secbot"),
+    [
+        (("run-lint-only", "approved-to-run-ci"), False, False),
+        (("run-lint-only",), False, False),
+        (("run-lint-only", "run-tts-ci", "approved-to-run-ci"), False, True),
+        (("run-unit-test-ci-only", "approved-to-run-ci"), False, True),
+    ],
+    ids=[
+        "lint_only_authorized_label",
+        "lint_only_no_label",
+        "mixed_lint_hardware",
+        "hardware_only",
+    ],
+)
+def test_commit_mode_lint_only_never_authorizes_hardware_or_secbot(
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    labels: tuple[str, ...],
+    expected_approved: bool,
+    expected_needs_secbot: bool,
+) -> None:
+    pull_request, _ = make_pull_request(initial_labels=labels)
+    pull_request.label_events.append(make_label_event("maintainer"))
+    repository = FakeRepository({"maintainer": "write"}, [], pull_request)
+    monkeypatch.setattr(approval_module, "github_api_json", repository.github_api_json)
+
+    approved, needs_secbot, _, _ = approval_module.evaluate_mode_approval(
+        "token",
+        repository.full_name,
+        42,
+        HEAD_SHA,
+        approval_mode="commit",
+        base_sha=BASE_SHA,
+    )
+
+    assert approved is expected_approved
+    assert needs_secbot is expected_needs_secbot
 
 
 @pytest.mark.parametrize("trusted", [False, True])
 def test_approve_ci_replaces_only_unauthorized_existing_labels(
     slash_module: ModuleType, monkeypatch: pytest.MonkeyPatch, trusted: bool
 ) -> None:
-    pull_request, comment = make_pull_request(initial_labels=("ci-approved",))
+    pull_request, comment = make_pull_request(initial_labels=("approved-to-run-ci",))
     pull_request.label_events.append(
         make_label_event("maintainer" if trusted else "triage-user")
     )
@@ -883,7 +1186,7 @@ def test_approve_ci_replaces_only_unauthorized_existing_labels(
         repository, pull_request, comment, "maintainer", "maintainer", "created"
     )
 
-    assert "ci-approved" in pull_request.labels
+    assert "approved-to-run-ci" in pull_request.labels
     if trusted:
         assert pull_request.label_events == [make_label_event("maintainer")]
     else:
@@ -898,6 +1201,7 @@ def test_approve_ci_replaces_only_unauthorized_existing_labels(
     [
         ("Omni CI", ".github/workflows/omni-ci.yaml", True, (1, 0)),
         ("Omni CI", ".github/workflows/omni-ci.yaml", False, (0, 0)),
+        ("NPU CI", ".github/workflows/omni-npu-ci.yaml", False, (0, 0)),
         ("Mac CI", ".github/workflows/mac-ci.yaml", True, (1, 0)),
         ("Mac CI", ".github/workflows/mac-ci.yaml", False, (0, 0)),
         ("Voxt CI", ".github/workflows/voxtnew-ci.yaml", False, (0, 1)),
@@ -913,7 +1217,7 @@ def test_failed_job_reruns_recheck_approval_for_managed_workflows(
 ) -> None:
     pull_request, _ = make_pull_request()
     if approved:
-        pull_request.add_to_labels("ci-approved")
+        pull_request.add_to_labels("approved-to-run-ci")
     else:
         pass
     workflow_run = FakeWorkflowRun(
@@ -935,7 +1239,7 @@ def test_rerun_refuses_a_head_that_moved_after_the_command(
     pull_request, _ = make_pull_request()
     live_pull_request, _ = make_pull_request()
     live_pull_request.head.sha = OTHER_SHA
-    live_pull_request.add_to_labels("ci-approved")
+    live_pull_request.add_to_labels("approved-to-run-ci")
     workflow_run = FakeWorkflowRun(10)
     repository = FakeRepository({}, [workflow_run], live_pull_request)
     monkeypatch.setattr(
@@ -952,7 +1256,7 @@ def test_rerun_refuses_a_head_that_moved_after_the_command(
 def test_live_label_without_current_authorization_fails_closed(
     approval_module: ModuleType, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    pull_request, _ = make_pull_request(initial_labels=("ci-approved",))
+    pull_request, _ = make_pull_request(initial_labels=("approved-to-run-ci",))
     if state == "closed":
         pull_request.state = "closed"
         pull_request.label_events.append(make_label_event("github-actions[bot]"))
@@ -974,7 +1278,9 @@ def test_live_label_without_current_authorization_fails_closed(
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
-@pytest.mark.parametrize("removed_label", ["run-unit-test-ci-only", "ci-approved"])
+@pytest.mark.parametrize(
+    "removed_label", ["run-unit-test-ci-only", "approved-to-run-ci"]
+)
 def test_cancel_workflow_strictly_matches_pr_number_and_strips_path_ref(
     tmp_path: Path, removed_label: str
 ) -> None:
@@ -996,7 +1302,9 @@ def test_cancel_workflow_strictly_matches_pr_number_and_strips_path_ref(
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "GITHUB_OUTPUT": str(output_path),
             "LABELS_JSON": (
-                '["run-unit-test-ci-only"]' if removed_label == "ci-approved" else "[]"
+                '["run-unit-test-ci-only"]'
+                if removed_label == "approved-to-run-ci"
+                else "[]"
             ),
             "REMOVED_LABEL": removed_label,
         },
@@ -1006,8 +1314,8 @@ def test_cancel_workflow_strictly_matches_pr_number_and_strips_path_ref(
     )
     workflows = json.loads(parse_key_value_file(output_path)["workflows"])
     assert {"Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"}.issubset(workflows)
-    assert "ci-approved" in workflow["concurrency"]["group"]
-    assert "ci-approved" in workflow["concurrency"]["cancel-in-progress"]
+    assert "approved-to-run-ci" in workflow["concurrency"]["group"]
+    assert "approved-to-run-ci" in workflow["concurrency"]["cancel-in-progress"]
     script = steps["Cancel in-flight workflow runs for the PR"]["with"]["script"]
     stale_sha = "a" * 40
     harness = f"""
@@ -1019,6 +1327,7 @@ const allRuns = [
   makeRun(1005, "XPU CI", ".github/workflows/omni-xpu-ci.yaml", "XPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1006, "Mac Metal CI", ".github/workflows/mac-metal-ci.yaml", "Mac Metal CI (PR #42 @ {"b" * 40})"),
   makeRun(1007, "Mac CI", ".github/workflows/mac-ci.yaml", "Mac CI (PR #42 @ {"b" * 40})"),
+  makeRun(1008, "NPU CI", ".github/workflows/omni-npu-ci.yaml", "NPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1002, "Omni CI (PR #99 @ {stale_sha})", ".github/workflows/omni-ci.yaml@refs/heads/main", "Omni CI (PR #99 @ {stale_sha})"),
   makeRun(1003, "CPU CI (PR #99 @ {stale_sha})", ".github/workflows/omni-cpu-ci.yaml", "No title", [{{ number: 99 }}]),
 ];
@@ -1037,7 +1346,7 @@ process.env.WORKFLOWS_TO_CANCEL = JSON.stringify({json.dumps(workflows)});
         for line in result.stdout.splitlines()
         if line.startswith("RESULT:")
     ]
-    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1006, 1007]
+    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1006, 1007, 1008]
 
 
 def test_mark_omni_env_complete_records_checked_out_head_sha_over_github_sha(
@@ -1306,7 +1615,7 @@ def test_commit_mode_requires_authorized_label_and_secbot_or_human_override(
 ) -> None:
     pull_request, _ = make_pull_request(
         initial_labels=(
-            ("run-unit-test-ci-only", "ci-approved")
+            ("run-unit-test-ci-only", "approved-to-run-ci")
             if with_label
             else ("run-unit-test-ci-only",)
         )
@@ -1357,7 +1666,7 @@ def test_force_override_is_isolated_by_pr_number_base_sha_and_rejects_unscoped_c
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.label_events.append(make_label_event("maintainer"))
     repository = FakeRepository({"maintainer": "write"}, [], pull_request)
@@ -1422,7 +1731,7 @@ def test_pr_mode_shadow_requests_secbot_without_blocking_approval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.label_events.append(make_label_event("maintainer"))
     repository = FakeRepository({"maintainer": "write"}, [], pull_request)
@@ -1443,6 +1752,31 @@ def test_pr_mode_shadow_requests_secbot_without_blocking_approval(
     assert approved is True
     assert needs_secbot is True
     assert effective_base_sha == BASE_SHA
+
+
+def test_pr_mode_shadow_does_not_request_secbot_for_lint_only(
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pull_request, _ = make_pull_request(
+        initial_labels=("run-lint-only", "approved-to-run-ci")
+    )
+    pull_request.label_events.append(make_label_event("maintainer"))
+    repository = FakeRepository({"maintainer": "write"}, [], pull_request)
+    monkeypatch.setattr(approval_module, "github_api_json", repository.github_api_json)
+
+    approved, needs_secbot, _, _ = approval_module.evaluate_mode_approval(
+        "token",
+        repository.full_name,
+        42,
+        HEAD_SHA,
+        approval_mode="pr",
+        base_sha=BASE_SHA,
+        shadow_audit=True,
+    )
+
+    assert approved is True
+    assert needs_secbot is False
 
 
 def test_ordinary_approve_ci_adds_label_only_and_force_posts_four_tuple_override(
@@ -1470,7 +1804,7 @@ def test_ordinary_approve_ci_adds_label_only_and_force_posts_four_tuple_override
         )
         is True
     )
-    assert "ci-approved" in pull_request.labels
+    assert "approved-to-run-ci" in pull_request.labels
     assert workflow_run.full_reruns == 1
     assert repository.statuses == {}
 
@@ -1569,7 +1903,7 @@ def test_commit_mode_rejects_missing_audited_shas_or_missing_live_base(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.label_events.append(make_label_event("maintainer"))
     repository = FakeRepository({"maintainer": "write"}, [], pull_request)
@@ -1763,7 +2097,7 @@ def test_rerun_matching_workflows_allows_full_rerun_when_ci_approved_in_commit_m
 ) -> None:
     monkeypatch.setenv("CI_APPROVAL_MODE", "commit")
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.label_events.append(make_label_event("maintainer"))
     workflow_run = FakeWorkflowRun(10, skipped_for_approval=False)
@@ -1783,7 +2117,7 @@ def test_commit_mode_refuses_rerunning_pre_gate_workflow_run(
 ) -> None:
     monkeypatch.setenv("CI_APPROVAL_MODE", "commit")
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.label_events.append(make_label_event("maintainer"))
     pre_gate_run = FakeWorkflowRun(11, skipped_for_approval=True, has_secbot_gate=False)
@@ -1809,7 +2143,7 @@ def test_commit_mode_binds_force_override_to_live_base_sha(
 ) -> None:
     live_base_sha = "e" * 40
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.base.sha = live_base_sha
     pull_request.label_events.append(make_label_event("maintainer"))
@@ -1865,7 +2199,7 @@ def test_delegated_test_selection_permission_alone_cannot_approve_ci(
     monkeypatch: pytest.MonkeyPatch,
     collaborator_permission: str,
 ) -> None:
-    pull_request, _ = make_pull_request(initial_labels=("ci-approved",))
+    pull_request, _ = make_pull_request(initial_labels=("approved-to-run-ci",))
     pull_request.label_events.append(make_label_event("selector"))
     repository = FakeRepository({"selector": collaborator_permission}, [], pull_request)
     repository.permission_entries = {
@@ -1912,7 +2246,7 @@ def test_run_check_approval_outputs_live_base_sha_for_secbot_ingest(
 ) -> None:
     live_base_sha = "f" * 40
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.base.sha = live_base_sha
     pull_request.label_events.append(make_label_event("maintainer"))
@@ -1962,7 +2296,7 @@ def test_commit_mode_binds_success_verdict_to_live_base_and_head_shas(
     expected_approved: bool,
 ) -> None:
     pull_request, _ = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved")
+        initial_labels=("run-unit-test-ci-only", "approved-to-run-ci")
     )
     pull_request.label_events.append(make_label_event("maintainer"))
     repository = FakeRepository({"maintainer": "write"}, [], pull_request)
@@ -2026,7 +2360,7 @@ def test_unauthorized_approve_ci_unknown_flag_does_not_echo_bot_comment(
 def test_check_label_reports_whether_the_live_approval_label_is_authorized(
     approval_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    pull_request, _ = make_pull_request(initial_labels=("ci-approved",))
+    pull_request, _ = make_pull_request(initial_labels=("approved-to-run-ci",))
     pull_request.label_events = [make_label_event("github-actions[bot]")]
     repository = FakeRepository({}, [], pull_request)
     monkeypatch.setattr(approval_module, "github_api_json", repository.github_api_json)
@@ -2110,4 +2444,4 @@ def test_preview_docs_dispatches_only_for_authorized_commands_with_a_docs_build(
         assert pull_request.comments == []
     else:
         assert comment.reactions == ["confused"]
-    assert "ci-approved" not in pull_request.labels
+    assert "approved-to-run-ci" not in pull_request.labels

@@ -101,8 +101,8 @@ def only_audio(value: object) -> object:
 
 def audio_source_from_payload(payload: StagePayload) -> object:
     """Extended source resolver: MOSS accepts more sources than the shared
-    default (``audio_data``, single-item ``audios`` lists, metadata fallbacks,
-    and ``{"data"|"path"|"url": ...}`` dict entries)."""
+    default (audio_data, single-item audios lists, metadata fallbacks,
+    and {"data"|"path"|"url": ...} dict entries)."""
     inputs = payload.request.inputs
     if isinstance(inputs, dict):
         for key in ("audio_bytes", "bytes", "file", "audio_data"):

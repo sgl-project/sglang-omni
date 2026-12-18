@@ -5,6 +5,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import replace
+from typing import Annotated
+
+from pydantic import Field
 
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
@@ -13,6 +16,8 @@ from sglang_omni.proto.streams import (
     PCM16,
     SEGMENTATION_MODE,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     control_type,
@@ -20,6 +25,8 @@ from sglang_omni.proto.streams import (
 
 # note (Junnan Li): Retain audio so late speech.started events can recover the utterance onset.
 AUDIO_LOOKBACK_MS = 2000
+# note (wenyao): Cap the setting at half the audio lookback to allow for padding and delivery.
+MinimumSpeechDurationMs = Annotated[int, Field(ge=0, le=AUDIO_LOOKBACK_MS // 2)]
 OPEN_UTTERANCE = "open"
 FINISH_UTTERANCE = "finish"
 EMPTY_UTTERANCE = "empty"
@@ -98,6 +105,8 @@ class UtteranceSegmenter:
         elif event_type in (SPEECH_STOPPED, COMMIT) and self.is_open:
             self.is_open = False
             return [FINISH_UTTERANCE]
+        elif event_type in (SPEECH_PAUSED, SPEECH_RESUMED) and self.is_open:
+            return [chunk]
         elif event_type == COMMIT:
             return [EMPTY_UTTERANCE]
         else:

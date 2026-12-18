@@ -25,7 +25,6 @@ from sglang_omni.platforms.apple import AppleOmniPlatform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.device_graph import (
-    CudaDeviceGraphBackend,
     NpuDeviceGraphBackend,
     XpuDeviceGraphBackend,
 )
@@ -255,9 +254,19 @@ def test_a_non_reclaiming_capture_leaves_both_caches_alone(
     assert NpuDeviceGraphBackend().supports_non_reclaiming_capture() is False
 
     for backend, module_name, inference_mode_at_begin in (
-        (CudaDeviceGraphBackend(), "cuda", True),
+        (
+            CUDAOmniPlatform().get_device_graph_backend(torch.device("cuda", 0)),
+            "cuda",
+            True,
+        ),
+        (
+            ROCMOmniPlatform().get_device_graph_backend(torch.device("cuda", 0)),
+            "cuda",
+            False,
+        ),
         (XpuDeviceGraphBackend(), "xpu", False),
     ):
+        assert backend is not None
         module = getattr(torch, module_name)
         calls: list[str] = []
         begin_modes: list[bool] = []

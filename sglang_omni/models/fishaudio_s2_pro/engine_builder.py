@@ -145,6 +145,20 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
         else:
             pass
 
+        if current_platform.is_xpu():
+            # CUDA graph and torch.compile are not qualified for S2-Pro on XPU.
+            return {
+                "max_running_requests": 64,
+                "disable_cuda_graph": True,
+                "mem_fraction_static": 0.85,
+                "chunked_prefill_size": 8192,
+                "dtype": "bfloat16",
+                "enable_torch_compile": False,
+                "random_seed": int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF,
+            }
+        else:
+            pass
+
         sm_version = get_visible_gpu_sm_version(self.gpu_id)
         return {
             "max_running_requests": 64,
@@ -170,6 +184,10 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
                 )
             else:
                 pass
+            return
+        else:
+            pass
+        if current_platform.is_xpu():
             return
         else:
             pass

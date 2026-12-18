@@ -17,6 +17,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, RepositoryNotFoundEr
 import sglang_omni.platforms as platforms
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.schema import PipelineConfig
+from sglang_omni.models.fish_realtime.config import FishRealtimePipelineConfig
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.registry import resolve_variant
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
@@ -46,6 +47,7 @@ def restore_cudnn_switches() -> Iterator[None]:
 def pipeline_config(config_cls: type[PipelineConfig]) -> PipelineConfig:
     model_path = str(MODELS_DIR)
     profiles = {
+        FishRealtimePipelineConfig: "examples/fish_realtime/session.yaml",
         Qwen3OmniSessionPipelineConfig: "examples/qwen3_omni/session_h200.yaml",
         StreamingCascadePipelineConfig: "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml",
     }
