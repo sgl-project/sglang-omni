@@ -144,7 +144,8 @@ func (a *app) tryCard(c *uiContext, options tryOpts) {
 func (a *app) recordFeatureKeys(row *keyRow, event uiInputEvent, save func(string)) {
 	keys, ok := pressedKeys(event)
 	row.unknown = !ok
-	if ok {
+	row.refused = false
+	if ok && !refuseKeys(row, keys) {
 		row.text, row.edited = keys, false
 		save(keys)
 	}

@@ -1801,7 +1801,7 @@ def test_upstream_abort_translation_emits_only_on_entry_rank() -> None:
 def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     """OmniScheduler overrides upstream run_batch, so it must count forwards
     itself; otherwise forward_ct stays 0 and the SGLANG_TEST_RETRACT_INTERVAL
-    gate (``forward_ct % INTERVAL == 0``) fires every step. One forward per
+    gate (forward_ct % INTERVAL == 0) fires every step. One forward per
     sync run_batch and per async launch; resolve does no forward.
     """
 
@@ -5635,9 +5635,11 @@ def test_request_build_backlog_honors_configured_queue_limit(monkeypatch) -> Non
 
 
 @pytest.mark.parametrize("bind_late", [False, True])
+@pytest.mark.parametrize("blocking_completion", [False, True])
 def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
     monkeypatch,
     bind_late,
+    blocking_completion,
 ) -> None:
     """Initial and late runners receive the same execution bridge contract."""
     monkeypatch.setattr(
@@ -5693,13 +5695,15 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
     class ExecutionBridge:
         def __init__(self, **kwargs):
             self.future_map = kwargs["future_map"]
+            self.blocking_completion = kwargs["blocking_completion"]
 
     monkeypatch.setattr(
         "sglang_omni.model_runner.sglang_execution.SGLangExecutionBridge",
         ExecutionBridge,
     )
     model_runner = SimpleNamespace(
-        bind_execution_bridge=lambda bridge: observed.append(bridge)
+        blocking_completion=blocking_completion,
+        bind_execution_bridge=lambda bridge: observed.append(bridge),
     )
     tp_worker = SimpleNamespace(
         gpu_id=0,
@@ -5787,6 +5791,10 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         scheduler.bind_model_runner(model_runner)
 
     assert observed == [scheduler.execution_bridge]
+    assert (
+        scheduler.execution_bridge.blocking_completion
+        == model_runner.blocking_completion
+    )
     assert scheduler.future_map is future_map
     assert scheduler.execution_bridge.future_map is future_map
     assert scheduler.beam_coordinator.future_map is future_map

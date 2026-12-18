@@ -807,7 +807,7 @@ def resolve_x_vector_only_mode(
 
 
 def text_length_budget(text_tokens: int) -> int:
-    """The codec frames a target text of `text_tokens` tokens may take without an explicit max_new_tokens."""
+    """The codec frames a target text of text_tokens tokens may take without an explicit max_new_tokens."""
     return min(
         QWEN3_TTS_DEFAULT_MAX_NEW_TOKENS,
         math.ceil(

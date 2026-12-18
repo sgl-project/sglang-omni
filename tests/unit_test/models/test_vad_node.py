@@ -161,7 +161,7 @@ class Node:
 
 
 def scripted(script):
-    """VAD hooks whose sessions detect from `script`, and the detectors they built."""
+    """VAD hooks whose sessions detect from script, and the detectors they built."""
     detectors = []
 
     def new_detector(config: VADConfig) -> ScriptedDetector:

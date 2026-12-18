@@ -502,7 +502,7 @@ def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
 def get_extra_padding_for_conv1d(
     x: torch.Tensor, kernel_size: int, stride: int, padding_total: int = 0
 ) -> int:
-    """See `pad_for_conv1d`."""
+    """See pad_for_conv1d."""
     length = x.shape[-1]
     n_frames = (length - kernel_size + padding_total) / stride + 1
     ideal_length = (math.ceil(n_frames) - 1) * stride + (kernel_size - padding_total)
@@ -711,7 +711,7 @@ class Encoder(nn.Module):
         # Create first convolution
         self.block = [conv_class(1, d_model, kernel_size=7, padding=3)]
 
-        # Create EncoderBlocks that double channels as they downsample by `stride`
+        # Create EncoderBlocks that double channels as they downsample by stride
         for stride, n_t_layer in zip(strides, n_transformer_layers):
             d_model *= 2
             self.block += [
@@ -1036,7 +1036,7 @@ class DAC(BaseModel, CodecMixin):
             Audio data to encode
         sample_rate : int, optional
             Sample rate of audio data in Hz, by default None
-            If None, defaults to `self.sample_rate`
+            If None, defaults to self.sample_rate
         n_quantizers : int, optional
             Number of quantizers to use, by default None.
             If None, all quantizers are used.
