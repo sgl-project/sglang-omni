@@ -1764,7 +1764,7 @@ def test_failed_capture_restores_the_current_stream(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.accelerator
-def test_startup_capture_builds_the_ladder_for_both_sampled_signatures():
+def test_sampled_and_mixed_graphs_match_eager_after_startup() -> None:
     device = torch.device("cuda")
     talker = build_talker(device)
     all_sampled = ("sampled", 8, False, False, False)
@@ -1773,30 +1773,35 @@ def test_startup_capture_builds_the_ladder_for_both_sampled_signatures():
         (bucket, *mixed) for bucket in BUCKETS if bucket >= 2
     }
 
-    assert talker.capture_predictor_graphs(do_sample=True, top_k=5, top_p=1.0) == len(
-        expected_keys
+    startup_keys = (
+        {(1, *all_sampled)}
+        if sglang_model_module.current_platform.is_cuda()
+        else expected_keys
     )
-    assert set(talker.predictor_graphs) == expected_keys
-    assert talker.predictor_graph_startup_count == len(expected_keys)
+    startup = talker.capture_predictor_graphs(do_sample=True, top_k=5, top_p=1.0)
+    assert startup == len(startup_keys)
+    assert set(talker.predictor_graphs) == startup_keys
     assert talker.capture_predictor_graphs(do_sample=True, top_k=5, top_p=1.0) == 0
-    assert talker.predictor_graph_startup_count == len(expected_keys)
 
-    for batch_size in BUCKETS:
-        talker.prepare_decode_buffers(uniform_requests(batch_size, top_k=5))
+    for batch_size, *_, has_argmax_rows in sorted(expected_keys):
+        requests = uniform_requests(batch_size, top_k=5)
+        if has_argmax_rows:
+            requests[-1] = make_request(dosample=False)
+        else:
+            pass
+        talker.prepare_decode_buffers(requests)
         layer0, hidden, positions = step_inputs(batch_size, device)
         eager_codes, eager_embeds = run_eager(talker, layer0, hidden, positions)
         graph_codes, graph_embeds = run_forward(talker, layer0, hidden, positions)
         assert torch.equal(graph_codes, eager_codes)
         assert torch.equal(graph_embeds, eager_embeds)
 
-    talker.prepare_decode_buffers([make_request(top_k=5), make_request(dosample=False)])
-    layer0, hidden, positions = step_inputs(2, device)
-    eager_codes, eager_embeds = run_eager(talker, layer0, hidden, positions)
-    graph_codes, graph_embeds = run_forward(talker, layer0, hidden, positions)
-    assert torch.equal(graph_codes, eager_codes)
-    assert torch.equal(graph_embeds, eager_embeds)
-
-    assert len(talker.predictor_graphs) == len(expected_keys)
+    assert set(talker.predictor_graphs) == expected_keys
+    stats = talker.predictor_graph_stats()
+    assert stats["startup_graph_count"] == startup
+    assert stats["lazy_graph_count"] == len(expected_keys) - startup
+    assert stats["replays"] == len(expected_keys)
+    assert stats["eager_runs"] == 0
 
 
 @pytest.mark.accelerator
@@ -1807,10 +1812,9 @@ def test_startup_set_stays_outside_the_lazy_capture_budget(
     talker = build_talker(device)
     monkeypatch.setattr(sglang_model_module, "_PREDICTOR_GRAPH_MAX_LAZY_KEYS", 1)
     startup = talker.capture_predictor_graphs(do_sample=True, top_k=5, top_p=1.0)
-    assert startup > 1
-    layer0, hidden, positions = step_inputs(2, device)
 
     def assert_graph_matches(requests) -> None:
+        layer0, hidden, positions = step_inputs(len(requests), device)
         talker.prepare_decode_buffers(requests)
         eager_codes, eager_embeds = run_eager(talker, layer0, hidden, positions)
         graph_codes, graph_embeds = run_forward(talker, layer0, hidden, positions)
@@ -1825,11 +1829,16 @@ def test_startup_set_stays_outside_the_lazy_capture_budget(
     assert len(talker.predictor_graphs) == startup + 1
     assert talker.predictor_graph_capacity_fallback_count == 1
 
+    assert_graph_matches(uniform_requests(1, top_k=5))
+    assert talker.predictor_graph_capacity_fallback_count == 1
+
     assert_graph_matches(uniform_requests(2, top_k=5))
     assert_graph_matches([make_request(top_k=5), make_request(dosample=False)])
     assert len(talker.predictor_graphs) == startup + 1
     assert talker.predictor_graph_capture_count == startup + 1
-    assert talker.predictor_graph_capacity_fallback_count == 1
+    assert talker.predictor_graph_capacity_fallback_count == (
+        3 if sglang_model_module.current_platform.is_cuda() else 1
+    )
 
 
 @pytest.mark.accelerator
@@ -1857,10 +1866,15 @@ def test_startup_capture_failure_raises_and_restores_state(
     assert gc.isenabled()
 
 
+@pytest.mark.parametrize(
+    "cuda,buckets", [(True, BUCKETS), (True, (2, 4)), (False, BUCKETS)]
+)
 def test_signature_rule_is_shared_by_batch_and_startup_paths(
-    monkeypatch: pytest.MonkeyPatch,
-):
+    monkeypatch: pytest.MonkeyPatch, cuda: bool, buckets: tuple[int, ...]
+) -> None:
     talker = build_talker(torch.device("cpu"))
+    monkeypatch.setattr(sglang_model_module.current_platform, "is_cuda", lambda: cuda)
+    talker.predictor_graph_batch_sizes = buckets
     startup_keys: list[tuple] = []
 
     def record_capture(self, bucket_size, signature):
@@ -1895,7 +1909,14 @@ def test_signature_rule_is_shared_by_batch_and_startup_paths(
         talker.predictor_graphs.clear()
         startup_keys.clear()
         talker.capture_predictor_graphs(do_sample=dosample, top_k=top_k, top_p=top_p)
-        assert {key[1:] for key in startup_keys} == expected, (dosample, top_k, top_p)
+        if cuda and talker.sub_has_sampled_rows and 1 in buckets:
+            assert startup_keys == [(1, *batch_terms, False)]
+        else:
+            assert {key[1:] for key in startup_keys} == expected, (
+                dosample,
+                top_k,
+                top_p,
+            )
 
     talker.prepare_decode_buffers(
         [make_request(dosample=True), make_request(dosample=False)]

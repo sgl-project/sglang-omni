@@ -371,8 +371,8 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         from qwen_tts import Qwen3TTSModel
         from transformers import AutoProcessor
 
-        # note(ratish): the tokenizer and the predictor graphs live for the whole
-        # process, so they are attached before sglang reads free memory for the pool.
+        # note (swsqy): SGLang sizes the KV pool after loading the tokenizer and
+        # capturing the startup graphs. Deferred graphs use the remaining memory.
         model = model_worker.model_runner.model
         speech_tokenizer = qwen3_stages.load_qwen3_tts_tokenizer(
             checkpoint_dir,
@@ -432,8 +432,8 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
             )
         else:
             pass
-        # note(ratish): the bucket warmups also build cuDNN's attention plans,
-        # which otherwise land inside the first serving step of each batch size.
+        # note (swsqy): buckets skipped at startup may build their cuDNN
+        # attention plans on the first serving step for that batch size.
         subtalker = request_builders.resolve_subtalker_sampling(
             self.wrapper._merge_generate_kwargs()  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         )
