@@ -16,6 +16,8 @@ type sessionSlotViewState struct {
 }
 
 type settingsExperimentalViewState struct {
+	TasksOn    bool                   `json:"tasks_on,omitempty"`
+	TasksBusy  bool                   `json:"tasks_busy,omitempty"`
 	Sessions   []sessionSlotViewState `json:"sessions"`
 	SessionsOn bool                   `json:"sessions_on,omitempty"`
 	// SessionsUnsaved: sessions are on with Privacy's history off, so
@@ -45,6 +47,7 @@ type settingsExperimentalStateInput struct {
 
 func buildSettingsExperimentalViewState(translator *i18n.Translator, input settingsExperimentalStateInput) settingsExperimentalViewState {
 	state := settingsExperimentalViewState{
+		TasksOn:         input.Features.TasksOn,
 		SessionsOn:      input.Features.SessionsOn,
 		SessionsUnsaved: input.Features.SessionsOn && !input.KeepHistory,
 		Tuning:          buildTuningViewState(translator, input.Tuning),

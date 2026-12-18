@@ -120,6 +120,10 @@ github.com/sgl-project/sglang-omni/Voxt
 │   ├── deliver/          the insert transaction: textio.focus, then textio.paste or the answer card
 │   ├── historyapi/       other programs reading the history: the exported fields (Row), its renderers, the Unix-socket server and client (loopback TCP on Windows; `Voxt history`, docs/history-access.md)  (store)
 │   ├── dictapi/          `Voxt dictionary import`: the command sends a file to the running app over a Unix socket; the app merges it as Dictionary → Import… does and answers with counts
+│   ├── harness/          tasks in the signed DeepSeek Harness desktop app, with a separate home in the data folder
+│   │                     (one `<runtime> --profile sdk` process per Session, one Session per conversation): words
+│   │                     into a running turn, plan, steps, questions, cancellation without a new model call, full
+│   │                     access, or with Config.Approve a permission request beyond the folder         (leaf)
 │   ├── hotkey/           the shortcuts' grammar, bindings for hotkey.configure and the Carbon
 │   │                     fallback, conflict checks, routing an event to an action
 │   ├── appctx/           app enhancement: groups (document appctx:rules), URL rules and their

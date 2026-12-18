@@ -33,6 +33,8 @@ dsp vad
 fileasr asr
 fileasr historyapi
 fileasr meeting
+harness appbundle
+harness foldersnap
 helper core
 helper helper/proto
 helper/helpertest helper/proto

@@ -33,6 +33,7 @@ type sessionNotice struct {
 	entry      string        // actionRetry's history entry, actionMeeting's meeting
 	warn       bool          // a warning (the session went on), not an error
 	ok         bool          // done as asked (a term added, a note saved), not a problem
+	info       bool          // neither done nor wrong (a draft kept)
 	seq        int           // which notice: its timer hides only itself
 	over       bool          // shows before the card that came back as its session ended (#4013)
 	hold       time.Duration // how long it shows; 0 is okTime or noticeTime

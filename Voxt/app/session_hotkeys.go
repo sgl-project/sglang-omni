@@ -52,6 +52,8 @@ func (a *app) strictFeature() string {
 		return ""
 	case a.sess.Note:
 		return hotkey.Note
+	case a.sess.Task:
+		return hotkey.Task
 	case a.sess.Kind == store.KindTranslate:
 		return hotkey.Translate
 	case a.sess.Kind == store.KindRewrite:
@@ -74,6 +76,9 @@ func (a *app) cardHotkeyGeneration() uint64 {
 		if a.answer.open {
 			identity = a.answer.id + "/open"
 		}
+	}
+	if identity == "" && a.panelLetterKeys() { // tasks_panel_window.go: the task panel's r and c
+		identity = "task/" + a.panel.current
 	}
 	if identity == "" {
 		a.hotkeyCardIdentity = ""
@@ -101,6 +106,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		target = *e.Front
 	}
 	if a.pressDuringSelection(e) { // dictionary_selection.go
+		return
+	}
+	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
+		a.panelFold()
 		return
 	}
 	if e.Binding == proto.HotkeyCancel && a.renaming {
@@ -143,6 +152,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if generation != a.cardHotkeyGeneration() {
 			return
 		}
+		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && a.ov.cardHover) {
+			a.panelLetter(action)
+			return
+		}
 		switch action {
 		case hotkey.CardCopy: // the card's c: what its Copy does (#4127)
 			if a.answer.open && a.answer.text != "" && !sessionCardRedoWriting(a.sessionCardProjectionInput()) {
@@ -167,13 +180,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	case hotkey.Start:
 		if n, ok := hotkey.SessionSlot(d.Feature); ok {
 			// Session 1, 2 or 3 of the list, or the next one, around (#4005).
-			list := a.sessions()
-			if d.Feature == hotkey.SessionNext {
-				n = (a.slotIndex(a.slot) + 1) % len(list)
-			}
-			if n < len(list) {
-				a.showSession(list[n].id)
-			}
+			a.sessionShortcut(n, d.Feature == hotkey.SessionNext)
 			return
 		}
 		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe && (d.Feature != hotkey.Translate || !a.leavesCard(store.KindTranslate, false)) {
@@ -186,7 +193,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// In the Rewrite card holding an answer, the dictation shortcuts
 		// speak the next instruction too, as the Rewrite shortcut does:
 		// they used to dictate into its input, which then waited for Enter.
-		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
+		if d.Feature == hotkey.Rewrite || d.Feature == hotkey.Translate && !a.leavesCard(store.KindTranslate, false) {
+			a.panel.selected = false
+		}
+		if !a.taskInFront() && (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
 			return
 		}
 		// In another app than the card's, the Rewrite shortcut begins a new
@@ -210,6 +220,17 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if d.Feature == hotkey.Note { // a note, from any app and page: never a try
 			req.Note = true
 			a.startSession(req)
+			return
+		}
+		if d.Feature == hotkey.Task { // as a note
+			if !a.prefs.Features.TasksOn || a.panelTaskKey() { // tasks_panel.go: first to the task that waits
+				return
+			}
+			a.taskKeyPressed() // tasks_controller.go: whom the words are for
+			req.Task = true
+			if id, _ := a.startSessionID(req); id != "" {
+				a.panelListen()
+			}
 			return
 		}
 		// VoxtNew in front, on a page with a Try area for it: a try there.
@@ -273,8 +294,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	}
 }
 
-// returnFinishes is whether Return finishes the session: a Transcribe,
-// Translate or Rewrite recording (not a note) with Settings → Shortcuts'
+// Return ends recording, including task dictation, with Settings → Shortcuts'
 // switch on. The plan binds Finish then, and routing reads it for a
 // paste-last tap on the same key.
 func (a *app) returnFinishes() bool {

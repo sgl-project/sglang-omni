@@ -293,6 +293,8 @@ const (
 	// Note is the binding id of Features.Note: it starts a Transcribe
 	// session whose text becomes a note.
 	Note = "note"
+	// Task is Features.Task's: its text waits on the Tasks page.
+	Task = "task"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
@@ -327,7 +329,7 @@ func ID(feature string, i int) string { return feature + "/" + strconv.Itoa(i) }
 // ParseID splits a binding id: ("transcribe", 0, true); PasteLast, Note
 // and the session slots are (id, 0, true); "cancel" and others are false.
 func ParseID(id string) (feature string, index int, ok bool) {
-	if id == PasteLast || id == Note || id == Meeting {
+	if id == PasteLast || id == Note || id == Task || id == Meeting {
 		return id, 0, true
 	}
 	if _, ok := SessionSlot(id); ok {
@@ -352,40 +354,6 @@ func ParseID(id string) (feature string, index int, ok bool) {
 		return "", 0, false
 	}
 	return f, i, true
-}
-
-// HotkeysOf is a feature's bindings in f.
-func HotkeysOf(f settings.Features, feature string) []settings.Hotkey {
-	switch feature {
-	case Translate:
-		return f.Translate.Hotkeys
-	case Rewrite:
-		return f.Rewrite.Hotkeys
-	case PasteLast:
-		if f.PasteLast.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.PasteLast}
-	case CancelID:
-		if f.Cancel.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Cancel}
-	case Note:
-		if f.Note.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Note}
-	case Meeting:
-		return f.Meeting.Hotkeys
-	}
-	if slot, ok := SessionSlot(feature); ok {
-		if !f.SessionsOn || f.Sessions[slot].Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Sessions[slot]}
-	}
-	return f.Transcribe.Hotkeys
 }
 
 // Carbon is a binding through mygo.GlobalShortcut.
@@ -458,6 +426,9 @@ func Build(f settings.Features, enabled []string) Plan {
 	}
 	if f.Note.Keys != "" && !f.IsHidden(settings.HideNotes) {
 		add(Note, f.Note, proto.BehaviorTap)
+	}
+	if f.TasksOn && f.Task.Keys != "" {
+		add(Task, f.Task, proto.BehaviorTap)
 	}
 	for i, id := range Sessions {
 		if f.SessionsOn && f.Sessions[i].Keys != "" {

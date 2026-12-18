@@ -58,9 +58,9 @@ func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions sett
 	})
 
 	sectionTitle(c, i18n.Platform("Kept on this Mac", "Kept on this PC"))
-	historyHelp := i18n.T("When off, the menu bar and Dock menus do not list cards to reopen.")
+	historyHelp := i18n.T("When off, the menu bar and Dock menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 	if state.SessionsOn {
-		historyHelp = i18n.T("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too.")
+		historyHelp = i18n.T("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 	}
 	settingRow(c, "priv-history", i18n.T("Keep a history"), historyHelp, func() {
 		if ui.Switch(c.Key("priv-history"), &local.keepHistory).Label(i18n.T("Save each result")).Changed() {
@@ -99,7 +99,7 @@ func clearHistoryDialog(c *ui.Context, actions settingsPrivacyActions, local *se
 	t := c.Theme()
 	ui.Modal(c.Key("priv-clear-ask"), &local.clearHistoryAsk, func() {
 		ui.Text(c, i18n.T("Clear history?")).Bold()
-		ui.Text(c, i18n.T("All transcriptions, translations and rewrites are deleted, with their recordings. This cannot be undone.")).Width(px(t, 380))
+		ui.Text(c, i18n.T("All transcriptions, translations and rewrites are deleted, with their recordings, and every task that is not at work; the files tasks made stay. This cannot be undone.")).Width(px(t, 380))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("priv-clear-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
 				local.clearHistoryAsk = false

@@ -79,6 +79,10 @@ func cardPrimary(context *ui.Context, label, tip string, enabled bool) bool {
 // cardCapsule is a card's other capsules; dimmed while it cannot be used
 // (Send with nothing to send), so a card keeps its shape.
 func cardCapsule(context *ui.Context, label, tip string, enabled bool) bool {
+	return cardCapsuleWithIcon(context, label, tip, enabled, nil)
+}
+
+func cardCapsuleWithIcon(context *ui.Context, label, tip string, enabled bool, icon *icons.Icon) bool {
 	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label).Disabled(!enabled)
 	if tip != "" {
 		button.Tooltip(tip)
@@ -92,7 +96,15 @@ func cardCapsule(context *ui.Context, label, tip string, enabled bool) bool {
 	}
 	button.Background(background).Border(1, line)
 	return button.Children(func() {
-		cardLabel(context, label, ovInk(context, alpha)).SingleLine()
+		ink := ovInk(context, alpha)
+		if icon != nil {
+			ui.Row(context).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Icon(context, icon.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(ink)
+				cardLabel(context, label, ink).SingleLine()
+			})
+		} else {
+			cardLabel(context, label, ink).SingleLine()
+		}
 	}).Clicked()
 }
 

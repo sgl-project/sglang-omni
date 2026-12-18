@@ -15,6 +15,10 @@ func driveSessionFixture(t *testing.T, scenario sessionFixtureScenario, locale s
 	a, _, _ := newTestApp(t)
 	i18n.SetLocale(locale)
 	a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines = false, false
+	if scenario.name == "card-rewrite" {
+		a.prefs.Features.TasksOn = true
+		a.tasks.found = true
+	}
 	switch scenario.source {
 	case sessionFixtureBenchmark:
 		recipe := sessionOverlayBenchmarkStates(a, meetingFixtureNow)[scenario.benchmarkIndex]

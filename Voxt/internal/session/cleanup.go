@@ -81,7 +81,7 @@ func (r *run) spoken(raw string) string {
 }
 
 func (r *run) ordinaryTranscribe() bool {
-	return r.req.Kind == store.KindTranscribe && !r.req.Note && !r.req.Try && r.req.Text == nil
+	return r.req.Kind == store.KindTranscribe && !r.req.aside() && !r.req.Try && r.req.Text == nil
 }
 
 // transcribe cleans up text with the language model (unless the feature
@@ -118,7 +118,7 @@ func (r *run) transcribe(text string) {
 		}
 	}
 	if cleanupRequested {
-		card := r.settings.Features.Transcribe.ShowCard && !r.req.Note && !r.req.Try // a note is saved, not shown
+		card := r.settings.Features.Transcribe.ShowCard && !r.req.aside() && !r.req.Try // a note is saved, not shown
 		r.m.update(r, func(s *Snapshot) { s.State, s.CanSkip, s.Card, s.Spoken = Composing, true, card, text })
 		llmStart := r.now()
 		var deadlineAt time.Time

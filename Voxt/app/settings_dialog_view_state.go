@@ -1,14 +1,20 @@
 package main
 
 import (
+	"slices"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // settingsSectionCatalogEntry is a section of the settings dialog.
 type settingsSectionCatalogEntry struct{ id, title, en string }
 
-func settingsSections() []settingsSectionCatalogEntry {
-	return buildSettingsSections(i18n.CurrentTranslator())
+func settingsSections(tasksOn bool) []settingsSectionCatalogEntry {
+	sections := buildSettingsSections(i18n.CurrentTranslator())
+	if !tasksOn {
+		sections = slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool { return s.id == "tasks" })
+	}
+	return sections
 }
 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
@@ -19,6 +25,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"permissions", translator.T("Permissions"), "Permissions microphone accessibility privacy"},
 		{"audio", translator.T("Audio"), "Audio microphone input device sounds silence"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
+		{"tasks", translator.T("Tasks"), "Tasks DeepSeek Harness shortcut task folder ask before changing other files permission"},
 		{"appearance", translator.T("Appearance"), "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"},
 		{"privacy", translator.T("Privacy"), "Privacy history audio logs"},
 		{"storage", translator.T("Storage"), "Storage disk data folder reset"},
@@ -47,6 +54,7 @@ type settingsDialogViewState struct {
 	Audio        *settingsAudioViewState          `json:"audio,omitempty"`
 	Overlay      *settingsOverlayViewState        `json:"overlay,omitempty"`
 	Shortcuts    *settingsShortcutsViewState      `json:"shortcuts,omitempty"`
+	Tasks        *settingsTasksViewState          `json:"tasks,omitempty"`
 	Appearance   *settingsAppearanceViewState     `json:"appearance,omitempty"`
 	Privacy      *settingsPrivacyViewState        `json:"privacy,omitempty"`
 	Storage      *settingsStorageViewState        `json:"storage,omitempty"`
@@ -63,9 +71,9 @@ type settingsModelsViewState struct {
 	RemoteCards remoteCardsViewState    `json:"remote_cards"`
 }
 
-func buildSettingsDialogViewState(translator *i18n.Translator, open bool, currentPath, shownPath string) settingsDialogViewState {
+func buildSettingsDialogViewState(sections []settingsSectionCatalogEntry, open bool, currentPath, shownPath string) settingsDialogViewState {
 	state := settingsDialogViewState{Open: open, Path: currentPath, ShownPath: shownPath}
-	for _, section := range buildSettingsSections(translator) {
+	for _, section := range sections {
 		state.Sections = append(state.Sections, settingsDialogSectionViewState{
 			ID: section.id, Title: section.title, English: section.en,
 		})

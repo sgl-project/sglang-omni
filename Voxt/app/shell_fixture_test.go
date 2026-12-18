@@ -250,6 +250,7 @@ func buildShellFixture(t *testing.T, scenario meetingFixtureScenario, locale str
 	fixture := meetingFixtureState{Name: scenario.name, Kind: scenario.kind}
 	a := newShellFixtureApp(t)
 	shellFixtureApply(t, a, scenario.shell)
+	a.prefs.Features.TasksOn = scenario.name == "shell-normal" || scenario.name == "palette-all"
 	// Cards posted by the app's checks carry the wall clock; the
 	// fixtures' moment is the golden one.
 	for i := range a.notices {

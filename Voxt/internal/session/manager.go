@@ -227,7 +227,7 @@ func (m *Manager) Start(req StartRequest) (string, error) {
 	m.cur = r
 	m.rev++
 	m.snap = Snapshot{
-		Rev: m.rev, ID: r.id, Kind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, HoldBinding: req.HoldBinding,
+		Rev: m.rev, ID: r.id, Kind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, Task: req.Task, HoldBinding: req.HoldBinding,
 		Target: req.Target, StartedAt: at, MaxLen: time.Duration(r.settings.Audio.MaxSeconds) * time.Second,
 	}
 	if req.Kind == store.KindTranslate {
@@ -433,7 +433,7 @@ func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot))
 		}
 		r.own.State = st
 		r.ended = true
-		if st == Done && r.own.Result != "" && !r.own.Try && !r.own.Note {
+		if st == Done && r.own.Result != "" && !r.own.Try && !r.own.Note && !r.own.Task {
 			m.last = r.own.Result
 		}
 		m.rev++
@@ -453,7 +453,7 @@ func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot))
 	}
 	m.snap.State = st
 	r.ended = true
-	if st == Done && m.snap.Result != "" && !m.snap.Try && !m.snap.Note {
+	if st == Done && m.snap.Result != "" && !m.snap.Try && !m.snap.Note && !m.snap.Task {
 		m.last = m.snap.Result
 	}
 	m.rev++

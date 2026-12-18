@@ -84,6 +84,17 @@ Dictionary profiles	L	TestDictionaryProfileExternalSwitch	none
 Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrection	Reading a real text field is checked by hand only
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none
+Tasks: a spoken task waits for the user	L	TestSessionTask	none
+Tasks: what is said later goes to the same conversation	L	TestTasksPageIsOneConversation	the real runtime is not driven
+Tasks: Stop, and Continue	L	TestTasksPageStops	the real runtime is not driven
+Tasks: stop one background service and keep talking	L	TestTasksLeftRunning	the real runtime is not driven
+Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime is not driven
+Tasks: with Ask first on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
+Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field
+Tasks: conversations are kept between starts	L	TestTasksAreKept	none
+Tasks: the panel beside another app	L	TestTaskPanelSpeaksToTheTaskAtWork	the panel on a real screen, in another app
+Tasks: speak a follow-up on the card and review it before sending	L	TestTaskCardVoice	a physical microphone and the native window
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
@@ -230,6 +241,8 @@ Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmatio
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Tasks: switch from a recording draft to Rewrite and back	L	TestTaskSessionRoundTrip	native focus across apps
+Tasks: undo one file from the last turn after confirmation	L	TestTasksUndoConfirmation	the real runtime is not driven
 Encrypted Rewrite prompt export and read-only comparison	L	TestSettingsCLIRewrite	none
 Apply or undo a reviewed Rewrite prompt	L	TestSettingsCLIReviewedWrite	none
 Selective settings import, preview and local undo	L	TestSettingsTransferReview	Native file pickers require a desktop

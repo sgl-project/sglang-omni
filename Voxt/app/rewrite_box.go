@@ -40,7 +40,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/imgconv"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -114,6 +113,7 @@ type rewriteBox struct {
 
 // rewriteBoxViewState is the input box's display state.
 type rewriteBoxViewState struct {
+	cardVoiceState
 	Selection string
 	// Conversation: the card holds an answer, or one is being written:
 	// the answer card's content shows above the text box (wall 122).
@@ -133,18 +133,10 @@ type rewriteBoxViewState struct {
 	Subtitle             string
 	SubtitleError        bool
 	CanSend              bool
-	EnterSends           bool   // Enter sends: not while it records with Settings → Shortcuts' Return switch off
-	CanSpeak             bool   // Speak records the next instruction: an answer, nothing running
-	SpeakKeys            string // the Rewrite shortcut, which does the same
+	EnterSends           bool // Enter sends: not while it records with Settings → Shortcuts' Return switch off
 	Limit                bool
 	FocusText            bool
 	ShowTip              bool
-	Recording            bool
-	Heard                bool
-	Levels               [session.Bars]float64
-	Motion               bool
-	Phase                float64
-	Wave                 func(time.Time) layout.Wave // the gliding bars at a time (overlayWave)
 	Radius               float32
 	Alpha                float32
 	Palette, ReadingFont string

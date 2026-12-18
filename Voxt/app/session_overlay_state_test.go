@@ -158,6 +158,7 @@ func TestSessionOverlayProjectionNoticeToneAndAction(t *testing.T) {
 		{name: "error", notice: sessionNotice{text: "Recognition failed", action: actionModels}, tone: sessionNoticeError, action: actionModels, actionText: "Open Speech models"},
 		{name: "warning", notice: sessionNotice{text: "Nothing was heard", warn: true, action: actionRetry}, tone: sessionNoticeWarning, action: actionRetry, actionText: "Retry"},
 		{name: "success", notice: sessionNotice{text: "Saved", ok: true, warn: true}, tone: sessionNoticeSuccess},
+		{name: "info", notice: sessionNotice{text: "Draft kept", info: true, action: actionModels}, tone: sessionNoticeInfo, action: actionModels, actionText: "Open Speech models"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state := buildSessionNoticeViewState(translator, test.notice)

@@ -42,6 +42,11 @@
         "title": "笔记"
       },
       {
+        "id": "go/tasks",
+        "group": "前往",
+        "title": "任务"
+      },
+      {
         "id": "go/meetings",
         "group": "前往",
         "title": "会议"
@@ -102,6 +107,11 @@
         "id": "go/settings/shortcuts",
         "group": "设置",
         "title": "快捷键"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "设置",
+        "title": "任务"
       },
       {
         "id": "go/settings/appearance",

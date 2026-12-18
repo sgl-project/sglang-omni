@@ -255,7 +255,7 @@ func TestKeyParity(t *testing.T) {
 var catalogAreas = []string{
 	"appenhance", "dictionary", "feature", "history", "home", "legacy",
 	"meeting", "models", "notes", "onboarding", "overlay", "remote",
-	"session", "settings", "share", "shell", "snippets", "updates",
+	"session", "settings", "share", "shell", "snippets", "tasks", "updates",
 }
 
 // catalogAliases name a root file's area when its name prefix does not:

@@ -82,6 +82,7 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if got := a.router.Path(); got != "/home" {
 		t.Fatalf("starts at %s", got)
 	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	// Every page of the sidebar shows (no card under the list: 520 tall,
 	// the list then scrolls).
 	frames(tt)
@@ -257,8 +258,9 @@ func TestSettingsPersistAndApply(t *testing.T) {
 		s.General.MainLanguage = "ja"
 		s.Appearance.Theme = "dark"
 	})
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	// Each section shows.
-	for _, s := range settingsSections() {
+	for _, s := range settingsSections(true) {
 		a.navigate("/settings/" + s.id)
 		frames(tt)
 		if a.shownPath() != "/settings/"+s.id || !has(tt, s.title) {

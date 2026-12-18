@@ -111,13 +111,15 @@ func (a *app) overlayModeNow() overlayMode {
 	haveCard := a.answer.open || a.bgVisible() || a.emptyCard && !a.box.open
 	card := haveCard && (!live || a.cardSessionLive() || a.bgVisible() || a.leavesCard(snapshot.Kind, snapshot.Try))
 	switch {
-	case a.notice != nil && a.notice.over:
+	case a.notice != nil && (a.notice.over || !live && a.taskInFront()):
 		return ovNotice
+	case a.taskInFront() && (!live || snapshot.Task):
+		return ovHidden
 	case card && a.answer.inserting:
 		return ovHidden
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
-	case live && snapshot.State == session.Delivering:
+	case live && (snapshot.State == session.Delivering || a.taskVoiceOnCard()):
 		return ovHidden
 	case live && a.box.open && snapshot.ID == a.boxSessionID():
 		// The Rewrite card shows its own session until the answer takes
@@ -141,7 +143,7 @@ func (a *app) pillModeNow(main overlayMode) overlayMode {
 	snapshot := a.sess
 	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && a.leavesCard(snapshot.Kind, false) {
 		switch {
-		case snapshot.State == session.Delivering:
+		case snapshot.State == session.Delivering || a.taskVoiceOnCard():
 			return ovHidden
 		case snapshot.State == session.Recording:
 			return ovRecording
@@ -246,7 +248,8 @@ func (a *app) saveCardDrag() {
 
 func (a *app) overlaySync() {
 	defer a.syncHotkeys()
-	a.keepSessions() // session_keep.go: every change of the sessions ends here
+	defer a.syncTaskPanel() // tasks_panel.go: it gives way to a recording and a card
+	a.keepSessions()        // session_keep.go: every change of the sessions ends here
 	if a.box.open {
 		defer a.boxSync() // the Rewrite card draws the answer card's state
 	}

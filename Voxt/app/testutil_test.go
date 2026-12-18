@@ -98,6 +98,7 @@ func runIsolated(m *testing.M) int {
 	// LegacyHubs always considers ~/.cache/huggingface/hub; point HOME away so
 	// unit tests do not import catalogue models from the developer machine.
 	os.Setenv("HOME", tmp)
+	taskSystemApplications = filepath.Join(tmp, "system", "Applications")
 	os.Setenv("XDG_CONFIG_HOME", tmp)
 	os.Setenv("APPDATA", tmp)
 	os.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))

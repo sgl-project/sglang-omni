@@ -103,6 +103,7 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		{name: "stop answer", fixture: "en/card-follow-up-writing", methods: []string{"stopLLM"}, steps: steps("Stop"), want: []string{"stopLLM"}},
 		{name: "follow up", fixture: "en/card-short", methods: []string{"followUpAnswer"}, steps: steps("Continue"), want: []string{`followUpAnswer ""`}},
 		{name: "retry", fixture: "en/card-failed", methods: []string{"retryAnswer"}, steps: steps("Try again"), want: []string{`retryAnswer ""`}},
+		{name: "task", fixture: "en/card-rewrite", methods: []string{"answerToTask"}, steps: steps("Hand to DeepSeek Harness"), want: []string{"answerToTask"}},
 		{name: "insert", fixture: "en/card-short", methods: []string{"insertAnswer"}, steps: steps("Insert"), want: []string{"insertAnswer"}},
 		{name: "copy", fixture: "en/card-short", methods: []string{"copyAnswer"}, steps: steps("Copy"), want: []string{"copyAnswer"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			if !host.sessionState.Card.Copied {
@@ -116,6 +117,13 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		}},
 		{name: "session row", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"switchSession", "newSession", "deleteSession", "askClearSessions"},
 			steps: steps("Session 2", "New session", "Delete session 1", "Clear all sessions…"), want: []string{"switchSession 7", "newSession", "deleteSession 3", "askClearSessions"}},
+		{name: "task session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
+			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}, {Task: true, TaskID: "weekly", Title: "Report"}}
+		}, check: func(t *testing.T, _ *meetingDemoHost, tester *ui.Tester) {
+			if _, ok := tester.Find("Clear all sessions…"); ok {
+				t.Fatal("a task counted as a second conversation")
+			}
+		}, methods: []string{"switchTaskSession"}, steps: steps("Session 2"), want: []string{"switchTaskSession weekly"}},
 		{name: "only session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
 			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}}
 		}, methods: []string{"deleteSession"}, steps: steps("Delete session 1"), want: []string{"deleteSession 3"}}, // the only session closes too
