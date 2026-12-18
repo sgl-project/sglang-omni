@@ -58,6 +58,13 @@ SPEECH_VIDEO_FACTORY = {
 }
 
 
+def test_idle_motion_is_opt_in() -> None:
+    assert SpeechVideoFactoryArgs().idle_mode == "hold"
+    assert SpeechVideoFactoryArgs(idle_mode="loop").idle_mode == "loop"
+    with pytest.raises(ValueError, match="idle_mode"):
+        SpeechVideoFactoryArgs(idle_mode="invalid")
+
+
 def profile_with_speech_video(tmp_path: Path, factory: dict) -> Path:
     profile = yaml.safe_load(INKLING_PROFILE.read_text())
     profile["stages"] = {SPEECH_VIDEO_STAGE: {"gpu": 1, "factory": factory}}
