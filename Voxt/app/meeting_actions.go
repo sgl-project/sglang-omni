@@ -20,6 +20,7 @@ type meetingsActions interface {
 	deleteMeeting(id string)
 	meetingReprocess(id string)
 	meetingReprocessSpeech(id string)
+	meetingFillSpeakers(id string)
 	meetingCorrect(id string)
 	showMeetingInFinder(id string)
 	regenerateMeetingSummary(id string)
