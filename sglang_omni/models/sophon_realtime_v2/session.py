@@ -9,6 +9,11 @@ import uuid
 
 import numpy as np
 
+from sglang_omni.models.sophon_realtime.turn_question import (
+    BACKCHANNEL,
+    FINISHED,
+    SIDE_TALK,
+)
 from sglang_omni.models.sophon_realtime_v2.backend import (
     INPUT_SAMPLE_RATE_HZ,
     Brain,
@@ -17,18 +22,8 @@ from sglang_omni.models.sophon_realtime_v2.backend import (
 )
 from sglang_omni.models.sophon_realtime_v2.config import SophonV2Options
 from sglang_omni.models.sophon_realtime_v2.prompts import SophonV2Prompts
-from sglang_omni.models.sophon_realtime_v2.reply import (
-    CJK,
-    Reply,
-    ReplyResult,
-    Voice,
-)
+from sglang_omni.models.sophon_realtime_v2.reply import CJK, Reply, ReplyResult, Voice
 from sglang_omni.models.sophon_realtime_v2.turn import Action, Record, TurnPolicy
-from sglang_omni.models.sophon_realtime.turn_question import (
-    BACKCHANNEL,
-    FINISHED,
-    SIDE_TALK,
-)
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
@@ -306,7 +301,12 @@ class SophonV2Session(InteractionAdapter):
                 pass
             await emit(
                 ResponseFinished(
-                    response_id, item_id, new_text, bool(state["has_audio"]), status, reason
+                    response_id,
+                    item_id,
+                    new_text,
+                    bool(state["has_audio"]),
+                    status,
+                    reason,
                 )
             )
         else:
@@ -338,4 +338,3 @@ class SophonV2Session(InteractionAdapter):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-

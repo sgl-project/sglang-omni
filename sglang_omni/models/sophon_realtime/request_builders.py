@@ -312,7 +312,9 @@ class SophonThinkerRequestBuilder:
             mm_inputs.audio_token_id = self.audio_token_id
             # note (BKtensor): the Qwen3.5 backbone of v2 rotates by multimodal positions; speech takes text positions, as in training.
             mm_inputs.mrope_positions = (
-                torch.arange(len(input_ids), dtype=torch.int64).unsqueeze(0).repeat(3, 1)
+                torch.arange(len(input_ids), dtype=torch.int64)
+                .unsqueeze(0)
+                .repeat(3, 1)
             )
             mm_inputs.mrope_position_delta = torch.zeros((1, 1), dtype=torch.int64)
         else:

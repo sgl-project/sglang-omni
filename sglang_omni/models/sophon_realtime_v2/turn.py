@@ -133,7 +133,9 @@ class TurnPolicy:
             else:
                 pass
             sil = self.sil_ms / 1000
-            spec_after = c.spec_at if self.speech_ms >= c.long_s * 1000 else c.spec_short
+            spec_after = (
+                c.spec_at if self.speech_ms >= c.long_s * 1000 else c.spec_short
+            )
             if (
                 self.reply is None
                 and sil >= spec_after

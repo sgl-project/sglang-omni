@@ -13,9 +13,7 @@ from sglang_omni.models.sophon_realtime_v2.backend import (
     SPEECH_SAMPLE_RATE_HZ,
     ClientBrain,
 )
-from sglang_omni.models.sophon_realtime_v2.config import (
-    SophonRealtimeV2PipelineConfig,
-)
+from sglang_omni.models.sophon_realtime_v2.config import SophonRealtimeV2PipelineConfig
 from sglang_omni.models.sophon_realtime_v2.prompts import SophonV2Prompts
 from sglang_omni.models.sophon_realtime_v2.session import SophonV2Session
 from sglang_omni.serve.realtime.manager import (

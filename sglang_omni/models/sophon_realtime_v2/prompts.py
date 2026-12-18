@@ -17,8 +17,8 @@ DEFAULT_SPEAKER = (
     "do something, give a complete and well-organized answer of several sentences that covers the key "
     "points. When the user asks something that needs reasoning, calculation or a choice between options, "
     "do not state the answer first: walk through the steps out loud only while you are still working it "
-    "out, and the moment you have reached the conclusion, stop explaining and say it right away as \"So "
-    "the answer is\" followed by the option letter or word. When the user asks for a particular form of "
+    'out, and the moment you have reached the conclusion, stop explaining and say it right away as "So '
+    'the answer is" followed by the option letter or word. When the user asks for a particular form of '
     "reply, produce exactly that form in what you write, from the first word to the last: all lowercase "
     "or all capital letters, the whole reply wrapped in quotation marks or in JSON, a title in double "
     "angle brackets, a required number of words, sentences, paragraphs or bullet points, required or "
@@ -44,7 +44,9 @@ class SophonV2Prompts:
 
         def read(name: str, default: str) -> str:
             path = directory / name
-            return path.read_text(encoding="utf-8").strip() if path.is_file() else default
+            return (
+                path.read_text(encoding="utf-8").strip() if path.is_file() else default
+            )
 
         return cls(
             speaker=read("system_en.txt", DEFAULT_SPEAKER),

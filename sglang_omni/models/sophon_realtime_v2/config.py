@@ -10,9 +10,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from sglang_omni.models.sophon_realtime.config import (
-    SophonRealtimeSpeechPipelineConfig,
-)
+from sglang_omni.models.sophon_realtime.config import SophonRealtimeSpeechPipelineConfig
 from sglang_omni.models.sophon_realtime_v2.reply import ReplyOptions
 from sglang_omni.models.sophon_realtime_v2.turn import TurnConfig
 
@@ -30,7 +28,9 @@ class SophonV2Options(BaseModel):
     # 3: the six-option turn question, which adds "only the conditions so far" and "talking to someone else"; needed by side_gate
     turn_question_version: int = Field(default=1, ge=1, le=3)
     # Seconds of silence at which the turn question is asked, and the P(finished) that takes the turn at each
-    turn_checks: list[float] = Field(default_factory=lambda: [0.2, 0.35, 0.5, 0.8, 1.3, 2.0])
+    turn_checks: list[float] = Field(
+        default_factory=lambda: [0.2, 0.35, 0.5, 0.8, 1.3, 2.0]
+    )
     turn_thresholds: list[float] = Field(
         default_factory=lambda: [0.8, 0.7, 0.55, 0.4, 0.3, 0.2]
     )

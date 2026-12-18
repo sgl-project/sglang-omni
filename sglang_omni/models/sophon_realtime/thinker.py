@@ -10,6 +10,7 @@ from collections.abc import Iterable
 
 import torch
 import torch.nn.functional as F
+from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig
 from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
 from sglang.srt.layers.layernorm import RMSNorm
 from sglang.srt.layers.linear import ReplicatedLinear
@@ -31,7 +32,6 @@ from sglang.srt.managers.schedule_batch import (
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
-from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM
 from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
@@ -329,4 +329,7 @@ class DuplexJevHybridForConditionalGeneration(DuplexJevForConditionalGeneration)
     """The architecture name the Sophon-Realtime v2 (Qwen3.5 backbone) checkpoint declares; the same model."""
 
 
-EntryClass = [DuplexJevForConditionalGeneration, DuplexJevHybridForConditionalGeneration]
+EntryClass = [
+    DuplexJevForConditionalGeneration,
+    DuplexJevHybridForConditionalGeneration,
+]

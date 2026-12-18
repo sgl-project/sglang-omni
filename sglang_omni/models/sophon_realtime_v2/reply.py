@@ -49,6 +49,8 @@ BUDGET_CLOSE = "\n\nI have used up my reasoning budget, so I commit to the most 
 MAX_CLAUSES = 80
 MAX_REPLY_CHARACTERS = 2500
 CLAUSE_TOKENS = 60
+# Speech left to play below which the open segment is said before its sentence ends
+STARVING_S = 0.3
 FILLER_TOKENS = 30
 # Spoken seconds per character, to tell how much written text is still to be heard
 CJK_CHARACTER_S = 0.22
@@ -205,12 +207,11 @@ class Voice:
         self.open_text = ""
 
     def ahead(self) -> float:
-        """Seconds of speech still to be heard: what was sent and not played yet, plus what is written and not said yet."""
+        """Seconds of speech still to be heard, of the segments given to the talker: what was sent and not played yet, plus what is not said yet."""
         now = self.clock()
         played_out = max(0.0, (self.playback_end or now) - now)
-        unsaid = "".join(self.queued) + self.open_text
         in_progress = max(0.0, speech_seconds(self.saying) - self.said_s)
-        return played_out + in_progress + speech_seconds(unsaid)
+        return played_out + in_progress + speech_seconds("".join(self.queued))
 
     async def run(self) -> None:
         while True:
@@ -325,7 +326,9 @@ class Reply:
                     thought.pieces += 1
                     if THINK_END in text:
                         thought.is_closed = True
-                        thought.text = text.split(THINK_END)[0].replace("<think>", "").strip()
+                        thought.text = (
+                            text.split(THINK_END)[0].replace("<think>", "").strip()
+                        )
                         break
                     else:
                         thought.text = text.replace("<think>", "").strip()
@@ -387,6 +390,12 @@ class Reply:
             for index in range(MAX_CLAUSES):
                 if index > 0:
                     if (
+                        self.voice.open_characters > 0
+                        and self.voice.ahead() < STARVING_S
+                    ):
+                        # The voice is about to run out: say the open segment now instead of waiting for its sentence to end.
+                        self.voice.flush()
+                    elif (
                         options.segment_lead > 0
                         and self.voice.open_characters > 0
                         and self.voice.ahead() > options.lead + options.segment_lead
@@ -408,7 +417,9 @@ class Reply:
                     prefix = None
                     is_filler = True
                 else:
-                    min_words = options.min_words if said.strip() else options.first_min_words
+                    min_words = (
+                        options.min_words if said.strip() else options.first_min_words
+                    )
                     text, is_end = await self.write(said, CLAUSE_TOKENS, min_words)
                 if not text.strip() and not result.is_started and n_empty < 3:
                     # Nothing as the very first clause is not an answer: wait until the turn is taken, give the thought a moment, and write again.
@@ -506,7 +517,10 @@ class Reply:
         if self.options.quiet > 0 and not self.thought.is_complete:
             if self.voice.ahead() > self.options.quiet:
                 self.voice.flush()
-                while not self.thought.is_complete and self.voice.ahead() > self.options.quiet:
+                while (
+                    not self.thought.is_complete
+                    and self.voice.ahead() > self.options.quiet
+                ):
                     await asyncio.sleep(0.03)
             else:
                 pass

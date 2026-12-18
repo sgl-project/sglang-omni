@@ -61,7 +61,9 @@ class SophonTalkerScheduler(QwenTalkerScheduler):
     def spoken_count(self, payload: StagePayload, final: bool) -> int:
         direct_text = talker_params(payload).get("text")
         if isinstance(direct_text, str):
-            return len(self.spoken.tokens_from(spoken_text(direct_text, True), 0, True)[0])
+            return len(
+                self.spoken.tokens_from(spoken_text(direct_text, True), 0, True)[0]
+            )
         else:
             return len(
                 self.spoken(

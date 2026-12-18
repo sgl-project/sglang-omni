@@ -66,7 +66,9 @@ class Brain(Protocol):
         self, conversation: Conversation, reasoning: str, said: str, max_tokens: int
     ) -> AsyncIterator[Piece]: ...
 
-    def say(self, text: str, voice: str, language: str) -> AsyncIterator[np.ndarray]: ...
+    def say(
+        self, text: str, voice: str, language: str
+    ) -> AsyncIterator[np.ndarray]: ...
 
 
 def wav_base64(samples: np.ndarray) -> str:
