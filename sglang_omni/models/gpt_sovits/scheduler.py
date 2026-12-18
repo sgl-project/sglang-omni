@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import threading
+from itertools import islice
 
 import torch
 from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
@@ -36,7 +37,9 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerAr
 
 # note (XXXXRT666): refilling eight document rows together reduced 177 prefills to 31 at a 32-row limit on H200.
 DOCUMENT_REFILL_ROWS = 8
-MIN_DOCUMENT_BATCH_SIZE = 32
+MIN_REFILL_BATCH_SIZE = 32
+# note (XXXXRT666): Coalesce queued V2 requests into the six-row prefill graph without holding streaming or sparse traffic.
+WAV_REFILL_ROWS = 6
 # note (XXXXRT666): Six steps amortize scheduling for a busy decoder, while three keep the short and single-row tails responsive.
 LARGE_BURST_MIN_ROWS = 12
 SMALL_BATCH_BURST_STEPS = 3
@@ -113,12 +116,31 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         return self.sentence_rows.get(row_id, (row_id,))[0]
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
-        """Keep decoding while a single long document frees a group of slots."""
+        """Group refills for one long document or a backlog of independent V2 WAV requests."""
         waiting = self.waiting_queue
         free_rows = self.max_running_requests - len(running_batch.reqs)
         if (
+            self.async_prefill
+            and 0 < free_rows < WAV_REFILL_ROWS
+            and self.max_running_requests >= MIN_REFILL_BATCH_SIZE
+            and len(waiting) >= WAV_REFILL_ROWS
+            and not self.sentence_rows
+        ):
+            for request in islice(waiting, WAV_REFILL_ROWS):
+                payload = request.omni_data.stage_payload
+                assert payload is not None and isinstance(payload.data, GPTSoVITSState)
+                if (
+                    payload.data.speaker_embedding is None
+                    or payload.request.params.get("stream")
+                ):
+                    break
+                else:
+                    pass
+            else:
+                return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
+        elif (
             0 < free_rows < DOCUMENT_REFILL_ROWS
-            and self.max_running_requests >= MIN_DOCUMENT_BATCH_SIZE
+            and self.max_running_requests >= MIN_REFILL_BATCH_SIZE
             and len(waiting) >= DOCUMENT_REFILL_ROWS
             and current_platform.is_cuda()
         ):

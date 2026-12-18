@@ -63,6 +63,8 @@ SAMPLER_WARMUP_TOP_K = 15
 MIN_TOP_K_WIDTH = 2
 # note (XXXXRT666): each captured sampler graph is warmed this many times on its capture stream first, which compiles the sampler for its batch size
 SAMPLER_GRAPH_WARMUP_RUNS = 2
+# note (XXXXRT666): Independent WAV refills usually bring six rows, and document refills often exceed eight.
+PREFILL_ROW_CAPACITIES = (1, 2, 4, 6, 8, 12)
 # note (XXXXRT666): typical split prompts fit 320 tokens. An eight-row prefill on H200 took 4.82 ms at 320 versus 5.48 ms at 384.
 PREFILL_TOKEN_CAPACITIES = (320, 384)
 
@@ -365,8 +367,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 (rows, tokens): PrefillGraph(
                     model, kv_pool, rows, tokens, capture_stream, pool
                 )
-                for rows in (1, 2, 4, 8)
-                for tokens in PREFILL_TOKEN_CAPACITIES
+                for rows in reversed(PREFILL_ROW_CAPACITIES)
+                for tokens in reversed(PREFILL_TOKEN_CAPACITIES)
             }
         else:
             pass
@@ -765,7 +767,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         self.seeds[pool_rows] = seeds
         self.seeded_rows[pool_rows] = seeded.bool()
         kv_pool = self.tp_worker.model_runner.token_to_kv_pool
-        rows = 1 << (len(embeddings) - 1).bit_length()
+        count = len(embeddings)
+        rows = next((n for n in PREFILL_ROW_CAPACITIES if count <= n), count)
         longest = max(sequence_lengths)
         tokens = next((n for n in PREFILL_TOKEN_CAPACITIES if longest <= n), longest)
         graph = self.prefill_graphs.get((rows, tokens))

@@ -65,6 +65,7 @@ from sglang_omni.models.gpt_sovits.payload_types import (
 from sglang_omni.models.gpt_sovits.scheduler import (
     LARGE_BURST_MIN_ROWS,
     SMALL_BATCH_BURST_STEPS,
+    WAV_REFILL_ROWS,
     GPTSoVITSScheduler,
     vocoder_stream_targets,
 )
@@ -433,6 +434,42 @@ def test_handoff_events_reuse_one_ring_per_stream(
     assert second is not first
     assert third is first
     assert handoff_events.record(torch.cuda.Stream()) not in (first, second)
+
+
+def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        OmniScheduler, "get_new_batch_prefill", lambda self, batch: batch
+    )
+    scheduler.async_prefill = True
+    scheduler.max_running_requests = 32
+    pending = [build_request(100, 4096) for _ in range(WAV_REFILL_ROWS)]
+    for index, request in enumerate(pending):
+        request.req.rid = str(index)
+        request.req.omni_data = request
+        request.stage_payload.data.speaker_embedding = torch.zeros(1, 20480)
+    running = ScheduleBatch(
+        reqs=[build_request(100, 4096).req for _ in range(31)], batch_is_full=False
+    )
+    move([request.req for request in pending[:-1]], scheduler.waiting_queue)
+    assert scheduler.get_new_batch_prefill(running) is running
+    move([pending[-1].req], scheduler.waiting_queue)
+    assert scheduler.get_new_batch_prefill(running).batch_to_run is None
+    available = ScheduleBatch(
+        reqs=running.reqs[: 32 - WAV_REFILL_ROWS], batch_is_full=False
+    )
+    assert scheduler.get_new_batch_prefill(available) is available
+
+    second = pending[1].stage_payload
+    assert second is not None
+    second.request.params["stream"] = True
+    assert scheduler.get_new_batch_prefill(running) is running
+    second.request.params["stream"] = False
+    second.data.speaker_embedding = None
+    second.data.reference_mel = torch.ones(1, 80, 5)
+    assert scheduler.get_new_batch_prefill(running) is running
 
 
 def test_sentences_finish_out_of_order_and_emit_one_parent(
