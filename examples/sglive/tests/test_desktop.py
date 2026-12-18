@@ -404,3 +404,63 @@ def test_press_timeout_never_retries_as_a_coordinate_click(
     )
     with pytest.raises(PlaywrightError, match="AXPress"):
         ax.press_control(control, 50, 50, False)
+
+
+@pytest.mark.parametrize(
+    "case", ["cycle", "different_screen", "takeover", "different_click"]
+)
+def test_repeated_desktop_state_feedback(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Report a repeated two-click desktop cycle before asking for the next action."""
+
+    async def run() -> None:
+        monkeypatch.setattr(executor, "MACOS", True)
+        monkeypatch.setattr(executor, "DESKTOP", True)
+        monkeypatch.setattr(executor, "STYLE", "lines")
+        monkeypatch.setattr(executor, "SETTLE_S", 0)
+        monkeypatch.setattr(executor, "looks_same", lambda a, b: a == b)
+        page = Mock()
+        target = Mock(image_size=(100, 100), size=(100, 100))
+        new_target = Mock(image_size=(100, 100), size=(100, 100))
+        page.foreground.return_value = target
+        page.focus.return_value = None
+        page.elements = AsyncMock(return_value=[])
+        page.screenshot = AsyncMock(
+            side_effect=[
+                b"a",
+                b"b",
+                b"a",
+                b"b",
+                b"c" if case == "different_screen" else b"a",
+            ]
+        )
+
+        async def act(*args):
+            if case == "takeover" and page.act.await_count == 2:
+                page.foreground.return_value = new_target
+
+        page.act = AsyncMock(side_effect=act)
+        runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(runner, "allowed", AsyncMock(return_value=True))
+        received = []
+
+        async def ask(client, task, history, outcome, shot):
+            received.append((list(history), outcome))
+            if len(received) <= 4:
+                x = 300 if case == "different_click" and len(received) == 3 else 500
+                yield {
+                    "action": "click",
+                    "x": x,
+                    "y": 500,
+                    "element": "Toggle",
+                }, f"click {x} 500 Toggle"
+            else:
+                yield {"action": "done", "answer": "stop"}, "done stop"
+
+        monkeypatch.setattr(runner, "ask_model", ask)
+        assert await runner.run("Check the toggle") == "stop"
+        assert page.act.await_count == 4
+        assert ("REPEATED STATE" in received[-1][0][-1]) is (case == "cycle")
+
+    asyncio.run(run())

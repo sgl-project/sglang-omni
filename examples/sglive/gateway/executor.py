@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
 import io
 import itertools
 import json
@@ -12,6 +13,7 @@ import os
 import re
 import sys
 import time
+from collections import deque
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -777,6 +779,8 @@ class Executor:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
         previous_shot = None
+        recent_states = deque(maxlen=5)
+        previous_click = None
         outcome = ""
         async with httpx.AsyncClient(timeout=60) as client:
             clicked = False
@@ -790,10 +794,43 @@ class Executor:
                     shot = await self.page.screenshot(target=fence)
                     controls = await self.page.elements(fence)
                     if self.page.foreground() != fence:
+                        recent_states.clear()
+                        previous_click = None
                         continue
                     if controls != self.table:
                         previous_shot = None
                     self.table = controls
+                    if previous_click is None:
+                        recent_states.clear()
+                    current_state = (
+                        fence,
+                        focus,
+                        hashlib.sha256(shot).digest(),
+                        tuple(
+                            (
+                                control["role"],
+                                control["name"],
+                                control.get("state", ""),
+                                tuple(control["rect"]),
+                            )
+                            for control in controls
+                        ),
+                    )
+                    recent_states.append((current_state, previous_click))
+                    if len(recent_states) == 5:
+                        states, clicks = zip(*recent_states)
+                        if (
+                            states[0] == states[2] == states[4]
+                            and states[1] == states[3]
+                            and states[0] != states[1]
+                            and clicks[1:3] == clicks[3:5]
+                        ):
+                            note = "REPEATED STATE: the last two clicks returned to an earlier screen twice. Check the request before clicking again."
+                            history[-1] += "   " + note
+                            if self.messages and self.messages[-1]["role"] == "tool":
+                                self.messages[-1]["content"] += "\n" + note
+                            else:
+                                outcome += "\n" + note
                 else:
                     shot = await self.screenshot()
                 if DUMP_DIR:
@@ -959,6 +996,14 @@ class Executor:
                             ),
                         }
                     )
+                previous_click = (
+                    (action["action"], action["x"], action["y"])
+                    if MACOS
+                    and clicked
+                    and len(calls) == len(results) == 1
+                    and results[0].endswith("   ok")
+                    else None
+                )
                 outcome = "\n".join(results)
         return None
 
