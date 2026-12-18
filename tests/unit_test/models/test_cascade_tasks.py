@@ -746,6 +746,9 @@ def test_a_new_reviewed_file_request_can_delegate_the_question():
         "Is the report ready.",
         "Can I see the first result?",
         "Can I see the first result",
+        "Can you tell me the result of the first task",
+        "What about the first one?",
+        "How about the previous one.",
         "How did the first task go.",
         "What was the first one?",
         "How did it go.",
@@ -778,6 +781,7 @@ def test_recall_cannot_answer_or_change_an_open_task(words, kind):
     "words",
     [
         "How about Friday?",
+        "What about New York?",
         "New York?",
         "May?",
         "May 5?",
@@ -1179,6 +1183,11 @@ def test_an_update_cannot_switch_to_another_task() -> None:
             "Have it ready by Friday. Is the report ready?",
             ["Have it ready by Friday."],
             "Have it ready by Friday.",
+        ),
+        (
+            "Can you keep two columns. What was the earlier result?",
+            ["Can you keep two columns."],
+            "Can you keep two columns.",
         ),
         (
             "Keep two columns. What was the earlier result?",

@@ -362,7 +362,8 @@ OPEN_QUESTION = re.compile(
     r"^(?:who|what|when|where|why|which|how)\b(?!\s+about\b)"
     r"|^(?:is|are|was|were|does|did|has)(?:n['’]t)?\s+"
     rf"|^{AMBIGUOUS_AUXILIARY}(?:i|we)\b"
-    r"|^(?:what|how)\s+about\b.*\b(?:task|result|progress|report|outcome)s?\b"
+    rf"|^(?:(?:what|how)\s+about|{AMBIGUOUS_AUXILIARY}you\s+\w+\s+(?:me|us))\b"
+    r".*\b(?:(?:task|result|progress|report|outcome)s?|the\s+\w+\s+ones?$)\b"
     rf"|^{TASK_REFERENCE}.*吗$|(?:了吗|了没|了没有|是多少|是什么)$",
     re.I,
 )
