@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal
 
 import huggingface_hub
 import pytest
@@ -339,90 +339,81 @@ def test_reasoner_memory_fraction_is_the_stage_budget(
     )
 
 
-@pytest.mark.parametrize("variant", [None, "text", "generation", "umm"])
+@pytest.mark.parametrize(
+    "variant, expected",
+    [
+        (None, Cosmos3PipelineConfig),
+        ("generation", Cosmos3PipelineConfig),
+        ("text", Cosmos3ReasonerPipelineConfig),
+        ("umm", Cosmos3UMMPipelineConfig),
+    ],
+)
 def test_edge_architecture_selects_shared_native_stages(
-    tmp_path: Path, variant: str | None
+    tmp_path: Path, variant: str | None, expected: type[Cosmos3PipelineConfig]
 ) -> None:
-    """An Edge checkpoint was rejected before its native stages could start."""
     (tmp_path / "config.json").write_text(
         '{"architectures": ["Cosmos3EdgeForConditionalGeneration"]}'
     )
     pipeline = ConfigManager.from_model_path(str(tmp_path), variant=variant).config
-    expected_entry = {"text": "reasoner", "umm": "orchestrator"}.get(
-        variant, "generation"
-    )
-    assert pipeline.resolved_entry_stage == expected_entry
-    for stage in pipeline.stages:
-        if stage.name == "generation":
-            assert stage.factory_path == (
-                "sglang_omni.native_generation.stage.create_generation_scheduler"
-            )
-        elif stage.name == "reasoner":
-            assert stage.factory_path == (
-                "sglang_omni.scheduling.native_chat_scheduler."
-                "create_native_chat_scheduler"
-            )
-        else:
-            assert stage.process == "orchestrator"
+    assert type(pipeline) is expected
+    if expected is Cosmos3PipelineConfig:
+        assert "/v1/actions" in pipeline.stage_named("generation").http_routes
+    else:
+        assert not any(stage.http_routes for stage in pipeline.stages)
 
 
-@pytest.mark.parametrize("stage_name", ["generation", "reasoner"])
+@pytest.mark.parametrize("factory", [native_server_kwargs, native_chat_server_kwargs])
 @pytest.mark.parametrize(
-    "pin_location", ["model_path", "overrides", "both", "conflict", "local"]
+    "model_path, overrides, expected_name",
+    [
+        ("org/edge@v1", {}, "org/edge"),
+        ("org/edge", {"revision": "v1"}, "org/edge"),
+        ("org/edge@v1", {"revision": "v1", "served_model_name": "edge"}, "edge"),
+    ],
 )
-def test_native_stages_preserve_checkpoint_revision(
+def test_native_stages_resolve_pins_before_reading_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    stage_name: Literal["generation", "reasoner"],
-    pin_location: Literal["model_path", "overrides", "both", "conflict", "local"],
+    factory: Callable[..., dict[str, object]],
+    model_path: str,
+    overrides: dict[str, object],
+    expected_name: str,
 ) -> None:
-    """Native metadata lookup ignored a checkpoint pin before loading its weights."""
-    snapshot = tmp_path / "snapshot"
-    snapshot.mkdir()
     downloads: list[tuple[str, str | None]] = []
 
     def download(repo_id: str, revision: str | None = None) -> str:
         downloads.append((repo_id, revision))
-        return str(snapshot)
+        return str(tmp_path)
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
-    model_path = "org/checkpoint"
-    overrides = {} if pin_location == "model_path" else {"served_model_name": "edge"}
-    if pin_location == "local":
-        checkpoint = tmp_path / "checkpoint@revision"
-        checkpoint.mkdir()
-        model_path = str(checkpoint)
-    elif pin_location != "overrides":
-        model_path += "@revision"
-    else:
-        pass
-    if pin_location in ("overrides", "both", "conflict"):
-        overrides["revision"] = "other" if pin_location == "conflict" else "revision"
-    else:
-        pass
     original = overrides.copy()
-    factory = (
-        native_server_kwargs
-        if stage_name == "generation"
-        else native_chat_server_kwargs
-    )
-    if pin_location == "conflict":
-        with pytest.raises(ValueError, match="different checkpoint revisions"):
-            factory(model_path, 0, overrides)
-    else:
-        native_arguments = factory(model_path, 0, overrides)
-        assert native_arguments["model_path"] == (
-            model_path if pin_location == "local" else str(snapshot)
-        )
-        assert native_arguments.get("revision") == (
-            None if pin_location == "local" else "revision"
-        )
-        assert native_arguments["served_model_name"] == (
-            "org/checkpoint" if pin_location == "model_path" else "edge"
-        )
-    assert downloads == (
-        []
-        if pin_location in ("local", "conflict")
-        else [("org/checkpoint", "revision")]
-    )
+    args = factory(model_path, 0, overrides)
+    assert downloads == [("org/edge", "v1")]
+    assert args["model_path"] == str(tmp_path)
+    assert args["revision"] == "v1"
+    assert args["served_model_name"] == expected_name
     assert overrides == original
+
+
+@pytest.mark.parametrize("factory", [native_server_kwargs, native_chat_server_kwargs])
+def test_native_stages_only_download_explicit_unambiguous_pins(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Callable[..., dict[str, object]],
+) -> None:
+    def unexpected_download(*args: object, **kwargs: object) -> None:
+        pytest.fail("No snapshot should be downloaded")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", unexpected_download)
+    local = tmp_path / "edge@v1"
+    local.mkdir()
+    for path in ("org/edge", str(local)):
+        args = factory(path, 0, {})
+        assert args["model_path"] == path
+        assert "revision" not in args and "served_model_name" not in args
+    with pytest.raises(ValueError, match="different checkpoint revisions"):
+        factory("org/edge@v1", 0, {"revision": "v2"})
+    with pytest.raises(ValueError, match="nonempty string"):
+        factory("org/edge", 0, {"revision": "  "})
+    with pytest.raises(ValueError, match="must not be empty"):
+        factory("org/edge@", 0, {})

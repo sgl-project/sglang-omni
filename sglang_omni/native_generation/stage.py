@@ -8,6 +8,7 @@ import copy
 import hashlib
 import heapq
 import itertools
+import json
 import logging
 import math
 import multiprocessing
@@ -38,7 +39,7 @@ from sglang_omni.preprocessing.resource_connector import (
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-from sglang_omni.utils.checkpoint import resolve_checkpoint, split_checkpoint_revision
+from sglang_omni.utils.checkpoint import resolve_native_checkpoint
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,9 @@ COMMON_REQUEST_FIELDS = frozenset(
 # Native image and video routes clamp n to this many outputs per prompt.
 # Native SGLang keeps the bound inline, so it is restated here.
 NATIVE_MAX_OUTPUTS_PER_PROMPT = 10
+
+# Forward dynamics consumes actions but still produces video.
+ACTION_OUTPUT_MODES = ("policy", "inverse_dynamics")
 
 # Largest saved output a stage with inline_media returns as bytes.
 INLINE_MEDIA_LIMIT_BYTES = 8 * 1024 * 1024
@@ -241,7 +245,20 @@ def build_sampling_params(
         )
     else:
         pass
-    if not isinstance(params.get("prompt"), str) or not params["prompt"].strip():
+    if isinstance(params.get("action_mode"), str):
+        params["action_mode"] = params["action_mode"].strip().lower()
+    else:
+        pass
+    action_output = params.get("action_mode") in ACTION_OUTPUT_MODES
+    if action_output:
+        params.setdefault("prompt", "")
+        if not isinstance(params["prompt"], str):
+            raise ValueError(f"{REQUEST_ERROR} prompt must be a string")
+        elif params.get("num_outputs_per_prompt", 1) != 1:
+            raise ValueError(f"{REQUEST_ERROR} actions return one prediction per input")
+        else:
+            pass
+    elif not isinstance(params.get("prompt"), str) or not params["prompt"].strip():
         raise ValueError(f"{REQUEST_ERROR} requires a nonempty prompt")
     else:
         pass
@@ -767,9 +784,33 @@ class NativeGenerationScheduler(SimpleScheduler):
             for request in discarded:
                 self.remove_outputs(request)
 
+    def generate_action(
+        self, params: dict[str, object], request: GenerationRequest
+    ) -> dict[str, str]:
+        from sglang.multimodal_gen.runtime.entrypoints.action.protocol import (
+            action_generation_response,
+        )
+
+        output = self.run_native(
+            {"sampling_params_kwargs": params}, target=self.generator.generate_action
+        )
+        response = action_generation_response(output, self.generator.server_args)
+        # Request cleanup removes the workspace even after successful delivery.
+        source = request.directory / "action.json"
+        source.write_text(json.dumps(response, allow_nan=False), encoding="utf-8")
+        target = Path(self.output_dir) / f"{params['output_file_name']}.json"
+        os.replace(source, target)
+        request.outputs.append(target)
+        return {"path": str(target), "modality": "action"}
+
     def generate(self, payload: StagePayload) -> StagePayload:
         started = time.monotonic() if self.inline_media else 0.0
         params = build_sampling_params(payload, self.output_dir, self.request_fields)
+        action_output = params.get("action_mode") in ACTION_OUTPUT_MODES
+        if action_output and self.inline_media:
+            raise ValueError(f"{REQUEST_ERROR} cannot return actions as inline media")
+        else:
+            pass
         with self.abort_lock:
             if payload.request_id in self.aborted:
                 return payload
@@ -794,7 +835,13 @@ class NativeGenerationScheduler(SimpleScheduler):
             else:
                 pass
             police_media_inputs(params, self.request_fields, request.directory)
-            results = self.run_native(kwargs)
+            if action_output:
+                item = self.generate_action(params, request)
+                payload.data = {"media": [item], "finish_reason": "stop"}
+                succeeded = True
+                return payload
+            else:
+                results = self.run_native(kwargs)
             if results is None:
                 raise RuntimeError(
                     "Native generation failed without producing an output"
@@ -903,17 +950,9 @@ def native_server_kwargs(
         raise ValueError("Set the generation model and GPUs through Omni placement")
     else:
         pass
-    model_path, revision = split_checkpoint_revision(model_path, kwargs.get("revision"))
-    if revision is not None and not os.path.isdir(model_path):
-        kwargs.setdefault("served_model_name", model_path)
-        model_path = resolve_checkpoint(f"{model_path}@{revision}")
-    else:
-        pass
-    kwargs.update(model_path=model_path, num_gpus=len(devices))
-    if revision is not None:
-        kwargs["revision"] = revision
-    else:
-        pass
+    kwargs.update(
+        model_path=resolve_native_checkpoint(model_path, kwargs), num_gpus=len(devices)
+    )
     # The checkpoint names a pipeline class that only native SGLang defines,
     # so the auto backend's diffusers fallback could never load it. Asking
     # for the native backend lets this process name the pipeline without

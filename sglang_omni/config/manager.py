@@ -1,4 +1,3 @@
-import os
 from collections.abc import Iterable, Mapping
 
 from transformers import AutoConfig
@@ -21,6 +20,7 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
+from sglang_omni.utils.checkpoint import split_checkpoint_revision
 from sglang_omni.utils.hf import is_index_translate_omni
 
 
@@ -29,12 +29,7 @@ def resolve_config_cls_for_model_path(model_path: str):
     # note (db-ol): a pinned <repo-id>@<revision> spec resolves metadata at
     # the pinned revision without materializing the snapshot. The weights
     # download happens later, when resolve_checkpoint loads a stage.
-    repo_id, revision = model_path, None
-    if "@" in model_path and not os.path.isdir(model_path):
-        repo_id, _, pinned = model_path.partition("@")
-        revision = pinned or None
-    else:
-        pass
+    repo_id, revision = split_checkpoint_revision(model_path)
     dense_arch = try_resolve_ming3_dense_tts(repo_id, revision=revision)
     if dense_arch is not None:
         return PIPELINE_CONFIG_REGISTRY.get_config(dense_arch)
