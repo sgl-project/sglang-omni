@@ -31,6 +31,7 @@ HEALTHY = StepMetrics(
     dispatched=100,
     succeeded=100,
     success_rate=1.0,
+    broken_streams=0,
     broken_rate=0.0,
     achieved_qpm=60.0,
     planned_qpm=60.0,
@@ -190,6 +191,8 @@ def test_sweep_stops_at_first_failure_and_writes_reports(tmp_path: Path) -> None
             str(corpus),
             "--max-concurrency",
             "8",
+            "--tag",
+            "model=tiny",
         ],
         runner=fake,
     )
@@ -210,7 +213,11 @@ def test_sweep_stops_at_first_failure_and_writes_reports(tmp_path: Path) -> None
     assert report["skipped_qpm"] == [240.0]
     assert [step["passed"] for step in report["steps"]] == [True, True, False]
     assert report["steps"][2]["reasons"] == ["broken_rate"]
-    assert "Max sustainable QPM: 60" in (sweep_dir / "summary.md").read_text()
+    assert report["labels"] == {"model": "tiny"}
+    summary_markdown = (sweep_dir / "summary.md").read_text()
+    assert "Max sustainable QPM: 60" in summary_markdown
+    assert "- labels: model=tiny" in summary_markdown
+    assert "| 120 | 120.0 | 120.0 | 100 / 100 | 5 / 100 |" in summary_markdown
 
 
 @pytest.mark.parametrize("owned_flag", ["--qpm", "--output", "--summary-json=x.json"])

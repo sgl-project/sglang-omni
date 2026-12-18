@@ -57,6 +57,7 @@ class StepMetrics:
     dispatched: int
     succeeded: int
     success_rate: float
+    broken_streams: int
     broken_rate: float
     achieved_qpm: float | None
     planned_qpm: float | None
@@ -91,6 +92,7 @@ class SweepReport:
     stop_after_failures: int
     pass_rule: PassRule
     passthrough: list[str]
+    labels: dict[str, str]
     environment: dict[str, str | None]
     max_sustainable_qpm: float | None
     steps: list[StepResult] = field(default_factory=list)
@@ -271,6 +273,7 @@ def metrics_from_summary(payload: dict[str, object]) -> StepMetrics:
         dispatched=int(json_number(requests, "dispatched") or 0),
         succeeded=int(json_number(requests, "succeeded") or 0),
         success_rate=json_number(requests, "success_rate") or 0.0,
+        broken_streams=int(json_number(requests, "broken_streams") or 0),
         broken_rate=json_number(requests, "broken_rate") or 0.0,
         achieved_qpm=json_number(requests, "achieved_qpm"),
         planned_qpm=planned_qpm,
@@ -401,6 +404,7 @@ def render_markdown(report: SweepReport) -> str:
 
     best_qpm = report.max_sustainable_qpm
     rule = report.pass_rule
+    labels = ", ".join(f"{name}={value}" for name, value in report.labels.items())
     lines = [
         "# TTS stream stress sweep",
         "",
@@ -413,11 +417,12 @@ def render_markdown(report: SweepReport) -> str:
         f"{rule.min_success_rate}, TTFA p95 <= {cell(rule.max_ttfa_p95_s)} s, "
         f"underrun p99 <= {cell(rule.max_underrun_p99_s)} s, achieved >= "
         f"{rule.min_delivered_ratio} x planned QPM",
+        f"- labels: {labels or '(none)'}",
         f"- run_stress flags: {' '.join(report.passthrough) or '(none)'}",
         "",
-        "| QPM | achieved QPM | ok / sent | broken rate | TTFA p50 (s) "
-        "| TTFA p95 (s) | underrun p99 (s) | RTF p50 | result |",
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| QPM | planned QPM | achieved QPM | ok / sent | broken / sent "
+        "| TTFA p50 (s) | TTFA p95 (s) | underrun p99 (s) | RTF p50 | result |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for step in report.steps:
         verdict = "pass" if step.passed else "fail: " + ", ".join(step.reasons)
@@ -425,16 +430,22 @@ def render_markdown(report: SweepReport) -> str:
         if metrics is None:
             lines.append(
                 f"| {format_qpm(step.qpm)} | n/a | n/a | n/a | n/a | n/a | n/a "
-                f"| n/a | {verdict} |"
+                f"| n/a | n/a | {verdict} |"
             )
         else:
             lines.append(
-                f"| {format_qpm(step.qpm)} | {cell(metrics.achieved_qpm, 1)} "
+                f"| {format_qpm(step.qpm)} | {cell(metrics.planned_qpm, 1)} "
+                f"| {cell(metrics.achieved_qpm, 1)} "
                 f"| {metrics.succeeded} / {metrics.dispatched} "
-                f"| {cell(metrics.broken_rate, 4)} | {cell(metrics.ttfa_p50_s)} "
+                f"| {metrics.broken_streams} / {metrics.dispatched} "
+                f"| {cell(metrics.ttfa_p50_s)} "
                 f"| {cell(metrics.ttfa_p95_s)} | {cell(metrics.underrun_p99_s)} "
                 f"| {cell(metrics.rtf_p50)} | {verdict} |"
             )
+    lines += [
+        "",
+        "Planned QPM is the rate of the step's own arrival schedule. Every step reuses one arrival seed, so Poisson arrivals put it above or below the target by the same factor at every step.",
+    ]
     if report.skipped_qpm:
         skipped = ", ".join(format_qpm(qpm) for qpm in report.skipped_qpm)
         lines += ["", f"Not run: QPM {skipped}."]
@@ -473,12 +484,20 @@ def main(
     )
 
     # Validate every step first so a bad flag fails before any load is sent.
+    labels: dict[str, str] = {}
     for qpm in qpm_steps:
         try:
-            parse_config(step_argv(passthrough, qpm, sweep_dir, sweep_id, False))
+            step_config = parse_config(
+                step_argv(passthrough, qpm, sweep_dir, sweep_id, False)
+            )
         except ValueError as exc:
             print(f"QPM {format_qpm(qpm)}: {exc}", file=sys.stderr)
             return 2
+        labels = {
+            name: value
+            for name, value in step_config.labels.items()
+            if name != "sweep_qpm"
+        }
     if options.dry_run:
         print(f"sweep dir : {sweep_dir}\npass rule : {asdict(rule)}")
         for qpm in qpm_steps:
@@ -530,6 +549,7 @@ def main(
         stop_after_failures=options.stop_after_failures,
         pass_rule=rule,
         passthrough=list(passthrough),
+        labels=labels,
         environment={
             "git_commit": command_output(["git", "rev-parse", "HEAD"]),
             "gpu": command_output(
