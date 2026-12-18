@@ -101,3 +101,4 @@ report	fix	symptom	level	check
 #5295	#5295	A patch moves a file into place but the voice task still reports an unconfirmed output	L	TestPatchCreationChecksTheOutput
 #5363	#5363	Returning to a saved translation after deleting its neighbour hides the session controls when the translation card preference is off	L	TestDeleteSessionReturnsToSavedTranslation
 #5363	#5363	Consecutive temporary translations displace the original session card when switching away and returning	L	TestCardlessTranslateCardDoesNotPark
+#5295	#5295	Restarting the bridge loses the active session of a reviewed task	L	TestReviewedBridgeShutdownKeepsTheRecord

@@ -19,7 +19,8 @@ import (
 // tasks are what the server asked for. A conversation has one Session of
 // dsh's, and one task at a time in it.
 type tasks struct {
-	cfg harness.Config
+	cfg        harness.Config
+	recoveries map[[32]byte]checkpoint
 
 	mu      sync.Mutex
 	closed  bool // explicit bridge shutdown, never a temporary disconnect
@@ -33,6 +34,7 @@ type tasks struct {
 
 // talk is a conversation.
 type talk struct {
+	key  [32]byte
 	dsh  *harness.Session
 	now  *task   // at work, nil for none
 	next []order // starts that wait for the end of a stop
@@ -47,6 +49,8 @@ type talk struct {
 
 // task is one start of the server's.
 type task struct {
+	saved      checkpoint
+	recovering bool
 	shown
 	talk    *talk
 	started time.Time
@@ -65,7 +69,7 @@ type task struct {
 }
 
 func newTasks(cfg harness.Config) *tasks {
-	return &tasks{cfg: cfg, talks: map[string]*talk{}, all: map[string]*task{}, pending: map[string]int{}, changed: make(chan struct{})}
+	return &tasks{cfg: cfg, recoveries: make(map[[32]byte]checkpoint), talks: map[string]*talk{}, all: map[string]*task{}, pending: map[string]int{}, changed: make(chan struct{})}
 }
 
 // take does what the server orders.
@@ -105,13 +109,17 @@ func (t *tasks) take(o order) {
 	switch {
 	case o.Type == "start_review" && one == nil && !t.cfg.Approve:
 		t.send(news{Type: "end", ID: o.ID, State: string(harness.Failed), Text: "这项任务需要屏幕确认。请用 -review 重新启动桥接程序，再交代任务。"})
+	case one == nil && o.Type != "ack" && t.interrupted(o.ID):
+		return
 	case (o.Type == "start" || o.Type == "start_review") && one == nil:
 		t.start(o)
 	case one == nil && o.Type != "ack": // of a bridge before this one
 		t.send(news{Type: "end", ID: o.ID, State: string(harness.Failed), Text: "电脑上的程序没有这项任务的记录，无法确认执行进度。请先检查已做的改动，再决定是否重试。"})
 	case one == nil:
+		t.acknowledge(o.ID)
 	case o.Type == "ack":
 		if one.end != nil {
+			t.acknowledge(o.ID)
 			one.end = nil
 			one.acked = time.Now()
 		}
@@ -214,7 +222,7 @@ func (t *tasks) start(o order) {
 				go t.retire(id, old, old.turn)
 			}
 		}
-		talk = t.open(t.cfg)
+		talk = t.openConversation(o.Conversation)
 		t.talks[o.Conversation] = talk
 	}
 	one := t.all[o.ID]
@@ -237,6 +245,7 @@ func (t *tasks) start(o order) {
 	}
 	if t.cfg.Approve {
 		t.preview(one, o)
+		t.warnOnRecovery(one)
 		return
 	}
 	t.begin(one, o)
@@ -295,6 +304,7 @@ func (t *tasks) open(cfg harness.Config) *talk {
 // task.
 func (t *tasks) follow(talk *talk, now harness.Snapshot) {
 	one := talk.now
+	t.checkpoint(one, now)
 	before := one.shown.State + one.Line + one.Question
 	one.State = string(now.State)
 	t.tell(one, now)
@@ -441,6 +451,9 @@ func (t *tasks) rest(one *task, now harness.Snapshot) {
 		if say = why[now.Reason]; say == "" {
 			say = "出了点问题，没有做完。"
 		}
+		if one.recovering {
+			say += " 上次任务的结果仍未确认，请先核对文件。"
+		}
 		if now.Reason == harness.ReasonLength {
 			state = "incomplete"
 		}
@@ -469,6 +482,7 @@ func (t *tasks) rest(one *task, now harness.Snapshot) {
 
 // finish ends a task, and tells the server until it has it.
 func (t *tasks) finish(one *task, state, say, show string, cleanup *stoppedPlan) {
+	t.persist(one, checkpoint{End: state})
 	// Only the spoken summary leaves this Mac. Rewriting paths would break copied code.
 	one.State, one.Line, one.Shown, one.Question, one.Options = state, t.public(say), show, "", []string{}
 	one.Review, one.pending, one.Voice = nil, nil, ""
@@ -572,8 +586,9 @@ func (t *tasks) close() {
 		// A late snapshot must not start a queued turn after Session.Close.
 		close(one.over)
 		one.next = nil
-		if one.now != nil {
-			one.now.Review, one.now.pending = nil, nil
+		if current := one.now; current != nil {
+			t.saveOnClose(current)
+			current.Review, current.pending = nil, nil
 			one.now = nil
 		}
 		all.Go(one.dsh.Close)

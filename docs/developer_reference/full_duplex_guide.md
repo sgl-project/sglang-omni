@@ -664,6 +664,8 @@ With `-review`, click **New task** to leave it running while you give another re
 
 Click **Stop** to cancel a running task. Wait for **Stopped** before assuming that work has ended. If the connection drops, check the task card and the work folder before repeating a request. Stopping a task leaves any files it has already written in place.
 
+If the bridge restarts while the voice server stays connected to your conversation, use the same `-review`, `-dir` and `-home` settings. The bridge stores the session ID and progress in `-home`. An interrupted task stays incomplete. Check the files, then give a new instruction in the same conversation and approve it on the local page. The bridge never repeats the interrupted instruction automatically.
+
 In review mode, the card asks before a shell command or a deletion. **Allow once** covers the entire displayed action. **Deny** cannot undo work already running. Ordinary writes inside the work folder can proceed without another prompt.
 
 (full-duplex-protocol)=
