@@ -10,10 +10,10 @@ A Qwen3-TTS CustomVoice talker says the reply. Everything runs on one GPU in one
 
 ## Prerequisites
 
-The checkpoint holds `thinker/`, `talker/`, `prompts/` and optionally `vision/` (the vision tower, `visual.safetensors` with its `config.json` and image processor). Its root `config.json` names the architecture and the folders:
+The checkpoint holds `thinker/`, `talker/`, `prompts/` and optionally `vision/` (the vision tower, `visual.safetensors` with its `config.json` and image processor). Its root `config.json` names the architecture and the folders, as the released package does:
 
 ```json
-{"architectures": ["SophonRealtimeV2ForConditionalGeneration"], "thinker_subdir": "thinker", "talker_subdir": "talker", "default_language": "en"}
+{"model_type": "sophon_realtime", "architectures": ["SophonRealtimeV2"], "version": "2.0", "thinker_subdir": "thinker", "talker_subdir": "talker", "default_voice": "chelsie", "default_language": "en"}
 ```
 
 The weights take about 60 GB. The example below uses about 73 GB of an H100 80 GB.

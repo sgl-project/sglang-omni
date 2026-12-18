@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Sophon-Realtime v2 pipeline: one DuplexJev weight (27B, Qwen3.5 hybrid backbone) and its talker on one GPU, with native full duplex on /v1/realtime.
 
-The checkpoint is a Sophon-Realtime package whose config.json names the architecture SophonRealtimeV2ForConditionalGeneration and its thinker, talker and voices subdirectories. Its stages are those of the Sophon-Realtime speech pipeline; /v1/realtime runs the v2 session on top of them.
+The checkpoint is a Sophon-Realtime package whose config.json names the architecture SophonRealtimeV2 and its thinker and talker subdirectories, as the released package does. Its stages are those of the Sophon-Realtime speech pipeline; /v1/realtime runs the v2 session on top of them.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from sglang_omni.models.sophon_realtime_v2.reply import ReplyOptions
 from sglang_omni.models.sophon_realtime_v2.turn import TurnConfig
 
 PACKAGE = "sglang_omni.models.sophon_realtime_v2"
-ARCHITECTURE = "SophonRealtimeV2ForConditionalGeneration"
+ARCHITECTURE = "SophonRealtimeV2"
 
 
 # Per-session engine options (session.sglang.engine): seconds, clamped into these ranges
