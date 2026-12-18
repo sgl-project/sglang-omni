@@ -338,10 +338,12 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         monkeypatch.setattr(
             server, "InputMonitor", lambda notify: listener, raising=False
         )
+        hidden = []
         monkeypatch.setattr(
             server,
             "DesktopPage",
-            lambda monitor, hidden_process_id: desktop,
+            lambda monitor, hidden_process_id: hidden.append(hidden_process_id)
+            or desktop,
             raising=False,
         )
         monkeypatch.setattr(server, "FRONT_WS", "")
@@ -374,8 +376,10 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         assert gateway.http.is_closed
         # The bar is a process of its own; left running, it would stay on the screen after the gateway is gone.
         start_bar.assert_called_once()
-        bar.terminate.assert_called_once()
         bar.wait.assert_called_once()
+        assert gateway.bar is None
+        # The capture leaves out the windows of this process, so the model does not see the bar.
+        assert hidden == [4242]
 
     asyncio.run(run())
 

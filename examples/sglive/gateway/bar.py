@@ -6,6 +6,7 @@ import json
 import math
 import queue
 import signal
+import subprocess
 import sys
 import threading
 from dataclasses import dataclass
@@ -13,6 +14,9 @@ from enum import Enum
 from typing import BinaryIO
 
 LINE_CHARACTERS = 120
+# Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
+QUEUED_LINES = 256
+EXIT_SECONDS = 2.0
 READY = "Ready"
 VOICE_TITLE = "LIVE VOICE"
 # The look both windows draw, in points: a card for the voice above a capsule for the agent.
@@ -66,7 +70,9 @@ def wave_heights(phase: Phase, seconds: float) -> list[float]:
 
 
 def one_line(text: str) -> str:
-    return " ".join(text.split())[:LINE_CHARACTERS]
+    # Half of a character pair, which a recognizer can return, is nothing a window can draw.
+    drawable = text.encode("utf-8", "ignore").decode()
+    return " ".join(drawable.split())[:LINE_CHARACTERS]
 
 
 def describe(action: dict) -> str:
@@ -145,7 +151,11 @@ def read_views(events: BinaryIO, views: queue.Queue[BarView | None]) -> None:
     shown = bar.view()
     views.put(shown)
     for line in events:
-        view = bar.apply(json.loads(line))
+        try:
+            view = bar.apply(json.loads(line))
+        except (ValueError, KeyError, TypeError):
+            # Note (Yanchuan Tang): a line this bar cannot read must not end the thread that keeps the gateway's pipe empty.
+            continue
         if view != shown:
             views.put(view)
             shown = view
@@ -161,3 +171,46 @@ def start_reading() -> queue.Queue[BarView | None]:
         target=read_views, args=(sys.stdin.buffer, views), daemon=True
     ).start()
     return views
+
+
+class BarProcess:
+    """The gateway's end of the bar. A thread does the writing, so a bar that stops reading cannot hold up the gateway."""
+
+    def __init__(self, process: subprocess.Popen) -> None:
+        self.process = process
+        self.lines: queue.Queue[bytes | None] = queue.Queue(maxsize=QUEUED_LINES)
+        self.is_open = True
+        self.writer = threading.Thread(target=self.write_lines, daemon=True)
+        self.writer.start()
+
+    def write_lines(self) -> None:
+        try:
+            while (line := self.lines.get()) is not None:
+                self.process.stdin.write(line)
+                self.process.stdin.flush()
+            # The end of its input is what tells the bar to leave.
+            self.process.stdin.close()
+        except OSError:
+            # Note (Yanchuan Tang): a bar that failed to start or was closed must not take the session down with it.
+            self.is_open = False
+
+    def send(self, event: dict) -> None:
+        """Hands the bar an event and returns at once."""
+        if self.is_open:
+            try:
+                # The line is ASCII, so no text a recognizer or a model produced can fail to encode.
+                self.lines.put_nowait(json.dumps(event, default=str).encode() + b"\n")
+            except queue.Full:
+                # Note (Yanchuan Tang): a bar this far behind has stopped reading, and one that shows a state long gone is worse than none.
+                self.is_open = False
+                self.process.terminate()
+
+    def close(self) -> None:
+        """Blocks until the bar is gone: it gets the end of its input first, and is ended if it stays."""
+        self.is_open = False
+        try:
+            self.lines.put_nowait(None)
+            self.process.wait(timeout=EXIT_SECONDS)
+        except (queue.Full, subprocess.TimeoutExpired):
+            self.process.terminate()
+            self.process.wait()

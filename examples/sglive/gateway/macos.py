@@ -69,7 +69,7 @@ def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) 
     return max(displays, key=area)
 
 
-def screenshot(target: Target, quality: int, hidden_process_id: int | None) -> bytes:
+def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -> bytes:
     with objc.autorelease_pool():
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
@@ -216,7 +216,10 @@ class DesktopPage:
         target: Target | None = None,
     ) -> bytes:
         return await asyncio.to_thread(
-            screenshot, target or self.foreground(), quality, self.hidden_process_id
+            screenshot,
+            target or self.foreground(),
+            quality,
+            hidden_process_id=self.hidden_process_id,
         )
 
     async def elements(self, target: Target) -> list[ax.Control]:

@@ -23,6 +23,7 @@ import httpx
 import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+from gateway.bar import BarProcess
 from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, route_request
@@ -95,7 +96,7 @@ class Gateway:
         self.clients: set[WebSocket] = set()
         self.desktop_connected = False
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
-        self.bar: subprocess.Popen | None = None
+        self.bar: BarProcess | None = None
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
@@ -140,12 +141,7 @@ class Gateway:
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
                 log.write(f"{time.time():.3f} {text}\n")
         if self.bar and event["type"] not in ("frame", "front_audio"):
-            try:
-                self.bar.stdin.write(text.encode() + b"\n")
-                self.bar.stdin.flush()
-            except OSError:
-                # Note (Yanchuan Tang): a bar that failed to start or was closed must not take the session down with it.
-                self.bar = None
+            self.bar.send(event)
         for client in list(self.clients):
             try:
                 await client.send_text(text)
@@ -649,14 +645,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             loop.call_soon_threadsafe(on_input, is_escape)
 
         if STATUS_BAR:
-            gateway.bar = subprocess.Popen(
-                [sys.executable, "-m", BAR_MODULE], stdin=subprocess.PIPE, cwd=ROOT
+            gateway.bar = BarProcess(
+                subprocess.Popen(
+                    [sys.executable, "-m", BAR_MODULE], stdin=subprocess.PIPE, cwd=ROOT
+                )
             )
         if MACOS:
             monitor = InputMonitor(notify)
             try:
                 gateway.tabs = Tabs(
-                    [DesktopPage(monitor, gateway.bar.pid if gateway.bar else None)]
+                    [
+                        DesktopPage(
+                            monitor, gateway.bar.process.pid if gateway.bar else None
+                        )
+                    ]
                 )
             except RuntimeError:
                 monitor.stop()
@@ -673,8 +675,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 listener.stop()
             await gateway.stop("shutdown")
             if gateway.bar:
-                gateway.bar.terminate()
-                await asyncio.to_thread(gateway.bar.wait)
+                bar, gateway.bar = gateway.bar, None
+                await asyncio.to_thread(bar.close)
             frames.cancel()
             await asyncio.gather(frames, return_exceptions=True)
             await gateway.close_front()

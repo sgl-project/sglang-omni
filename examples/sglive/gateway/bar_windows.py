@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import queue
+import sys
 import time
 import tkinter
 import tkinter.font
@@ -50,6 +51,12 @@ user32.GetAncestor.restype, user32.GetAncestor.argtypes = wintypes.HWND, [
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.GetWindowDisplayAffinity.argtypes = [
+    wintypes.HWND,
+    ctypes.POINTER(wintypes.DWORD),
+]
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 
 
 def blend(hex_color: str, alpha: float) -> str:
@@ -74,6 +81,7 @@ def fit(text: str, font: tkinter.font.Font, width: int) -> str:
 
 def main() -> None:
     views = start_reading()
+    in_use = user32.GetForegroundWindow()
     # Without this the bar is drawn at 96 dots per inch and stretched, which blurs its text.
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
     root = tkinter.Tk()
@@ -169,11 +177,24 @@ def main() -> None:
     user32.SetWindowLongW(
         window, GWL_EXSTYLE, user32.GetWindowLongW(window, GWL_EXSTYLE) | CLICK_THROUGH
     )
+    affinity = wintypes.DWORD()
     user32.SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)
+    user32.GetWindowDisplayAffinity(window, ctypes.byref(affinity))
+    if affinity.value != WDA_EXCLUDEFROMCAPTURE:
+        # Note (Yanchuan Tang): an older Windows would capture the bar, as itself or as a black box, and the model would act on what it sees. No bar is the safe way out.
+        sys.exit(
+            "The status bar needs Windows 10 version 2004 or later; running without it."
+        )
     phase = Phase.IDLE
 
     def refresh() -> None:
-        nonlocal phase
+        nonlocal phase, in_use
+        # Note (Yanchuan Tang): the first window of a new process comes up in front and takes the keyboard, whatever its styles say, so it is handed back to the window that had it.
+        in_front = user32.GetForegroundWindow()
+        if in_front == window:
+            user32.SetForegroundWindow(in_use)
+        else:
+            in_use = in_front
         while True:
             try:
                 view = views.get_nowait()

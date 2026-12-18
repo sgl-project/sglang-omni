@@ -4,12 +4,23 @@ import asyncio
 import io
 import json
 import queue
+import subprocess
+import threading
 from array import array
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway.bar import Bar, BarView, Phase, read_views, wave_heights
+from gateway import server
+from gateway.bar import (
+    QUEUED_LINES,
+    Bar,
+    BarProcess,
+    BarView,
+    Phase,
+    read_views,
+    wave_heights,
+)
 from gateway.server import Gateway
 
 LOOK = {"type": "task", "text": "send the mail", "route": "look"}
@@ -54,6 +65,8 @@ def last_view(events: list[dict]) -> BarView:
             "…",
         ),
         ([{"type": "user_text", "text": "typed\n  request"}], "typed request"),
+        # Half of a character pair, which a recognizer can return, is nothing a window can draw.
+        ([{"type": "user_text", "text": "a\ud800b"}], "ab"),
     ],
 )
 def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) -> None:
@@ -221,10 +234,16 @@ def test_event_lines_become_views_and_the_end_of_the_stream_closes_the_bar() -> 
         {"type": "user_text", "text": "打开邮件"},
         # Events that change nothing on the bar must not redraw it.
         {"type": "front_text", "text": "好的"},
+        # A line the bar cannot read is skipped: the thread that reads must live, or the gateway's pipe fills up.
+        "not an event",
+        {"type": "action"},
         LOOK,
     ]
     stream = io.BytesIO(
-        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines).encode()
+        b"\xff\n"
+        + "".join(
+            json.dumps(line, ensure_ascii=False) + "\n" for line in lines
+        ).encode()
     )
     views: queue.Queue[BarView | None] = queue.Queue()
     read_views(stream, views)
@@ -237,27 +256,85 @@ def test_event_lines_become_views_and_the_end_of_the_stream_closes_the_bar() -> 
     ]
 
 
-def test_the_gateway_tells_the_bar_everything_but_frames_and_audio() -> None:
+class Pipe:
+    """The bar's standard input: it keeps what is written, and can stop taking more or break, as a bar's does."""
+
+    def __init__(self) -> None:
+        self.written = b""
+        self.is_reading = threading.Event()
+        self.is_reading.set()
+        self.is_broken = False
+        self.closed = threading.Event()
+
+    def write(self, line: bytes) -> None:
+        # A write from the thread that runs the gateway is the bug: it stops everything when the bar stops reading.
+        assert threading.current_thread() is not threading.main_thread()
+        if self.is_broken:
+            raise BrokenPipeError
+        self.is_reading.wait()
+        self.written += line
+
+    def flush(self) -> None:
+        assert threading.current_thread() is not threading.main_thread()
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The bar exists in desktop mode only, where the gateway keeps no session log.
+    monkeypatch.setattr(server, "DESKTOP", True)
+    pipe = Pipe()
     gateway = Gateway()
-    gateway.bar = Mock(stdin=io.BytesIO())
+    gateway.bar = BarProcess(Mock(stdin=pipe))
 
     async def run() -> None:
         await gateway.broadcast({"type": "frame", "jpeg": "AAAA"})
         await gateway.broadcast({"type": "front_audio", "pcm": "AAAA"})
         await gateway.broadcast({"type": "user_text", "text": "打开邮件"})
+        # Half of a character pair cannot be encoded as it is, and must not break the gateway's broadcast.
+        await gateway.broadcast({"type": "user_text", "text": "\ud800"})
         await gateway.http.aclose()
 
     asyncio.run(run())
-    lines = gateway.bar.stdin.getvalue().splitlines()
-    assert [json.loads(line) for line in lines] == [
-        {"type": "user_text", "text": "打开邮件"}
+    gateway.bar.close()
+    assert pipe.closed.wait(5)
+    assert [json.loads(line) for line in pipe.written.splitlines()] == [
+        {"type": "user_text", "text": "打开邮件"},
+        {"type": "user_text", "text": "\ud800"},
     ]
 
 
-def test_a_bar_that_is_gone_does_not_stop_the_gateway() -> None:
+def test_a_bar_that_stops_reading_cannot_hold_up_the_gateway() -> None:
+    """A bar that no longer read used to block the gateway on its full pipe, and with it the stop."""
+    pipe = Pipe()
+    pipe.is_reading.clear()
+    process = Mock(stdin=pipe)
     gateway = Gateway()
-    gateway.bar = Mock()
-    gateway.bar.stdin.write.side_effect = BrokenPipeError
+    gateway.bar = BarProcess(process)
+    client = AsyncMock()
+    gateway.clients.add(client)
+
+    async def run() -> None:
+        # One line is with the writer, the queue takes the next ones, and the last finds it full.
+        for _ in range(QUEUED_LINES + 2):
+            await gateway.broadcast({"type": "user_text", "text": "打开邮件"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    pipe.is_reading.set()
+    assert client.send_text.await_count == QUEUED_LINES + 2
+    # A bar that far behind shows a state that is long gone, so it is ended.
+    process.terminate.assert_called_once()
+
+
+def test_a_bar_that_is_gone_does_not_stop_the_gateway() -> None:
+    pipe = Pipe()
+    pipe.is_broken = True
+    gateway = Gateway()
+    gateway.bar = BarProcess(Mock(stdin=pipe))
     client = AsyncMock()
     gateway.clients.add(client)
 
@@ -266,8 +343,23 @@ def test_a_bar_that_is_gone_does_not_stop_the_gateway() -> None:
         await gateway.http.aclose()
 
     asyncio.run(run())
+    gateway.bar.writer.join(5)
     client.send_text.assert_awaited_once()
-    assert gateway.bar is None
+    assert not gateway.bar.is_open
+
+
+def test_closing_lets_the_bar_leave_by_itself_and_ends_one_that_stays() -> None:
+    pipe = Pipe()
+    leaving = Mock(stdin=pipe)
+    BarProcess(leaving).close()
+    # The end of its input is what tells the bar to go.
+    assert pipe.closed.wait(5)
+    leaving.terminate.assert_not_called()
+
+    staying = Mock(stdin=Pipe())
+    staying.wait.side_effect = [subprocess.TimeoutExpired("bar", 2), 0]
+    BarProcess(staying).close()
+    staying.terminate.assert_called_once()
 
 
 def test_the_end_of_speech_is_announced() -> None:
