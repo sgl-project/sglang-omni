@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import time
 
@@ -31,8 +32,12 @@ MARGIN = 12
 POLL_SECONDS = 0.05
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
+# Seconds a finished request stays in view; 0 keeps the bar up for the whole session.
+HIDE_AFTER_SECONDS = float(os.environ.get("STATUS_BAR_HIDE_SECONDS", "6"))
 # The material alone turns light gray over a bright window, where the colored text is hard to read.
-GLASS_OPACITY = 0.8
+GLASS_OPACITY = float(os.environ.get("STATUS_BAR_OPACITY", "0.5"))
+# The capsule and the card shrink to their text, down to these widths, so a short status covers little of the screen.
+MIN_BAR_WIDTH, MIN_CARD_WIDTH = PILL_WIDTH + 60, 160
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
@@ -69,6 +74,7 @@ def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
     view.layer().setCornerRadius_(radius)
     view.layer().setMasksToBounds_(True)
     dark = shape(((0, 0), frame[1]), radius)
+    dark.setAutoresizingMask_(AppKit.NSViewWidthSizable)
     dark.layer().setBackgroundColor_(layer_color(GLASS, GLASS_OPACITY))
     view.addSubview_(dark)
     return view
@@ -80,6 +86,16 @@ def label(frame: Frame, font: AppKit.NSFont) -> AppKit.NSTextField:
     field.setFont_(font)
     field.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
     return field
+
+
+def text_width(text: str, font: AppKit.NSFont) -> float:
+    attributes = {AppKit.NSFontAttributeName: font}
+    return (
+        AppKit.NSAttributedString.alloc()
+        .initWithString_attributes_(text, attributes)
+        .size()
+        .width
+    )
 
 
 def screen_in_use() -> AppKit.NSScreen | None:
@@ -162,6 +178,7 @@ def main() -> None:
 
     card = glass(((0, BAR_HEIGHT + GAP), (WIDTH, CARD_HEIGHT)), 16)
     card_outline = shape(((0, 0), (WIDTH, CARD_HEIGHT)), 16, 1.4)
+    card_outline.setAutoresizingMask_(AppKit.NSViewWidthSizable)
     card_outline.layer().setBorderColor_(layer_color(VOICE_COLOR, 0.72))
     dot = shape(((14, CARD_HEIGHT - 21), (6, 6)), 3)
     dot.layer().setBackgroundColor_(layer_color(VOICE_COLOR))
@@ -170,11 +187,13 @@ def main() -> None:
     title.setTextColor_(text_color(VOICE_COLOR))
     voice = label(((14, 9), (WIDTH - 28, 19)), body)
     voice.setTextColor_(AppKit.NSColor.secondaryLabelColor())
+    voice.setAutoresizingMask_(AppKit.NSViewWidthSizable)
     for part in (card_outline, dot, title, voice):
         card.addSubview_(part)
 
     bar = glass(((0, 0), (WIDTH, BAR_HEIGHT)), BAR_HEIGHT / 2)
     bar_outline = shape(((0, 0), (WIDTH, BAR_HEIGHT)), BAR_HEIGHT / 2, 1.5)
+    bar_outline.setAutoresizingMask_(AppKit.NSViewWidthSizable)
     pill = shape(
         ((7, (BAR_HEIGHT - PILL_HEIGHT) / 2), (PILL_WIDTH, PILL_HEIGHT)),
         PILL_HEIGHT / 2,
@@ -196,14 +215,26 @@ def main() -> None:
         ((PILL_WIDTH + 19, (BAR_HEIGHT - 19) / 2), (WIDTH - PILL_WIDTH - 37, 19)), body
     )
     status.setTextColor_(AppKit.NSColor.labelColor())
+    status.setAutoresizingMask_(AppKit.NSViewWidthSizable)
     for part in (bar_outline, pill, status):
         bar.addSubview_(part)
     panel.contentView().addSubview_(card)
     panel.contentView().addSubview_(bar)
     phase = Phase.IDLE
+    shown_at = time.monotonic()
+
+    def fit(
+        view: AppKit.NSView, width: float, least: float, y: float, height: float
+    ) -> None:
+        # The panel keeps its full width and lets clicks through, so a narrower piece is centered in it.
+        width = min(WIDTH, max(least, round(width)))
+        view.setFrame_((((WIDTH - width) / 2, y), (width, height)))
+
+    fit(bar, MIN_BAR_WIDTH, MIN_BAR_WIDTH, 0, BAR_HEIGHT)
+    fit(card, MIN_CARD_WIDTH, MIN_CARD_WIDTH, BAR_HEIGHT + GAP, CARD_HEIGHT)
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal phase, placed, checked_at
+        nonlocal phase, placed, checked_at, shown_at
         now = time.monotonic()
         if now - checked_at >= SCREEN_POLL_SECONDS:
             checked_at = now
@@ -220,9 +251,28 @@ def main() -> None:
                 app.terminate_(None)
                 return
             phase, tint = view.phase, PHASE_COLORS[view.phase]
+            shown_at = now
+            panel.orderFrontRegardless()
             card.setHidden_(not view.voice)
             voice.setStringValue_(view.voice)
             status.setStringValue_(view.status)
+            fit(
+                bar,
+                PILL_WIDTH + 37 + text_width(view.status, body),
+                MIN_BAR_WIDTH,
+                0,
+                BAR_HEIGHT,
+            )
+            fit(
+                card,
+                28
+                + max(
+                    text_width(view.voice, body), text_width(VOICE_TITLE, small) + 12
+                ),
+                MIN_CARD_WIDTH,
+                BAR_HEIGHT + GAP,
+                CARD_HEIGHT,
+            )
             phase_label.setStringValue_(phase.value)
             phase_label.setTextColor_(text_color(tint))
             bar_outline.layer().setBorderColor_(layer_color(tint, 0.72))
@@ -231,6 +281,13 @@ def main() -> None:
             circle.layer().setBackgroundColor_(layer_color(tint, 0.18))
             for wave in waves:
                 wave.layer().setBackgroundColor_(layer_color(tint))
+        if (
+            HIDE_AFTER_SECONDS
+            and phase is Phase.IDLE
+            and now - shown_at > HIDE_AFTER_SECONDS
+            and panel.isVisible()
+        ):
+            panel.orderOut_(None)
         for index, height in enumerate(wave_heights(phase, now)):
             waves[index].setFrame_(
                 (
