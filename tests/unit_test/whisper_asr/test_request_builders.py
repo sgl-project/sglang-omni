@@ -13,6 +13,7 @@ import pytest
 import torch
 
 import sglang_omni.preprocessing.transcription as transcription
+from sglang_omni.models.whisper_asr import engine_builder
 from sglang_omni.models.whisper_asr import request_builders as whisper_request_builders
 from sglang_omni.models.whisper_asr.request_builders import (
     build_prev_context_tokens,
@@ -771,18 +772,23 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
     )
     model = Mock()
     model.config.median_filter_width = 7
-    build_request, adapt = make_whisper_scheduler_adapters(
+    builder = SimpleNamespace(
         processor=processor,
         tokenizer=FakeTokenizer(),
         generation_config=config,
         encoder_token_count=ENCODER_TOKEN_COUNT,
         max_new_tokens=32,
-        model=model,
+        decoder_context_len=448,
         audio_encoder_service=service,
+        speculative_num_steps=0,
+        start_of_transcript=None,
     )
     aligned = [[{"word": " hello", "start": 0.0, "end": 0.08}], []]
     align = Mock(return_value=aligned)
-    monkeypatch.setattr(whisper_request_builders, "align_beam_words", align)
+    monkeypatch.setattr(engine_builder, "align_beam_words", align)
+    build_request, adapt = engine_builder.WhisperASREngineBuilder.make_adapters(
+        builder, model
+    )
     for requested in (False, True):
         data = build_request(
             make_payload({"beam_width": 2, "return_word_timestamps": requested})
@@ -816,6 +822,12 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
             assert data.alignment_encoder_states is None
             assert all("words" not in entry for entry in result)
             align.assert_not_called()
+    config.alignment_heads = None
+    unsupported, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
+        builder, model
+    )
+    with pytest.raises(ValueError, match="checkpoint with alignment heads"):
+        unsupported(make_payload({"beam_width": 2, "return_word_timestamps": True}))
     assert service.encode_item.call_count == (0 if cached else 2)
 
 

@@ -41,8 +41,10 @@ from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTra
 from sglang_omni.models.whisper_asr.text_streaming import (
     ExactWhisperStreamOutputBuilder,
 )
+from sglang_omni.models.whisper_asr.word_timestamps import align_beam_words
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling import types as scheduling_types
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -671,8 +673,29 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         Callable[[StagePayload], WhisperASRRequestData],
         Callable[[WhisperASRRequestData], StagePayload],
     ]:
+        alignment_heads = getattr(self.generation_config, "alignment_heads", None)
+
+        def align_words(
+            data: WhisperASRRequestData,
+        ) -> list[list[scheduling_types.TranscriptWord]]:
+            assert (
+                data.prompt_token_ids is not None and data.beam_hypotheses is not None
+            )
+            assert data.alignment_encoder_states is not None and alignment_heads
+            return align_beam_words(
+                decoder=model.model.decoder,
+                encoder_states=data.alignment_encoder_states,
+                tokenizer=self.tokenizer,
+                prompt_token_ids=data.prompt_token_ids,
+                hypotheses=data.beam_hypotheses,
+                language=data.language,
+                audio_duration_s=data.audio_duration_s,
+                alignment_heads=alignment_heads,
+                median_filter_width=model.config.median_filter_width,
+            )
+
         return request_builders.make_whisper_scheduler_adapters(
-            model=model,
+            word_aligner=align_words if alignment_heads else None,
             processor=self.processor,
             tokenizer=self.tokenizer,
             generation_config=self.generation_config,
