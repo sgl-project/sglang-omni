@@ -70,6 +70,9 @@ PAGE_SIZE = 1
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
 # note (wilsonzheng0327): verify keeps a gated delta state per draft position, 9 times the decode state; on two H100s at the default engine fraction 64 requests needed 15.8 GiB of state against a 4.2 GiB budget and 16 left 0.1 GiB for the KV cache, and with the DFlash2 draft greedy throughput no longer beat the plain server from 8 to 16 requests.
 DRAFT_MAX_RUNNING_REQUESTS = 12
+# note (wilsonzheng0327): two H200s hold the verify state of 32 requests at the default engine fraction, and the 32 slots raised greedy chat at 32 requests from 1225 to 1752 tok/s and ASR from 1278 to 1784 tok/s with the DFlash2 draft.
+LARGE_GPU_DRAFT_MAX_RUNNING_REQUESTS = 32
+LARGE_GPU_MIN_BYTES = 120 * 1024**3
 # The file names the SGLang loader looks for next to config.json, by the checkpoint's own extension.
 SHIM_CHECKPOINT_FILE_NAMES = {
     ".pth": "pytorch_model.bin",
@@ -275,8 +278,18 @@ class Zonos3EngineBuilder(
             overrides.setdefault("linear_attn_decode_backend", "flashinfer")
             overrides.setdefault("linear_attn_verify_backend", "flashinfer")
             if "max_running_requests" not in self.server_args_overrides:
+                is_large_gpu = (
+                    current_platform.is_cuda()
+                    and torch.cuda.get_device_properties(self.device).total_memory
+                    >= LARGE_GPU_MIN_BYTES
+                )
                 overrides["max_running_requests"] = min(
-                    self.max_running_requests, DRAFT_MAX_RUNNING_REQUESTS
+                    self.max_running_requests,
+                    (
+                        LARGE_GPU_DRAFT_MAX_RUNNING_REQUESTS
+                        if is_large_gpu
+                        else DRAFT_MAX_RUNNING_REQUESTS
+                    ),
                 )
             else:
                 pass
