@@ -58,6 +58,13 @@ def test_cfg_capacity_rejection_is_a_bad_request() -> None:
     assert generation_error_status_code(error) == 400
 
 
+def test_image_aspect_ratio_rejection_is_a_bad_request() -> None:
+    """Qwen3-Omni returned HTTP 500 for a 201-by-1 image."""
+    error = RuntimeError("absolute aspect ratio must be smaller than 200, got 201.0")
+
+    assert generation_error_status_code(error) == 400
+
+
 def test_request_id_conflicts_are_bad_requests() -> None:
     async def conflict_messages() -> list[str]:
         coordinator = Coordinator(
@@ -87,6 +94,7 @@ def test_request_id_conflicts_are_bad_requests() -> None:
 def test_an_unrelated_failure_stays_internal() -> None:
     for message in (
         "CUDA out of memory",
+        "decoder said absolute aspect ratio must be smaller than 200, got 201.0",
         "AuK generated latent contains NaN/Inf",
         "internal cache size is a server-level setting",
         "index out of range in self",
