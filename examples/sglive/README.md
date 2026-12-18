@@ -39,7 +39,9 @@ Environment:
 * `EXECUTOR_BASE_URL`, `EXECUTOR_MODEL`: the router and fast path (default Qwen3.8-27B on :28903).
 * Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `EXECUTOR_BASE_URL` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.
 * `VISION_MODEL`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
-  goes to `EXECUTOR_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
+  goes to `VISION_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
+* `VISION_BASE_URL`, `VISION_API_KEY`: a separate Chat Completions server for the screenshot executor, so the vision model can run on another host than the router. `VISION_BASE_URL` defaults to `EXECUTOR_BASE_URL`; `VISION_API_KEY` is used only when the two differ, otherwise `EXECUTOR_API_KEY` applies.
+* `VISION_REASONING`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds `REASONING_TOKENS` (2000) to `max_tokens`, since the thinking shares that budget. Unset by default.
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 * Set `EXECUTOR_STYLE=tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
 * Set `EXECUTOR_PREFILL=1` to prefill screenshots while a click settles. In browser mode, in line style, with a non-Claude model, the executor sends each new frame with the next step's prompt and `max_tokens=1`, keeping at most two in flight. The next step that sends one of those frames reuses its KV cache.
