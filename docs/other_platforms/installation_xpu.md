@@ -338,6 +338,29 @@ Decode graphs capture on XPU for this model and stay on by default, as on CUDA. 
 
 **Expected result:** The JSON response contains the translated text in `text`.
 
+### Index-Translate Omni (text, image and speech translation, single XPU)
+
+`Index-Translate-omni-2B` serves on the [cookbook](../cookbook/index_translate.md#text-image-and-audio) defaults and holds about 12 GiB of a 24 GB card with the default 131,072-token KV pool, measured on Arc Pro B60. The translation engine captures its breakable prefill graphs (up to 2048 tokens) and decode graphs (1 to 16 requests) as on CUDA, while the gated delta network layers run eagerly between prefill graph segments. The audio tower attends over each recording with PyTorch SDPA, because the packed attention and audio layer graphs are CUDA-only. The image encoder runs in FP32, because its BF16 autocast is CUDA-only, so image requests log a `Disabling autocast` warning.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path IndexTeam/Index-Translate-omni-2B \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s http://localhost:8000/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Translate into Chinese. The last train leaves at 8 pm."}],"temperature":0}'
+curl -s http://localhost:8000/v1/audio/translations \
+  -F file=@Voxt/testdata/eval/en-4.wav -F language=en
+```
+
+**Expected result:** The chat reply reads `最后一班火车在晚上8点出发。`, and the audio response contains `季度营收同比增长了12%，这比我们预期的要好。` under `text`. Image requests work as in the cookbook. Only the 2B package has been run on XPU.
+
 ### Index-Echo S2TT (bilingual subtitles, single XPU)
 
 `Index-Echo-S2TT-2B` serves on the [cookbook](../cookbook/index_translate.md#bilingual-subtitles) defaults and holds about 9.6 GiB of a 24 GB card with the default 131,072-token KV pool, measured on Arc Pro B60. The translation engine captures its breakable prefill graphs (up to 2048 tokens) and decode graphs (1 to 16 requests) as on CUDA, while the gated delta network layers run eagerly between prefill graph segments. The audio tower attends over each recording with PyTorch SDPA, because the packed attention and audio layer graphs are CUDA-only. Silero VAD needs `silero-vad>=6.2.3`, which the XPU install requires.
@@ -1702,9 +1725,9 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
 > Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
