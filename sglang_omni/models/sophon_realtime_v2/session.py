@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -22,10 +22,14 @@ from sglang_omni.models.sophon_realtime_v2.backend import (
     Conversation,
     Exchange,
 )
-from sglang_omni.models.sophon_realtime_v2.config import SophonV2Options
+from sglang_omni.models.sophon_realtime_v2.config import SophonV2Options, engine_options
 from sglang_omni.models.sophon_realtime_v2.prompts import SophonV2Prompts
 from sglang_omni.models.sophon_realtime_v2.reply import CJK, Reply, ReplyResult, Voice
-from sglang_omni.models.sophon_realtime_v2.tools import TOOL_WAIT_S, chat_tools
+from sglang_omni.models.sophon_realtime_v2.tools import (
+    DIRECT_TOOLS,
+    TOOL_WAIT_S,
+    chat_tools,
+)
 from sglang_omni.models.sophon_realtime_v2.turn import Action, Record, TurnPolicy
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
@@ -53,6 +57,8 @@ logger = logging.getLogger(__name__)
 MAX_HISTORY = 8
 # A camera frame or picture is shown with what the user says within this many seconds of it
 IMAGE_TTL_S = 10.0
+# An utterance this long gets the session's long_hold before the reply's first sound
+LONG_UTTERANCE_S = 6.0
 
 
 @dataclass
@@ -105,6 +111,8 @@ class SophonV2Session(InteractionAdapter):
         self.image: bytes | None = None
         self.image_ms = 0.0
         self.tools: list[dict[str, object]] = []
+        # This session's engine options (session.sglang.engine)
+        self.engine: dict[str, object] = {}
         # Calls waiting for the client's result, by call id
         self.calls: dict[str, asyncio.Future[str]] = {}
         # note (BKtensor): close does not wait for the reply tasks to notice; once closed, nothing starts.
@@ -128,6 +136,13 @@ class SophonV2Session(InteractionAdapter):
         self.instructions = self.prompts.speaker_with(instructions)
         self.thinker_instructions = self.prompts.thinker_with(instructions)
         self.voice = config.get("sglang", {}).get("voice") or self.voice
+        self.engine = engine_options(
+            config.get("sglang", {}).get("engine"), self.engine
+        )
+        self.policy.c.fallback = float(
+            self.engine.get("fallback", self.options.fallback)
+        )
+        self.policy.c.vad_k = float(self.engine.get("vad_k", self.policy.c.vad_k))
         if "tools" in config:
             self.tools = [dict(tool) for tool in config.get("tools") or []]
         else:
@@ -299,6 +314,17 @@ class SophonV2Session(InteractionAdapter):
 
         async def start() -> None:
             await released.wait()
+            long_hold = float(self.engine.get("long_hold", 0.0))
+            user_seconds = len(user) / INPUT_SAMPLE_RATE_HZ if user is not None else 0.0
+            if (
+                long_hold > 0
+                and not response.is_started
+                and user_seconds >= LONG_UTTERANCE_S
+            ):
+                # After a long utterance the first sound waits: if the user goes on, the reply is withdrawn unheard.
+                await asyncio.sleep(long_hold)
+            else:
+                pass
             if not response.is_started:
                 response.is_started = True
                 record["is_started"] = True
@@ -365,18 +391,25 @@ class SophonV2Session(InteractionAdapter):
                 )
             )
             try:
-                return await asyncio.wait_for(asyncio.shield(future), TOOL_WAIT_S)
+                return await asyncio.wait_for(
+                    asyncio.shield(future), reply_options.tool_wait
+                )
             except asyncio.TimeoutError:
                 return "error: the tool did not answer in time"
             finally:
                 self.calls.pop(call_id, None)
 
         voice = Voice(self.brain, self.voice, self.options.language, audio)
+        reply_options = replace(
+            self.options.reply_options(),
+            tool_wait=float(self.engine.get("twait", TOOL_WAIT_S)),
+            direct_tools=self.engine.get("direct_tools", DIRECT_TOOLS),
+        )
         reply = Reply(
             brain=self.brain,
             conversation=conversation,
             voice=voice,
-            options=self.options.reply_options(),
+            options=reply_options,
             start=start,
             released=released,
             text=text,
@@ -421,7 +454,14 @@ class SophonV2Session(InteractionAdapter):
             and not record.get("merged")
             and user is not None
         ):
-            self.history.append(Exchange(user=user, assistant=result.said.strip()))
+            said = result.said
+            if not self.engine.get("fill_hist", True):
+                # Fillers the engine started are spoken but not kept, so later replies do not copy them.
+                for filler in result.fillers:
+                    said = said.replace(filler, "", 1)
+            else:
+                pass
+            self.history.append(Exchange(user=user, assistant=said.strip()))
             self.history = self.history[-MAX_HISTORY:]
             self.last_said = result.said.strip()
         else:

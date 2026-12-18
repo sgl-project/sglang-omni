@@ -234,6 +234,8 @@ class SessionExtension(TypedDict, total=False):
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
+    # Options of the deployment's own engine by name, for an engine that takes them per session (Sophon-Realtime v2)
+    engine: dict[str, object]
 
 
 class FunctionTool(TypedDict, total=False):

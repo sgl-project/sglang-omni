@@ -6,6 +6,8 @@ The checkpoint is a Sophon-Realtime package whose config.json names the architec
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +18,53 @@ from sglang_omni.models.sophon_realtime_v2.turn import TurnConfig
 
 PACKAGE = "sglang_omni.models.sophon_realtime_v2"
 ARCHITECTURE = "SophonRealtimeV2ForConditionalGeneration"
+
+
+# Per-session engine options (session.sglang.engine): seconds, clamped into these ranges
+ENGINE_RANGES = {
+    "long_hold": (0.0, 2.0),
+    "twait": (0.3, 90.0),
+    "fallback": (0.5, 4.0),
+    "vad_k": (1.5, 8.0),
+}
+ENGINE_FLAGS = ("fill_hist",)
+MAX_DIRECT_TOOLS = 16
+
+
+def engine_options(
+    values: object, previous: Mapping[str, object] | None = None
+) -> dict[str, object]:
+    """A session's engine options updated from the client's: unknown names and bad values are ignored, numbers are clamped."""
+    options = dict(previous or {})
+    if not isinstance(values, Mapping):
+        return options
+    else:
+        pass
+    for name, (low, high) in ENGINE_RANGES.items():
+        value = values.get(name)
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        ):
+            options[name] = min(high, max(low, float(value)))
+        else:
+            pass
+    for name in ENGINE_FLAGS:
+        if isinstance(values.get(name), bool):
+            options[name] = values[name]
+        else:
+            pass
+    direct_tools = values.get("direct_tools")
+    if isinstance(direct_tools, list):
+        options["direct_tools"] = frozenset(
+            name.strip()
+            for name in direct_tools[:MAX_DIRECT_TOOLS]
+            if isinstance(name, str) and name.strip()
+        )
+    else:
+        pass
+    return options
 
 
 class SophonV2Options(BaseModel):

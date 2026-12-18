@@ -97,6 +97,9 @@ class ReplyOptions:
     segment_max_characters: int = 150
     # A segment ends when the next clause will only be written after more than lead + segment_lead seconds of speech
     segment_lead: float = 0.8
+    # The longest wait for a tool call's result, and the tools whose result is the answer
+    tool_wait: float = TOOL_WAIT_S
+    direct_tools: frozenset[str] = DIRECT_TOOLS
 
 
 @dataclass(kw_only=True)
@@ -448,7 +451,7 @@ class Reply:
                     else:
                         thought.calls.append(name)
                         output = await self.call(name, arguments)
-                        is_direct = is_direct or name in DIRECT_TOOLS
+                        is_direct = is_direct or name in self.options.direct_tools
                     rounds.append({"role": "tool", "content": output})
                     base += (
                         reasoning.strip()
@@ -479,7 +482,7 @@ class Reply:
         thought = self.thought
         start = self.clock()
         self.voice.flush()
-        while not thought.is_complete and self.clock() - start < TOOL_WAIT_S:
+        while not thought.is_complete and self.clock() - start < self.options.tool_wait:
             if (
                 not thought.calls
                 and self.voice.ahead() < self.options.lead - TOOL_QUIET_S
@@ -620,7 +623,7 @@ class Reply:
                         n_end = 2
                         self.voice.flush()
                         await self.wait_for_thought(
-                            TOOL_WAIT_S if self.tools else options.end_max
+                            options.tool_wait if self.tools else options.end_max
                         )
                         continue
                     else:
@@ -638,7 +641,7 @@ class Reply:
                     elif self.tools:
                         # No filler with tools: it would invent results. Hold quietly for the thought, and say nothing while a call is out.
                         self.voice.flush()
-                        await self.wait_for_thought(TOOL_WAIT_S)
+                        await self.wait_for_thought(options.tool_wait)
                         continue
                     elif fill < len(self.fillers):
                         filler = self.fillers[fill]
