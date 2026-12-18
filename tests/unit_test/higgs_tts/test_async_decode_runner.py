@@ -234,6 +234,7 @@ def test_rollout_logprob_host_staging_grows_with_async_batch(
 
     monkeypatch.setattr(torch, "empty", cpu_empty)
     runner = object.__new__(HiggsTTSModelRunner)
+    runner.device = torch.device("cpu")
     runner.logprob_host_buffers = None
     runner.logprob_slot = 0
 
@@ -264,6 +265,7 @@ def test_async_real_pinned_path_matches_sync():
     def build(async_enabled):
         n = 3
         runner = object.__new__(HiggsTTSModelRunner)
+        runner.device = torch.device(dev)
         runner.outbox = None
         runner.vocoder_target = "vocoder"
         runner.async_enabled = async_enabled
