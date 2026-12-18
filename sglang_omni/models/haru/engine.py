@@ -54,12 +54,14 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         *,
         max_sessions: int,
         codec_backend: Literal["torch", "triton", "auto"],
+        streams_codec: bool,
         tp_rank: int = 0,
         tp_size: int = 1,
         nccl_port: int | None = None,
     ) -> None:
         self.max_sessions: int = max_sessions
         self.codec_backend: Literal["torch", "triton", "auto"] = codec_backend
+        self.streams_codec: bool = streams_codec
         self.tp_rank: int = tp_rank
         self.tp_size: int = tp_size
         self.nccl_port: int | None = nccl_port
@@ -207,6 +209,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             context_length=self.context_length,
             codec_backend=self.codec_backend,
             max_sessions=self.max_sessions,
+            streams_codec=self.streams_codec,
         )
         return {"session_adapter": self.session_adapter}
 
@@ -225,12 +228,14 @@ def create_executor(
     dtype: str = "bfloat16",
     max_sessions: int = 1,
     codec_backend: Literal["torch", "triton", "auto"] = "auto",
+    streams_codec: bool = True,
     server_args_overrides: Mapping[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[SGLangARRequestData]:
     builder = HaruEngineBuilder(
         max_sessions=max_sessions,
         codec_backend=codec_backend,
+        streams_codec=streams_codec,
         tp_rank=tp_rank,
         tp_size=tp_size,
         nccl_port=nccl_port,

@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 
 import torch
 from haru.audio import decode_audio, prepare_reference
+from haru.config import HaruConfig
 from haru.models.loaders import load_tokenizer
 from haru.models.vibevoice_codec import open_stream
 from haru.prompt import Prompt, build_prompt
@@ -41,6 +42,16 @@ from sglang_omni.serve.realtime.types import MS_PER_SECOND
 PCM16_SCALE = 32768.0
 
 
+def pcm16_waveform(chunk: TimedChunk, config: HaruConfig) -> torch.Tensor:
+    pcm = chunk.payload
+    frame_bytes = config.frame_samples * 2
+    if not isinstance(pcm, bytes) or len(pcm) != frame_bytes:
+        raise ValueError(f"Haru needs an input frame of {frame_bytes} PCM16 bytes")
+    else:
+        waveform = torch.frombuffer(bytearray(pcm), dtype=torch.int16).float()
+        return waveform.unsqueeze(0) / PCM16_SCALE
+
+
 class CodecStream(Protocol):
     def encode(self, waveform: torch.Tensor) -> torch.Tensor:
         pass
@@ -56,7 +67,8 @@ class CodecStream(Protocol):
 class HaruSessionState:
     sampling: HaruSampling
     prompt: Future[tuple[Prompt, torch.cuda.Event | None]]
-    codec: CodecStream
+    # Note (Junnan Li): None when the codec encoder and vocoder stages hold the conversation's codec streams.
+    codec: CodecStream | None
     generator: torch.Generator
     detokenizer: StreamDetokenizer
     dry_state: DryState | None
@@ -235,22 +247,28 @@ class HaruModelRunner(ModelRunner):
                 ),
             )
         )
-        audio = torch.cat(
-            [
-                state.codec.decode(latent[None, None])
-                for state, latent in zip(states, latents, strict=True)
-            ]
-        )
-        pcm_rows = (
-            (audio.float().clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
-            .round()
-            .to(torch.int16)
-            .cpu()
-            .numpy()
-            .astype("<i2", copy=False)
-        )
-        for request, state, token, latent, pcm in zip(
-            requests, states, tokens, latents, pcm_rows, strict=True
+        if states[0].codec is None:
+            # Note (Junnan Li): The vocoder stage decodes the frames, on a GPU the backbone does not wait for.
+            pcm_rows = [None] * len(states)
+            latent_rows = latents.float().cpu().numpy()
+        else:
+            audio = torch.cat(
+                [
+                    state.codec.decode(latent[None, None])
+                    for state, latent in zip(states, latents, strict=True)
+                ]
+            )
+            pcm_rows = (
+                (audio.float().clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
+                .round()
+                .to(torch.int16)
+                .cpu()
+                .numpy()
+                .astype("<i2", copy=False)
+            )
+            latent_rows = [None] * len(states)
+        for request, state, token, latent, pcm, latent_row in zip(
+            requests, states, tokens, latents, pcm_rows, latent_rows, strict=True
         ):
             state.previous_token = token
             state.previous_latent = latent[None]
@@ -259,16 +277,20 @@ class HaruModelRunner(ModelRunner):
                 state.dry_state.update(token_id)
             else:
                 pass
-            request.data.frame = TimedChunk(
-                modality="audio",
-                t_start_ms=state.frame_index * frame_duration_ms,
-                duration_ms=frame_duration_ms,
-                seq=state.frame_index,
-                payload={
-                    "text": state.detokenizer.push(token_id),
-                    "pcm": pcm.tobytes(),
-                },
-            )
+            text = state.detokenizer.push(token_id)
+            if pcm is None:
+                request.data.stage_payload.data = {
+                    "text": text,
+                    "latent": latent_row.tobytes(),
+                }
+            else:
+                request.data.frame = TimedChunk(
+                    modality="audio",
+                    t_start_ms=state.frame_index * frame_duration_ms,
+                    duration_ms=frame_duration_ms,
+                    seq=state.frame_index,
+                    payload={"text": text, "pcm": pcm.tobytes()},
+                )
             state.frame_index += 1
         result.next_token_ids = torch.cat(tokens)
 
@@ -282,15 +304,17 @@ class HaruSessionAdapter(ARSessionAdapter):
         context_length: int,
         codec_backend: Literal["torch", "triton", "auto"],
         max_sessions: int,
+        streams_codec: bool = True,
     ) -> None:
         self.model = runner.model
         self.tokenizer = load_tokenizer(model_path)
         self.context_length = context_length
         self.states: dict[SessionIdentity, HaruSessionState] = {}
+        self.streams_codec = streams_codec
         # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
         self.codec_streams: list[CodecStream] = [
             open_stream(self.model.codec, backend=codec_backend)
-            for _ in range(max_sessions)
+            for _ in range(max_sessions if streams_codec else 0)
         ]
         silence = torch.zeros((1, self.model.config.frame_samples))
         # Note (Dayuxiaoshui): The scheduler event loop steps and resets codec streams under DynamicGradMode (torch.no_grad), so codec state tensors must not be allocated as inference tensors under torch.inference_mode.
@@ -360,7 +384,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             sampling=sampling,
             prompt=self.prompt_builder.submit(prepare_prompt),
             # Note (Junnan Li): The realtime route admits max_sessions connections and holds a connection's place until this stage has closed its session, so a stream is free for every session that opens.
-            codec=self.codec_streams.pop(),
+            codec=self.codec_streams.pop() if self.streams_codec else None,
             generator=generator,
             detokenizer=StreamDetokenizer(self.tokenizer, silent_ids),
             dry_state=DryState(DryConfig(), banned_token_ids) if sampling.dry else None,
@@ -368,7 +392,7 @@ class HaruSessionAdapter(ARSessionAdapter):
 
     def close(self, session_identity: SessionIdentity) -> None:
         state = self.states.pop(session_identity, None)
-        if state is not None:
+        if state is not None and state.codec is not None:
             state.codec.reset()
             self.codec_streams.append(state.codec)
         else:
@@ -412,19 +436,19 @@ class HaruSessionAdapter(ARSessionAdapter):
             assert (
                 state.previous_token is not None and state.previous_latent is not None
             )
-            pcm = chunk.payload
-            frame_bytes = config.frame_samples * 2
-            if not isinstance(pcm, bytes) or len(pcm) != frame_bytes:
-                raise ValueError(
-                    f"Haru needs an input frame of {frame_bytes} PCM16 bytes"
+            if state.codec is None:
+                # Note (Junnan Li): The codec encoder stage encoded the frame; the noise around its mean is still drawn here, from the conversation's generator on every rank.
+                latent_mean = (
+                    torch.frombuffer(
+                        bytearray(payload.data["user_latent_mean"]),
+                        dtype=torch.float32,
+                    )
+                    .to(model.device, model.codec.dtype)
+                    .view(1, 1, -1)
                 )
             else:
-                pass
-            waveform = torch.frombuffer(bytearray(pcm), dtype=torch.int16).float()
-            waveform = waveform.unsqueeze(0) / PCM16_SCALE
-            user_latent = model.codec.sample(
-                state.codec.encode(waveform), state.generator
-            ).float()
+                latent_mean = state.codec.encode(pcm16_waveform(chunk, config))
+            user_latent = model.codec.sample(latent_mean, state.generator).float()
             input_ids = []
             input_embeddings = None
             new_positions = 1
@@ -469,5 +493,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> Iterable[TimedChunk]:
         assert isinstance(request_data, HaruRequestData)
-        assert request_data.frame is not None
-        return (request_data.frame,)
+        if request_data.frame is None:
+            return ()
+        else:
+            return (request_data.frame,)

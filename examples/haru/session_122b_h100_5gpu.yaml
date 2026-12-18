@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Haru-122B-A10B-Preview on five H100s. The backbone runs with tensor parallelism over four GPUs, as in session_122b_h100.yaml, and the fifth holds the codec: it encodes each caller frame before the backbone steps and decodes each model frame after, so the backbone's GPUs step more conversations inside a frame.
+config_cls: HaruSplitCodecPipelineConfig
+model_path: higurashi-ai/Haru-122B-A10B-Preview
+
+stages:
+  codec_encoder:
+    gpu: 4
+  haru:
+    gpu: [0, 1, 2, 3]
+    tp_size: 4
+    # Each rank's weights take 59 GB of an 80 GB H100, above SGLang's default static share; 0.85 leaves 6 GB for the session caches and 12 GB to run.
+    engine:
+      mem_fraction_static: 0.85
+  vocoder:
+    gpu: 4
