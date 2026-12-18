@@ -350,10 +350,17 @@ CORRELATIVE_REQUEST = re.compile(
 )
 
 
+# Some auxiliaries can also begin commands or names ("Do not edit", "Will Smith").
+AMBIGUOUS_AUXILIARY = (
+    r"(?:am|do|have|had|can|could|will|would|shall|should|may|might|must)(?:n['’]t)?\s+"
+)
+
 # A question can lose its punctuation in speech recognition. A proposal
 # such as "How about Friday?" can still answer the current question.
 OPEN_QUESTION = re.compile(
     r"^(?:who|what|when|where|why|which|how)\b(?!\s+about\b)"
+    r"|^(?:is|are|was|were|does|did|has)(?:n['’]t)?\s+"
+    rf"|^{AMBIGUOUS_AUXILIARY}(?:i|we)\b"
     r"|^(?:what|how)\s+about\b.*\b(?:task|result|progress|report|outcome)s?\b"
     rf"|^{TASK_REFERENCE}.*吗$|(?:了吗|了没|了没有|是多少|是什么)$",
     re.I,
@@ -397,12 +404,9 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
             if (
                 len(parts) == 1
                 and quote == text
-                # An English yes/no question is not a proposed choice.
-                and not re.match(
-                    r"(?:am|is|are|was|were|do|does|did|has|have|had|can|could|"
-                    r"will|would|shall|should|may|might|must)(?:n['’]t)?\s+",
-                    quote,
-                    re.I,
+                and (
+                    not re.match(AMBIGUOUS_AUXILIARY, quote, re.I)
+                    or re.fullmatch(r"may\s+\d{1,2}\s*[?？]", quote, re.I)
                 )
                 and not re.search(r"[?？].*\w|[，,。!！;；].*[?？]", text, re.S)
             ):
