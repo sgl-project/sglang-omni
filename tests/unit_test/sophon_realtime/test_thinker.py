@@ -92,6 +92,7 @@ def chat_payload(
     thinker: dict[str, object] | None = None,
     output_modalities: list[str] | None = None,
     stream: bool = False,
+    audios: list[str] | None = None,
 ) -> StagePayload:
     params: dict[str, object] = {"stream": stream}
     if thinker is not None:
@@ -99,9 +100,10 @@ def chat_payload(
     else:
         pass
     metadata = {"output_modalities": output_modalities or ["text"]}
-    request = OmniRequest(
-        inputs={"messages": messages}, params=params, metadata=metadata
-    )
+    inputs: dict[str, object] = {"messages": messages}
+    if audios is not None:
+        inputs["audios"] = audios
+    request = OmniRequest(inputs=inputs, params=params, metadata=metadata)
     return StagePayload(request_id="request-0", request=request, data={})
 
 
@@ -146,6 +148,32 @@ def test_conversation_hears_each_clip_where_it_was_said() -> None:
     ]
     assert request.req.extra_key is None
     assert not request.is_turn_question
+
+
+def test_top_level_audios_are_heard_in_a_conversation() -> None:
+    """A top-level audios entry is appended to the last user turn of a conversation."""
+    messages = [
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer"},
+        {"role": "user", "content": "What did I say?"},
+    ]
+    audio = "data:audio/wav;base64," + wav_part(0.8)["input_audio"]["data"]
+    request = builder()(chat_payload(messages, audios=[audio]))
+
+    assert request.req.multimodal_inputs is not None
+    assert text_between_clips(request) == [
+        "[system]be brief[user]first question[assistant]first answer[user]What did I say?",
+        "[assistant]",
+    ]
+    clip_tokens = [
+        last - first + 1
+        for item in request.req.multimodal_inputs.mm_items
+        for first, last in item.offsets
+    ]
+    assert clip_tokens == [
+        audio_processor()(np.zeros(int(0.8 * INPUT_SAMPLE_RATE_HZ))).num_tokens
+    ]
 
 
 def test_said_text_is_forced_token_by_token() -> None:
