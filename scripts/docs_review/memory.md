@@ -36,7 +36,3 @@ problem you found in a hunk.
    at the end of `installation_<platform>.md` lists the models that serve on that platform, and
    the guide has a recipe section per model. When a PR adds a model recipe, the note must list
    it; when a model is listed, it needs a recipe. Source: #4051.
-
-6. **Platform installation guides moved.** NPU and XPU guides live in `docs/other_platforms/`;
-   links to `docs/get_started/installation_npu.md` (or similar old paths) are broken. Check
-   relative links against the current tree. Source: #2278, #3439.
