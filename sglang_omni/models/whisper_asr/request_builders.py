@@ -23,7 +23,6 @@ from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.models.whisper_asr.config import WHISPER_MAX_INPUT_SECONDS
 from sglang_omni.models.whisper_asr.encoder_service import WhisperPreLMEncoderService
-from sglang_omni.models.whisper_asr.sglang_model import WhisperForConditionalGeneration
 from sglang_omni.models.whisper_asr.start_of_transcript import (
     StartOfTranscriptPrompt,
     WhisperStartOfTranscript,
@@ -32,12 +31,15 @@ from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     WhisperTimestampLogitProcessor,
     WhisperTimestampParams,
 )
-from sglang_omni.models.whisper_asr.word_timestamps import align_beam_words
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
-from sglang_omni.scheduling.types import BeamSearchSettings, DiversityMode
+from sglang_omni.scheduling.types import (
+    BeamSearchSettings,
+    DiversityMode,
+    TranscriptWord,
+)
 
 _WHISPER_SAMPLE_RATE = 16000
 
@@ -223,7 +225,9 @@ def make_whisper_scheduler_adapters(
     encoder_token_count: int,
     max_new_tokens: int,
     decoder_context_len: int | None = None,
-    model: WhisperForConditionalGeneration | None = None,
+    word_aligner: (
+        Callable[[WhisperASRRequestData], list[list[TranscriptWord]]] | None
+    ) = None,
     audio_encoder_service: WhisperPreLMEncoderService | None = None,
     speculative_num_steps: int = 0,
     start_of_transcript: WhisperStartOfTranscript | None = None,
@@ -231,7 +235,6 @@ def make_whisper_scheduler_adapters(
     Callable[[StagePayload], WhisperASRRequestData],
     Callable[[WhisperASRRequestData], StagePayload],
 ]:
-    alignment_heads = getattr(generation_config, "alignment_heads", None)
     logit_bias = build_logit_bias(generation_config)
     suppress_token_ids = [
         int(token_id)
@@ -377,7 +380,7 @@ def make_whisper_scheduler_adapters(
                 raise ValueError(
                     "return_word_timestamps requires enable_pre_lm_encoder"
                 )
-            elif not alignment_heads or model is None:
+            elif word_aligner is None:
                 raise ValueError(
                     "return_word_timestamps requires a Whisper checkpoint with alignment heads"
                 )
@@ -588,21 +591,8 @@ def make_whisper_scheduler_adapters(
             ]
         )
         if data.alignment_encoder_states is not None and n_best is not None:
-            assert (
-                data.prompt_token_ids is not None and data.beam_hypotheses is not None
-            )
-            assert model is not None and alignment_heads
-            word_lists = align_beam_words(
-                decoder=model.model.decoder,
-                encoder_states=data.alignment_encoder_states,
-                tokenizer=tokenizer,
-                prompt_token_ids=data.prompt_token_ids,
-                hypotheses=data.beam_hypotheses,
-                language=data.language,
-                audio_duration_s=data.audio_duration_s,
-                alignment_heads=alignment_heads,
-                median_filter_width=model.config.median_filter_width,
-            )
+            assert word_aligner is not None
+            word_lists = word_aligner(data)
             for hypothesis, words in zip(n_best, word_lists, strict=True):
                 hypothesis["words"] = words
         else:
