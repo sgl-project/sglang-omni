@@ -656,7 +656,10 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepare-an-avatar">Prepare an avatar</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#launch">Launch</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talk-to-the-avatar">Talk to the avatar</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talk-to-the-avatar">Talk to the avatar</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#animate-the-avatar-while-listening">Animate the avatar while listening</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-options">Stage options</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance">Performance</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#historical-h100-startup">Historical H100 startup</a></li>
@@ -792,7 +795,13 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 </pre></div>
 </div>
 <p>Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8090">http://localhost:8090</a> and click <strong>Start talking</strong>. If the server is remote, first run <code class="docutils literal notranslate"><span class="pre">ssh</span> <span class="pre">-N</span> <span class="pre">-L</span> <span class="pre">8090:127.0.0.1:8090</span> <span class="pre">USER&#64;SERVER</span></code> on your own machine; open the page through <code class="docutils literal notranslate"><span class="pre">localhost</span></code>, or the browser will not grant microphone access.</p>
-<p>The playground draws the <code class="docutils literal notranslate"><span class="pre">jpeg_frame</span></code> stream in place of the orb. While the agent is silent the portrait holds its idle picture; when a reply starts, the page holds the reply’s audio until its first frame is due, so voice and mouth start together. Speak over a reply to interrupt it: the audio stops, the reply’s frames the page has not shown are dropped, and the frames rendered past the cut close the mouth.</p>
+<p>The playground displays the <code class="docutils literal notranslate"><span class="pre">jpeg_frame</span></code> stream in place of the orb. It briefly buffers each reply’s audio to keep it in sync with the avatar’s lips. If you interrupt, the playground stops the audio and discards the remaining frames of the reply. The avatar’s mouth closes.</p>
+<section id="animate-the-avatar-while-listening">
+<h3>Animate the avatar while listening<a class="headerlink" href="#animate-the-avatar-while-listening" title="Link to this heading">#</a></h3>
+<p>By default, the avatar stays still between replies (<code class="docutils literal notranslate"><span class="pre">idle_mode:</span> <span class="pre">hold</span></code>). To show natural movements such as blinks and head turns, prepare the avatar from a short video of someone listening with their mouth closed. Add <code class="docutils literal notranslate"><span class="pre">--speech_video.factory.idle_mode</span> <span class="pre">loop</span></code> to the <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> command. If you prepare the avatar from a single image, it stays still between replies in either mode.</p>
+<p>In loop mode, the video plays forward and backward at 25 fps as the server receives microphone audio. Each session has its own playback position. When the agent replies, MuseTalk continues from the current pose and fades in the lip movements over the first three frames.</p>
+<p>The stage encodes the video frames as JPEGs once at startup and shares them across sessions. Loop mode uses additional host memory and network bandwidth, but idle playback requires no model inference.</p>
+</section>
 </section>
 <section id="stage-options">
 <h2>Stage options<a class="headerlink" href="#stage-options" title="Link to this heading">#</a></h2>
@@ -816,32 +825,37 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <td><p><code class="docutils literal notranslate"><span class="pre">24000</span></code></p></td>
 <td><p>Sample rate of the <code class="docutils literal notranslate"><span class="pre">tts</span></code> node’s <code class="docutils literal notranslate"><span class="pre">pcm_f32le</span></code> audio; 24000 for <code class="docutils literal notranslate"><span class="pre">openai_speech</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">chunk_ms</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">idle_mode</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">hold</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">hold</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">hold</span></code> keeps the last frame on screen. <code class="docutils literal notranslate"><span class="pre">loop</span></code> plays the prepared video between replies.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">chunk_ms</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">200</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">200</span></code></p></td>
 <td><p>Audio per render call; a whole number of 40 ms frames.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">chunk_ms</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">80</span></code></p></td>
 <td><p>How far past the current frame a reply starts, which gives its first chunk time to render.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tail_ms</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tail_ms</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">200</span></code></p></td>
-<td><p>Rendering continues this long after a reply so the mouth closes before the picture holds.</p></td>
+<td><p>How long to keep rendering after a reply so the mouth closes before idle playback resumes.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">width</span></code>, <code class="docutils literal notranslate"><span class="pre">height</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">width</span></code>, <code class="docutils literal notranslate"><span class="pre">height</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">512</span></code>, <code class="docutils literal notranslate"><span class="pre">512</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">512</span></code>, <code class="docutils literal notranslate"><span class="pre">512</span></code></p></td>
 <td><p>Output frame size; the avatar scaled to <code class="docutils literal notranslate"><span class="pre">width</span></code> must be <code class="docutils literal notranslate"><span class="pre">height</span></code> high.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">max_open_sessions</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_open_sessions</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p>Sessions the stage holds; its one renderer draws one chunk at a time.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0</span></code>, or <code class="docutils literal notranslate"><span class="pre">1</span></code> in the two-GPU profile</p></td>
 <td><p>GPU of the stage process.</p></td>
@@ -951,7 +965,10 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepare-an-avatar">Prepare an avatar</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#launch">Launch</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talk-to-the-avatar">Talk to the avatar</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talk-to-the-avatar">Talk to the avatar</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#animate-the-avatar-while-listening">Animate the avatar while listening</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-options">Stage options</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance">Performance</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#historical-h100-startup">Historical H100 startup</a></li>
