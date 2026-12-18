@@ -357,7 +357,7 @@ func TestReturnFinishQueuedStateChange(t *testing.T) {
 }
 
 // TestReturnFinishPlanScope: the helper gets Return for a Transcribe,
-// Translate or Rewrite recording with Settings → Shortcuts' switch on,
+// Translate, Rewrite or Tasks recording with Settings → Shortcuts' switch on,
 // never for a note or idle work.
 // With Paste last on Return, its tap routes to Stop in the same cases and
 // nowhere else: opted out, or another feature's session, Return waits.
@@ -367,6 +367,7 @@ func TestReturnFinishPlanScope(t *testing.T) {
 		state session.State
 		kind  store.Kind
 		note  bool
+		task  bool
 		on    bool
 		want  bool
 	}{
@@ -376,11 +377,14 @@ func TestReturnFinishPlanScope(t *testing.T) {
 		{name: "recognizing", state: session.Recognizing, kind: store.KindTranscribe, on: true, want: false},
 		{name: "Translate", state: session.Recording, kind: store.KindTranslate, on: true, want: true},
 		{name: "Rewrite", state: session.Recording, kind: store.KindRewrite, on: true, want: true},
+		{name: "Task", state: session.Recording, kind: store.KindTranscribe, task: true, on: true, want: true},
+		{name: "Task, setting off", state: session.Recording, kind: store.KindTranscribe, task: true},
+		{name: "Task, transcribing", state: session.Recognizing, kind: store.KindTranscribe, task: true, on: true},
 		{name: "Translate, setting off", state: session.Recording, kind: store.KindTranslate, want: false},
 		{name: "note", state: session.Recording, kind: store.KindTranscribe, note: true, on: true, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &app{sess: session.Snapshot{State: tc.state, Kind: tc.kind, Note: tc.note}}
+			a := &app{sess: session.Snapshot{State: tc.state, Kind: tc.kind, Note: tc.note, Task: tc.task}}
 			a.prefs = settings.Defaults()
 			a.prefs.Features.ReturnFinishes = tc.on
 			cfg := a.hotkeyPlan().Configure(tc.state.Live())

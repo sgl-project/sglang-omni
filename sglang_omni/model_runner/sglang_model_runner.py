@@ -587,8 +587,6 @@ class SGLModelRunner(ModelRunner):
         # The exact handle file name needs the constructed model's class, so
         # this pre-wait polls for any export in the directory; follower_attach
         # below still waits on (and validates) the engine's own file.
-        import torch
-
         ipc_weights.wait_for_any_export(ws.dir_path, timeout_s=ws.attach_timeout_s)
         super().load_model()
         self.weight_share_record, self.weight_ipc_leader_monitor = (
