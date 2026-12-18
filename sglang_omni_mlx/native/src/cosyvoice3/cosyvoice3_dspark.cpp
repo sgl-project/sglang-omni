@@ -289,10 +289,13 @@ LoadedDSparkDraft CheckedDraft(const std::filesystem::path &directory,
                        {stage_mask_id + 1, validated.hidden_size});
   const mx::array remapped_lm_head =
       RemapRows(weights.at("lm_head.weight"), gather_array);
-  const mx::array remapped_markov_w1 =
-      mx::astype(mx::slice(raw_markov_w1, {offset, 0},
-                           {offset + total_vocab_size, markov_rank}),
-                 draft_dtype);
+  // Note (XXXXRT666): a slice shares its source's buffer, and astype to the
+  // stored dtype keeps the slice, so the whole 158,720-row table (77.5 MiB)
+  // would stay loaded; gathering the rows copies them.
+  const mx::array remapped_markov_w1 = mx::astype(
+      mx::take(raw_markov_w1,
+               mx::arange(offset, offset + total_vocab_size, mx::int32), 0),
+      draft_dtype);
   const mx::array remapped_markov_w2_t = mx::transpose(mx::astype(
       RemapRows(weights.at("markov_head.markov_w2.weight"), gather_array),
       draft_dtype));
