@@ -14,6 +14,8 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.environ import envs
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from tokenizers import Tokenizer
 from transformers import AutoConfig
 
@@ -56,6 +58,10 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.speculative.dflash_draft import (
+    draft_worker_class,
+    materialize_draft_checkpoint,
+)
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 ATTENTION_BACKEND = "triton"
@@ -121,6 +127,8 @@ class Zonos3EngineBuilder(
         self.vocoder_initial_chunk_frames = vocoder_initial_chunk_frames
         self.vocoder_steady_chunk_frames = vocoder_steady_chunk_frames
         self.model: Zonos3SGLangModel | None = None
+        self.draft_checkpoint: tempfile.TemporaryDirectory[str] | None = None
+        self.speculative_worker_class: type[DFlashWorkerV2] | None = None
 
     def resolve_checkpoint(self, model_path: str) -> str:
         """A directory the SGLang loader reads: config.json plus the language model weights."""
@@ -164,7 +172,16 @@ class Zonos3EngineBuilder(
         return shim_directory
 
     def infra_kwargs(self) -> InfrastructureOptions:
-        return {"tp_rank": self.tp_rank, "nccl_port": self.nccl_port}
+        if self.speculative_worker_class is None:
+            return {"tp_rank": self.tp_rank, "nccl_port": self.nccl_port}
+        else:
+            return {
+                "tp_rank": self.tp_rank,
+                "nccl_port": self.nccl_port,
+                "supports_speculative_decoding": True,
+                "speculative_worker_class": self.speculative_worker_class,
+                "enable_async_decode": False,
+            }
 
     def pre_infra_setup(self, checkpoint_directory: str) -> None:
         """Register the classes the shim config names and size the gated delta net prefill graphs; the directory is the contract."""
@@ -223,6 +240,40 @@ class Zonos3EngineBuilder(
             overrides["cuda_graph_bs"] = sorted({*batch_sizes, *range(9, 16)})
         else:
             pass
+        draft_model_path = overrides.get("speculative_draft_model_path")
+        speculative_algorithm = SpeculativeAlgorithm.from_string(
+            overrides.get("speculative_algorithm")
+        )
+        if speculative_algorithm.is_none():
+            if draft_model_path is not None:
+                raise ValueError(
+                    "speculative_draft_model_path needs a speculative_algorithm"
+                )
+            else:
+                pass
+        elif not speculative_algorithm.is_dflash():
+            raise ValueError(
+                f"Zonos3 speculative decoding supports DFLASH, not {speculative_algorithm.name}"
+            )
+        elif draft_model_path is None:
+            raise ValueError(
+                "speculative_algorithm=DFLASH needs speculative_draft_model_path"
+            )
+        else:
+            # note (wilsonzheng0327): SGLang reads the draft config while resolving the server args, so the flat copy must exist before that.
+            self.draft_checkpoint = materialize_draft_checkpoint(
+                str(draft_model_path), overrides.get("speculative_draft_model_revision")
+            )
+            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
+            overrides["speculative_draft_model_revision"] = None
+            self.speculative_worker_class = draft_worker_class(
+                self.draft_checkpoint.name
+            )
+            # note (wilsonzheng0327): with the backbone's draft features replayed from the breakable prefill graph, answers broke down after a few tokens (0 of 100 chat answers matched), so a drafted engine prefills eagerly.
+            overrides["cuda_graph_backend_prefill"] = CudaGraphBackend.DISABLED
+            # note (wilsonzheng0327): with Triton gated delta rule kernels the captured verify graph raised an illegal instruction from 3 requests on (H200, TP=2), and FlashInfer's ran clean at 2, 3, 4 and 8; SGLang runs FlashInfer verify only beside FlashInfer decode or prefill.
+            overrides.setdefault("linear_attn_decode_backend", "flashinfer")
+            overrides.setdefault("linear_attn_verify_backend", "flashinfer")
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         chunked_prefill_size = server_args.chunked_prefill_size or 0
@@ -291,12 +342,15 @@ class Zonos3EngineBuilder(
         if self.model.config.chat_format is None:
             return Zonos3ModelRunner(model_worker, output_processor, model=self.model)
         else:
-            return Zonos3ChatModelRunner(
+            model_runner = Zonos3ChatModelRunner(
                 model_worker,
                 output_processor,
                 model=self.model,
                 vocabulary=chat_vocabulary(self.model_directory),
             )
+            # Drafted requests decode greedily, so no seed reaches verify.
+            model_runner.speculative_ignores_request_seed = True
+            return model_runner
 
     def make_adapters(
         self, model: Zonos3SGLangModel
@@ -316,9 +370,18 @@ class Zonos3EngineBuilder(
                 ),
             )
         else:
+            if self.speculative_worker_class is None:
+                draft_stop_token_ids = None
+            else:
+                # The audio token opens a speech span, which a draft cannot propose rows of.
+                draft_stop_token_ids = frozenset(
+                    {chat_vocabulary(self.model_directory).control("audio")}
+                )
             return (
                 Zonos3ChatRequestBuilder(
-                    config=model.config, context_length=self.context_length
+                    config=model.config,
+                    context_length=self.context_length,
+                    draft_stop_token_ids=draft_stop_token_ids,
                 ),
                 Zonos3ChatResultAdapter(
                     vocabulary=chat_vocabulary(self.model_directory)

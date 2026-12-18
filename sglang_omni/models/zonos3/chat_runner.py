@@ -762,6 +762,13 @@ class Zonos3ChatModelRunner(ModelRunner[Zonos3ChatRequestData]):
             request_data.scripted_position = 0
             return row, not request_data.is_script_pending
 
+    def on_speculative_tokens(
+        self, scheduler_request: SchedulerRequest, token_ids: list[int]
+    ) -> None:
+        """A drafted request's committed text ids, its stop included, as post_decode would record them."""
+        for token_id in token_ids:
+            self.append_text_token(scheduler_request.data, token_id)
+
     def append_text_token(
         self, request_data: Zonos3ChatRequestData, sampled_token_id: int | None
     ) -> tuple[int, bool]:

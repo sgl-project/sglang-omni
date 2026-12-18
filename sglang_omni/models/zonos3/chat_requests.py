@@ -110,9 +110,17 @@ class Zonos3ChatRequestData(SGLangARRequestData):
 class Zonos3ChatRequestBuilder:
     """Validates a Zonos3ChatGenerationInput payload and builds its SGLang request."""
 
-    def __init__(self, *, config: Zonos3Config, context_length: int) -> None:
+    def __init__(
+        self,
+        *,
+        config: Zonos3Config,
+        context_length: int,
+        draft_stop_token_ids: frozenset[int] | None = None,
+    ) -> None:
+        """draft_stop_token_ids is set under a DFlash draft: the text ids that end a drafted request besides its own stops."""
         self.config = config
         self.context_length = context_length
+        self.draft_stop_token_ids = draft_stop_token_ids
 
     def __call__(self, payload: StagePayload) -> Zonos3ChatRequestData:
         generation_input = payload.data
@@ -169,6 +177,20 @@ class Zonos3ChatRequestBuilder:
             )
         else:
             pass
+        if self.draft_stop_token_ids is not None and (
+            generation_input.starts_in_audio_span
+            or generation_input.scripted_text_ids
+            or generation_input.guidance
+            or generation_input.top_logprobs > 0
+            or generation_input.text_temperature != 0.0
+        ):
+            # note (wilsonzheng0327): the draft proposes greedy text rows only, and verify keeps no per-token log-probabilities.
+            raise ValueError(
+                f"{REQUEST_ERROR_PREFIX} under a DFlash draft a request decodes "
+                "greedy text only: no speech, guidance, scripted text or top_logprobs"
+            )
+        else:
+            pass
         request_data = self.request_data(payload, payload.request_id, generation_input)
         for guidance in generation_input.guidance:
             # A twin follows its request's rows, scripted ones included, so only its prompt differs.
@@ -196,12 +218,24 @@ class Zonos3ChatRequestBuilder:
         generation_input: Zonos3ChatGenerationInput,
     ) -> Zonos3ChatRequestData:
         prompt_row_count = generation_input.prompt_rows.shape[0]
+        if self.draft_stop_token_ids is None:
+            stop_token_ids = {STOP_TOKEN_ID}
+            vocab_size = FRAME_TOKEN_VOCAB_SIZE
+            temperature = 1.0
+        else:
+            # A drafted request's tokens are its text ids, which verify samples greedily.
+            stop_token_ids = set(
+                generation_input.stop_token_ids | self.draft_stop_token_ids
+            )
+            vocab_size = self.config.text_pad_id + 1
+            temperature = 0.0
         sampling_params = SamplingParams(
             max_new_tokens=generation_input.max_new_tokens,
-            stop_token_ids=[STOP_TOKEN_ID],
+            stop_token_ids=sorted(stop_token_ids),
+            temperature=temperature,
         )
         sampling_params.normalize(None)
-        sampling_params.verify(FRAME_TOKEN_VOCAB_SIZE)
+        sampling_params.verify(vocab_size)
         prefix_frame_count = generation_input.span_prefix_codes.shape[0]
         return Zonos3ChatRequestData(
             req=Req(
@@ -209,8 +243,8 @@ class Zonos3ChatRequestBuilder:
                 origin_input_text="",
                 origin_input_ids=[CONTINUE_TOKEN_ID] * prompt_row_count,
                 sampling_params=sampling_params,
-                vocab_size=FRAME_TOKEN_VOCAB_SIZE,
-                eos_token_ids={STOP_TOKEN_ID},
+                vocab_size=vocab_size,
+                eos_token_ids=stop_token_ids,
             ),
             input_ids=torch.full((prompt_row_count,), CONTINUE_TOKEN_ID),
             stage_payload=payload,

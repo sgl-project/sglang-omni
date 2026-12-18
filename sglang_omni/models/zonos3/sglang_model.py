@@ -17,7 +17,8 @@ from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe_triton_config impor
 )
 from sglang.srt.layers.moe.topk import StandardTopKOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
+from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
 from sglang.srt.runtime_context import get_parallel, get_schedule
 from torch import nn
 
@@ -472,6 +473,8 @@ class Zonos3Backbone(nn.Module):
             torch.empty(self.query_count, hidden_size, dtype=torch.float32)
         )
         self.out_norm = FloatRMSNorm(hidden_size, config.rms_norm_eps)
+        # Layers whose mixer inputs a DFlash draft reads, in its feature order; empty without a draft.
+        self.captured_layers: list[int] = []
 
     def forward(
         self,
@@ -479,12 +482,25 @@ class Zonos3Backbone(nn.Module):
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
         input_embeds: torch.Tensor,
-    ) -> torch.Tensor:
-        """Model-dtype hidden states [tokens, hidden] of input_embeds [tokens, hidden].
+    ) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
+        """Model-dtype hidden states [tokens, hidden] of input_embeds [tokens, hidden], and the captured layers' mixer inputs when the batch captures full hidden states for a draft.
 
-        input_ids is unused; the prefill CUDA graph runner calls the backbone with it.
+        input_ids is unused; the prefill CUDA graph runner calls the backbone with it, and captures the tuple as it is.
         """
-        if self.config.residual_type == "block_attnres":
+        if (
+            self.captured_layers
+            and forward_batch.capture_hidden_mode == CaptureHiddenMode.FULL
+        ):
+            mixer_inputs: dict[int, torch.Tensor | None] = dict.fromkeys(
+                self.captured_layers
+            )
+            hidden_states = self.forward_block_residual(
+                positions, forward_batch, input_embeds, mixer_inputs
+            )
+            return hidden_states, [
+                mixer_inputs[layer] for layer in self.captured_layers
+            ]
+        elif self.config.residual_type == "block_attnres":
             return self.forward_block_residual(positions, forward_batch, input_embeds)
         else:
             return self.forward_full_residual(positions, forward_batch, input_embeds)
@@ -494,6 +510,7 @@ class Zonos3Backbone(nn.Module):
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
         input_embeds: torch.Tensor,
+        mixer_inputs: dict[int, torch.Tensor | None] | None = None,
     ) -> torch.Tensor:
         """A block is residual_block_sublayers sublayers; its first sublayer reads the completed blocks alone and starts the block's running sum."""
         token_count, hidden_size = input_embeds.shape
@@ -554,6 +571,13 @@ class Zonos3Backbone(nn.Module):
                     output_dtype=model_dtype,
                     is_chat_format=self.is_chat_format,
                 )
+                if (
+                    mixer_inputs is not None
+                    and first_layer + layer_offset in mixer_inputs
+                ):
+                    mixer_inputs[first_layer + layer_offset] = mixer_input
+                else:
+                    pass
                 if layer.is_full_attention:
                     mixer_output = layer.attention(
                         mixer_input, positions, forward_batch
@@ -752,7 +776,75 @@ class Zonos3SGLangModel(nn.Module):
         self.decode_input_embedding = nn.Embedding(
             get_schedule().max_running_requests, hidden_size
         )
+        # A DFlash draft's features: the mixer inputs of these layers, then the backbone output (the layer count), in this order; None without a draft.
+        self.draft_feature_layers: list[int] | None = None
+        # Built on a draft's first use: the text rows' embeddings and the vocabulary-sharded text head it proposes through.
+        self.text_row_embedding: nn.Embedding | None = None
+        self.draft_text_head: ParallelLMHead | None = None
         self.requires_grad_(False)
+
+    def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
+        """SGLang's id i is the output of layer i, which block AttnRes has only as the next layer's mixer input; the last id is the backbone output."""
+        if self.config.residual_type != "block_attnres":
+            raise ValueError("Zonos3 DFlash capture needs block_attnres")
+        elif layer_ids != sorted(set(layer_ids)) or not all(
+            0 <= layer_id < self.config.num_hidden_layers for layer_id in layer_ids
+        ):
+            # Increasing ids keep the backbone output, the last layer's id, last among the features.
+            raise ValueError(
+                f"DFlash target layer ids {layer_ids} must increase within "
+                f"[0, {self.config.num_hidden_layers})"
+            )
+        else:
+            self.draft_feature_layers = [layer_id + 1 for layer_id in layer_ids]
+            self.model.captured_layers = [
+                layer
+                for layer in self.draft_feature_layers
+                if layer < self.config.num_hidden_layers
+            ]
+
+    def get_input_embeddings(self) -> nn.Embedding:
+        """The embedding [text vocab + 1, hidden] of a text row: its text column plus the audio padding of the context codebooks; the last id is the text pad."""
+        if self.text_row_embedding is None:
+            config = self.config
+            rows = torch.full(
+                (config.text_pad_id + 1, config.codebook_count + 1),
+                config.audio_pad_id,
+                dtype=torch.int64,
+                device=self.multi_output.weight.device,
+            )
+            rows[:, config.codebook_count] = torch.arange(
+                config.text_pad_id + 1, device=rows.device
+            )
+            self.text_row_embedding = nn.Embedding.from_pretrained(
+                self.embed_rows(rows).to(self.multi_output.weight.dtype), freeze=True
+            )
+        else:
+            pass
+        return self.text_row_embedding
+
+    @property
+    def lm_head(self) -> ParallelLMHead:
+        """The text head sharded over the vocabulary, as SGLang's draft samplers read a target head."""
+        if self.draft_text_head is None:
+            assert self.multi_output_text is not None
+            weight = self.multi_output_text.weight
+            head = ParallelLMHead(
+                self.config.text_pad_id, weight.shape[1], params_dtype=weight.dtype
+            ).to(weight.device)
+            head.weight_loader(head.weight, weight)
+            self.draft_text_head = head
+        else:
+            pass
+        return self.draft_text_head
+
+    def verify_text_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Soft-capped float32 text logits [tokens, text vocab + 1]; the text pad column, the draft's mask token, is never chosen."""
+        softcap = self.config.logit_softcap
+        logits = softcap * torch.tanh(
+            self.compute_text_logits(hidden_states).float() / softcap
+        )
+        return F.pad(logits, (0, 1), value=float("-inf"))
 
     def embed_rows(self, rows: torch.Tensor) -> torch.Tensor:
         """Float32 sum of the embedded columns of int64 frame rows [tokens, frame_width]: the leading context codebooks and the text column."""
@@ -798,17 +890,54 @@ class Zonos3SGLangModel(nn.Module):
         omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
         """omni_prefill_rids comes with the prefill embeddings; the hidden states do not depend on it."""
+        is_verify = forward_batch.forward_mode.is_target_verify()
         if input_embeds is not None:
             pass
+        elif is_verify:
+            # A verify feeds text ids: the draft proposes text rows only.
+            input_embeds = self.get_input_embeddings()(input_ids)
         elif forward_batch.forward_mode.is_decode():
             # note (zhaochenyang20): the runner's row ids count up from zero, so the rows are a view and the decode graph skips a gather kernel.
             input_embeds = self.decode_input_embedding.weight[: input_ids.shape[0]]
         else:
             raise RuntimeError("Zonos3 prefill needs the runner's frame embeddings")
-        hidden_states = self.model(input_ids, positions, forward_batch, input_embeds)
+        output = self.model(input_ids, positions, forward_batch, input_embeds)
+        if isinstance(output, torch.Tensor):
+            return LogitsProcessorOutput(
+                next_token_logits=output.new_empty((output.shape[0], 1)),
+                hidden_states=output,
+            )
+        else:
+            # A draft's batch: the prefill CUDA graph replays the backbone, and this tail runs eagerly on its outputs.
+            hidden_states, mixer_inputs = output
+            return self.draft_features_output(
+                hidden_states, list(mixer_inputs), forward_batch, is_verify
+            )
+
+    def draft_features_output(
+        self,
+        hidden_states: torch.Tensor,
+        mixer_inputs: list[torch.Tensor],
+        forward_batch: ForwardBatch,
+        is_verify: bool,
+    ) -> LogitsProcessorOutput:
+        """Text logits of every verify row or each prefill's last row, and every row's draft features [tokens, features * hidden]: the captured mixer inputs, then the backbone output when the draft reads it, each RMS-normed as the draft trained on them."""
+        assert self.draft_feature_layers is not None
+        if self.draft_feature_layers[-1] == self.config.num_hidden_layers:
+            mixer_inputs.append(hidden_states)
+        else:
+            pass
+        features = torch.stack(mixer_inputs, dim=1).float()
+        features = F.rms_norm(features, (features.shape[-1],)).to(hidden_states.dtype)
+        if is_verify:
+            logit_rows = hidden_states
+        else:
+            logit_rows = hidden_states[
+                torch.cumsum(forward_batch.extend_seq_lens, dim=0) - 1
+            ]
         return LogitsProcessorOutput(
-            next_token_logits=hidden_states.new_empty((hidden_states.shape[0], 1)),
-            hidden_states=hidden_states,
+            next_token_logits=self.verify_text_logits(logit_rows),
+            hidden_states=features.flatten(1),
         )
 
     @torch.no_grad()
