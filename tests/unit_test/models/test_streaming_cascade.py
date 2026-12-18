@@ -4829,7 +4829,7 @@ def test_tool_profiles_enable_history_warming_and_a_shorter_opening(profile):
     assert graph.node("dialog").component.prefill_history
     tts = graph.node("tts").component
     assert (tts.min_cjk_clause_chars, tts.first_cjk_clause_chars) == (6, 3)
-    assert not profile.endswith("-one-gpu") or tts.prefetch_next
+    assert tts.prefetch_next
 
 
 @pytest.mark.asyncio

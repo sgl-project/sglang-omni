@@ -84,6 +84,7 @@ session_nodes:
     language: auto
     min_cjk_clause_chars: 6
     first_cjk_clause_chars: 3
+    prefetch_next: true
     sentence_pause_ms: 200
     # A speech service that sends nothing for this long has failed: the model is told and may speak again, where the default of 120 s would leave the user in silence.
     timeout_s: 10
