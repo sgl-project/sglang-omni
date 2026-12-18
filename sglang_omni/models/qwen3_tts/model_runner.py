@@ -221,7 +221,6 @@ class Qwen3TTSModelRunner(ModelRunner):
             return
         else:
             pass
-        self.validate_seeded_sampling_supported(sampling_info)
         sampling_info.sampling_seed = self.model.semantic_sampling_seed_tensor[
             : len(requests)
         ]
@@ -284,15 +283,17 @@ class Qwen3TTSModelRunner(ModelRunner):
             codes_ready.record()
         else:
             pass
+        chunked_request = scheduler_output.chunked_request
         for row_idx, sched_req in enumerate(scheduler_output.requests):
             req_output = outputs[sched_req.request_id]
             # note (ratish): a middle prefill chunk samples at a prompt row; SGLang drops
             # that token, so it gives no frame, feedback or stream chunk either.
-            if (
-                sched_req.data.req.inflight_middle_chunks > 0
-                or req_output.data is None
-                or int(req_output.data) == eos_id
-            ):
+            if sched_req.data.req is chunked_request or req_output.data is None:
+                continue
+            else:
+                pass
+            sched_req.data.speech_output_tokens += 1
+            if int(req_output.data) == eos_id:
                 continue
             else:
                 pass
@@ -303,10 +304,11 @@ class Qwen3TTSModelRunner(ModelRunner):
             sched_req.data.pending_feedback_queue.append(embeds_snap[row_idx])
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
+        chunked_request = scheduler_output.chunked_request
         return {
             sched_req.request_id
             for sched_req in scheduler_output.requests
-            if sched_req.data.req.inflight_middle_chunks > 0
+            if sched_req.data.req is chunked_request
         }
 
     def sample_positions(

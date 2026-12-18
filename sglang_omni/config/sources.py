@@ -2,7 +2,7 @@
 """The canonical user-facing surfaces for setting a configuration path.
 
 Two spellings, one path language. In YAML, per-stage settings live under the
-``stages:`` mapping, keyed by stage name::
+stages: mapping, keyed by stage name::
 
     config_cls: MossTTSPipelineConfig
     model_path: OpenMOSS-Team/MOSS-TTS
@@ -17,7 +17,7 @@ Two spellings, one path language. In YAML, per-stage settings live under the
           dtype: bfloat16
 
 On the command line the same paths appear as dotted flags, with the
-``stages.`` prefix implied -- the flag starts from the stage name, exactly
+stages. prefix implied -- the flag starts from the stage name, exactly
 as the mapping does::
 
     sgl-omni serve --config omni.yaml \\
@@ -26,7 +26,7 @@ as the mapping does::
 
 Every stage name must be one the config class defines: stage topology --
 which stages exist, how they route, where requests enter -- lives in the
-model's ``config.py`` and is not user configuration. The file overrides
+model's config.py and is not user configuration. The file overrides
 settings on those stages; every leaf it writes becomes one patch, so
 provenance and conflict detection stay per value.
 """
@@ -62,7 +62,7 @@ __all__ = [
 class DuplicateKeyRefusingLoader(yaml.SafeLoader):
     """SafeLoader that refuses duplicate mapping keys instead of keeping the last.
 
-    yaml.safe_load silently collapses ``model_path`` written twice before any
+    yaml.safe_load silently collapses model_path written twice before any
     patch exists, so same-precedence duplicate detection would never see the
     conflict. Refusing at parse time keeps "one path, one writer per source"
     true for the file surface too.
@@ -120,12 +120,12 @@ def patches_from_dotted_cli(
     *,
     origin: str = "extra CLI args",
 ) -> ConfigPatchSet:
-    """Normalize ``--thinker.engine.mem_fraction_static 0.6`` style arguments.
+    """Normalize --thinker.engine.mem_fraction_static 0.6 style arguments.
 
-    The ``stages.`` prefix is implied on the command line -- the flag starts
-    from the stage name, exactly as the YAML ``stages:`` mapping starts from
+    The stages. prefix is implied on the command line -- the flag starts
+    from the stage name, exactly as the YAML stages: mapping starts from
     it -- and the explicit prefix is refused so each path has one spelling.
-    Accepts a mapping or ordered ``(key, value)`` pairs; the pairs keep a
+    Accepts a mapping or ordered (key, value) pairs; the pairs keep a
     repeated flag visible, so the resolver's duplicate check rules on it
     instead of the parser keeping whichever spelling came last.
     """
@@ -154,7 +154,7 @@ def patches_from_dotted_cli(
             # The CLI writes one leaf at a time. A whole group as one flag
             # value would either replace the container (resetting siblings
             # other sources set) or need its own merge semantics; the YAML
-            # ``stages:`` mapping is the surface for writing blocks. A
+            # stages: mapping is the surface for writing blocks. A
             # free-form key is exempt: its type is open, so it *is* the leaf.
             raise ConfigPathError(
                 f"--{key} addresses a settings group, not a single value; "
@@ -180,12 +180,12 @@ def patches_from_model_path_flag(
     *,
     origin: str = "--model-path",
 ) -> ConfigPatchSet:
-    """Translate the typed ``--model-path`` flag into a CLI-layer patch.
+    """Translate the typed --model-path flag into a CLI-layer patch.
 
-    Only needed alongside ``--config``: without a file the flag *selects* the
+    Only needed alongside --config: without a file the flag *selects* the
     baseline and there is nothing to override. With one, the flag is a command
-    line source like any other and must outrank the file's ``model_path`` --
-    as a patch, so that a launch and ``config explain`` agree on the value and
+    line source like any other and must outrank the file's model_path --
+    as a patch, so that a launch and config explain agree on the value and
     on where it came from.
     """
     source = ConfigSource(SourceKind.CLI_FLAG, origin)
@@ -201,21 +201,21 @@ def patches_from_shared_block(
     *,
     origin: str = "",
 ) -> ConfigPatchSet:
-    """Expand the ``shared:`` selector list into per-stage patches.
+    """Expand the shared: selector list into per-stage patches.
 
-    Each entry pairs a ``select:`` block with a stage-shaped body; the body is
+    Each entry pairs a select: block with a stage-shaped body; the body is
     applied to every stage the selector matches, one leaf patch per stage, at
-    ``Specificity.ROLE`` -- so a path written explicitly for one stage (under
-    ``stages:`` or as a dotted flag) always outranks the broadcast without
+    Specificity.ROLE -- so a path written explicitly for one stage (under
+    stages: or as a dotted flag) always outranks the broadcast without
     being a conflict. Selectors:
 
-    * ``stages`` -- explicit stage names (each must exist);
-    * ``engine`` -- ``true`` matches every SGLang engine stage;
-    * ``exclude`` -- removes stages after the positive selectors matched.
+    * stages -- explicit stage names (each must exist);
+    * engine -- true matches every SGLang engine stage;
+    * exclude -- removes stages after the positive selectors matched.
 
     The expansion happens before duplicate checking and validation; resolved
     values are stored per stage, and provenance shows each expanded patch with
-    the entry's index so ``config explain`` can name the selector that wrote
+    the entry's index so config explain can name the selector that wrote
     a value. Two entries expanding onto one leaf are a conflict, exactly as
     two explicit writes at one precedence are.
     """
@@ -263,7 +263,7 @@ def select_stages(
     *,
     label: str,
 ) -> list[str]:
-    """Resolve one ``select:`` block to the stage names it matches."""
+    """Resolve one select: block to the stage names it matches."""
     if not isinstance(select, Mapping) or not select:
         raise ValueError(f"{label}.select must be a non-empty mapping")
     else:
@@ -345,11 +345,11 @@ def patches_from_stages_mapping(
     *,
     origin: str = "",
 ) -> ConfigPatchSet:
-    """Split the ``stages:`` mapping into per-leaf patches.
+    """Split the stages: mapping into per-leaf patches.
 
     Every name must be a stage the config class defines: stage topology --
     which stages exist, how they route, where requests enter -- lives in the
-    model's ``config.py``, and a config file only overrides settings on it.
+    model's config.py, and a config file only overrides settings on it.
     Each leaf the body writes becomes one patch at the user-file layer.
     """
     if isinstance(stages_block, list):
@@ -398,23 +398,16 @@ def patches_from_stages_mapping(
         prefix = f"stages.{stage_name}"
         for path, value in flatten(prefix, dict(body), config_cls):
             # coerce applies the same lossless-scalar contract as dotted CLI
-            # flags, so ``tp_size: 32.0`` is refused rather than lax-converted.
+            # flags, so tp_size: 32.0 is refused rather than lax-converted.
             patches.add(ConfigPatch.create(path, value, source, root=config_cls))
 
     return patches
 
 
 def sources_from_config_file(
-    file_path: str,
+    file_path: str, *, model_path_override: str | None = None
 ) -> tuple[PipelineConfig, ConfigPatchSet]:
-    """Split a config file into the config it declares and its overrides.
-
-    ``ConfigManager.from_file`` folds the returned patches into the config,
-    which is what launching needs and the opposite of what explaining needs:
-    by the time the caller holds the config, the stage entry that set a value
-    has already been absorbed into it. Keeping the two apart is what lets
-    ``sgl-omni config explain`` name the file as a source.
-    """
+    """Build defaults for the selected checkpoint and preserve the source patches."""
     # Local import: the registry pulls in model packages, several of which
     # import this module's callers.
     from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
@@ -458,7 +451,10 @@ def sources_from_config_file(
     # file twice -- the baseline would already carry the value, so a diff
     # against it shows nothing and provenance calls the same value both the
     # model default and the file's write.
-    construction: dict[str, object] = {}
+    # note (kermit): Construction can read checkpoint metadata before any patch is applied.
+    construction: dict[str, object] = (
+        {"model_path": model_path_override} if model_path_override is not None else {}
+    )
     while True:
         try:
             config = config_cls(**construction)
@@ -510,18 +506,24 @@ def sources_from_config_file(
         )
     else:
         pass
+    if model_path_override is not None:
+        patches = patches.merge(
+            patches_from_model_path_flag(model_path_override, config)
+        )
+    else:
+        pass
     return config, patches
 
 
 def dump_user_config(config: PipelineConfig) -> dict[str, JsonValue]:
     """Dump a config in the shape a config file is written in.
 
-    The internal stage list becomes the user-facing ``stages:`` mapping: the
-    key carries the name (so ``name`` leaves the body), and a non-engine
-    stage's ``engine: null`` placeholder is dropped because writing below it
-    is a path error. ``entry_stage`` is dropped too -- it belongs to the
+    The internal stage list becomes the user-facing stages: mapping: the
+    key carries the name (so name leaves the body), and a non-engine
+    stage's engine: null placeholder is dropped because writing below it
+    is a path error. entry_stage is dropped too -- it belongs to the
     model's config class, not to a config file. The result round-trips
-    through :func:`sources_from_config_file` back to an equal config.
+    through sources_from_config_file back to an equal config.
     """
     data = config.model_dump(mode="json")
     data.pop("entry_stage", None)

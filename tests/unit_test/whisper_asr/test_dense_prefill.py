@@ -16,6 +16,27 @@ from sglang_omni.models.whisper_asr.dense_prefill import (
     WhisperDensePrefillRunner,
 )
 from sglang_omni.models.whisper_asr.sglang_model import WhisperForConditionalGeneration
+from sglang_omni.models.whisper_asr.start_of_transcript import (
+    StartOfTranscriptPrompt,
+    WhisperStartOfTranscript,
+)
+
+NO_SPEECH_TOKEN_ID = 30
+LANGUAGE_TOKEN_IDS = [4, 5, 6]
+
+
+def reference_start_of_transcript_scores(
+    reference: ReferenceWhisper, hidden_states: torch.Tensor
+) -> torch.Tensor:
+    """The reference model's no-speech and language log-probabilities at the first prompt position."""
+    logits = reference.proj_out(hidden_states[:, 0]).float()
+    return torch.cat(
+        [
+            logits.log_softmax(dim=-1)[:, [NO_SPEECH_TOKEN_ID]],
+            logits[:, LANGUAGE_TOKEN_IDS].log_softmax(dim=-1),
+        ],
+        dim=1,
+    )
 
 
 class RecordingPool:
@@ -42,14 +63,20 @@ class CPUReplay:
         runner: WhisperDensePrefillRunner,
         request_count: int,
         logits: torch.Tensor,
+        start_of_transcript_scores: torch.Tensor,
     ) -> None:
         self.runner = runner
         self.request_count = request_count
         self.logits = logits
+        self.start_of_transcript_scores = start_of_transcript_scores
 
     def replay(self) -> None:
         with torch.inference_mode():
-            self.logits.copy_(self.runner.forward_static(self.request_count, 4))
+            logits, start_of_transcript_scores = self.runner.forward_static(
+                self.request_count, 4
+            )
+            self.logits.copy_(logits)
+            self.start_of_transcript_scores.copy_(start_of_transcript_scores)
 
 
 @pytest.mark.parametrize("request_count", [1, 3])
@@ -81,6 +108,11 @@ def test_dense_prefill_matches_reference_and_preserves_per_request_kv(
     monkeypatch.setattr(sglang_model, "LogitsProcessor", lambda config: None)
     model = WhisperForConditionalGeneration(config).eval()
     model.load_weights(reference.state_dict().items())
+    model.start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=NO_SPEECH_TOKEN_ID,
+        language_token_ids=LANGUAGE_TOKEN_IDS,
+        device=torch.device("cpu"),
+    )
     pool = RecordingPool()
     runner = WhisperDensePrefillRunner(
         model, pool, encoder_token_count=8, max_requests=3, prompt_lengths=(4,)
@@ -96,20 +128,36 @@ def test_dense_prefill_matches_reference_and_preserves_per_request_kv(
     runner.encoder_cache_loc[: request_count * 8].copy_(encoder_locations)
 
     with torch.inference_mode():
-        actual_logits = runner.forward_static(request_count, 4)
+        actual_logits, actual_scores = runner.forward_static(request_count, 4)
         hidden_states = reference.model.decoder(
             input_ids=input_ids, encoder_hidden_states=encoder_states, use_cache=False
         ).last_hidden_state
         expected_logits = reference.proj_out(hidden_states[:, -1])
+        expected_scores = reference_start_of_transcript_scores(reference, hidden_states)
 
     torch.testing.assert_close(actual_logits, expected_logits, rtol=1e-4, atol=1e-6)
+    torch.testing.assert_close(actual_scores, expected_scores, rtol=1e-4, atol=1e-6)
 
     graph_logits = torch.empty_like(actual_logits)
+    graph_scores = torch.empty_like(actual_scores)
     runner.graphs[(request_count, 4)] = DensePrefillGraph(
-        graph=CPUReplay(runner, request_count, graph_logits), logits=graph_logits
+        graph=CPUReplay(runner, request_count, graph_logits, graph_scores),
+        logits=graph_logits,
+        start_of_transcript_scores=graph_scores,
     )
+    request_ids = [f"request-{index}" for index in range(request_count)]
+    for index, request_id in enumerate(request_ids):
+        model.start_of_transcript.expect(
+            request_id,
+            StartOfTranscriptPrompt(
+                prompt_key=(f"audio-{index}", (3,)), decoder_position=0
+            ),
+        )
     batch = SimpleNamespace(
         batch_size=request_count,
+        rids=request_ids,
+        extend_prefix_lens_cpu=[0] * request_count,
+        extend_seq_lens_cpu=[4] * request_count,
         forward_mode=ForwardMode.EXTEND,
         input_ids=input_ids.flatten(),
         positions=torch.arange(4).repeat(request_count),
@@ -117,6 +165,7 @@ def test_dense_prefill_matches_reference_and_preserves_per_request_kv(
         encoder_out_cache_loc=encoder_locations,
         encoder_cached=[False] * request_count,
         encoder_lens=torch.full((request_count,), 8),
+        encoder_lens_cpu=[8] * request_count,
         mm_inputs=[
             SimpleNamespace(mm_items=[SimpleNamespace(precomputed_embeddings=states)])
             for states in encoder_states
@@ -124,6 +173,17 @@ def test_dense_prefill_matches_reference_and_preserves_per_request_kv(
     )
     first_logits = runner.run(batch, 4).next_token_logits
     torch.testing.assert_close(first_logits, expected_logits, rtol=1e-4, atol=1e-6)
+    torch.testing.assert_close(
+        torch.tensor(
+            [
+                model.start_of_transcript.read((f"audio-{index}", (3,)))
+                for index in range(request_count)
+            ]
+        ),
+        expected_scores,
+        rtol=1e-4,
+        atol=1e-6,
+    )
     saved_logits = first_logits.clone()
     batch.input_ids = (batch.input_ids + 1) % config.vocab_size
     second_logits = runner.run(batch, 4).next_token_logits
@@ -162,19 +222,34 @@ def test_dense_prefill_matches_reference_and_preserves_per_request_kv(
         {"capture_hidden_mode": CaptureHiddenMode.FULL},
         {"forward_mode": ForwardMode.DECODE},
         {"forward_mode": ForwardMode.MIXED},
+        {"rids": ["first", "late"]},
     ],
 )
 def test_dense_prefill_rejects_batches_outside_capture_contract(
     overrides: dict[str, object],
 ) -> None:
-    """Cached prefixes, mixed lengths and extra outputs must use the original path."""
+    """Cached prefixes, mixed lengths, extra outputs and a <|startoftranscript|> past the first position must use the original path."""
     runner = object.__new__(WhisperDensePrefillRunner)
     runner.max_requests = 2
     runner.encoder_token_count = 8
     runner.prompt_lengths = (4,)
     runner.graphs = {(2, 4): None}
+    start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=NO_SPEECH_TOKEN_ID,
+        language_token_ids=LANGUAGE_TOKEN_IDS,
+        device=torch.device("cpu"),
+    )
+    for request_id, decoder_position in (("first", 0), ("second", 0), ("late", 1)):
+        start_of_transcript.expect(
+            request_id,
+            StartOfTranscriptPrompt(
+                prompt_key=(request_id, (3,)), decoder_position=decoder_position
+            ),
+        )
+    runner.model = SimpleNamespace(start_of_transcript=start_of_transcript)
     fields = {
         "batch_size": 2,
+        "rids": ["first", "second"],
         "forward_mode": ForwardMode.EXTEND,
         "extend_seq_lens_cpu": [4, 4],
         "extend_prefix_lens_cpu": [0, 0],
@@ -223,6 +298,11 @@ def test_dense_prefill_cuda_capture_replay_kv_and_output_lifetime(
         WhisperForConditionalGeneration(config).eval().to(device="cuda", dtype=dtype)
     )
     model.load_weights(reference.state_dict().items())
+    model.start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=NO_SPEECH_TOKEN_ID,
+        language_token_ids=LANGUAGE_TOKEN_IDS,
+        device=torch.device("cuda"),
+    )
 
     class DevicePool:
         def __init__(self) -> None:
@@ -250,8 +330,19 @@ def test_dense_prefill_cuda_capture_replay_kv_and_output_lifetime(
         isinstance(item.graph, torch.cuda.CUDAGraph) for item in runner.graphs.values()
     )
     encoder_states = torch.randn(request_count, 8, 8, device="cuda", dtype=dtype)
+    request_ids = [f"request-{index}" for index in range(request_count)]
+    for index, request_id in enumerate(request_ids):
+        model.start_of_transcript.expect(
+            request_id,
+            StartOfTranscriptPrompt(
+                prompt_key=(f"audio-{index}", (3,)), decoder_position=0
+            ),
+        )
     batch = SimpleNamespace(
         batch_size=request_count,
+        rids=request_ids,
+        extend_prefix_lens_cpu=[0] * request_count,
+        extend_seq_lens_cpu=[4] * request_count,
         forward_mode=ForwardMode.EXTEND,
         input_ids=torch.randint(0, 32, (request_count * 4,), device="cuda"),
         positions=torch.arange(4, device="cuda").repeat(request_count),
@@ -259,6 +350,7 @@ def test_dense_prefill_cuda_capture_replay_kv_and_output_lifetime(
         encoder_out_cache_loc=torch.randperm(request_count * 8, device="cuda") + 31,
         encoder_cached=[False] * request_count,
         encoder_lens=torch.full((request_count,), 8, device="cuda"),
+        encoder_lens_cpu=[8] * request_count,
         mm_inputs=[
             SimpleNamespace(mm_items=[SimpleNamespace(precomputed_embeddings=states)])
             for states in encoder_states
@@ -284,10 +376,22 @@ def test_dense_prefill_cuda_capture_replay_kv_and_output_lifetime(
         torch.testing.assert_close(
             logits, expected_logits, rtol=tolerance, atol=tolerance
         )
+        torch.testing.assert_close(
+            torch.tensor(
+                [
+                    model.start_of_transcript.read((f"audio-{index}", (3,)))
+                    for index in range(request_count)
+                ],
+                device="cuda",
+            ),
+            reference_start_of_transcript_scores(reference, hidden_states),
+            rtol=tolerance,
+            atol=tolerance,
+        )
         # Independently record eager writes to verify every selected device KV slot.
         eager_pool = RecordingPool()
         runner.token_to_kv_pool = eager_pool
-        eager_logits = runner.forward_static(request_count, 4)
+        eager_logits, _ = runner.forward_static(request_count, 4)
         runner.token_to_kv_pool = pool
         torch.testing.assert_close(logits, eager_logits, rtol=tolerance, atol=tolerance)
         for layer_id, (locations, keys, values) in eager_pool.writes.items():

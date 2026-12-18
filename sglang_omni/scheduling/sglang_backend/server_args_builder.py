@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.server_args import ServerArgs
+from sglang.srt.server_args import ServerArgs, reject_removed_kwargs
 
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.utils.gpu_compat import apply_torch_compile_cache_env
@@ -113,7 +113,8 @@ def build_sglang_server_args(
         kwargs.pop("mem_fraction_static", None)
     else:
         pass
-    kwargs.setdefault("device", platform_device_type())
+    host_device_type = platform_device_type()
+    kwargs.setdefault("device", host_device_type)
     if kwargs.get("enable_torch_compile") is None:
         # note (zhaochenyang20): CI sets 0 to keep the eager baseline its speed thresholds use.
         kwargs["enable_torch_compile"] = (
@@ -123,6 +124,16 @@ def build_sglang_server_args(
         pass
     apply_torch_compile_cache_env()
     apply_platform_decode_cuda_graph_backend(kwargs)
+    if (
+        kwargs.get("enable_deterministic_inference")
+        and kwargs.get("attention_backend") is None
+        and host_device_type == "xpu"
+        and str(kwargs.get("device") or "").split(":")[0] == "xpu"
+    ):
+        kwargs["attention_backend"] = "triton"
+    else:
+        pass
+    reject_removed_kwargs(ServerArgs, kwargs)
     server_args = ServerArgs(**kwargs)
     server_args.resolve_once()
     resolved = resolved_view(server_args)
@@ -158,6 +169,11 @@ def build_sglang_server_args(
             "sglang-omni does not support "
             f"weight_cache_mode={resolved.weight_cache_mode!r}"
         )
+    else:
+        pass
+    # note (ratish): a stage prepares its next batch before the previous step's result is processed, which a pool that moves pages does not allow; its prefix cache choice, startup and budget are written for the static pools.
+    if resolved.enable_unified_memory:
+        raise ValueError("sglang-omni does not support enable_unified_memory")
     else:
         pass
     return server_args

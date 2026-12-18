@@ -14,7 +14,7 @@ from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.ming3_tts import stages
-from sglang_omni.models.ming3_tts.acoustic import FLOW_STEPS, AcousticInputs
+from sglang_omni.models.ming3_tts.acoustic import FLOW_STEPS, AcousticInputs, normalize
 from sglang_omni.models.ming3_tts.kernels import cfg_solver_step
 from sglang_omni.models.ming3_tts.model_runner import (
     LaunchedAcousticStep,
@@ -31,10 +31,12 @@ from sglang_omni.models.ming3_tts.stages import read_reference_audio
 from sglang_omni.models.ming3_tts.vocoder import DecoderGraphs
 from sglang_omni.modules.ming_audio.flow.cfm import get_epss_timesteps
 from sglang_omni.modules.ming_audio.flow.flow_loss import FlowLoss
+from sglang_omni.modules.ming_audio.flow.modules import RMSNorm
 from sglang_omni.modules.ming_audio.vae.configuration_audio_vae import AudioVAEconfig
 from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.types import SchedulerRequest
-from tests.unit_test.fixtures.accelerator import require_cuda
+from tests.unit_test.fixtures.accelerator import require_cuda, require_device_streams
 
 HIDDEN_SIZE = 64
 LATENT_DIM = 8
@@ -83,8 +85,12 @@ class TinySpeechHeads(SpeechHeadModel, nn.Module):
         self.weights_loaded = False
 
 
-def make_inputs(batch_size: int, device: torch.device) -> AcousticInputs:
-    generator = torch.Generator(device=device).manual_seed(batch_size)
+def make_inputs(
+    batch_size: int, device: torch.device, seed: int | None = None
+) -> AcousticInputs:
+    generator = torch.Generator(device=device).manual_seed(
+        batch_size if seed is None else seed
+    )
     return AcousticInputs(
         hidden_states=torch.randn(
             (batch_size, HIDDEN_SIZE),
@@ -110,8 +116,7 @@ def make_inputs(batch_size: int, device: torch.device) -> AcousticInputs:
 @pytest.mark.accelerator
 def test_acoustic_graph_replays_the_declared_guidance_after_allocator_reuse() -> None:
     """A captured step once read its guidance scales from freed memory."""
-    require_cuda()
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = require_device_streams()
     heads = TinySpeechHeads(device)
     with torch.no_grad():
         heads.capture_acoustic_graphs(4)
@@ -129,6 +134,41 @@ def test_acoustic_graph_replays_the_declared_guidance_after_allocator_reuse() ->
             assert torch.equal(replayed.feedback_embeddings, eager.feedback_embeddings)
             assert torch.equal(replayed.stop_probabilities, eager.stop_probabilities)
     assert len(overwrites) == 256
+
+
+@pytest.mark.accelerator
+def test_a_replayed_row_survives_a_later_replay_of_its_bucket() -> None:
+    """A kept latent once moved when the next request replayed the same bucket."""
+    device = require_device_streams()
+    heads = TinySpeechHeads(device)
+    with torch.no_grad():
+        heads.capture_acoustic_graphs(4)
+        assert 1 in heads.acoustic_graphs
+        first = heads.sample_acoustic_step(make_inputs(1, device))
+        kept = {
+            field: getattr(first, field).clone()
+            for field in ("latents", "feedback_embeddings", "stop_probabilities")
+        }
+        second = heads.sample_acoustic_step(make_inputs(1, device, seed=29))
+
+    for field, retained in kept.items():
+        assert not torch.equal(getattr(second, field), retained)
+        assert torch.equal(getattr(first, field), retained)
+
+
+def test_a_device_with_no_graph_backend_stays_eager() -> None:
+    """Capture is a no-op off an accelerator, so a CPU-placed stage still serves."""
+    device = torch.device("cpu")
+    assert current_platform.get_device_graph_backend(device) is None
+    heads = TinySpeechHeads(device)
+    heads.enable_fused_flow_head = False
+
+    with torch.no_grad():
+        heads.capture_acoustic_graphs(4)
+        step = heads.sample_acoustic_step(make_inputs(2, device))
+
+    assert heads.acoustic_graphs == {}
+    assert step.latents.shape == (2, 1, LATENT_DIM)
 
 
 def test_retraction_restores_the_resolved_launch_before_a_newer_launch(
@@ -152,7 +192,8 @@ def test_retraction_restores_the_resolved_launch_before_a_newer_launch(
     requests = [SchedulerRequest(request_id="retracted", data=request_data)]
     result = SimpleNamespace(next_token_ids=torch.ones(1, dtype=torch.long))
 
-    def launch_step(result, requests) -> LaunchedAcousticStep:
+    def launch_step(result, requests, chunked_request) -> LaunchedAcousticStep:
+        assert chunked_request is None
         torch.rand(1, generator=generator)
         request_data.launched_latents += 1
         request_data.latent_history = request_data.latent_history + 1
@@ -210,6 +251,31 @@ def test_fused_flow_head_tracks_the_module_forward() -> None:
         .mean()
     )
     assert feedback_error < 0.05 * reference.feedback_embeddings.float().abs().mean()
+
+
+@pytest.mark.accelerator
+def test_fused_norm_matches_the_module_norm_and_keeps_its_input() -> None:
+    require_cuda()
+    device = torch.device("cuda", torch.cuda.current_device())
+    width = FLOW_CONFIG["hidden_size"]
+    generator = torch.Generator(device=device).manual_seed(11)
+    norm = RMSNorm(width, eps=1e-6).to(device=device, dtype=torch.bfloat16)
+    signs = torch.randint(0, 2, (width,), device=device, generator=generator) * 2 - 1
+    exponents = torch.randint(-1, 2, (width,), device=device, generator=generator)
+    norm.weight.data.copy_(signs * torch.pow(2.0, exponents))
+    states = torch.randn(
+        (4, 3, width), device=device, dtype=torch.bfloat16, generator=generator
+    )
+    original = states.clone()
+
+    with torch.no_grad():
+        fused = normalize(norm, states)
+        reference = norm(states).float()
+
+    assert torch.equal(states, original)
+    _, exponent = torch.frexp(reference)
+    ulp = torch.ldexp(torch.ones_like(reference), exponent - 8)
+    assert ((fused.float() - reference).abs() <= ulp).all()
 
 
 def make_audio_vae(device: torch.device) -> AudioVAE:

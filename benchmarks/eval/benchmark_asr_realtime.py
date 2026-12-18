@@ -6,8 +6,8 @@ pace and reports client-observed streaming latencies, protocol invariant
 violations, and WER of the completed transcript. Optionally transcribes the
 same clips over HTTP /v1/audio/transcriptions for a WER baseline.
 
-The measurement lives in :mod:`benchmarks.realtime_asr`; this module is the
-CLI plus :func:`run_asr_realtime_once` for CI reuse.
+The measurement lives in benchmarks.realtime_asr; this module is the
+CLI plus run_asr_realtime_once for CI reuse.
 
 Author:
 
@@ -53,13 +53,13 @@ from typing import Any
 
 import torch
 
+from benchmarks.benchmarker.options import positive_int, positive_int_list
 from benchmarks.dataset.prepare import DATASETS
 from benchmarks.dataset.seedtts import (
     SEEDTTS_DATASET_REVISION,
     SampleInput,
     load_seedtts_samples,
 )
-from benchmarks.eval.benchmark_asr_seedtts import _parse_concurrencies, _positive_int
 from benchmarks.metrics.wer import SampleOutput, calculate_wer_metrics
 from benchmarks.realtime_asr.client import (
     DEFAULT_TURN_DETECTION,
@@ -86,8 +86,8 @@ from sglang_omni.utils.logging import configure_dependency_loggers
 
 MODES = ("vad", "manual")
 DEFAULT_TRAILING_SILENCE_MS = 1000
-"""Longer than the server VAD default ``silence_duration_ms`` (500), so the
-last turn closes on VAD rather than on ``transcription.done``."""
+"""Longer than the server VAD default silence_duration_ms (500), so the
+last turn closes on VAD rather than on transcription.done."""
 LATENCY_KEYS = (
     "first_partial_latency_s",
     "partial_interval_s",
@@ -216,10 +216,10 @@ async def run_asr_realtime_once(
     pcm_cache: dict[str, bytes] | None = None,
     trace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Stream every sample once, ``concurrency`` sessions at a time.
+    """Stream every sample once, concurrency sessions at a time.
 
-    Returns ``{"config", "summary", "per_sample", "http_baseline"?}``. The
-    ``summary`` carries mean/p50/p95 for each latency in :data:`LATENCY_KEYS`,
+    Returns {"config", "summary", "per_sample", "http_baseline"?}. The
+    summary carries mean/p50/p95 for each latency in LATENCY_KEYS,
     corpus WER, and how many sessions violated a protocol invariant. Nothing is
     asserted here; CI decides what to gate on.
     """
@@ -409,12 +409,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--concurrencies",
-        type=_parse_concurrencies,
+        type=positive_int_list,
         default=[1],
         help="Comma-separated simultaneous session counts; one result each.",
     )
     parser.add_argument("--mode", choices=MODES, default="vad")
-    parser.add_argument("--packet-ms", type=_positive_int, default=200)
+    parser.add_argument("--packet-ms", type=positive_int, default=200)
     parser.add_argument(
         "--no-pace",
         action="store_true",
@@ -422,7 +422,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--decode-interval-ms",
-        type=_positive_int,
+        type=positive_int,
         default=None,
         help="Audio between partial decodes; omit to keep the server default.",
     )

@@ -9,6 +9,7 @@ import (
 	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
 )
 
 // ASROpener opens speech model id (a models catalogue id) from dir, its
@@ -23,12 +24,17 @@ type LLMOpener func(ctx context.Context, id, dir string) (Chat, error)
 // Openers are the runtimes behind the models; nil: that runtime is not
 // in this build (ErrNoRuntime).
 type Openers struct {
-	ASR ASROpener
-	LLM LLMOpener
+	ASR      ASROpener
+	LLM      LLMOpener
+	Speakers func(context.Context, string) (speaker.Stream, error)
 	// Unload stops what a runtime has loaded of model id, before its
 	// files are deleted (Library.Delete); nil: nothing to stop.
 	Unload func(id string)
+	// Hold keeps meeting speech models loaded until release; nil: no-op.
+	Hold func() (release func())
 }
+
+var _ Holder = (*Library)(nil)
 
 // ErrNoRuntime: the model is installed, but this build has no runtime
 // to run it.
@@ -53,13 +59,14 @@ func NewLibrary(m *models.Manager, open Openers, name func(id string) string) *L
 	return &Library{models: m, open: open, name: name}
 }
 
-// Installed lists kind's installed models in the catalogue's order, the
-// recommended first. Memory only.
+// Installed lists the installed models of kind in catalogue order, the
+// recommended first. It skips retired models and Neural Engine models
+// (models.Model.NeuralEngine). Memory only.
 func (l *Library) Installed(kind Kind) []Model {
 	var out []Model
-	for _, m := range models.Catalog() {
-		if string(m.Kind) == string(kind) && l.models.Installed(m.ID) {
-			out = append(out, Model{Kind: kind, ID: m.ID, Name: l.name(m.ID), Features: m.Features})
+	for m := range models.All() {
+		if string(m.Kind) == string(kind) && !m.Retired && !m.NeuralEngine() && l.models.Installed(m.ID) {
+			out = append(out, Model{Kind: kind, ID: m.ID, Name: l.name(m.ID), Features: m.Features, Stream: kind == ASR && m.Runtime == models.Omni})
 		}
 	}
 	return out
@@ -78,6 +85,14 @@ func (l *Library) Delete(ctx context.Context, id string, scope fammodels.Scope) 
 // Dir is the folder of an installed model ("" when it is not), for the
 // openers' wiring (the speech runtime's VAD: models.VADSilero).
 func (l *Library) Dir(id string) string { return l.models.Dir(id) }
+
+// Hold keeps local speech models loaded for a meeting; no-op when Openers.Hold is nil.
+func (l *Library) Hold() (release func()) {
+	if l.open.Hold == nil {
+		return func() {}
+	}
+	return l.open.Hold()
+}
 
 func (l *Library) ASR(ctx context.Context, id string) (asr.Provider, Model, error) {
 	m, ok := Choose(l.Installed(ASR), id)
@@ -113,6 +128,9 @@ func (l *Library) LLM(ctx context.Context, id string) (Chat, Model, error) {
 
 // claim makes sure VoxtNew claims model id (and the VAD a speech model
 // uses) before it opens; a failure is only logged: the session goes on.
+// A speech model that is here without its VAD (brought from the previous
+// Voxt, whose folders have none) starts the VAD's download: this session
+// runs without it, the next ones with it.
 func (l *Library) claim(ctx context.Context, id string) {
 	ids := []string{id}
 	if m, ok := models.Lookup(id); ok {
@@ -121,6 +139,11 @@ func (l *Library) claim(ctx context.Context, id string) {
 	for _, x := range ids {
 		if err := l.models.EnsureClaimed(ctx, x); err != nil {
 			log.Printf("local: claim %s: %v", x, err)
+		}
+		if need, _ := models.Lookup(x); need.Kind == models.VAD && !l.models.Status(x).OnDisk {
+			if err := l.models.Download(x); err != nil {
+				log.Printf("local: download %s, which %s uses: %v", x, id, err)
+			}
 		}
 	}
 }

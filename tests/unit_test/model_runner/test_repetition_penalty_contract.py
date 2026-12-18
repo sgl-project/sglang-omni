@@ -22,6 +22,7 @@ def test_qwen3_omni_thinker_explicit_penalty_is_preserved():
         tokenizer=FakeQwenTokenizer(),
         vocab_size=32000,
         capture_prompt_hidden_states=False,
+        speaks=False,
     )
     assert isinstance(data.req.sampling_params, SamplingParams)
     assert data.req.sampling_params.repetition_penalty == 1.7
@@ -61,6 +62,7 @@ def test_shared_sampler_receives_only_codec_shaping(with_sglang_state, dtype):
     forward = SimpleNamespace(
         sampling_info=SimpleNamespace(
             sampling_seed=None,
+            rows_with_seed=None,
             penalizer_orchestrator=None,
             acc_scaling_penalties=torch.ones(2, 4) if with_sglang_state else None,
         )

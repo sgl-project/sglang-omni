@@ -20,6 +20,8 @@ package actnow
 import (
 	"fmt"
 	"log"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,7 @@ import (
 	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/hehehai/actnowkit/registry"
 	famsettings "github.com/hehehai/actnowkit/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -43,7 +46,7 @@ type Config struct {
 	// BundleID is the running bundle's ("": read from the bundle, else
 	// DevBundleID).
 	BundleID string
-	// Version is VoxtNew's ("1.0.0").
+	// Version is VoxtNew's ("2.0.0").
 	Version string
 	// Dir is the family directory (zero: family.Default(), which honours
 	// $ACTNOW_FAMILY_DIR).
@@ -124,6 +127,14 @@ func Open(cfg Config, prefs settings.Settings) *Family {
 // runningBundleID is the bundle's identifier, DevBundleID outside one or
 // for an identifier outside the family.
 func runningBundleID() string {
+	// .app bundles exist only on macOS; on other systems (Windows, Linux)
+	// skip the executable-path probe entirely. registry.BundlePath walks
+	// the executable path looking for a ".app" directory, and its loop only
+	// terminates on Unix-style roots - it spins forever at the Windows
+	// drive root (filepath.Dir("C:\\") yields "C:\\" again).
+	if runtime.GOOS != "darwin" {
+		return DevBundleID
+	}
 	if p := registry.BundlePath(); p != "" {
 		if id, err := registry.BundleIDAt(p); err == nil {
 			if _, _, err := family.ParseBundleID(id); err == nil {
@@ -135,15 +146,16 @@ func runningBundleID() string {
 }
 
 // hubFor is $HUB for VoxtNew's flags (spec §7.1): the family's
-// models.root when following it, else the environment's rules (VoxtNew
-// has no folder of its own).
+// models.root when VoxtNew follows it and it is set, else VoxtNew's own
+// folder (models.HubIn: SGLang Omni/models), not the family's default.
 func (f *Family) hubFor(prefs settings.Settings) string {
 	if f.hub != "" {
 		return f.hub
 	}
-	root, _ := f.Shared().Get(famsettings.KeyModelsRoot)
-	hub, _ := fammodels.ResolveHub(prefs.Family.Follows(famsettings.KeyModelsRoot), root, "")
-	return hub
+	if root, _ := f.Shared().Get(famsettings.KeyModelsRoot); root != "" && prefs.Family.Follows(famsettings.KeyModelsRoot) {
+		return filepath.Clean(root)
+	}
+	return models.HubIn(f.dir)
 }
 
 // Dir is the family directory.

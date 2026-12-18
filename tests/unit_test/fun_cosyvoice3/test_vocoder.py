@@ -202,7 +202,7 @@ def test_packed_dit_compile_warmup_failure_fails_startup() -> None:
     assert leftover_batches == []
 
 
-def test_mps_hift_adapter_moves_f0_to_cpu_before_float64() -> None:
+def test_cpu_f0_hift_adapter_moves_f0_to_cpu_before_float64() -> None:
     calls = []
 
     class Predictor:
@@ -221,7 +221,7 @@ def test_mps_hift_adapter_moves_f0_to_cpu_before_float64() -> None:
 
     hift = SimpleNamespace(f0_predictor=Predictor())
 
-    stages.MpsHiFTAdapter(hift, "mps")
+    stages.CpuF0HiFTAdapter(hift, "mps")
 
     assert calls == [
         ((), {"device": "cpu"}),
@@ -1046,7 +1046,7 @@ def prepare_vocoder_startup(
     monkeypatch.setattr(
         stages,
         "load_cosyvoice3_flow_hift",
-        lambda checkpoint_dir, device, fp16, autocast_dtype, enable_flow_estimator_trt=False: (
+        lambda checkpoint_dir, device, fp16, autocast_dtype, enable_flow_estimator_trt=False, load_vocoder_only=False: (
             loaded_flow,
             FakeHiFT(),
         ),
@@ -1345,6 +1345,7 @@ def test_onnx_intra_op_threads_reaches_both_encoders(monkeypatch) -> None:
         def load_weights(self, weights) -> None:
             del weights
 
+    monkeypatch.setattr(engine_builder.os, "cpu_count", lambda: 8)
     monkeypatch.setattr(engine_builder, "SpeechTokenizerV3", fake_tokenizer)
     monkeypatch.setattr(engine_builder, "SpeakerEncoder", fake_encoder)
     monkeypatch.setattr(engine_builder, "CosyVoice3Tokenizer", lambda path: object())
@@ -1726,7 +1727,9 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         fp16: bool,
         autocast_dtype: torch.dtype | None,
         enable_flow_estimator_trt: bool,
+        load_vocoder_only: bool,
     ) -> tuple[stages.FunCosyVoice3Flow, FakeHiFT]:
+        assert not load_vocoder_only
         loaded_bytes.append(load_bytes)
         return flow, FakeHiFT()
 

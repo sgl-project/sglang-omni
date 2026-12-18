@@ -20,8 +20,6 @@ from sglang_omni.config import (
 from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS
 from sglang_omni.platforms import current_platform
-from sglang_omni.proto.session import GRAPH_INPUT
-from sglang_omni.proto.streams import IMAGE, SessionPorts
 from sglang_omni.serve.protocol import ChatCompletionRequest, ChatMessage
 from sglang_omni.serve.server_warmup import WARMUP_MAX_TOKENS, warmup_tone_wav_bytes
 from sglang_omni.utils.cpu import effective_cpu_count
@@ -29,15 +27,10 @@ from sglang_omni.utils.cpu import effective_cpu_count
 _PKG = "sglang_omni.models.qwen3_omni"
 _PLACEMENT_POLICY = f"{_PKG}.placement.Qwen3OmniPlacementPolicy"
 THINKER_STAGE = "thinker"
-# Note (wenyao): Config and pre-boot gates preserve the legacy three-chunk floor;
-# TALKER_START_MIN_CHUNKS reflects the prompt topology's one-chunk minimum.
-MIN_PARTIAL_START_CHUNKS = 3
 
 # Note (wenyao): the talker assistant prompt needs one chunk
 # for a 9-row tail (3 template + 4 pad + BOS + text); later chunks feed decode.
 TALKER_START_MIN_CHUNKS = 1
-
-ENABLE_TALKER_START_TOPOLOGY = False
 
 TALKER_MAX_RUNNING_REQUESTS = 32
 
@@ -218,7 +211,7 @@ def talker_stage(
     *,
     gpu: int,
     process: str,
-    enable_partial_start: bool,
+    partial_start_min_chunks: int,
 ) -> StageConfig:
     return EngineStageConfig(
         name="talker_ar",
@@ -229,8 +222,8 @@ def talker_stage(
         merge_fn=f"{_PKG}.request_builders.merge_for_talker",
         factory_path=f"{_PKG}.stages.create_talker_ar_executor_from_config",
         factory=FactoryArgs(
-            enable_partial_start=enable_partial_start,
-            partial_start_min_chunks=5,
+            enable_partial_start=True,
+            partial_start_min_chunks=partial_start_min_chunks,
             # Note (wenyao): Match the default serial Code2Wav window so later
             # 10-row messages keep the captured 10/20/30/35-frame graph shapes.
             codec_coalesce_frames=10,
@@ -275,7 +268,7 @@ def speech_stages(
     thinker_gpu: int,
     talker_gpu: int,
     process_by_stage: dict[str, str],
-    enable_partial_start: bool,
+    partial_start_min_chunks: int,
 ) -> list[StageConfig]:
     return [
         preprocessing_stage(
@@ -301,7 +294,7 @@ def speech_stages(
         talker_stage(
             gpu=talker_gpu,
             process=process_by_stage["talker_ar"],
-            enable_partial_start=enable_partial_start,
+            partial_start_min_chunks=partial_start_min_chunks,
         ),
         code2wav_stage(gpu=thinker_gpu, process=process_by_stage["code2wav"]),
     ]
@@ -321,6 +314,27 @@ SPEECH_DEFAULT_PROCESSES = {
 # so code2wav decodes inside the talker's process on a priority stream instead
 # of waiting for its own turn.
 COLOCATED_SPEECH_PROCESSES = {**SPEECH_DEFAULT_PROCESSES, "code2wav": "talker_ar"}
+
+
+def colocated_speech_stages() -> list[StageConfig]:
+    stages = speech_stages(
+        thinker_gpu=0,
+        talker_gpu=0,
+        process_by_stage=COLOCATED_SPEECH_PROCESSES,
+        # note (ratish): a talker row without its next text is excluded from the step, so the talker starts at the prompt's one-chunk minimum.
+        partial_start_min_chunks=TALKER_START_MIN_CHUNKS,
+    )
+    # note (ericligit05): under MPS an equal-priority thinker takes GPU time from the talker, which paces the audio; without MPS the variable has no effect.
+    thinker = next((stage for stage in stages if stage.name == "thinker"), None)
+    if thinker is None:
+        raise ValueError(
+            f"colocated speech stages have no 'thinker' stage: {[stage.name for stage in stages]}"
+        )
+    else:
+        pass
+    thinker.env["CUDA_MPS_CLIENT_PRIORITY"] = "1"
+    return stages
+
 
 WARMUP_IMAGE_PNG_BASE64 = (
     "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAA7EAAAOxAGVKw4bAAAA"
@@ -452,7 +466,7 @@ class Qwen3OmniSpeechPipelineConfig(Qwen3OmniBasePipelineConfig):
             thinker_gpu=0,
             talker_gpu=1,
             process_by_stage=SPEECH_DEFAULT_PROCESSES,
-            enable_partial_start=True,
+            partial_start_min_chunks=5,
         )
     )
 
@@ -515,14 +529,7 @@ class Qwen3OmniSpeechColocatedPipelineConfig(Qwen3OmniSpeechPipelineConfig):
         default_factory=lambda: dict(_COLOCATED_STAGE_ENV_DEFAULTS)
     )
 
-    stages: list[StageConfig] = Field(
-        default_factory=lambda: speech_stages(
-            thinker_gpu=0,
-            talker_gpu=0,
-            process_by_stage=COLOCATED_SPEECH_PROCESSES,
-            enable_partial_start=False,
-        )
-    )
+    stages: list[StageConfig] = Field(default_factory=colocated_speech_stages)
 
 
 def qwen_session_stages() -> list[StageConfig]:
@@ -620,6 +627,9 @@ class Qwen3OmniSessionPipelineConfig(AudioSessionPipelineConfig):
         "thinker": EngineStageConfig,
         "talker_ar": EngineStageConfig,
     }
+    realtime_deployment_factory: ClassVar[str] = (
+        "sglang_omni.models.qwen3_omni.realtime.build_realtime_deployment"
+    )
     max_sessions: int = Field(ge=1)
     # The audio the dialog holds for one user turn before speech.stopped or a commit ends it; a client that never ends a turn is cut here.
     max_utterance_seconds: float = Field(default=60, gt=0)
@@ -668,25 +678,6 @@ class Qwen3OmniSessionPipelineConfig(AudioSessionPipelineConfig):
             }
         else:
             return {"max_open_sessions": self.max_sessions}
-
-    def session_ports(self) -> SessionPorts:
-        ports = super().session_ports()
-        blind_readers = sorted(
-            name
-            for name, node in self.session_graph().nodes.items()
-            if node.edges().get(GRAPH_INPUT, frozenset()) is None
-            and (
-                self.node_ports(name, self.session_nodes[name]) is None
-                or IMAGE
-                not in self.node_ports(name, self.session_nodes[name]).input_modalities
-            )
-        )
-        if IMAGE in ports.input_modalities and blind_readers:
-            raise ValueError(
-                f"nodes {blind_readers} read every format of {GRAPH_INPUT!r}, including camera frames they cannot consume"
-            )
-        else:
-            return ports
 
 
 EntryClass = Qwen3OmniSpeechPipelineConfig

@@ -25,7 +25,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -121,6 +120,8 @@ type Store struct {
 	documents  *documentRepo
 	history    *historyRepo
 	dictionary *dictionaryRepo
+	notes      *notesRepo
+	meetings   *meetingsRepo
 }
 
 var _ store.Store = (*Store)(nil)
@@ -148,15 +149,10 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, fmt.Errorf("sqlitestore: %s has schema version %d, newer than this app's %d: %w", path, v, latest, core.ErrUnsupported)
 	}
 	if v < latest && v > 0 {
-		// Close first, so the WAL is checkpointed into the file we copy.
-		if err := db.Close(); err != nil {
-			return nil, err
-		}
-		if err := copyFile(path, fmt.Sprintf("%s.bak-%d", path, v)); err != nil {
-			return nil, fmt.Errorf("sqlitestore: backup before migrating: %w", err)
-		}
-		if db, err = openDB(ctx, path); err != nil {
-			return nil, err
+		// Another connection may hold a WAL reader across this upgrade.
+		// Closing just our handle cannot guarantee a checkpoint.
+		if err := backupBeforeMigration(ctx, path, v); err != nil {
+			return nil, fmt.Errorf("sqlitestore: backup before migrating: %w", errors.Join(err, db.Close()))
 		}
 	}
 	for _, m := range migrations[v:] {
@@ -174,6 +170,8 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	s.documents = &documentRepo{db: db}
 	s.history = &historyRepo{db: db, dir: filepath.Join(dir, audioDir)}
 	s.dictionary = &dictionaryRepo{db: db}
+	s.notes = &notesRepo{db: db}
+	s.meetings = &meetingsRepo{db: db}
 	return s, nil
 }
 
@@ -202,32 +200,6 @@ func userVersion(ctx context.Context, db *sqlite.DB) (int, error) {
 	return int(asInt(rows.Values[0][0])), nil
 }
 
-// copyFile copies src to dst through a temporary file, synced before the rename.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	tmp := dst + ".tmp"
-	out, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	if err == nil {
-		err = out.Sync()
-	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dst)
-}
-
 // Path is the database file.
 func (s *Store) Path() string { return s.path }
 
@@ -237,6 +209,8 @@ func (s *Store) Dir() string { return s.dir }
 func (s *Store) Documents() store.Documents   { return s.documents }
 func (s *Store) History() store.History       { return s.history }
 func (s *Store) Dictionary() store.Dictionary { return s.dictionary }
+func (s *Store) Notes() store.Notes           { return s.notes }
+func (s *Store) Meetings() store.Meetings     { return s.meetings }
 
 // Close closes the database; operations in flight are cancelled.
 func (s *Store) Close() error { return s.db.Close() }

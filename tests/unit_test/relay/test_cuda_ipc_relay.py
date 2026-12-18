@@ -900,6 +900,7 @@ def test_cuda_ipc_paged_multi_buffer_round_trip_with_storage_offsets() -> None:
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     torch.cuda.device_count() < 2, reason="requires >= 2 GPUs for cross-GPU transfer"
 )

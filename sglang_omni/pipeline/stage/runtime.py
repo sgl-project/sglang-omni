@@ -21,7 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
-from typing import Awaitable, Callable, Literal, Protocol
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Literal,
+    Protocol,
+    runtime_checkable,
+)
 
 import torch
 
@@ -64,15 +71,33 @@ from sglang_omni.proto import (
 )
 from sglang_omni.proto.messages import StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
-from sglang_omni.proto.session import SessionOperation, find_session_operation
+from sglang_omni.proto.session import (
+    SessionIdentityDict,
+    SessionOperation,
+    find_session_operation,
+)
+from sglang_omni.proto.streams import (
+    CONTROL,
+    INTERRUPT,
+    RESUME_OUTPUT,
+    SESSION_CONTROL,
+    YIELD_OUTPUT,
+)
 from sglang_omni.relay.base import Relay
 from sglang_omni.scheduling.message import (
     IncomingMessage,
     OutgoingMessage,
     ResultOwningScheduler,
     StageScheduler,
+    StreamSentCallback,
 )
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
+from sglang_omni.utils.process import name_native_thread
+
+if TYPE_CHECKING:
+    from sglang_omni.scheduling.omni_scheduler import AdminActionResult
+else:
+    pass
 
 TorchProfiler = current_platform.get_torch_profiler()
 
@@ -85,6 +110,30 @@ BATCHED_STREAM_CHUNK_BYTES_LIMIT = 16 * 1024
 
 GetNextFn = Callable[[str, object], str | list[str] | None]
 GetStreamDoneTargetsFn = Callable[[str, object], str | list[str] | None]
+SCHEDULER_THREAD_PROFILER_ENV = "SGLANG_TORCH_PROFILER_SCHEDULER_THREAD"
+# note (Estella Liu): the scheduler thread publishes its id first, so this only guards startup order.
+SCHEDULER_THREAD_READY_TIMEOUT_S = 30.0
+# note (Estella Liu): matches the scheduler's profiler admin timeout, so a queued stop can still export its trace.
+PROFILER_SHUTDOWN_DRAIN_TIMEOUT_S = 30.0
+TorchProfilerMode = Literal["direct", "scheduler_owner", "scheduler_sibling"]
+
+
+class ProfilerOperation(Protocol):
+    def __call__(self) -> None:
+        """Run one blocking profiler control step."""
+
+
+@runtime_checkable
+class SchedulerThreadProfilerControl(Protocol):
+    """Scheduler that can start and stop the torch profiler on its own thread."""
+
+    def start_torch_profiler(
+        self, trace_path_template: str, run_id: str | None
+    ) -> AdminActionResult: ...
+
+    def stop_torch_profiler(self, run_id: str | None) -> AdminActionResult: ...
+
+    def wait_until_scheduler_thread_ready(self, timeout_s: float) -> bool: ...
 
 
 def error_text(exc: BaseException) -> str:
@@ -107,13 +156,13 @@ class Stage:
     All stage compute is dispatched through the scheduler inbox/outbox
     contract, independent of scheduler implementation.
 
-    Note on ``role``: ``role="single"`` means this stage owns its own ZMQ
+    Note on role: role="single" means this stage owns its own ZMQ
     control plane and relay reader (i.e. it is NOT a TP follower). It does
     **not** imply this stage has its OS process to itself — since the
-    declarative topology PR, multiple ``role="single"`` stages can share
+    declarative topology PR, multiple role="single" stages can share
     one OS process (and one asyncio event loop). When they do, they share
-    a failure domain: see ``_run_process`` in ``stage_workers.py``.
-    ``role="leader"`` / ``role="follower"`` continue to denote TP rank 0
+    a failure domain: see _run_process in stage_workers.py.
+    role="leader" / role="follower" continue to denote TP rank 0
     vs rank > 0 within a multi-rank TP stage; TP stages must own their OS
     process exclusively.
     """
@@ -152,6 +201,8 @@ class Stage:
         allow_child_processes: bool = False,
         http_socket_path: str | None = None,
         process_failure_callback: ProcessFailureCallback | None = None,
+        torch_profiler_owner: bool = False,
+        torch_profiler_process_has_owner: bool = False,
     ) -> None:
         self.process_failure_callback: ProcessFailureCallback | None = (
             process_failure_callback
@@ -180,6 +231,18 @@ class Stage:
         self.disable_direct_cuda_ipc_payload = disable_direct_cuda_ipc_payload
         self.tp_fanout = tp_fanout
         self.is_terminal = is_terminal
+        self.torch_profiler_process_has_owner = (
+            torch_profiler_process_has_owner or torch_profiler_owner
+        )
+        self.profiler_control: SchedulerThreadProfilerControl | None
+        if not torch_profiler_owner:
+            self.profiler_control = None
+        elif isinstance(scheduler, SchedulerThreadProfilerControl):
+            self.profiler_control = scheduler
+        else:
+            raise TypeError(
+                f"Stage {name!r} is configured as the Torch profiler owner, but its scheduler does not implement scheduler-thread profiler control"
+            )
         self.owns_external_io = role in {"single", "leader"}
         # Only the instance that owns external I/O serves the stage's routes.
         self.http_socket_path = http_socket_path if self.owns_external_io else None
@@ -221,6 +284,11 @@ class Stage:
         self.nonlocal_stream_targets: dict[str, set[str]] = {}
         self.receive_tasks: set[asyncio.Task[None]] = set()
         self.receive_lane_tails: dict[tuple[str, str], asyncio.Future[None]] = {}
+        self.profiler_operation_queue: asyncio.Queue[ProfilerOperation] | None = None
+        self.profiler_operation_worker: asyncio.Task[None] | None = None
+        # note (Estella Liu): shutdown stops new profiler work from queueing; abandoned tells work already in the executor to skip a scheduler being torn down.
+        self.profiler_shutdown = threading.Event()
+        self.profiler_lane_abandoned = threading.Event()
         self.scheduler_thread: threading.Thread | None = None
         self.outbox_waiter: ThreadPoolExecutor | None = None
         self.outbox_task: asyncio.Task[None] | None = None
@@ -286,9 +354,10 @@ class Stage:
 
             def _run_scheduler() -> None:
                 nonlocal warmup_error
+                name_native_thread()
                 try:
                     try:
-                        # Active-stage binding so ``emit(stage=None)`` from
+                        # Active-stage binding so emit(stage=None) from
                         # scheduler-thread descendants resolves to this stage.
                         _set_active_stage(self.name)
                         if self.gpu_id is not None and not self.allow_child_processes:
@@ -400,6 +469,7 @@ class Stage:
         await asyncio.gather(*receive_tasks, return_exceptions=True)
         self.receive_tasks.clear()
         self.receive_lane_tails.clear()
+        await self.shutdown_profiler_operations()
         if self.scheduler is not None:
             is_speculative_overlap = getattr(self.scheduler, "enable_overlap", False)
             try:
@@ -668,6 +738,7 @@ class Stage:
             request_id=chunk.request_id,
             from_stage=from_stage,
             chunk_id=chunk.chunk_id,
+            session_sampling_identity=chunk.session_sampling_identity,
         )
         _comm_trace(
             "comm_stream_read",
@@ -742,6 +813,19 @@ class Stage:
         else:
             pass
         self.record_replica_bindings(request_id, msg.replica_bindings)
+        payload = msg.data
+        recorder = _get_recorder()
+        if recorder.is_runtime_active():
+            request_metadata = (
+                payload.request.metadata if isinstance(payload, StagePayload) else None
+            )
+            recorder.record_request_admission(
+                request_id,
+                request_metadata,
+                stage_name=self.name,
+            )
+        else:
+            pass
         self.active_requests.add(request_id)
         if self.stream_queue is not None and not self.stream_queue.has(request_id):
             self.stream_queue.open(request_id)
@@ -754,7 +838,6 @@ class Stage:
             metadata={"from_stage": "coordinator", "kind": "submit"},
         )
 
-        payload = msg.data  # StagePayload from coordinator
         await self.execute(payload)
 
     async def on_data_ready(
@@ -847,6 +930,7 @@ class Stage:
                 request_id=request_id,
                 from_stage=from_stage,
                 chunk_id=chunk.chunk_id,
+                session_sampling_identity=chunk.session_sampling_identity,
             )
             await self.route_stream_item_or_fail(request_id, item)
 
@@ -875,6 +959,15 @@ class Stage:
     ) -> None:
         if request_id in self.aborted:
             return
+        else:
+            pass
+        recorder = _get_recorder()
+        if recorder.is_runtime_active():
+            recorder.record_request_admission(
+                request_id,
+                payload.request.metadata,
+                stage_name=self.name,
+            )
         else:
             pass
         self.active_requests.add(request_id)
@@ -946,6 +1039,7 @@ class Stage:
                 request_id=msg.request_id,
                 from_stage=msg.from_stage,
                 chunk_id=msg.chunk_id,
+                session_sampling_identity=msg.session_sampling_identity,
             )
             # This branch never reaches CommEngine.read_stream_chunk, so it
             # emits the read event itself. Without it the held-byte accounting
@@ -1002,6 +1096,7 @@ class Stage:
             request_id=msg.request_id,
             from_stage=msg.from_stage,
             chunk_id=msg.chunk_id,
+            session_sampling_identity=msg.session_sampling_identity,
         )
         await self.route_stream_item_or_fail(request_id, item)
 
@@ -1011,13 +1106,41 @@ class Stage:
         request_id: str,
         from_stage: str,
         chunk_id: int | None,
+        session_sampling_identity: SessionIdentityDict | None = None,
     ) -> None:
+        sampling_session_identity = None
+        if session_sampling_identity is not None:
+            sampling_session_identity = (
+                session_sampling_identity["id"],
+                session_sampling_identity["open_index"],
+            )
+            _get_recorder().register_session_sampling_context(
+                request_id,
+                sampling_session_identity,
+                stage_name=self.name,
+            )
+        else:
+            pass
         _emit_event(
             request_id=request_id,
             stage=self.name,
             event_name="stage_stream_chunk_received",
             metadata={"from_stage": from_stage, "chunk_id": chunk_id},
+            sampling_session_identity=sampling_session_identity,
         )
+
+    @staticmethod
+    def stream_session_sampling_identity(
+        request_id: str,
+    ) -> SessionIdentityDict | None:
+        session_identity = _get_recorder().session_sampling_identity_for_request(
+            request_id
+        )
+        if session_identity is None:
+            return None
+        else:
+            pass
+        return {"id": session_identity[0], "open_index": session_identity[1]}
 
     async def route_stream_item_or_fail(
         self, request_id: str, item: StreamItem
@@ -1263,6 +1386,43 @@ class Stage:
         else:
             pass
         session_operation = find_session_operation(payload.request.metadata)
+        if (
+            session_operation is not None
+            and session_operation.operation == "reply_admission"
+        ):
+            event = session_operation.chunk
+            if (
+                event is None
+                or event.modality != CONTROL
+                or event.format != SESSION_CONTROL
+                or event.turn is None
+                or not isinstance(event.payload, dict)
+                or event.payload.get("type")
+                not in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT)
+                or session_operation.should_preempt
+                or session_operation.preempted_request_ids
+                or session_operation.stages != (self.name,)
+            ):
+                await self.send_failure(
+                    request_id, "invalid reply admission session operation"
+                )
+            else:
+                try:
+                    handler = getattr(self.scheduler, "apply_reply_admission", None)
+                    if handler is None:
+                        raise RuntimeError("stage has no reply admission handler")
+                    else:
+                        await handler(session_operation.session_identity, event)
+                except Exception as error:
+                    await self.send_failure(request_id, str(error))
+                    return
+                else:
+                    pass
+                payload.data = {"applied": True}
+                await self.route_result(request_id, payload)
+            return
+        else:
+            pass
         if session_operation is not None:
             # Note (Junnan Li): A preempted append dies here as the control arrives: its result here and anything it sends here later are dropped.
             for preempted_request_id in session_operation.preempted_request_ids:
@@ -1563,6 +1723,7 @@ class Stage:
                                     out.request_id,
                                     out.data,
                                     out.metadata,
+                                    on_sent=out.on_sent,
                                 )
                         elif out.type == "error":
                             await self.send_failure(out.request_id, str(out.data))
@@ -1786,7 +1947,7 @@ class Stage:
     ) -> None:
         """Route a completed result to next stage(s) or complete at coordinator.
 
-        ``on_submitted`` reports transport acceptance to a result owning
+        on_submitted reports transport acceptance to a result owning
         scheduler, which route_owned_result supplies.
         """
         if on_submitted is None and self.result_owner is not None:
@@ -2269,6 +2430,7 @@ class Stage:
             data=data,
             metadata=metadata,
             replica_bindings=self.replica_bindings.get(request_id),
+            session_sampling_identity=self.stream_session_sampling_identity(request_id),
         )
 
     async def send_local_stream_chunks(
@@ -2335,7 +2497,11 @@ class Stage:
             bytes=data.nbytes,
         )
         return stage_io.BatchedStreamChunk(
-            request_id=request_id, chunk_id=chunk_id, data=data, metadata=metadata
+            request_id=request_id,
+            chunk_id=chunk_id,
+            data=data,
+            metadata=metadata,
+            session_sampling_identity=self.stream_session_sampling_identity(request_id),
         )
 
     async def send_stream_chunk_batch(
@@ -2382,6 +2548,7 @@ class Stage:
         else:
             pass
         chunk_id = self.number_stream_chunk(request_id, target, metadata)
+        session_sampling_identity = self.stream_session_sampling_identity(request_id)
         endpoint = self.endpoints[target]
         chunk_modality = (
             metadata.get("modality") if isinstance(metadata, dict) else None
@@ -2430,6 +2597,7 @@ class Stage:
                     data_ref=direct_ref,
                     chunk_id=chunk_id,
                     replica_bindings=self.replica_bindings.get(request_id),
+                    session_sampling_identity=session_sampling_identity,
                 ),
             )
             return
@@ -2459,6 +2627,7 @@ class Stage:
             metadata=metadata,
             transport=transport_kind,
             replica_bindings=self.replica_bindings.get(request_id),
+            session_sampling_identity=session_sampling_identity,
         )
 
     async def send_stream_signal_to_target(
@@ -2519,6 +2688,7 @@ class Stage:
         request_id: str,
         data: object,
         metadata: dict[str, object] | None = None,
+        on_sent: StreamSentCallback | None = None,
     ) -> None:
         """Forward a terminal stage's stream chunk to the Coordinator."""
         if not self.is_terminal:
@@ -2578,6 +2748,10 @@ class Stage:
             },
         )
         await self.control_plane.send_stream(msg)
+        if on_sent is not None:
+            on_sent()
+        else:
+            pass
 
     async def send_failure(self, request_id: str, error: str) -> None:
         self.record_aborted_request_id(request_id)
@@ -2615,6 +2789,11 @@ class Stage:
         self.nonlocal_stream_targets.pop(request_id, None)
         if not keep_replica_bindings:
             self.replica_bindings.pop(request_id, None)
+            recorder = _get_recorder()
+            if recorder.is_runtime_active():
+                recorder.clear_request_sampling(request_id, stage_name=self.name)
+            else:
+                pass
         else:
             pass
 
@@ -2686,9 +2865,100 @@ class Stage:
         else:
             pass
 
+    def torch_profiler_mode(self) -> TorchProfilerMode:
+        """Decide per process which stage drives the process-wide profiler singleton.
+
+        Colocated siblings of an owner leave the singleton alone, and a process without an owner keeps direct start and stop so it still exports a trace.
+        """
+
+        if os.environ.get(SCHEDULER_THREAD_PROFILER_ENV) != "1":
+            return "direct"
+        elif self.profiler_control is not None:
+            return "scheduler_owner"
+        elif self.torch_profiler_process_has_owner:
+            return "scheduler_sibling"
+        else:
+            return "direct"
+
+    def profiler_control_failed(self, operation: str, detail: str | None) -> None:
+        """Log a profiler control failure; profiler control has no reply channel, and raising would tear down the process."""
+
+        logger.error(f"Stage {self.name} Torch profiler {operation} failed: {detail}")
+
+    async def shutdown_profiler_operations(self) -> None:
+        """Drain queued profiler work within a bound, so a stop sent just before shutdown still exports its trace."""
+
+        self.profiler_shutdown.set()
+        worker = self.profiler_operation_worker
+        queue = self.profiler_operation_queue
+        if worker is None or queue is None:
+            return
+        else:
+            pass
+        try:
+            await asyncio.wait_for(queue.join(), PROFILER_SHUTDOWN_DRAIN_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"Stage {self.name} stopped with profiler operations still pending"
+            )
+        # note (Estella Liu): cancel cannot interrupt a call already in the executor, so the flag makes that call skip the scheduler.
+        self.profiler_lane_abandoned.set()
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
+        self.profiler_operation_worker = None
+
+    def submit_profiler_operation(self, operation: ProfilerOperation) -> None:
+        """Queue a blocking profiler operation on one ordered worker, so control messages keep flowing and a stop never overtakes its start."""
+
+        if self.profiler_shutdown.is_set():
+            logger.warning(
+                f"Stage {self.name} is shutting down, dropping profiler operation"
+            )
+            return
+        else:
+            pass
+        if self.profiler_operation_queue is None:
+            self.profiler_operation_queue = asyncio.Queue()
+        else:
+            pass
+        if (
+            self.profiler_operation_worker is None
+            or self.profiler_operation_worker.done()
+        ):
+            self.profiler_operation_worker = asyncio.create_task(
+                self.run_profiler_operations(self.profiler_operation_queue),
+                name=f"profiler-ops-{self.name}",
+            )
+            self.profiler_operation_worker.add_done_callback(
+                lambda task: self.on_background_task_done(task, "profiler ops")
+            )
+        else:
+            pass
+        self.profiler_operation_queue.put_nowait(operation)
+
+    async def run_profiler_operations(
+        self, queue: asyncio.Queue[ProfilerOperation]
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            operation = await queue.get()
+            try:
+                await loop.run_in_executor(None, operation)
+            except Exception:
+                logger.warning(
+                    f"Stage {self.name} profiler control operation failed",
+                    exc_info=True,
+                )
+            finally:
+                queue.task_done()
+
     def on_profiler_start(self, msg: ProfilerStartMessage) -> None:
         run_id = msg.run_id
-        if msg.enable_torch and not TorchProfiler.is_active():
+        mode = self.torch_profiler_mode()
+        route_to_scheduler = mode == "scheduler_owner"
+        skip_torch = mode == "scheduler_sibling"
+        if msg.enable_torch and msg.mode != "runtime" and not skip_torch:
             base_tpl = msg.trace_path_template.format(run_id=run_id, stage=self.name)
             template = f"{base_tpl}_pid{os.getpid()}"
             prof_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
@@ -2696,7 +2966,12 @@ class Stage:
                 template = os.path.join(prof_dir, template)
             else:
                 pass
-            TorchProfiler.start(template, run_id=run_id)
+            if route_to_scheduler:
+                self.submit_profiler_operation(
+                    partial(self.start_torch_profiler_on_scheduler, template, run_id)
+                )
+            else:
+                TorchProfiler.start(template, run_id=run_id)
         else:
             pass
         if msg.event_dir is not None:
@@ -2706,6 +2981,10 @@ class Stage:
                     event_dir=msg.event_dir,
                     stage=self.name,
                     event_buffer_capacity=msg.event_buffer_capacity,
+                    mode=msg.mode,
+                    sampling_unit=msg.sampling_unit,
+                    sample_rate=msg.sample_rate,
+                    max_event_file_bytes=msg.max_event_file_bytes,
                 )
             except Exception:
                 logger.warning(
@@ -2716,9 +2995,75 @@ class Stage:
         else:
             pass
 
+    def scheduler_thread_ready_for_profiler(
+        self,
+        profiler_control: SchedulerThreadProfilerControl,
+        operation: str,
+        timeout_s: float,
+    ) -> bool:
+        """Refuse rather than fall back: an inline run on the control thread would export a trace without the scheduler's CPU operators."""
+
+        is_ready = profiler_control.wait_until_scheduler_thread_ready(timeout_s)
+        if self.profiler_lane_abandoned.is_set():
+            self.profiler_control_failed(
+                operation, "stage shut down before the scheduler thread answered"
+            )
+            return False
+        elif is_ready:
+            return True
+        else:
+            self.profiler_control_failed(
+                operation,
+                "scheduler thread is not ready, refusing to run on the control thread",
+            )
+            return False
+
+    def start_torch_profiler_on_scheduler(
+        self, template: str, run_id: str | None
+    ) -> None:
+        profiler_control = self.profiler_control
+        assert profiler_control is not None
+        # note (Estella Liu): Stage.start does not wait for the scheduler thread, so an early start waits out that startup race.
+        if not self.scheduler_thread_ready_for_profiler(
+            profiler_control, "start", SCHEDULER_THREAD_READY_TIMEOUT_S
+        ):
+            return
+        else:
+            pass
+        response = profiler_control.start_torch_profiler(template, run_id)
+        if not response["success"]:
+            self.profiler_control_failed(
+                "start", response.get("error") or response.get("message")
+            )
+        else:
+            pass
+
+    def stop_torch_profiler_on_scheduler(self, run_id: str | None) -> None:
+        profiler_control = self.profiler_control
+        assert profiler_control is not None
+        # note (Estella Liu): by stop time the thread is long up, so not ready means it is shutting down; do not wait on it.
+        if not self.scheduler_thread_ready_for_profiler(profiler_control, "stop", 0.0):
+            return
+        else:
+            pass
+        response = profiler_control.stop_torch_profiler(run_id)
+        if not response["success"]:
+            self.profiler_control_failed(
+                "stop", response.get("error") or response.get("message")
+            )
+        else:
+            pass
+
     def on_profiler_stop(self, msg: ProfilerStopMessage) -> None:
         # run_id=None is a wildcard (stop whatever's active).
-        if TorchProfiler.is_active() and (
+        mode = self.torch_profiler_mode()
+        if mode == "scheduler_sibling":
+            pass
+        elif mode == "scheduler_owner":
+            self.submit_profiler_operation(
+                partial(self.stop_torch_profiler_on_scheduler, msg.run_id)
+            )
+        elif TorchProfiler.is_active() and (
             msg.run_id is None or TorchProfiler.get_active_run_id() == msg.run_id
         ):
             TorchProfiler.stop(run_id=msg.run_id)

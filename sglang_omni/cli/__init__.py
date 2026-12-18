@@ -1,9 +1,19 @@
+import sys
+from contextlib import redirect_stdout
+
 from typer import Typer
 
-from .check_gpu import check_gpu
-from .config import config_app
-from .serve import ServeCommand
-from .serve import serve as _serve
+from sglang_omni.utils.gpu_compat import apply_sglang_jit_cache_env
+
+# note (0xtoward): Opt-in deployment-level SGLANG_CACHE_DIR populates SGLANG_JIT_CACHE_DIR
+# in os.environ early, so it takes precedence over stage-level YAML env_defaults and stage.env.
+apply_sglang_jit_cache_env()
+
+with redirect_stdout(sys.stderr):
+    from sglang_omni.cli.check_gpu import check_gpu
+    from sglang_omni.cli.config import config_app
+    from sglang_omni.cli.serve import ServeCommand
+    from sglang_omni.cli.serve import serve as _serve
 
 app = Typer()
 

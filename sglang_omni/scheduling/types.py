@@ -9,6 +9,7 @@ from enum import Enum, auto
 from typing import (
     TYPE_CHECKING,
     Generic,
+    Literal,
     NotRequired,
     Protocol,
     SupportsIndex,
@@ -22,7 +23,7 @@ from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
     import torch
-    from sglang.srt.managers.schedule_batch import ScheduleBatch
+    from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 else:
     pass
 
@@ -69,6 +70,15 @@ class SchedulerOutput:
     def request_ids(self) -> list[str]:
         return [r.request_id for r in self.requests]
 
+    @property
+    def chunked_request(self) -> Req | None:
+        """The request whose prompt chunk this step runs before its last chunk."""
+        # note (ratish): a decode batch that began as a prefill batch keeps that batch's chunked_req.
+        if self.batch_data.forward_mode.is_extend():
+            return self.batch_data.chunked_req
+        else:
+            return None
+
 
 @dataclass
 class RequestOutput:
@@ -103,6 +113,97 @@ class SpecTokensDetailsDict(TypedDict):
     spec_correct_drafts_histogram: list[int]
 
 
+def chunked_spec_tokens_details(
+    chunk_details: list[SpecTokensDetailsDict | None],
+) -> SpecTokensDetailsDict | None:
+    """Speculative decoding statistics of a chunked upload: the counts of its kept chunks, summed.
+
+    A chunk reports none when it is silent or no verify decoded it, and so does the upload when every chunk does.
+    """
+    reported_details = [details for details in chunk_details if details is not None]
+    if not reported_details:
+        return None
+    else:
+        pass
+    verify_count = sum(details["spec_verify_ct"] for details in reported_details)
+    correct_draft_count = sum(
+        details["spec_num_correct_drafts"] for details in reported_details
+    )
+    # A request's histogram grows to the most drafts one of its verifies accepted, so chunks differ in length.
+    histogram = [0] * max(
+        len(details["spec_correct_drafts_histogram"]) for details in reported_details
+    )
+    for details in reported_details:
+        for accepted_draft_count, verify_rounds in enumerate(
+            details["spec_correct_drafts_histogram"]
+        ):
+            histogram[accepted_draft_count] += verify_rounds
+    upload_details = SpecTokensDetailsDict(
+        # A chunk's accept length is its output tokens over its verifies, so weighting by verifies gives the upload's tokens over its verifies.
+        spec_accept_length=sum(
+            details["spec_accept_length"] * details["spec_verify_ct"]
+            for details in reported_details
+        )
+        / verify_count,
+        spec_num_correct_drafts=correct_draft_count,
+        spec_verify_ct=verify_count,
+        spec_correct_drafts_histogram=histogram,
+    )
+    # A chunk leaves the proposed count out under an adaptive draft width, and the upload's rate needs every chunk's.
+    if all("spec_num_proposed_drafts" in details for details in reported_details):
+        proposed_draft_count = sum(
+            details["spec_num_proposed_drafts"] for details in reported_details
+        )
+        upload_details["spec_num_proposed_drafts"] = proposed_draft_count
+        upload_details["spec_accept_rate"] = correct_draft_count / proposed_draft_count
+    else:
+        pass
+    return upload_details
+
+
+MAX_BEAM_WIDTH = 16
+# A finished beam scores cum_logprob / num_tokens ** length_penalty in Python floats; within +-10 that power stays finite and nonzero for any context length below 1e30 tokens.
+MAX_BEAM_LENGTH_PENALTY = 10.0
+
+
+class BeamLogitRules(Protocol):
+    """Model rules that mask a beam group's next-token scores before each selection."""
+
+    def mask_scores(self, scores: torch.Tensor, step_index: int) -> None:
+        """Set the disallowed tokens of scores [rows, vocab] to -inf; step_index counts generated tokens."""
+
+    def advance(
+        self, parent_indices: torch.Tensor, next_token_ids: torch.Tensor
+    ) -> None:
+        """Follow the survivors: beam i continues beam parent_indices[i] with next_token_ids[i]."""
+
+
+DiversityMode = Literal["parent", "rank"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class BeamSearchSettings:
+    beam_width: int
+    diversity_rate: float
+    # The beam repetition penalty of TensorRT-LLM and Hugging Face when not 1; it counts each beam's decoder prompt, prompt_token_ids, as well as its generated tokens.
+    repetition_penalty: float = 1.0
+    prompt_token_ids: tuple[int, ...] = ()
+    logit_rules: BeamLogitRules | None
+    # "parent": TensorRT-LLM's beam kernel, rate * the parent beam's index. "rank": rate * (rank within parent % beam_width), the rule #4331 gave.
+    diversity_mode: DiversityMode = "parent"
+    length_penalty: float = 1.0
+    early_stopping: bool | Literal["never"] = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class BeamHypothesis:
+    token_ids: list[int]
+    token_logprobs: list[float]
+    cumulative_logprob: float
+    score: float
+    finish_reason: Literal["stop", "length"]
+
+
 @dataclass
 class ARRequestData:
     """Backend-neutral autoregressive request state."""
@@ -123,10 +224,14 @@ class ARRequestData:
     max_new_tokens: int | None = None
     enforce_request_limits: bool = False
     temperature: float = 0.0
+    decode_path: Literal["plain", "spec"] = "plain"
+    fallback_reason: str | None = None
     # note(ratish): the scheduler clears both on every request it finishes and
     # compacts the history of every request it retracts, whatever the model.
     prefill_input_embeds: "torch.Tensor | None" = None
     decode_input_embeds: list["torch.Tensor"] | None = field(default_factory=list)
+    beam_search: BeamSearchSettings | None = None
+    beam_hypotheses: list[BeamHypothesis] | None = None
 
 
 RequestDataT = TypeVar("RequestDataT", bound=ARRequestData, default=ARRequestData)
@@ -146,6 +251,14 @@ class StreamOutputBuilder(Protocol[RequestDataInput]):
         request_output: RequestOutput,
         /,
     ) -> Iterable[OutgoingMessage]: ...
+
+
+def speculative_presence_penalty_of(request: Req) -> float:
+    """The presence_penalty select_decode_path took over from SGLang for this request, or zero.
+
+    SamplingParams is a slotted msgspec struct, so the value cannot live beside presence_penalty, and a request SGLang builds without passing through admission carries no attribute at all.
+    """
+    return getattr(request, "speculative_presence_penalty", 0.0)
 
 
 def sampled_logprobs_to_list(

@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The state one GPT-SoVITS request carries from preprocessing through the vocoder."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import torch
+
+from sglang_omni.models.gpt_sovits.model_runner import TextToSemanticState
+from sglang_omni.models.gpt_sovits.sovits.config import (
+    SEMANTIC_FRAME_STRIDE,
+    V5_FEATURE_FRAME_STRIDE,
+    V5_REFERENCE_FRAMES,
+)
+from sglang_omni.scheduling.message import StreamSentCallback
+
+
+@dataclass
+class SentenceStream:
+    """The engine announces contiguous rows. Only the vocoder advances the output cursor."""
+
+    notified_sentences: int = 0
+    consumed_sentences: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    finish_reason: str = "stop"
+    emit_chunks: bool = True
+    has_emitted_audio: bool = False
+    waveforms: list[torch.Tensor] = field(default_factory=list)
+
+
+@dataclass(kw_only=True)
+class GPTSoVITSState:
+    """Ordered AR rows and one shared SoVITS reference.
+
+    The first prompt_phone_count phone ids are the reference transcript's, the rest the text's. reference_spectrogram is [1, bins, frames] float32, speaker_embedding [1, 20480] float32 for v2Pro and v2ProPlus. The v2 family sets noise_scale. V5 sets reference_mel [1, 100, frames] float32 and guidance_rate, with optional flow_steps.
+    """
+
+    sentences: list[TextToSemanticState]
+    split_sentences: bool
+    max_new_tokens: int
+    prompt_phone_count: int
+    reference_spectrogram: torch.Tensor
+    speaker_embedding: torch.Tensor | None
+    speed: float
+    noise_scale: float | None
+    reference_mel: torch.Tensor | None
+    flow_steps: int | None
+    guidance_rate: float | None
+    vocoder_reference_key: str | None = None
+    resume_frontend: StreamSentCallback | None = None
+    ready_sentences: int = 0
+    stream: SentenceStream | None = None
+    stream_event: torch.cuda.Event | None = None
+
+    @property
+    def prompt_frames(self) -> int:
+        """V5 has one prompt boundary per batch. V2 uses a fixed-size timbre vector."""
+        if self.reference_mel is None:
+            return 0
+        else:
+            codes = self.sentences[0].prompt_semantic_ids.numel()
+            return min(
+                codes * SEMANTIC_FRAME_STRIDE * V5_FEATURE_FRAME_STRIDE,
+                self.reference_mel.shape[-1],
+                V5_REFERENCE_FRAMES,
+            )
+
+    def can_decode_with(
+        self, other: GPTSoVITSState, default_flow_steps: int | None
+    ) -> bool:
+        """Different CUDA voices may share a batch when their prompt boundaries and decode settings agree."""
+        return (
+            self.vocoder_reference_key is not None
+            and other.vocoder_reference_key is not None
+            and (
+                self.vocoder_reference_key == other.vocoder_reference_key
+                or (
+                    self.reference_spectrogram.is_cuda
+                    and self.prompt_frames == other.prompt_frames
+                )
+            )
+            and self.speed == other.speed
+            and self.noise_scale == other.noise_scale
+            and (self.flow_steps or default_flow_steps)
+            == (other.flow_steps or default_flow_steps)
+            and self.guidance_rate == other.guidance_rate
+        )

@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import re
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Side = Literal["baseline", "draft"]
-AccuracyMetric = Literal["WER", "CER", "DER"]
+AccuracyMetric = Literal["WER", "CER", "DER", "Accuracy"]
 # The roadmap's k: the highest concurrency where the draft gains at least this much.
 K_GAIN = 1.2
 # note (wilsonzheng0327): the roadmap's never-worse gate; at every load the draft keeps at least this share of the throughput, and at most this multiple of the p95 latency and of the p95 first-output latency.
 NEVER_WORSE_THROUGHPUT_RATIO = 0.97
 NEVER_WORSE_LATENCY_RATIO = 1.05
+# note (daii-0818): first output also gets the roadmap's 5 ms absolute allowance.
+FIRST_OUTPUT_LATENCY_SLACK_S = 0.005
 # note (wilsonzheng0327): the first allocation is the target's pool; a draft then allocates its own with the same token count.
 KV_POOL_PATTERN = re.compile(r"KV Cache is allocated\..*?#tokens: (\d+)")
 TOKEN_USAGE_PATTERN = re.compile(r"token usage: ([0-9.]+)")
@@ -22,6 +24,19 @@ RETRACTION_PATTERN = re.compile(r"#retracted_reqs: (\d+)")
 ACCEPT_LENGTH_PATTERN = re.compile(r"accept len: ([0-9.]+)")
 PREFILL_TOKENS_PATTERN = re.compile(r"#new-token: (\d+), #cached-token: (\d+)")
 ROADMAP_CONCURRENCIES = (1, 4, 8, 16, 32, 64)
+DECODE_BATCH_PATTERN = re.compile(
+    r"Decode batch, #running-req: (\d+),.*cuda graph: (True|False), gen throughput \(token/s\): ([0-9.]+)"
+)
+# Inclusive (lowest, highest) numbers of requests running in one decode batch; no highest means no upper limit.
+RUNNING_REQUEST_RANGES: tuple[tuple[int, int | None], ...] = (
+    (1, 1),
+    (2, 4),
+    (5, 8),
+    (9, 16),
+    (17, 32),
+    (33, 64),
+    (65, None),
+)
 
 
 @dataclass(kw_only=True)
@@ -36,6 +51,7 @@ class LoadMeasurement:
     first_output_latency_p95_s: float | None
     accuracy: dict[AccuracyMetric, float]
     gpu_memory_peak_mib: float | None
+    incomplete_reasons: list[str] = field(default_factory=list)
 
 
 @dataclass(kw_only=True)
@@ -48,12 +64,35 @@ class ServerLogStats:
 
 
 @dataclass(kw_only=True)
+class DecodeBatchLine:
+    running_requests: int
+    accept_length: float | None
+    used_cuda_graph: bool
+    gen_throughput_tokens_per_s: float
+
+
+@dataclass(kw_only=True)
 class Leg:
     name: str
     side: Side
     startup_s: float
     server: ServerLogStats
     loads: list[LoadMeasurement]
+    decode_batches: list[DecodeBatchLine] = field(default_factory=list)
+
+
+@dataclass(kw_only=True)
+class DecodeRow:
+    lowest_running_requests: int
+    highest_running_requests: int | None
+    baseline_lines: int
+    draft_lines: int
+    baseline_gen_throughput_tokens_per_s: float | None
+    draft_gen_throughput_tokens_per_s: float | None
+    decode_gain: float | None
+    draft_accept_length: float | None
+    baseline_cuda_graph_share: float | None
+    draft_cuda_graph_share: float | None
 
 
 @dataclass(kw_only=True)
@@ -65,6 +104,7 @@ class SideAtConcurrency:
     first_output_latencies_p95_s: list[float]
     accuracy: dict[AccuracyMetric, list[float]]
     failed_requests: int
+    incomplete_reasons: list[str] = field(default_factory=list)
 
 
 @dataclass(kw_only=True)
@@ -86,10 +126,15 @@ class Comparison:
     incomplete_concurrencies: list[int]
     accept_length_mean: float | None
     accuracy_metrics: list[AccuracyMetric]
+    decode_rows: list[DecodeRow]
 
 
 def mean_or_none(values: list[float]) -> float | None:
     return statistics.mean(values) if values else None
+
+
+def median_or_none(values: list[float]) -> float | None:
+    return statistics.median(values) if values else None
 
 
 def mean_ratio(draft_values: list[float], baseline_values: list[float]) -> float | None:
@@ -129,6 +174,86 @@ def read_server_log(text: str) -> ServerLogStats:
     )
 
 
+def read_decode_batches(text: str) -> list[DecodeBatchLine]:
+    batches: list[DecodeBatchLine] = []
+    for line in text.splitlines():
+        decode_batch = DECODE_BATCH_PATTERN.search(line)
+        if decode_batch:
+            running_requests, used_cuda_graph, gen_throughput = decode_batch.groups()
+            accept_length = ACCEPT_LENGTH_PATTERN.search(line)
+            batches.append(
+                DecodeBatchLine(
+                    running_requests=int(running_requests),
+                    accept_length=(
+                        float(accept_length.group(1)) if accept_length else None
+                    ),
+                    used_cuda_graph=used_cuda_graph == "True",
+                    gen_throughput_tokens_per_s=float(gen_throughput),
+                )
+            )
+        else:
+            pass
+    return batches
+
+
+def cuda_graph_share(batches: list[DecodeBatchLine]) -> float | None:
+    return (
+        sum(batch.used_cuda_graph for batch in batches) / len(batches)
+        if batches
+        else None
+    )
+
+
+def decode_rows(legs: list[Leg]) -> list[DecodeRow]:
+    rows: list[DecodeRow] = []
+    for lowest_running_requests, highest_running_requests in RUNNING_REQUEST_RANGES:
+        batches = {
+            side: [
+                batch
+                for leg in legs
+                if leg.side == side
+                for batch in leg.decode_batches
+                if batch.running_requests >= lowest_running_requests
+                and (
+                    highest_running_requests is None
+                    or batch.running_requests <= highest_running_requests
+                )
+            ]
+            for side in ("baseline", "draft")
+        }
+        baseline_throughput = median_or_none(
+            [batch.gen_throughput_tokens_per_s for batch in batches["baseline"]]
+        )
+        draft_throughput = median_or_none(
+            [batch.gen_throughput_tokens_per_s for batch in batches["draft"]]
+        )
+        rows.append(
+            DecodeRow(
+                lowest_running_requests=lowest_running_requests,
+                highest_running_requests=highest_running_requests,
+                baseline_lines=len(batches["baseline"]),
+                draft_lines=len(batches["draft"]),
+                baseline_gen_throughput_tokens_per_s=baseline_throughput,
+                draft_gen_throughput_tokens_per_s=draft_throughput,
+                decode_gain=(
+                    draft_throughput / baseline_throughput
+                    if draft_throughput is not None and baseline_throughput
+                    else None
+                ),
+                draft_accept_length=mean_or_none(
+                    [
+                        batch.accept_length
+                        for batch in batches["draft"]
+                        if batch.accept_length is not None
+                    ]
+                ),
+                baseline_cuda_graph_share=cuda_graph_share(batches["baseline"]),
+                draft_cuda_graph_share=cuda_graph_share(batches["draft"]),
+            )
+        )
+    return rows
+
+
 def compare(legs: list[Leg], *, k_gain: float) -> Comparison:
     concurrencies = [load.concurrency for load in legs[0].loads]
     if any([load.concurrency for load in leg.loads] != concurrencies for leg in legs):
@@ -154,6 +279,9 @@ def compare(legs: list[Leg], *, k_gain: float) -> Comparison:
     for leg in legs:
         for load in leg.loads:
             measured = sides[(leg.side, load.concurrency)]
+            measured.incomplete_reasons.extend(
+                f"{leg.name}: {reason}" for reason in load.incomplete_reasons
+            )
             for values, value in (
                 (measured.throughputs, load.throughput_requests_per_s),
                 (measured.latencies_p95_s, load.latency_p95_s),
@@ -189,6 +317,8 @@ def compare(legs: list[Leg], *, k_gain: float) -> Comparison:
                 # note (wilsonzheng0327): throughput and p95 count only the requests that finished, so a load where any failed cannot qualify.
                 is_complete=baseline.failed_requests == 0
                 and draft.failed_requests == 0
+                and not baseline.incomplete_reasons
+                and not draft.incomplete_reasons
                 and gain is not None
                 and latency_ratio is not None,
             )
@@ -208,6 +338,9 @@ def compare(legs: list[Leg], *, k_gain: float) -> Comparison:
             or (
                 row.first_output_latency_ratio is not None
                 and row.first_output_latency_ratio > NEVER_WORSE_LATENCY_RATIO
+                and statistics.mean(row.draft.first_output_latencies_p95_s)
+                > statistics.mean(row.baseline.first_output_latencies_p95_s)
+                + FIRST_OUTPUT_LATENCY_SLACK_S
             )
         ],
         incomplete_concurrencies=[
@@ -221,6 +354,7 @@ def compare(legs: list[Leg], *, k_gain: float) -> Comparison:
             ]
         ),
         accuracy_metrics=accuracy_metrics,
+        decode_rows=decode_rows(legs),
     )
 
 
@@ -317,9 +451,9 @@ def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
     lines += [
         "",
         f"- k, the highest complete concurrency with at least {K_GAIN}x: {comparison.k if comparison.k is not None else 'none'}",
-        f"- Worse than no draft (throughput under {NEVER_WORSE_THROUGHPUT_RATIO}x, or p95 or first-output p95 over {NEVER_WORSE_LATENCY_RATIO}x): "
+        f"- Worse than no draft (throughput under {NEVER_WORSE_THROUGHPUT_RATIO}x, p95 over {NEVER_WORSE_LATENCY_RATIO}x, or first-output p95 over both {NEVER_WORSE_LATENCY_RATIO}x and +{FIRST_OUTPUT_LATENCY_SLACK_S * 1000:g} ms): "
         f"{', '.join(f'c{concurrency}' for concurrency in comparison.worse_concurrencies) or 'none'}",
-        "- Incomplete, so left out of k and the never-worse check (failed requests or missing numbers): "
+        "- Incomplete, so left out of k, the never-worse check and accuracy summaries (failed requests, missing numbers or incomplete evaluation): "
         f"{', '.join(f'c{concurrency}' for concurrency in comparison.incomplete_concurrencies) or 'none'}",
         "- Prompt tokens served from the prefix cache, which repeated prompts inflate: "
         + ", ".join(
@@ -327,15 +461,21 @@ def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
             for leg in legs
         ),
     ]
+    for row in comparison.rows:
+        for side in (row.baseline, row.draft):
+            lines.extend(
+                f"- c{row.concurrency}: {reason}" for reason in side.incomplete_reasons
+            )
+    complete_rows = [row for row in comparison.rows if row.is_complete]
     accuracy_by_side = {
         metric: {
             "baseline": [
                 value
-                for row in comparison.rows
+                for row in complete_rows
                 for value in row.baseline.accuracy[metric]
             ],
             "draft": [
-                value for row in comparison.rows for value in row.draft.accuracy[metric]
+                value for row in complete_rows for value in row.draft.accuracy[metric]
             ],
         }
         for metric in comparison.accuracy_metrics
@@ -360,6 +500,29 @@ def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
             f"| {leg.name} | {leg.startup_s:.1f} | {number(leg.server.kv_pool_tokens, 0)} "
             f"| {number(leg.server.token_usage_peak, 2)} | {leg.server.retracted_requests} "
             f"| {number(leg.server.accept_length_mean, 2)} | {number(max(peaks, default=None), 0)} |"
+        )
+    lines += [
+        "",
+        "Logged generation throughput by requests running in one batch: the median of the server's gen throughput lines, a window rate that includes prefill and idle time between log lines.",
+        "",
+        "| Running | Lines, no draft | Lines, draft | Logged tokens/s, no draft | Logged tokens/s, draft | Logged gain | Accept len | CUDA graph, no draft | CUDA graph, draft |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for decode_row in comparison.decode_rows:
+        running_label = (
+            f"{decode_row.lowest_running_requests}+"
+            if decode_row.highest_running_requests is None
+            else f"{decode_row.lowest_running_requests}-{decode_row.highest_running_requests}"
+        )
+        lines.append(
+            f"| {running_label} "
+            f"| {decode_row.baseline_lines} | {decode_row.draft_lines} "
+            f"| {number(decode_row.baseline_gen_throughput_tokens_per_s, 1)} "
+            f"| {number(decode_row.draft_gen_throughput_tokens_per_s, 1)} "
+            f"| {number(decode_row.decode_gain, 2, 'x')} "
+            f"| {number(decode_row.draft_accept_length, 2)} "
+            f"| {percent(decode_row.baseline_cuda_graph_share)} "
+            f"| {percent(decode_row.draft_cuda_graph_share)} |"
         )
     rows_by_concurrency = {row.concurrency: row for row in comparison.rows}
     roadmap_cells = []

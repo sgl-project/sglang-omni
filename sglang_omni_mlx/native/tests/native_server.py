@@ -18,6 +18,8 @@ from pathlib import Path
 
 EVENT_TIMEOUT_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 30
+# How long curl waits for 100 Continue before it sends the body anyway.
+CONTINUE_TIMEOUT_SECONDS = 1
 EXIT_TIMEOUT_SECONDS = 10
 STATE_POLL_SECONDS = 0.02
 VOXT_SAMPLE_RATE = 16000
@@ -64,23 +66,7 @@ class SupervisedServer:
         return self.first_event["port"]
 
     def read_event(self) -> dict[str, object]:
-        """The next stdout line, waiting at most EVENT_TIMEOUT_SECONDS for it."""
-        line = b""
-        while not line.endswith(b"\n"):
-            readable, _, _ = select.select(
-                [self.process.stdout], [], [], EVENT_TIMEOUT_SECONDS
-            )
-            if not readable:
-                raise TimeoutError(f"no event after {line!r}")
-            else:
-                pass
-            byte = os.read(self.process.stdout.fileno(), 1)
-            if not byte:
-                raise EOFError(f"stdout closed after {line!r}")
-            else:
-                pass
-            line += byte
-        return json.loads(line)
+        return read_supervised_event(self.process)
 
     def remaining_stdout(self) -> bytes:
         return self.process.stdout.read()
@@ -151,6 +137,30 @@ class SupervisedServer:
         )
         return client
 
+    def post_after_continue(
+        self, path: str, content_type: str, body: bytes
+    ) -> list[int]:
+        """The statuses of a POST that holds its body until 100 Continue, as curl does over 1 MB."""
+        with (
+            socket.create_connection(
+                ("127.0.0.1", self.port), timeout=CONTINUE_TIMEOUT_SECONDS
+            ) as client,
+            client.makefile("rb") as reader,
+        ):
+            client.sendall(
+                f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: {content_type}\r\n"
+                f"Content-Length: {len(body)}\r\nExpect: 100-continue\r\n\r\n".encode()
+            )
+            statuses = [int(reader.readline().split()[1])]
+            if statuses == [100]:
+                reader.readline()
+                client.settimeout(REQUEST_TIMEOUT_SECONDS)
+                client.sendall(body)
+                statuses.append(int(reader.readline().split()[1]))
+            else:
+                pass
+        return statuses
+
     def request_states(self) -> dict[str, int]:
         return self.request("GET", "/health").json()["request_states"]
 
@@ -163,6 +173,24 @@ class SupervisedServer:
                 )
             else:
                 time.sleep(STATE_POLL_SECONDS)
+
+
+def read_supervised_event(process: subprocess.Popen[bytes]) -> dict[str, object]:
+    """The next stdout line, waiting at most EVENT_TIMEOUT_SECONDS for it."""
+    line = b""
+    while not line.endswith(b"\n"):
+        readable, _, _ = select.select([process.stdout], [], [], EVENT_TIMEOUT_SECONDS)
+        if not readable:
+            raise TimeoutError(f"no event after {line!r}")
+        else:
+            pass
+        byte = os.read(process.stdout.fileno(), 1)
+        if not byte:
+            raise EOFError(f"stdout closed after {line!r}")
+        else:
+            pass
+        line += byte
+    return json.loads(line)
 
 
 def multipart_form(fields: dict[str, str], wav: bytes | None) -> tuple[str, bytes]:

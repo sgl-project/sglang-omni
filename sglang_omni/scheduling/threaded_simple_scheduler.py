@@ -13,6 +13,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Generic, Protocol, TypeVar
 
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.utils.process import name_native_thread
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ _ABORTED_REQUEST_ID_RETAINED = 5000
 
 
 class CountingInbox(_queue_mod.Queue[IncomingMessage]):
-    """Track queued and claimed ``new_request`` ids."""
+    """Track queued and claimed new_request ids."""
 
     def _init(self, maxsize: int) -> None:
         super()._init(maxsize)
@@ -81,14 +82,14 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
     """Run per-request work concurrently while preserving scheduler IO shape.
 
     This is meant for CPU-bound or blocking simple stages that previously used
-    async workers plus ``asyncio.to_thread``. GPU stages should usually prefer
-    true tensor batching through ``SimpleScheduler(batch_compute_fn=...)``.
+    async workers plus asyncio.to_thread. GPU stages should usually prefer
+    true tensor batching through SimpleScheduler(batch_compute_fn=...).
 
-    A stage that wraps an asynchronous engine passes ``dispatch_fn`` instead of
-    running ``compute_fn`` on a worker thread. The dispatcher returns a
-    ``concurrent.futures.Future`` for the request (for example from
-    ``asyncio.run_coroutine_threadsafe``), so no thread is held per request and
-    ``max_concurrency=None`` lets the engine own admission through its own
+    A stage that wraps an asynchronous engine passes dispatch_fn instead of
+    running compute_fn on a worker thread. The dispatcher returns a
+    concurrent.futures.Future for the request (for example from
+    asyncio.run_coroutine_threadsafe), so no thread is held per request and
+    max_concurrency=None lets the engine own admission through its own
     running and queue limits.
 
     Request ids cannot be reused while an earlier lifecycle remains in the pipeline.
@@ -115,6 +116,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.requires_tp_work_fanout: bool = True
         self.fn = compute_fn
         self.dispatch_fn = dispatch_fn
+        self.thread_initializer = thread_initializer
         if dispatch_fn is None:
             if compute_fn is None:
                 raise ValueError(
@@ -135,7 +137,9 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
             None
             if dispatch_fn is not None
             else ThreadPoolExecutor(
-                max_workers=self.max_concurrency, initializer=thread_initializer
+                max_workers=self.max_concurrency,
+                initializer=self.initialize_worker,
+                thread_name_prefix="compute-pool",
             )
         )
         self.pending: dict[str, Future] = {}
@@ -144,6 +148,13 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.aborted_futures: set[Future] = set()
         self.running = False
         self.abort_callback = abort_callback
+
+    def initialize_worker(self) -> None:
+        name_native_thread()
+        if self.thread_initializer is not None:
+            self.thread_initializer()
+        else:
+            pass
 
     def warm_up_serving_thread(self) -> None:
         pass
@@ -283,7 +294,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         return result
 
     def log_failure(self, request_id: str, exc: BaseException) -> None:
-        """Log a failed request from inside the handler of ``exc``."""
+        """Log a failed request from inside the handler of exc."""
         del exc
         logger.exception(
             "ThreadedSimpleScheduler: compute_fn failed for %s", request_id
