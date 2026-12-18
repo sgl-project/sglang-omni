@@ -11,15 +11,7 @@ import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import (
-    TYPE_CHECKING,
-    Iterable,
-    Literal,
-    Optional,
-    Tuple,
-    TypeAlias,
-    TypedDict,
-)
+from typing import TYPE_CHECKING, Iterable, Literal, TypeAlias, TypedDict
 
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend
@@ -285,7 +277,7 @@ class PredictorDecodeGraph:
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         live = layer0_codes.shape[0]
         if live > self.batch_size:
             raise ValueError(
@@ -354,7 +346,7 @@ class Qwen3TTSTalkerDecoderLayer(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-        residual: Optional[torch.Tensor],
+        residual: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if residual is None:
             residual = hidden_states
@@ -415,7 +407,7 @@ class Qwen3TTSTalkerTextModel(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if forward_batch.forward_mode.is_decode():
             hidden_states = self.decode_feedback_embedding(input_ids)
@@ -1362,7 +1354,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         input_embeds_are_projected: bool = False,
         omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
@@ -1406,7 +1398,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if layer0_codes.ndim == 1:
             layer0_codes = layer0_codes.unsqueeze(1)
         else:
@@ -1677,7 +1669,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         # layer0_codes is an embedding index, so the capture stream waits here.
         capture_stream.wait_stream(current_stream)
 
-        def run_once() -> Tuple[torch.Tensor, torch.Tensor]:
+        def run_once() -> tuple[torch.Tensor, torch.Tensor]:
             return self.code_predictor_forward_incremental(
                 graph.layer0_codes,
                 graph.talker_hidden,
@@ -1733,7 +1725,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None,
-    ) -> Tuple[torch.Tensor, torch.Tensor] | None:
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
         if self.predictor_graph_enabled is None:
             self.predictor_graph_enabled = self.resolve_predictor_graph_enabled()
         else:
@@ -1831,7 +1823,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if layer0_codes.ndim == 1:
             layer0_codes = layer0_codes.unsqueeze(1)
         else:
@@ -2503,7 +2495,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             )
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         params_dict = self.cached_params_dict
         stacked_params = [
             (".qkv_proj", ".q_proj", "q"),

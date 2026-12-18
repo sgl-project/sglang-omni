@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -40,7 +40,7 @@ def sanm_mask_from_lengths(
     return (idx < lengths.unsqueeze(1)).to(dtype=dtype).unsqueeze(1)
 
 
-def apply_time_mask(x: torch.Tensor, mask: Optional[torch.Tensor]) -> torch.Tensor:
+def apply_time_mask(x: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
     if mask is None:
         return x
     else:
@@ -60,7 +60,7 @@ def fused_qkv_project(
     q_proj: nn.Linear,
     k_proj: nn.Linear,
     v_proj: nn.Linear,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     # note (guozhihao): keep separate q/k/v Linears for HF checkpoint names;
     # fuse into one GEMM at runtime.
     weight = torch.cat([q_proj.weight, k_proj.weight, v_proj.weight], dim=0)
@@ -107,8 +107,8 @@ class MultiHeadedAttentionSANM(nn.Module):
         self.attn_dropout_p = float(dropout_rate)
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         # Returns (attn_out, v) so FSMN can reuse the same value projection.
         b, t, _ = x.size()
         q, k, v = fused_qkv_project(x, self.q_proj, self.k_proj, self.v_proj)
@@ -149,7 +149,7 @@ class FunAsrNanoFSMN(nn.Module):
         self.dropout = nn.Dropout(dropout_rate)
 
     def forward(
-        self, value_states: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self, value_states: torch.Tensor, mask: torch.Tensor | None = None
     ) -> torch.Tensor:
         # note (guozhihao): zero pad frames before/after the depthwise conv so
         # kernel_size windows cannot leak padded values into valid frames.
@@ -201,7 +201,7 @@ class EncoderLayerSANM(nn.Module):
         self.size = size
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
     ) -> torch.Tensor:
         residual = x
         x = self.input_layernorm(x)
@@ -279,7 +279,7 @@ class FunAsrNanoAudioEncoder(nn.Module):
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     def forward(
-        self, xs: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self, xs: torch.Tensor, mask: torch.Tensor | None = None
     ) -> torch.Tensor:
         xs = xs * (
             self._output_size**0.5
@@ -309,7 +309,7 @@ class MultiHeadedAttention(nn.Module):
         self.attn_dropout_p = float(dropout_rate)
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
     ) -> torch.Tensor:
         b, t, _ = x.size()
         q, k, v = fused_qkv_project(x, self.q_proj, self.k_proj, self.v_proj)
@@ -351,7 +351,7 @@ class AdaptorEncoderLayer(nn.Module):
         self.dropout = nn.Dropout(dropout_rate)
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
     ) -> torch.Tensor:
         residual = x
         x = self.input_layernorm(x)
@@ -403,7 +403,7 @@ class FunAsrNanoAdaptor(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
     ) -> torch.Tensor:
         x = self.linear_1(x)
         x = self.act(x)
@@ -436,7 +436,7 @@ class FunAsrNanoForConditionalGeneration(nn.Module):
     def __init__(
         self,
         config: FunAsrNanoConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -488,10 +488,10 @@ class FunAsrNanoForConditionalGeneration(nn.Module):
     def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
         self.language_model.set_dflash_layers_to_capture(layer_ids)
 
-    def pad_input_ids(self, input_ids: List[int], mm_inputs: MultimodalInputs):
+    def pad_input_ids(self, input_ids: list[int], mm_inputs: MultimodalInputs):
         return self.pattern.pad_input_tokens(input_ids, mm_inputs)
 
-    def get_audio_feature(self, items: List[MultimodalDataItem]) -> torch.Tensor:
+    def get_audio_feature(self, items: list[MultimodalDataItem]) -> torch.Tensor:
         # note (guozhihao): pad+mask batch-encode to [sum_tokens, llm_dim] in order.
         if not items:
             raise ValueError(
@@ -502,8 +502,8 @@ class FunAsrNanoForConditionalGeneration(nn.Module):
         device = next(self.audio_tower.parameters()).device
         dtype = next(self.audio_tower.parameters()).dtype
 
-        feats: List[torch.Tensor] = []
-        lengths: List[int] = []
+        feats: list[torch.Tensor] = []
+        lengths: list[int] = []
         for item in items:
             if item.feature is None:
                 raise ValueError(
@@ -542,7 +542,7 @@ class FunAsrNanoForConditionalGeneration(nn.Module):
             .to(device=device, dtype=dtype, non_blocking=True)
         )
 
-        adp_out: Optional[torch.Tensor] = None
+        adp_out: torch.Tensor | None = None
         graph_runner = getattr(self, "encoder_cuda_graph_runner", None)
         if graph_runner is not None:
             # Bucketed capture/replay; always masked. Returns None when no
@@ -556,7 +556,7 @@ class FunAsrNanoForConditionalGeneration(nn.Module):
             # so it stays numerically equivalent to the unmasked encoder
             # forward.
             if batch_size == 1 and lengths[0] == t_max:
-                sanm_mask: Optional[torch.Tensor] = None
+                sanm_mask: torch.Tensor | None = None
             else:
                 ilens = torch.tensor(lengths, device=device, dtype=torch.long)
                 sanm_mask = sanm_mask_from_lengths(
@@ -568,7 +568,7 @@ class FunAsrNanoForConditionalGeneration(nn.Module):
         else:
             pass
 
-        embeddings: List[torch.Tensor] = []
+        embeddings: list[torch.Tensor] = []
         for b, length in enumerate(lengths):
             num_tokens = fun_asr_low_frame_rate_length(length)
             embeddings.append(adp_out[b, :num_tokens, :])
@@ -592,7 +592,7 @@ class FunAsrNanoForConditionalGeneration(nn.Module):
         )
         return hidden_states
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
 
         # Qwen3 LLM: q/k/v → qkv_proj, gate/up → gate_up_proj (sglang stacked).
         llm_stacked_params = [

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -78,7 +78,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
     def __init__(
         self,
         config: MossTranscribeDiarizeConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -96,7 +96,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
             prefix=add_prefix("model.language_model", prefix),
         )
         self.pattern = MultiModalityDataPaddingPatternMultimodalTokens()
-        self.encoder_cache: Optional[StageOutputCache] = None
+        self.encoder_cache: StageOutputCache | None = None
         self.encoder_graph_runner = None
         self.compiled_encoder = None
         self.compiled_chunk_buckets: frozenset[int] = frozenset()
@@ -124,7 +124,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
     def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
         self.language_model.set_dflash_layers_to_capture(layer_ids)
 
-    def pad_input_ids(self, input_ids: List[int], mm_inputs: MultimodalInputs):
+    def pad_input_ids(self, input_ids: list[int], mm_inputs: MultimodalInputs):
         return self.pattern.pad_input_tokens(input_ids, mm_inputs)
 
     def init_encoder_graphs(self, chunk_buckets, input_feature_len: int) -> None:
@@ -222,7 +222,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
 
     def get_audio_feature(
         self,
-        items: List[MultimodalDataItem],
+        items: list[MultimodalDataItem],
         forward_batch: ForwardBatch,
     ) -> torch.Tensor:
         cache = self.encoder_cache
@@ -243,7 +243,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
 
     def get_audio_feature_uncached(
         self,
-        items: List[MultimodalDataItem],
+        items: list[MultimodalDataItem],
         forward_batch: ForwardBatch | None,
     ) -> torch.Tensor:
         device = next(self.whisper_encoder.parameters()).device
@@ -389,7 +389,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
             positions=positions,
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         stacked_params_mapping = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),

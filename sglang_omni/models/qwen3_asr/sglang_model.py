@@ -2,7 +2,7 @@
 
 import logging
 from types import MethodType
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -131,7 +131,7 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
     def __init__(
         self,
         config: Qwen3ASRConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -180,10 +180,10 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
         runner.capture_all()
         self.encoder_graph_runner = runner
 
-    def pad_input_ids(self, input_ids: List[int], mm_inputs: MultimodalInputs):
+    def pad_input_ids(self, input_ids: list[int], mm_inputs: MultimodalInputs):
         return self.pattern.pad_input_tokens(input_ids, mm_inputs)
 
-    def get_audio_feature(self, items: List[MultimodalDataItem]) -> torch.Tensor:
+    def get_audio_feature(self, items: list[MultimodalDataItem]) -> torch.Tensor:
         device = next(self.audio_tower.parameters()).device
 
         planned = self.planned_audio_feature(items, device)
@@ -289,7 +289,7 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
         return audio_outputs.last_hidden_state
 
     def planned_audio_feature(
-        self, items: List[MultimodalDataItem], device: torch.device
+        self, items: list[MultimodalDataItem], device: torch.device
     ) -> torch.Tensor | None:
         """Graph-runner encode whose layout is planned on the host.
 
@@ -395,7 +395,7 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
         )
         return hidden_states
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         llm_stacked_params = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),
