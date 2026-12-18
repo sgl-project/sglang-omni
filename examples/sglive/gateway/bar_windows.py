@@ -20,6 +20,9 @@ GWL_EXSTYLE = -20
 # Layered lets the window show a picture with an opacity of its own for every pixel; transparent lets clicks fall through; no-activate keeps the focus where it was; a tool window has no taskbar button.
 BAR_STYLE = 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080
 SPI_GETWORKAREA = 0x0030
+PER_MONITOR_AWARE = 2
+MONITOR_DEFAULTTOPRIMARY = 1
+MDT_EFFECTIVE_DPI = 0
 # Leaves the window out of screen captures, so the model never sees the bar. Windows 10 version 2004 or later.
 WDA_EXCLUDEFROMCAPTURE = 0x11
 ULW_ALPHA = 2
@@ -51,7 +54,19 @@ class BLENDFUNCTION(ctypes.Structure):
     ]
 
 
-user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+user32, gdi32, shcore = (
+    ctypes.windll.user32,
+    ctypes.windll.gdi32,
+    ctypes.windll.shcore,
+)
+user32.MonitorFromRect.restype = wintypes.HMONITOR
+user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+shcore.GetDpiForMonitor.argtypes = [
+    wintypes.HMONITOR,
+    ctypes.c_int,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.POINTER(wintypes.UINT),
+]
 user32.GetAncestor.restype, user32.GetAncestor.argtypes = wintypes.HWND, [
     wintypes.HWND,
     wintypes.UINT,
@@ -95,24 +110,32 @@ user32.UpdateLayeredWindow.argtypes = [
 def main() -> None:
     views = start_reading()
     in_use = user32.GetForegroundWindow()
-    # Without this the bar is drawn at 96 dots per inch and stretched, which blurs it.
-    ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    # Note (Yanchuan Tang): the window only holds the place and runs the loop. Its own canvas cannot draw a smooth edge or a half-opaque pixel, so the bar is a picture handed to the window as a whole.
-    root = tkinter.Tk()
-    scale = root.winfo_fpixels("1i") / 96
+    # Note (Yanchuan Tang): per monitor, as in the gateway. With one setting for the whole process, Windows stretches the bar on a monitor whose scaling differs from it, which blurs it.
+    shcore.SetProcessDpiAwareness(PER_MONITOR_AWARE)
+    # The work area leaves out the taskbar, so the bar sits just above it.
+    work_area = wintypes.RECT()
+    user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work_area), 0)
+    # Nothing rescales the bar now, so it is drawn at the scaling of the monitor it sits on.
+    dots = wintypes.UINT()
+    shcore.GetDpiForMonitor(
+        user32.MonitorFromRect(ctypes.byref(work_area), MONITOR_DEFAULTTOPRIMARY),
+        MDT_EFFECTIVE_DPI,
+        ctypes.byref(dots),
+        ctypes.byref(wintypes.UINT()),
+    )
+    scale = dots.value / 96
     width = round(WIDTH * scale)
     height = round((CARD_HEIGHT + GAP + BAR_HEIGHT) * scale)
+    left = work_area.left + (work_area.right - work_area.left - width) // 2
+    top = work_area.bottom - height - round(MARGIN * scale)
     fonts = BarFonts(
         label=ImageFont.truetype("consolab.ttf", round(11 * scale)),
         body=ImageFont.truetype("msyh.ttc", round(13.5 * scale)),
     )
+    # Note (Yanchuan Tang): the window only holds the place and runs the loop. Its own canvas cannot draw a smooth edge or a half-opaque pixel, so the bar is a picture handed to the window as a whole.
+    root = tkinter.Tk()
     root.overrideredirect(True)
     root.attributes("-topmost", True)
-    # The work area leaves out the taskbar, so the bar sits just above it.
-    work_area = wintypes.RECT()
-    user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work_area), 0)
-    left = work_area.left + (work_area.right - work_area.left - width) // 2
-    top = work_area.bottom - height - round(MARGIN * scale)
     root.geometry(f"{width}x{height}+{left}+{top}")
     root.update_idletasks()
     window = user32.GetAncestor(root.winfo_id(), GA_ROOT)
@@ -165,14 +188,22 @@ def main() -> None:
     phase = Phase.IDLE
     base: Image.Image | None = None
 
-    def refresh() -> None:
-        nonlocal phase, base, in_use
+    def hand_back() -> None:
+        nonlocal in_use
         # Note (Yanchuan Tang): the first window of a new process comes up in front and takes the keyboard, whatever its styles say, so it is handed back to the window that had it.
         in_front = user32.GetForegroundWindow()
         if in_front == window:
             user32.SetForegroundWindow(in_use)
         else:
             in_use = in_front
+
+    # Keys typed while the bar holds the keyboard are lost, so it goes back the moment the bar is shown or focused. The poll only catches what these two miss.
+    for moment in ("<Map>", "<FocusIn>"):
+        root.bind(moment, lambda event: hand_back())
+
+    def refresh() -> None:
+        nonlocal phase, base
+        hand_back()
         latest = None
         while True:
             try:
