@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Reference attention and alignment tests without downloading a checkpoint."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+import torch
+from transformers import WhisperConfig
+from transformers import WhisperForConditionalGeneration as ReferenceWhisper
+
+from sglang_omni.models.whisper_asr import sglang_model, word_timestamps
+from sglang_omni.scheduling.types import BeamHypothesis
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="CUDA required"
+                ),
+            ],
+        ),
+    ],
+)
+def test_padded_beam_attention_matches_individual_reference_decodes(
+    monkeypatch: pytest.MonkeyPatch,
+    device: str,
+) -> None:
+    torch.manual_seed(71)
+    config = WhisperConfig(
+        d_model=128,
+        encoder_layers=1,
+        decoder_layers=2,
+        encoder_attention_heads=2,
+        decoder_attention_heads=2,
+        encoder_ffn_dim=256,
+        decoder_ffn_dim=256,
+        vocab_size=32,
+        max_source_positions=8,
+        max_target_positions=12,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        decoder_start_token_id=3,
+        attn_implementation="eager",
+    )
+    reference = ReferenceWhisper(config).eval()
+    monkeypatch.setattr(sglang_model, "LogitsProcessor", lambda config: None)
+    model = sglang_model.WhisperForConditionalGeneration(config).eval()
+    model.load_weights(reference.state_dict().items())
+    encoder = torch.randn(8, config.d_model)
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    model.to(device=device, dtype=dtype)
+    sequences = [[3, 5, 7, 9, 2], [3, 5, 7, 15, 17, 19, 2]]
+    heads = [[0, 1], [1, 0]]
+    matrices = word_timestamps.alignment_matrices(
+        model.model.decoder,
+        encoder.to(device=device, dtype=dtype),
+        sequences,
+        heads,
+        frame_count=6,
+        median_filter_width=3,
+    )
+    for matrix, tokens in zip(matrices, sequences, strict=True):
+        attention = reference.model.decoder(
+            input_ids=torch.tensor([tokens]),
+            encoder_hidden_states=encoder.unsqueeze(0),
+            use_cache=False,
+            output_attentions=True,
+            return_dict=True,
+        ).cross_attentions
+        weights = torch.stack(
+            [attention[layer][0, head, :, :6] for layer, head in heads]
+        )
+        weights = weights / weights.sum(dim=-1, keepdim=True)
+        deviation, mean = torch.std_mean(weights, dim=1, unbiased=False, keepdim=True)
+        normalized = (weights - mean) / deviation
+        padded = torch.nn.functional.pad(normalized, (1, 1), mode="reflect")
+        expected = padded.unfold(-1, 3, 1).median(dim=-1).values.mean(dim=0)
+        tolerance = 0.02 if device == "cuda" else 2e-4
+        torch.testing.assert_close(
+            matrix.cpu(), expected, atol=tolerance, rtol=tolerance
+        )
+
+
+class WordTokenizer:
+    eos_token_id = 100
+
+    def decode(self, tokens: list[int], **kwargs: bool) -> str:
+        pieces = {
+            1: b" Hel",
+            2: b"lo",
+            3: b".",
+            4: b" there",
+            5: b"\xe4",
+            6: b"\xb8\xad",
+            7: "文".encode(),
+        }
+        return b"".join(pieces[token] for token in tokens).decode(errors="replace")
+
+
+def hypothesis(tokens: list[int]) -> BeamHypothesis:
+    return BeamHypothesis(
+        token_ids=tokens,
+        token_logprobs=[-0.1] * len(tokens),
+        cumulative_logprob=-0.1 * len(tokens),
+        score=-0.1,
+        finish_reason="stop" if tokens[-1] == 100 else "length",
+    )
+
+
+def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -> None:
+    prompt = [105, 6, 101, 102, 103, 104]
+    beams = [hypothesis([1, 2, 3, 100]), hypothesis([1, 2, 4, 3]), hypothesis([100])]
+    # note (zhumengzhiren): The diagonal starts at the final prompt row and advances one frame per token.
+    diagonal = (
+        -(torch.arange(10)[:, None] - len(prompt) + 1 - torch.arange(5)).abs().float()
+    )
+    with patch.object(
+        word_timestamps,
+        "alignment_matrices",
+        return_value=[diagonal, diagonal, diagonal],
+    ) as align:
+        results = word_timestamps.align_beam_words(
+            decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=10)),
+            encoder_states=torch.zeros((8, 16)),
+            tokenizer=WordTokenizer(),
+            prompt_token_ids=prompt,
+            hypotheses=beams,
+            language="en",
+            audio_duration_s=0.1,
+            alignment_heads=[[0, 1]],
+            median_filter_width=3,
+        )
+    assert align.call_args.args[2] == [
+        prompt + [1, 2, 3, 100],
+        prompt + [1, 2, 4, 3],
+        prompt + [100],
+    ]
+    assert align.call_args.args[4] == 5
+    assert results == [
+        [{"word": " Hello.", "start": 0.0, "end": 0.04}],
+        [
+            {"word": " Hello", "start": 0.0, "end": 0.04},
+            {"word": " there.", "start": 0.04, "end": 0.06},
+        ],
+        [],
+    ]
+
+
+def test_sub_frame_audio_keeps_multibyte_words_intact() -> None:
+    with patch.object(
+        word_timestamps, "alignment_matrices", return_value=[torch.zeros((5, 1))]
+    ) as align:
+        words = word_timestamps.align_beam_words(
+            decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=10)),
+            encoder_states=torch.zeros((8, 16)),
+            tokenizer=WordTokenizer(),
+            prompt_token_ids=[101],
+            hypotheses=[hypothesis([5, 6, 7, 100])],
+            language="zh",
+            audio_duration_s=0.01,
+            alignment_heads=[[0, 1]],
+            median_filter_width=7,
+        )
+    assert align.call_args.args[4] == 1
+    assert words == [
+        [
+            {"word": "中", "start": 0.0, "end": 0.0},
+            {"word": "文", "start": 0.0, "end": 0.0},
+        ]
+    ]

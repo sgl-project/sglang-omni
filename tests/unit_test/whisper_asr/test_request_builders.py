@@ -6,6 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -596,6 +597,23 @@ def test_request_builder_pre_lm_cache_hit_skips_mel(monkeypatch) -> None:
             r"repetition_penalty must be in \(0, 2\], got 'high'",
         ),
         ({"beam_width": 5, "stream": True}, "final transcripts only"),
+        (
+            {"return_word_timestamps": "false"},
+            "return_word_timestamps must be a boolean",
+        ),
+        ({"return_word_timestamps": True}, "return_word_timestamps requires a beam"),
+        (
+            {"beam_width": 2, "return_word_timestamps": True},
+            "requires enable_pre_lm_encoder",
+        ),
+        (
+            {
+                "beam_width": 2,
+                "segment_timestamps": True,
+                "return_word_timestamps": True,
+            },
+            "without segment timestamps",
+        ),
     ],
 )
 def test_request_builder_rejects_beam_options_it_cannot_honor(
@@ -724,6 +742,81 @@ def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:
     assert rules.begin_suppress_token_ids == [220, FakeTokenizer.eos_token_id]
     assert rules.timestamp_params["timestamp_begin_id"] == 50364
     assert rules.timestamp_params["max_initial_timestamp_index"] == 50
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+    cached: bool,
+) -> None:
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(1600, dtype=np.float32),
+    )
+    encoder = torch.randn(ENCODER_TOKEN_COUNT, 2)
+    config = generation_config()
+    config.alignment_heads = [[0, 1]]
+    service = Mock()
+    service.lookup_cached_embedding.return_value = encoder if cached else None
+    service.encode_item.side_effect = lambda item: setattr(
+        item, "precomputed_embeddings", encoder
+    )
+    service.attach_embedding.side_effect = lambda item, value: setattr(
+        item, "precomputed_embeddings", value
+    )
+    processor = Mock()
+    processor.feature_extractor.return_value.input_features = torch.zeros(
+        (1, 128, 3000)
+    )
+    model = Mock()
+    model.config.median_filter_width = 7
+    build_request, adapt = make_whisper_scheduler_adapters(
+        processor=processor,
+        tokenizer=FakeTokenizer(),
+        generation_config=config,
+        encoder_token_count=ENCODER_TOKEN_COUNT,
+        max_new_tokens=32,
+        model=model,
+        audio_encoder_service=service,
+    )
+    aligned = [[{"word": " hello", "start": 0.0, "end": 0.08}], []]
+    align = Mock(return_value=aligned)
+    monkeypatch.setattr(whisper_request_builders, "align_beam_words", align)
+    for requested in (False, True):
+        data = build_request(
+            make_payload({"beam_width": 2, "return_word_timestamps": requested})
+        )
+        data.output_ids = [1, 2]
+        data.beam_hypotheses = [
+            BeamHypothesis(
+                token_ids=[1, 2],
+                token_logprobs=[-0.1, -0.3],
+                cumulative_logprob=-0.4,
+                score=-0.2,
+                finish_reason="stop",
+            ),
+            BeamHypothesis(
+                token_ids=[2],
+                token_logprobs=[-0.5],
+                cumulative_logprob=-0.5,
+                score=-0.5,
+                finish_reason="stop",
+            ),
+        ]
+        result = adapt(data).data["n_best"]
+        if requested:
+            assert data.alignment_encoder_states is encoder
+            assert [entry["words"] for entry in result] == aligned
+            assert [entry["score"] for entry in result] == [-0.2, -0.5]
+            assert align.call_args.kwargs["encoder_states"] is encoder
+            assert align.call_args.kwargs["prompt_token_ids"] == PREFIX
+            align.assert_called_once()
+        else:
+            assert data.alignment_encoder_states is None
+            assert all("words" not in entry for entry in result)
+            align.assert_not_called()
+    assert service.encode_item.call_count == (0 if cached else 2)
 
 
 def test_result_adapter_returns_the_n_best_in_score_order() -> None:
