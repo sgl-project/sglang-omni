@@ -205,6 +205,9 @@ func (a *app) startMove(dir string) {
 			to = filepath.Join(dir, "VoxtNew")
 		}
 	}
+	if !a.canChangeLibrary(to) {
+		return
+	}
 	if filepath.Clean(to) == filepath.Clean(a.home()) && from != a.home() {
 		// Back to the default folder: it keeps location.json.
 	} else if err := datadir.CheckMoveTarget(from, to); err != nil {
@@ -312,6 +315,13 @@ func lookResetUpdate(d settings.Settings, revision uint64, current *atomic.Uint6
 
 // resetSettings restores every setting (the setup stays done).
 func (a *app) resetSettings() {
+	if a.tasksBusy() {
+		a.toast(i18n.T("Finish setup and stop tasks and background services before resetting settings."))
+		return
+	}
+	if a.prefs.Features.TasksOn {
+		a.closeIdleTaskRuns()
+	}
 	a.paletteRevision.Add(1)
 	a.transparencyRevision.Add(1)
 	revision := a.historyWidthRevision.Add(1)
@@ -341,7 +351,7 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 	if a.fam != nil {
 		canChangeModels, modelBackup = !a.fam.ReadOnly(), a.fam.Backup()
 	}
-	return buildSettingsStorageViewState(i18n.CurrentTranslator(), settingsStorageStateInput{
+	state := buildSettingsStorageViewState(i18n.CurrentTranslator(), settingsStorageStateInput{
 		HomeDir: a.homeDir, DataDirectory: a.dataDir(), RecordingsDirectory: a.prefs.History.AudioDir,
 		PreviousDirectory: a.stLoc.Previous, FailedMove: a.stLoc.Failed, CanOpen: a.win != nil,
 		Report: a.stReport, MoveError: a.moveErr, Moving: a.moving,
@@ -351,6 +361,8 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 		FamilyOthers: a.familyOthers(), CanChangeModelFolder: canChangeModels, ModelBackup: modelBackup,
 		ModelMoving: a.modelMoving, ModelMoveTo: a.modelMoveTo, CanCancelModelMove: a.modelMoveCancel != nil,
 	})
+	state.Transfer = a.transferViewState()
+	return state
 }
 
 func (a *app) openStorageFolder(directory string) {

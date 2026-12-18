@@ -6,3 +6,5 @@ package secrets
 func platformSecurity(string, ...string) ([]byte, error) {
 	return nil, ErrNoKeychain
 }
+
+func platformVacant(Item) bool { return false }

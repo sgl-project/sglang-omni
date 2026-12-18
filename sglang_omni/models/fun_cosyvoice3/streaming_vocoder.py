@@ -139,6 +139,7 @@ class FunCosyVoice3StreamingVocoderScheduler(
         token_hop_len: int = TOKEN_HOP_LEN,
         token_max_hop_len: int = TOKEN_MAX_HOP_LEN,
         disable_hop_growth: bool = False,
+        prioritize_ready_continuations: bool = False,
     ) -> None:
         hop = int(token_hop_len)
         max_hop = int(token_max_hop_len)
@@ -153,6 +154,7 @@ class FunCosyVoice3StreamingVocoderScheduler(
             self.token_hop_len = hop
             self.token_max_hop_len = max_hop
             self.disable_hop_growth = bool(disable_hop_growth)
+            self.prioritize_ready_continuations = prioritize_ready_continuations
             self.vocoder = vocoder
             self.clock: Callable[[], float] = time.monotonic
             self.launched_step: LaunchedStep | None = None
@@ -169,9 +171,10 @@ class FunCosyVoice3StreamingVocoderScheduler(
         )
 
     def pump_one_step(self) -> list[str] | None:
-        """Launch the next step, then complete the step launched before it, so the device
-        runs one while the host reads the other. None when no stream is ready and no step
-        is in flight; otherwise the request ids a failed step aborted."""
+        """Overlap launch and readback unless a ready continuation needs to go out.
+
+        Return failed request ids, or None when there is no work in flight.
+        """
         previous = self.launched_step
         participants = self.select_step_participants()
         if not participants and previous is None:
@@ -180,6 +183,25 @@ class FunCosyVoice3StreamingVocoderScheduler(
             pass
         failed: list[str] = []
         launched: LaunchedStep | None = None
+        if (
+            self.prioritize_ready_continuations
+            and participants
+            and previous is not None
+            and previous.samples.copy_done is not None
+            and any(
+                self.stream_has_emitted(request_id)
+                for request_id, _ in previous.participants
+            )
+            and previous.samples.copy_done.query()
+        ):
+            self.launched_step = None
+            failed = self.complete_step(previous)
+            if failed:
+                return failed
+            else:
+                previous = None
+        else:
+            pass
         if participants:
             try:
                 with self.vocoder.stream_context:
@@ -947,6 +969,13 @@ class FunCosyVoice3StreamingVocoderScheduler(
             "modality": "audio",
             "sample_rate": self.sample_rate,
         }
+        # The waveform was already streamed. Dubbing also owes the generated text.
+        transcript = payload.request.metadata.get("audio_transcript")
+        if isinstance(transcript, str) and transcript:
+            final_data["modality"] = "text"
+            final_data["text"] = transcript
+        else:
+            pass
         pipeline_state = FunCosyVoice3State.from_dict(payload.data)
         final_data["finish_reason"] = pipeline_state.finish_reason
         if pipeline_state.spec_tokens_details is not None:

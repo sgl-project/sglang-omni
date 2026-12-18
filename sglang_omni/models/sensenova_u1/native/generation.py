@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from sglang.multimodal_gen.runtime.disaggregation.roles import RoleType
+from sglang.multimodal_gen.runtime.distributed.group_coordinator import GroupCoordinator
 from sglang.multimodal_gen.runtime.managers.memory_managers.component_manager import (
     ComponentUse,
 )
@@ -101,11 +102,20 @@ class SenseNovaU1GenerationOptions:
 
 
 class SenseNovaU1GenerationStage(PipelineStage):
-    def __init__(self, model: NEOChatModel, tokenizer: PreTrainedTokenizerBase) -> None:
+    def __init__(
+        self,
+        model: NEOChatModel,
+        tokenizer: PreTrainedTokenizerBase,
+        *,
+        tp_group: GroupCoordinator | None = None,
+    ) -> None:
         super().__init__()
         self.model: NEOChatModel = model
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
-        self.cache_dit: SenseNovaCacheDit = SenseNovaCacheDit()
+        self.tp_group: GroupCoordinator | None = tp_group
+        self.cache_dit: SenseNovaCacheDit = SenseNovaCacheDit(
+            tp_group=tp_group.device_group if tp_group is not None else None
+        )
 
     @property
     def role_affinity(self) -> RoleType:
@@ -197,7 +207,18 @@ class SenseNovaU1GenerationStage(PipelineStage):
                 model_device
             ) - device_module.memory_allocated(model_device)
             memory_budget_bytes = free_memory_bytes + reusable_memory_bytes
-            if is_layerwise_offloaded_module(self.model):
+            if self.tp_group is not None:
+                # note (Wes): If one rank rejects the edit alone, its peers block in the decoder's all-reduce.
+                group_budget_bytes = torch.tensor(
+                    memory_budget_bytes, dtype=torch.int64, device="cpu"
+                )
+                torch.distributed.all_reduce(
+                    group_budget_bytes,
+                    op=torch.distributed.ReduceOp.MIN,
+                    group=self.tp_group.cpu_group,
+                )
+                memory_budget_bytes = int(group_budget_bytes.item())
+            elif is_layerwise_offloaded_module(self.model):
                 (offload_manager,) = self.model.layerwise_offload_managers
                 memory_budget_bytes -= estimate_additional_layer_weight_bytes(
                     offload_manager

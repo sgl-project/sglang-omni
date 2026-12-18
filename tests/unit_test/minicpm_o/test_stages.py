@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import pytest
 import torch
 
@@ -20,7 +22,11 @@ from sglang_omni.models.minicpm_o.routing import (
 )
 from sglang_omni.models.minicpm_o.stages import create_encoder_executor
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.scheduling.stage_cache import (
+    StageCacheRegistry,
+    StageOutputCache,
+    stage_cache_scope,
+)
 
 STAGE_NAME = "cached_image_encoder"
 
@@ -186,3 +192,96 @@ def test_image_branch_is_dispatched_without_pixel_values(
         resolve_thinker_wait_sources("cached-image", "preprocessing", payload)
         == expected_wait
     )
+
+
+@pytest.mark.parametrize("construction_order", ["preprocessing_first", "encoder_first"])
+def test_shared_encoder_cache_registers_at_process_scope_for_both_orders(
+    monkeypatch: pytest.MonkeyPatch,
+    construction_order: str,
+) -> None:
+    """Both stage construction orders share one process-scoped cache that flushes cleanly."""
+    created_image_caches: list[StageOutputCache[dict[str, torch.Tensor]] | None] = []
+
+    class RecordingPreprocessor:
+        def __init__(
+            self,
+            model_path: str,
+            *,
+            speech_enabled: bool = False,
+            device: torch.device = torch.device("cpu"),
+            video_decode_threads: int,
+            image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
+        ) -> None:
+            created_image_caches.append(image_cache)
+
+    def resolve_cpu_device(
+        device: str | None = None, gpu_id: int | None = None
+    ) -> torch.device:
+        return torch.device("cpu")
+
+    process_caches = StageCacheRegistry()
+    preprocessing_stage_caches = StageCacheRegistry()
+    encoder_stage_caches = StageCacheRegistry()
+    encoder = CountingEncoder()
+
+    isolated_cache_factory = lru_cache(maxsize=None)(
+        stages.encoder_output_cache.__wrapped__
+    )
+    monkeypatch.setattr(stages, "PROCESS_STAGE_CACHES", process_caches)
+    monkeypatch.setattr(stages, "encoder_output_cache", isolated_cache_factory)
+    monkeypatch.setattr(stages, "MiniCPMOPreprocessor", RecordingPreprocessor)
+    monkeypatch.setattr(stages, "register_minicpm_o_hf_config", lambda: None)
+    monkeypatch.setattr(stages, "resolve_concrete_device", resolve_cpu_device)
+
+    if construction_order == "preprocessing_first":
+        with stage_cache_scope(preprocessing_stage_caches):
+            stages.create_preprocessing_executor("checkpoint", max_concurrency=1)
+        with stage_cache_scope(encoder_stage_caches):
+            executor = create_encoder_executor(
+                encoder,
+                stage_name=IMAGE_STAGE,
+                max_batch_size=1,
+                max_batch_wait_ms=0,
+                max_batch_mel_frames=None,
+            )
+    else:
+        with stage_cache_scope(encoder_stage_caches):
+            executor = create_encoder_executor(
+                encoder,
+                stage_name=IMAGE_STAGE,
+                max_batch_size=1,
+                max_batch_wait_ms=0,
+                max_batch_mel_frames=None,
+            )
+        with stage_cache_scope(preprocessing_stage_caches):
+            stages.create_preprocessing_executor("checkpoint", max_concurrency=1)
+
+    assert len(created_image_caches) == 1
+    shared_cache = created_image_caches[0]
+    assert shared_cache is stages.encoder_output_cache(IMAGE_STAGE)
+
+    executor.fn(
+        build_payload(
+            {
+                "cache_key": "shared-image-key",
+                "pixel_values": [torch.zeros(3, 4, 4)],
+                "tgt_sizes": torch.zeros(1, 2),
+            },
+            stage_name=IMAGE_STAGE,
+        )
+    )
+    assert encoder.forward_calls == 1
+    assert shared_cache.get("shared-image-key") is not None
+
+    assert preprocessing_stage_caches.cache_stats() == {}
+    assert encoder_stage_caches.cache_stats() == {}
+    expected_cache_id = f"{IMAGE_STAGE}_outputs:1"
+    stats_before = process_caches.cache_stats()
+    assert list(stats_before) == [expected_cache_id]
+    assert stats_before[expected_cache_id]["entries"] == 1
+
+    cleared, busy = process_caches.clear()
+    assert cleared == [expected_cache_id]
+    assert busy == []
+    assert shared_cache.get("shared-image-key") is None
+    assert process_caches.cache_stats()[expected_cache_id]["entries"] == 0

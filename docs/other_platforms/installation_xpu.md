@@ -803,6 +803,35 @@ and is applied automatically.
 
 **Expected result:** Play `out.wav` to hear the generated 44.1 kHz mono audio.
 
+### Voxtral TTS (text-to-speech, single XPU)
+
+Voxtral TTS needs no extra install; `mistral_common[audio]` is in the XPU manifest.
+On XPU the generation stage runs eager, with CUDA graphs and `torch.compile` off,
+and Async Decode stays on. The default memory settings fit one 24 GB Arc Pro B60.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path mistralai/Voxtral-4B-TTS-2603 \
+  --config examples/configs/voxtral_tts.yaml \
+  --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"mistralai/Voxtral-4B-TTS-2603","voice":"casual_male","input":"Hello from Intel XPU."}' \
+  -o out.wav
+```
+
+Preset voices, streaming and the other request fields follow the
+[Voxtral TTS cookbook](../cookbook/voxtral_tts.md).
+
+**Expected result:** Play `out.wav` to hear the generated 24 kHz mono audio.
+
 ### Haru (full-duplex speech-to-speech, single XPU)
 
 Haru needs the `[haru]` extra (`haru-speech==0.1.1`). Install it through the helper above, not
@@ -1087,6 +1116,16 @@ pytest tests/unit_test/flashhead/test_flashhead_model.py -v
 
 **Unverified on XPU.** The cookbook's bundled profile was not run here: Inkling-2-Mini holds 64.4 GB on its own card in that profile, against 23.91 GiB on a B60, so only the stage was validated. Qwen3-ASR and Qwen3-TTS have XPU sections of their own above; the profile's forced-alignment worker has no XPU path and runs on the CPU, as the ELLSA 2 section notes. Nothing here was compared against a CUDA card, because this host has none.
 
+### SoulX-LiveAct (avatar rendering stage, two XPUs)
+
+The `liveact` stage animates a portrait from the agent's reply audio with an audio-driven Wan2.1 I2V 14B transformer and publishes one JPEG per frame at 20 fps on the `jpeg_frame` port, in chunks of 1.6 s. It needs `Soul-AILab/LiveAct` at revision `1bcdef1d8941edf2a9a6e1d21f5657f0a69fcd37` (54.5 GB without `assets/`) and `TencentGameMate/chinese-wav2vec2-base` at revision `3991242c806928916fff4a8c0e4f76acf661b743`. See [docs/cookbook/liveact.md](../cookbook/liveact.md).
+
+On 24 GB cards the stage fits only on two cards and at a small frame size. Its transformer is 37.8 GB in bf16, and each of the two cards holds all of it while they split the attention heads, so on XPU the transformer blocks keep their linear weights in FP8, about 19 GB, and multiply in bf16: the FP8 GEMM the H100 path runs measured 23x slower than bf16 on a B60. The checkpoint loads on the host and each block is quantized on the card. The KV cache takes 2.46 MB per cache token over the three denoising steps, halved on each of the two cards, so the default 416x720 would need 20 GB per card beside the weights. On two Arc Pro B60 cards the stage is stable at 96x160 with CLIP offloaded; 128x224 ran out of device memory in some runs. For stage-only validation on a host exposing two XPUs, configure `gpu: 0`, `runtime_gpu_ids: [0, 1]` and `allow_child_processes: true`, and pass `--liveact.factory.width 96 --liveact.factory.height 160 --liveact.factory.clip_offload true`. The bundled profile's `gpu: 2` and `runtime_gpu_ids: [2, 3]` reserve the third and fourth visible cards for LiveAct; that cascade deployment is unverified on XPU.
+
+Measured on two Arc Pro B60 23.91 GiB with torch 2.14.0+xpu, driving `create_scheduler` and its Session hooks directly. The stage was ready 173 s after start with a warm Inductor cache and 886 s cold. A chunk took p50 883 to 892 ms, so RTF 0.56, and the first card peaked at 21.35 GiB allocated with 23.04 and 23.6 GiB in use on the two cards. A 5.36 s reply published 128 frames, every one a 96x160 JPEG, 50 ms apart; an interrupt stopped a reply after one chunk; and a second Session rendered its own picture, prompt and seed. Rendered on one B60 and on the CPU with the same FP8 numerics and noise, two chunks differed by 3.3/255 and 6.3/255 on average, less than FP8 itself moves the CPU's output from bf16 (5.7/255 and 15.7/255).
+
+**Unverified on XPU.** The cookbook's bundled profile was not run here: Inkling-2-Mini needs 64.4 GB on its own card. Nothing was compared against a CUDA card.
+
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
 Follow the [Nemotron VoiceChat prerequisites](../cookbook/nemotron_voicechat.md#prerequisites)
@@ -1188,6 +1227,46 @@ The Euler flow loop is captured through the XPU graph backend, which is what mak
 Unlike the CUDA path, a fixed `seed` is not bit-exact on XPU. The fp32 GEMMs whose K or N is 3072 — the DiT's feed-forward shapes — are not bit-reproducible run to run on this stack (up to 3.8e-5), and the stop head amplifies that into a different patch count, so two identical requests produce different audio of slightly different length. Only the Base checkpoint has been served here; the Instruct and Speaker variants are untested on XPU.
 
 **Expected result:** Play `out.wav` to hear the input text in the reference voice.
+
+### GPT-SoVITS (voice-cloning TTS, single XPU)
+
+GPT-SoVITS needs the `[gpt-sovits]` extra. Install it through the helper above, not with
+`pip install -e ".[gpt-sovits]"`, which would resolve the CUDA project file. Every
+[published entry](../cookbook/gpt_sovits.md#serve) runs its three stages on one card. On XPU the
+engine pins `mem_fraction_static` to 0.60, because SGLang's automatic fraction reserves
+activations for the whole unchunked prefill budget and resolves negative on a 24 GB card.
+
+```bash
+scripts/xpu/install_xpu.sh --extras gpt-sovits
+```
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path XXXXRT/GPT-SoVITS-v2ProPlus --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -fS -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"input":"今天天气很好, we are going to the park.",
+       "ref_audio":"/path/to/reference.wav","ref_text":"这是参考音频的文字内容。"}' \
+  -o out.wav
+```
+
+The CUDA-only fast paths stay off: the frontend, prefill, sampler and waveform graphs, the
+channels-last generator with its 16-frame buckets, first-sentence streaming, cross-request
+vocoder batching and the startup warmup request. SGLang still captures the AR decode graphs.
+Without the frame buckets, every output length the SoVITS generator has not seen yet builds new
+oneDNN convolution primitives, about 4 s on Arc Pro B60 against about 50 ms for a repeated
+length. The engine serves in float16 or bfloat16, but `--tts_engine.factory.dtype float32`
+fails at startup because the XPU `store_cache` kernel accepts only float16, bfloat16 and
+uint8 KV. A float32 vocoder works.
+
+**Expected result:** Play `out.wav` to hear the input in the reference voice, at 32 kHz for
+v2Pro and v2ProPlus and 48 kHz for v5dev and v5turbo.
 
 ### Qwen3-Omni (30B-A3B MoE, multi-XPU tensor parallel)
 
@@ -1473,16 +1552,42 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
 
 **Expected result:** The JSON response contains the transcription in `text`.
 
+### LLaDA2.0-Uni (text, image understanding, image generation and editing, three XPUs)
+
+The thinker holds 30.4 GB of bf16 weights, so on 24 GB Intel Arc Pro B60 cards it runs tensor-parallel across two cards, and the image encoder and image decoder share a third. On XPU the thinker masks classifier-free guidance padding with Triton instead of FlashInfer.
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path inclusionAI/LLaDA2.0-Uni --port 8000 \
+  --thinker.engine.enable_torch_compile false \
+  --thinker.process thinker --thinker.tp_size 2 --thinker.gpu '[0, 1]' \
+  --image_encoder.gpu 2 --image_decode.gpu 2
+```
+
+The `interleaved` variant has no image encoder, so launch it with `--variant interleaved` and without `--image_encoder.gpu 2`.
+
+**Request**
+
+```bash
+curl -s http://localhost:8000/v1/images/generations -H "Content-Type: application/json" \
+  -d '{"model":"inclusionAI/LLaDA2.0-Uni","prompt":"A sailboat on a calm lake.","size":"1024x1024","response_format":"b64_json","decode_mode":"decoder-turbo","num_inference_steps":8,"dllm_steps":32,"guidance_scale":4.0,"seed":42}' \
+  | python3 -c "import base64, json, sys; open('generated.png', 'wb').write(base64.b64decode(json.load(sys.stdin)['data'][0]['b64_json']))"
+```
+
+**Expected result:** Open `generated.png` to see a 1024x1024 sailboat on a lake. Text, image understanding, editing and thinking requests from the [LLaDA2.0-Uni cookbook](../cookbook/llada2_uni.md) work unchanged. The thinker stays eager on XPU, because its Triton padding mask does not run in graph replay. Serial stage offload and the `sglang` image decoder backend are CUDA-only.
+
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
+> LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
 > Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker across 8 cards with tensor parallelism).
 

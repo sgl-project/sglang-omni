@@ -87,7 +87,7 @@ func (a *app) commands() []command {
 		}
 	}
 	add("go/settings", nav, i18n.T("Settings"), "Settings", "⌘,", true, func() { a.navigate("/settings") })
-	for _, s := range settingsSections() {
+	for _, s := range settingsSections(a.prefs.Features.TasksOn) {
 		id := "go/settings/" + s.id
 		switch s.id {
 		case "models":

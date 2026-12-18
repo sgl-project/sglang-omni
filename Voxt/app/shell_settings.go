@@ -4,9 +4,9 @@ package main
 // /settings/{section}, and the theme. The dialog is AudioSmith's, with the sections
 // every app of the family has and VoxtNew's own: Audio
 // (settings_audio.go), Overlay style (settings_overlay.go) and the table
-// of Shortcuts (settings_shortcuts.go) and Experimental
-// (settings_experimental.go). The features' own settings live on their
-// pages (Transcribe, Translate, Rewrite…).
+// of Shortcuts (settings_shortcuts.go), Tasks (settings_tasks.go) and
+// Experimental (settings_experimental.go). The other features' own
+// settings live on their pages (Transcribe, Translate, Rewrite…).
 
 import (
 	"strings"
@@ -26,6 +26,7 @@ type settingsForm struct {
 	settingsPrivacyLocalUI
 	settingsAudioLocalUI
 	settingsShortcutsLocalUI
+	settingsTasksLocalUI
 	settingsExperimentalLocalUI
 	ovStyle overlayForm // settings_overlay.go
 
@@ -53,6 +54,8 @@ func settingsSectionIcon(id string) icons.Icon {
 		return icons.VoxtMicrophone
 	case "shortcuts":
 		return icons.Keyboard
+	case "tasks":
+		return tasksIcon
 	case "appearance":
 		return icons.Pallete2
 	case "privacy":
@@ -266,6 +269,8 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			audioSettings(c, *state.Audio, actions, &local.Form.settingsAudioLocalUI)
 		case "shortcuts":
 			shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
+		case "tasks":
+			tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
 		case "appearance":
 			appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
 			// The overlays' style, its own section until wall 181: the two

@@ -101,10 +101,14 @@ REPLY_PROGRESS = "reply.progress"
 REPLY_DELIVERED = "reply.delivered"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves
 REPLY_HEARD = "reply.heard"
+# {"text": str}; display-only content from a speech tool call
+REPLY_SCREEN = "reply.screen"
 # {"language"?: str}; the synthesizer starts the audio of the reply's next sentence, spoken in language when it tags one
 REPLY_SENTENCE = "reply.sentence"
+# the synthesizer sends no more audio for the turn; a graph that paces that audio holds the turn.done after it until the audio's time has passed
+REPLY_SYNTHESIZED = "reply.synthesized"
 # Controls between nodes; a graph delivers them to readers and control edges, never to the client.
-NODE_CONTROLS = frozenset({REPLY_DELIVERED, REPLY_SENTENCE})
+NODE_CONTROLS = frozenset({REPLY_DELIVERED, REPLY_SENTENCE, REPLY_SYNTHESIZED})
 # Reports a node makes on its own output; the client hears a report only from a node whose output no node reads as data, the end of the route that builds it.
 REPORT_CONTROLS = frozenset({REPLY_PROGRESS})
 
