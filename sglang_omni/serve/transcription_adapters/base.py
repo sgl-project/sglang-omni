@@ -31,6 +31,20 @@ class TranscriptionAdapter(ABC):
         return False
 
     @property
+    def supports_beam_search(self) -> bool:
+        """Whether the model decodes beam_width > 1 and returns an N-best."""
+        return False
+
+    @property
+    def supports_language_detection(self) -> bool:
+        """Whether a detect_language request answers with the spoken language's code."""
+        return False
+
+    def reported_language(self, language: str | None) -> str | None:
+        """The form responses report a language in."""
+        return language
+
+    @property
     def requires_ordered_chunk_decoding(self) -> bool:
         return False
 

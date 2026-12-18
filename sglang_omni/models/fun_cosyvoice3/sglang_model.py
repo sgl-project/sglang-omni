@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 
 import torch
@@ -12,7 +13,7 @@ from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
-from sglang.srt.runtime_context import get_exec
+from sglang.srt.runtime_context import get_exec, get_model
 from torch import nn
 from transformers import Qwen2Config
 
@@ -58,6 +59,11 @@ class FunCosyVoice3SGLangModel(Qwen2ForCausalLM):
     def get_input_embeddings(self) -> nn.Embedding:
         return self.speech_embedding
 
+    def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
+        """Capture the residual stream after each named layer for a DSpark draft."""
+        self.capture_aux_hidden_states = True
+        self.model.layers_to_capture = [layer_id + 1 for layer_id in layer_ids]
+
     @torch.no_grad()
     def forward(
         self,
@@ -67,11 +73,13 @@ class FunCosyVoice3SGLangModel(Qwen2ForCausalLM):
         input_embeds: torch.Tensor | None = None,
         get_embedding: bool = False,
         pp_proxy_tensors: PPProxyTensors | None = None,
+        omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
+        """Logits of each request's last position; omni_prefill_rids comes with the
+        prefill embeddings and the logits do not depend on it."""
         fwd_mode = forward_batch.forward_mode
-        is_decode = fwd_mode.is_decode()
-
-        if is_decode:
+        # Decode and speculative verify feed sampled speech ids; prefill feeds embeds.
+        if fwd_mode.is_decode() or fwd_mode.is_target_verify():
             input_embeds = self.speech_embedding(input_ids)
         else:
             pass
@@ -83,8 +91,13 @@ class FunCosyVoice3SGLangModel(Qwen2ForCausalLM):
             input_embeds,
             pp_proxy_tensors=pp_proxy_tensors,
         )
+        if self.capture_aux_hidden_states:
+            hidden_states, auxiliary_hidden_states = hidden_states
+            captured_hidden_states = torch.cat(auxiliary_hidden_states, dim=-1)
+        else:
+            captured_hidden_states = None
 
-        if fwd_mode.is_extend():
+        if fwd_mode.is_extend() and not fwd_mode.is_target_verify():
             extend_seq_lens = forward_batch.extend_seq_lens
             if extend_seq_lens is not None:
                 last_indices = (
@@ -108,7 +121,12 @@ class FunCosyVoice3SGLangModel(Qwen2ForCausalLM):
         else:
             logits = self.llm_decoder(hidden_states)
         return LogitsProcessorOutput(
-            next_token_logits=logits, hidden_states=hidden_states
+            next_token_logits=logits,
+            hidden_states=(
+                hidden_states
+                if captured_hidden_states is None
+                else captured_hidden_states
+            ),
         )
 
     def precompile_kernels_after_loading(self) -> None:
@@ -126,7 +144,23 @@ class FunCosyVoice3SGLangModel(Qwen2ForCausalLM):
             )
         )
 
+    @property
+    def weight_update_blocked_reason(self) -> str | None:
+        if current_platform.is_cpu():
+            return "Fun-CosyVoice3 weight updates are disabled on CPU because AMX packs the backbone after the load and cannot restore it; restart the worker with new weights"
+        else:
+            return None
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        if current_platform.is_cpu():
+            # AMX packs the backbone right after this load and cannot unpack it, so the fine-tuned weights load with it.
+            llm_pt_path = os.path.join(
+                os.path.dirname(get_model().model_path), "llm.pt"
+            )
+            state_dict = torch.load(llm_pt_path, map_location="cpu", weights_only=True)
+            weights = [*weights, *state_dict.items()]
+        else:
+            pass
         backbone_weights = []
 
         for name, loaded_weight in weights:

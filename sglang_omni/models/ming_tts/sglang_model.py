@@ -8,7 +8,7 @@ import math
 import re
 from dataclasses import dataclass
 from functools import partial
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn.functional as F
@@ -90,7 +90,6 @@ class MingTTSTailInputs:
 class MingTTSTailOutputs:
     sampled: torch.Tensor
     feedback_embeddings: torch.Tensor
-    stop_prob: torch.Tensor
 
 
 class MingTTSTailGraph:
@@ -144,27 +143,26 @@ class MingTTSTailGraph:
             )
         else:
             pass
-        with current_platform.graph_capture_attention():
-            warmup_stream = device_module.Stream(device=device)
-            warmup_stream.wait_stream(device_module.current_stream(device))
-            with device_module.stream(warmup_stream):
-                for _ in range(2):
-                    self.model.compute_tail_step(
-                        self.inputs,
-                        noise=self.noise,
-                        timesteps=self.timesteps,
-                        sde_random=self.sde_random,
-                    )
-            device_module.current_stream(device).wait_stream(warmup_stream)
-            device_module.synchronize(device=device)
-
-            with graph_backend.capture() as graph:
-                self.outputs = self.model.compute_tail_step(
+        warmup_stream = device_module.Stream(device=device)
+        warmup_stream.wait_stream(device_module.current_stream(device))
+        with device_module.stream(warmup_stream):
+            for _ in range(2):
+                self.model.compute_tail_step(
                     self.inputs,
                     noise=self.noise,
                     timesteps=self.timesteps,
                     sde_random=self.sde_random,
                 )
+        device_module.current_stream(device).wait_stream(warmup_stream)
+        device_module.synchronize(device=device)
+
+        with graph_backend.capture() as graph:
+            self.outputs = self.model.compute_tail_step(
+                self.inputs,
+                noise=self.noise,
+                timesteps=self.timesteps,
+                sde_random=self.sde_random,
+            )
         graph.replay()
         device_module.synchronize(device)
         self.graph = graph
@@ -195,7 +193,6 @@ class MingTTSTailGraph:
         return MingTTSTailOutputs(
             sampled=self.outputs.sampled[:batch_size].clone(),
             feedback_embeddings=self.outputs.feedback_embeddings[:batch_size].clone(),
-            stop_prob=self.outputs.stop_prob[:batch_size].clone(),
         )
 
 
@@ -239,7 +236,7 @@ class MingBailingMoeAttention(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -390,7 +387,7 @@ class MingBailingMoeMLP(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         intermediate_size: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         reduce_results: bool = True,
         prefix: str = "",
     ) -> None:
@@ -416,7 +413,7 @@ class MingBailingMoeMLP(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
         if self.tp_size == 1 and hidden_states.shape[0] == 0:
             return hidden_states
@@ -451,7 +448,7 @@ class MingBailingMoeSparseMoeBlock(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -493,6 +490,10 @@ class MingBailingMoeSparseMoeBlock(nn.Module):
             routed_scaling_factor=self.routed_scaling_factor,
             prefix=add_prefix("experts", prefix),
         )
+        self.topk.bind_runner_backend(
+            self.experts.runner_backend,
+            routing_method_type=self.experts.routing_method_type,
+        )
 
         num_shared_experts = int(getattr(config, "num_shared_experts", 0) or 0)
         if num_shared_experts > 0:
@@ -509,7 +510,7 @@ class MingBailingMoeSparseMoeBlock(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
         original_shape = hidden_states.shape
         hidden_states = hidden_states.view(-1, original_shape[-1])
@@ -533,7 +534,7 @@ class MingBailingMoeDecoderLayer(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -609,7 +610,7 @@ class MingBailingMoeTextModel(nn.Module):
     def __init__(
         self,
         config: BailingMoeTTSConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -716,10 +717,10 @@ class MingBailingMoeTextModel(nn.Module):
 
     def forward(
         self,
-        input_ids: Optional[torch.Tensor],
+        input_ids: torch.Tensor | None,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if input_embeds is None:
             hidden_states = self.word_embeddings(input_ids)
@@ -755,7 +756,7 @@ class MingTTSSGLangModel(nn.Module):
     def __init__(
         self,
         config: BailingMMTTSConfig | BailingMoeTTSConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -853,6 +854,7 @@ class MingTTSSGLangModel(nn.Module):
             rope_max_batch_size=aggregator_batch_capacity,
             norm_layer=norm_layer,
             qkv_layer=qkv_layer,
+            fuse_residual_norm=True,
         )
         ditar_config["execution_config"] = TalkerExecutionConfig(
             attn_backend=tail_attn_backend,
@@ -861,6 +863,7 @@ class MingTTSSGLangModel(nn.Module):
             rope_max_batch_size=2 * tail_batch_capacity,
             norm_layer=norm_layer,
             qkv_layer=qkv_layer,
+            fuse_residual_norm=True,
         )
 
         self.linear_proj_audio = Aggregator(
@@ -964,12 +967,21 @@ class MingTTSSGLangModel(nn.Module):
                 int(inputs.hidden_states.shape[0]),
                 -1,
             )
-            stop_prob = self.stop_head(inputs.hidden_states).softmax(dim=-1)[:, 0, 1]
         return MingTTSTailOutputs(
             sampled=sampled,
             feedback_embeddings=feedback,
-            stop_prob=stop_prob,
         )
+
+    @torch.no_grad()
+    def compute_stop_prob(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Stop probability per row; it depends only on the backbone hidden state."""
+        weight = self.decode_input_embedding.weight
+        with torch.autocast(
+            device_type=weight.device.type,
+            dtype=weight.dtype,
+            enabled=weight.dtype in (torch.float16, torch.bfloat16),
+        ):
+            return self.stop_head(hidden_states).softmax(dim=-1)[:, 0, 1]
 
     def make_tail_sampling_inputs(
         self,
@@ -1010,10 +1022,13 @@ class MingTTSSGLangModel(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         pp_proxy_tensors: object = None,
+        omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
-        del pp_proxy_tensors
+        """Backbone logits; omni_prefill_rids accompanies the prefill embeddings
+        and the forward does not read it, because the rows are already composed."""
+        del pp_proxy_tensors, omni_prefill_rids
 
         if input_embeds is None:
             input_embeds = getattr(forward_batch, "input_embeds", None)
@@ -1067,7 +1082,7 @@ class MingTTSSGLangModel(nn.Module):
             hidden_states=sample_hidden_states,
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         params_dict = dict(self.named_parameters())
         report = MingTTSWeightReport(
             loaded={OWNER_AR_MODEL: 0, OWNER_TTS_HEADS: 0},

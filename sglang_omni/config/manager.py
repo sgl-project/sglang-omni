@@ -12,12 +12,16 @@ from sglang_omni.utils import (
     architecture_from_hf_config,
     try_resolve_arch_from_auk_layout,
     try_resolve_arch_from_cosyvoice3_layout,
+    try_resolve_arch_from_magenta_rt3_layout,
+    try_resolve_arch_from_miburi_layout,
     try_resolve_arch_from_mistral_config,
     try_resolve_arch_from_nemo_config,
     try_resolve_arch_from_personaplex_layout,
     try_resolve_arch_from_raw_config,
+    try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
+from sglang_omni.utils.hf import is_index_translate_omni
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -39,7 +43,10 @@ def resolve_config_cls_for_model_path(model_path: str):
     hf_kwargs = {"revision": revision} if revision else {}
     hf_config = None
     try:
-        hf_config = AutoConfig.from_pretrained(repo_id, **hf_kwargs)
+        # Checkpoints with custom code fall through to the config.json readers below, so transformers never prompts.
+        hf_config = AutoConfig.from_pretrained(
+            repo_id, trust_remote_code=False, **hf_kwargs
+        )
     except (OSError, ValueError, KeyError):
         hf_config = None
 
@@ -69,10 +76,30 @@ def resolve_config_cls_for_model_path(model_path: str):
     else:
         pass
     if arch is None:
+        arch = try_resolve_arch_from_zonos3_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
+        arch = try_resolve_arch_from_miburi_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
+        arch = try_resolve_arch_from_magenta_rt3_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
         hint = f", check that revision {revision} exists" if revision else ""
         raise ValueError(
             f"Could not resolve model architecture for {model_path!r}{hint}"
         )
+    else:
+        pass
+    if arch in (
+        "Qwen3OmniMoeForConditionalGeneration",
+        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5MoeForConditionalGeneration",
+    ) and is_index_translate_omni(repo_id, revision):
+        return PIPELINE_CONFIG_REGISTRY.get_config("IndexTranslateOmni")
     else:
         pass
     return PIPELINE_CONFIG_REGISTRY.get_config(arch)
@@ -86,11 +113,19 @@ class ConfigManager:
     dynamically configure their runtime settings.
     """
 
-    def __init__(self, config: PipelineConfig | None = None):
+    def __init__(
+        self,
+        config: PipelineConfig | None = None,
+        source_patches: ConfigPatchSet | None = None,
+    ):
         self.config = config
+        # The file's own patches, so a launch can tell what the user set from a model default.
+        self.source_patches = (
+            source_patches if source_patches is not None else ConfigPatchSet()
+        )
 
     def parse_extra_args(self, args: list[str]) -> list[tuple[str, str]]:
-        """Parse the CLI arguments into ordered ``(key, value)`` pairs.
+        """Parse the CLI arguments into ordered (key, value) pairs.
 
         Pairs, not a mapping: a flag written twice must survive parsing so the
         resolver can rule on it -- two equal values are harmless, two
@@ -172,30 +207,26 @@ class ConfigManager:
         return ConfigManager(config)
 
     @staticmethod
-    def from_file(file_path: str) -> "ConfigManager":
-        """
-        Load the configuration from the file path.
-
-        The file's stages: mapping entries are folded into the
-        configuration that comes back, so callers holding a ConfigManager
-        see one settled config rather than a config plus a pile of pending
-        overrides. sgl-omni config explain wants the opposite and calls
-        sources_from_config_file directly.
-        """
-        config, patches = sources_from_config_file(file_path)
+    def from_file(
+        file_path: str, *, model_path_override: str | None = None
+    ) -> "ConfigManager":
+        """Load the file with stage settings and any model path override applied."""
+        config, patches = sources_from_config_file(
+            file_path, model_path_override=model_path_override
+        )
         if not patches:
             return ConfigManager(config)
         else:
             pass
         resolved = ConfigResolver(config).resolve(patches)
-        return ConfigManager(resolved.config)
+        return ConfigManager(resolved.config, source_patches=patches)
 
 
 def normalize_flag_key(key: str) -> str:
     """Strip the leading dashes and normalize the flag's first segment.
 
     Only the first dotted segment gets its dashes rewritten to underscores:
-    later segments can be document keys -- ``--stages.thinker.env.MY-FLAG``
+    later segments can be document keys -- --stages.thinker.env.MY-FLAG
     names an env var whose spelling must survive verbatim.
     """
     key = key.lstrip("-")

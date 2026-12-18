@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from queue import Queue
 from threading import Lock
-from typing import TYPE_CHECKING, Iterable, Optional, Tuple
+from typing import TYPE_CHECKING, Iterable
 
 import torch
 import torch.nn as nn
@@ -36,6 +36,7 @@ from sglang_omni.modules.ming_audio.flow.cfm import CFM, get_epss_timesteps
 from sglang_omni.modules.ming_audio.flow.dit import DiT
 from sglang_omni.modules.ming_audio.flow.execution import TalkerExecutionConfig
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.audio import load_with_torchaudio
 from sglang_omni.utils.audio_features import cached_fbank
 
 from .configuration_bailing_talker import MingOmniTalkerConfig
@@ -112,7 +113,7 @@ class SpkembExtractor:
         )
         return torch.tensor([embedding])
 
-    def __call__(self, waveform, **kwargs) -> Optional[torch.Tensor]:
+    def __call__(self, waveform, **kwargs) -> torch.Tensor | None:
         return self.extract_spk_embedding(waveform)
 
 
@@ -248,10 +249,7 @@ class CFMGraphExecutor:
                     runtime.synchronize()
             else:
                 pass
-            with (
-                current_platform.graph_capture_attention(),
-                graph_backend.capture(thread_local_errors=True) as graph,
-            ):
+            with graph_backend.capture(thread_local_errors=True) as graph:
                 self.graph = graph
                 (
                     self.gen_lat_placeholder,
@@ -399,7 +397,9 @@ class MingOmniTalker(nn.Module):
         self.initial_lock = threading.Lock()
         self.registered_prompt: dict = {}
         self.max_conc = config.max_conc
-        self.executor = ThreadPoolExecutor(max_workers=self.max_conc)
+        self.executor = ThreadPoolExecutor(
+            max_workers=self.max_conc, thread_name_prefix="ming-talker"
+        )
         self.sampler_pool = CFMGraphExecutorPool(
             self.config,
             self.cfm,
@@ -488,7 +488,7 @@ class MingOmniTalker(nn.Module):
 
     # ---- Weight loading ----
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         params_dict = dict(self.named_parameters())
         loaded: dict[str, set[str]] = {}
         full_packed: set[str] = set()
@@ -556,7 +556,7 @@ class MingOmniTalker(nn.Module):
         Args:
             tokenizer: If provided, sets the model tokenizer before graph init.
                        This is needed because the tokenizer must be available
-                       for ``omni_audio_generation_func``.
+                       for omni_audio_generation_func.
         """
         if tokenizer is not None:
             self.tokenizer = tokenizer
@@ -747,12 +747,9 @@ class MingOmniTalker(nn.Module):
                         inputs_embeds_placeholder.copy_(inputs_embeds)
                         cache_position_placeholder.copy_(cache_position)
 
-                        with (
-                            current_platform.graph_capture_attention(),
-                            graph_backend.capture(
-                                thread_local_errors=True
-                            ) as model_graph,
-                        ):
+                        with graph_backend.capture(
+                            thread_local_errors=True
+                        ) as model_graph:
                             outputs_placeholder = self.model(
                                 position_ids=None,
                                 cache_position=cache_position_placeholder,
@@ -1281,7 +1278,9 @@ class MingOmniTalker(nn.Module):
         speech_parts = []
         spk_emb_list = []
         for x in prompt_wav_path:
-            speech_tmp, sample_rate = torchaudio.load(x, backend="soundfile")
+            speech_tmp, sample_rate = load_with_torchaudio(
+                x, source_name="speaker prompt"
+            )
             speech_tmp1 = speech_tmp.clone()
             if sample_rate != audio_detokenizer.config.sample_rate:
                 speech_tmp = torchaudio.transforms.Resample(

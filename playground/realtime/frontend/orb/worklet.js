@@ -55,6 +55,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.target = this.initialSamples;
     this.maxJitterSamples = this.initialSamples;
     this.nativeUnitSamples = 0;
+    this.turnBased = false;
     this.generation = null;
     this.sinceUnderrun = 0;
     this.catchUp = { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 };
@@ -77,6 +78,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.fadeRemaining = 0;
     this.fadeLength = Math.max(1, Math.round(sampleRate * 0.01));
     this.playedSamples = 0;
+    this.pushedSamples = 0;
     this.statusCountdown = 0;
     this.statusEnergy = 0;
     this.statusSamples = 0;
@@ -90,6 +92,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         data.samples.responseId = data.responseId;
         this.queue.push(data.samples);
         this.queuedSamples += data.samples.length;
+        this.pushedSamples += data.samples.length;
         // A network stall lets audio pile up while the server keeps generating in
         // real time; without a cap the backlog never shrinks and playback drifts
         // behind the transcript. Skip ahead by dropping the oldest samples.
@@ -101,6 +104,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         if (data.maxSamples) this.maxSamples = data.maxSamples;
         if (data.keepSamples) this.keepSamples = data.keepSamples;
         if (data.catchUp) this.catchUp = { ...this.catchUp, ...data.catchUp };
+        if (data.turnBased !== undefined) this.turnBased = data.turnBased;
         if (data.nativeUnitSamples !== undefined) {
           this.nativeUnitSamples = Number.isSafeInteger(data.nativeUnitSamples) && data.nativeUnitSamples >= 0 ? data.nativeUnitSamples : 0;
         }
@@ -136,6 +140,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         this.started = false;
         this.fadeRemaining = this.fadeLength;
         this.playedSamples = 0;
+        this.pushedSamples = 0;
         this.dropped = 0;
         this.statusEnergy = 0;
         this.statusSamples = 0;
@@ -165,6 +170,8 @@ class PlaybackProcessor extends AudioWorkletProcessor {
   }
 
   trim(keepSamples) {
+    // Turn-based replies can arrive ahead of playback without becoming stale.
+    if (this.turnBased) return;
     while (this.queuedSamples > keepSamples && this.queue.length) {
       const chunk = this.queue[0];
       const remaining = chunk.length - this.headOffset;
@@ -186,6 +193,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
 
   // Seconds-old speech is stale in a duplex talk, so a large backlog is skipped instead of stretched.
   catchUpRate() {
+    if (this.turnBased) return 1;
     const { slow, fast, skip, slowRate, fastRate } = this.catchUp;
     const baselineSamples = Math.max(this.target, this.nativeUnitSamples);
     const backlog = (this.queuedSamples - baselineSamples) / sampleRate;
@@ -360,6 +368,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         queueMs: this.queuedSamples / sampleRate * 1000,
         targetMs: this.target / sampleRate * 1000,
         playedMs: this.playedSamples / sampleRate * 1000,
+        pushedMs: this.pushedSamples / sampleRate * 1000,
         buffering: !this.started,
         underruns: this.underruns,
         outputRms: this.statusSamples ? Math.sqrt(this.statusEnergy / this.statusSamples) : 0,

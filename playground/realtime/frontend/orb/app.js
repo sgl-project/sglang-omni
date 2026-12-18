@@ -1,29 +1,31 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession } from "./session.js";
-import { Camera } from "./camera.js";
+import { DuplexSession, registerPluginRenderer } from "./session.js";
+import { Camera, CameraControl } from "./camera.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
+import { SMPLX_MOTION, SkeletonView } from "./smplx_motion.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
-const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
+const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
 const LEVEL_FLOOR = 0.008;
 const LEVEL_GAIN = 5;
 const MIC_TALK_LEVEL = 0.12;
 const MODEL_TALK_LEVEL = 0.04;
 const CAPTION_FADE_MS = 5000;
-// Output quieter than this counts as silence when deciding to end a local interrupt.
-const QUIET_RMS = 0.01;
-const UNMUTE_QUIET_MS = 400;
 // The stop button is offered while the model has been audible this recently.
 const INTERRUPT_WINDOW_MS = 1500;
+// The server's confirmation of a stop stays on the status line this long.
+const STOPPED_HOLD_MS = 2000;
 // Speech has gaps between syllables; a mood holds this long after the last loud frame.
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "outputRow", "setOutput", "setMic", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset", "skeletonView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
+const skeleton = new SkeletonView(ui.skeletonView);
+registerPluginRenderer(SMPLX_MOTION, (event) => skeleton.push(event));
 
 function wsUrl() {
   const base = window.DEMO_WS_URL || "";
@@ -34,7 +36,7 @@ function wsUrl() {
 
 const CLOSE_MESSAGES = {
   4401: "This demo needs an access link with a token.",
-  4408: "The 10-minute limit was reached. Thanks for trying the demo!",
+  4408: "The session time limit was reached. Thanks for trying the demo!",
   4429: "Someone else is talking to the model right now, please try again in a minute.",
 };
 
@@ -60,10 +62,14 @@ let serverUp = null;
 let sessionStart = null;
 let muted = false;
 let mutedResponse = false;
-// Quiet output heard since a local interrupt; enough of it ends the mute.
-let mutedQuietMs = 0;
+// When the stop button was pressed; the mute lasts until the user speaks after it.
+let mutedAt = -Infinity;
+// When a microphone frame last carried speech, from the capture worklet's own level.
+let lastInputSpeechAt = -Infinity;
 // A response is open but has not produced audio yet.
 let awaitingAudio = false;
+// When the server last confirmed a stop with a cancelled response.done.
+let stoppedAt = -Infinity;
 let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
@@ -71,19 +77,13 @@ let warnTimer = null;
 // The camera is offered only when the server declares image input in
 // session.updated; window.DEMO_CAMERA = false hides it even then.
 const OFFER_CAMERA = window.DEMO_CAMERA !== false;
-const camera = new Camera(ui.cameraPreview);
-let startingCamera = false;
+const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
 // /v1/realtime/capabilities next to the WebSocket endpoint, unless config.js names it.
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
 const settings = new Settings(ui, { capabilitiesUrl, defaultInstructions: window.DEMO_INSTRUCTIONS || "", editableInstructions: window.DEMO_EDITABLE_INSTRUCTIONS !== false });
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 
-// Deployment-specific text comes from config.js, so one page serves any duplex model.
-if (window.DEMO_MODEL_NAME) {
-  ui.brandName.textContent = window.DEMO_MODEL_NAME;
-  document.title = `${window.DEMO_MODEL_NAME} Live`;
-}
 if (window.DEMO_NOTE) ui.note.textContent = window.DEMO_NOTE;
 
 function isOpen() {
@@ -122,17 +122,14 @@ function setButtons() {
   ui.muteBtn.setAttribute("aria-pressed", String(muted));
   ui.muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-  ui.micOn.hidden = muted;
-  ui.micOff.hidden = !muted;
-  const offerCamera = OFFER_CAMERA && Boolean(session && session.imageGranted && isReady());
-  ui.cameraBtn.hidden = !offerCamera;
-  ui.cameraBtn.disabled = startingCamera;
-  ui.cameraBtn.setAttribute("aria-pressed", String(camera.active));
-  ui.cameraBtn.setAttribute("aria-label", camera.active ? "Turn camera off" : "Turn camera on");
-  ui.cameraBtn.title = camera.active ? "Turn camera off" : "Turn camera on";
-  ui.cameraOn.hidden = !camera.active;
-  ui.cameraOff.hidden = camera.active;
-  ui.selfView.hidden = !camera.active;
+  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+  ui.micOn.toggleAttribute("hidden", muted);
+  ui.micOff.toggleAttribute("hidden", !muted);
+  // Note (ruoyu): The button stops the reply on the server only where the grant says so; elsewhere it mutes playback and the model keeps talking.
+  const stopLabel = session && session.cancellable ? "Stop the current answer" : "Mute the current answer here (the model keeps talking)";
+  ui.interruptBtn.title = stopLabel;
+  ui.interruptBtn.setAttribute("aria-label", stopLabel);
+  camera.render(OFFER_CAMERA && Boolean(session && session.imageGranted && isReady()));
   settings.lock(call);
 }
 
@@ -144,8 +141,15 @@ function levelOf(analyser) {
   analyser.getFloatTimeDomainData(samples);
   let energy = 0;
   for (let index = 0; index < samples.length; index += 1) energy += samples[index] * samples[index];
-  const rms = Math.sqrt(energy / samples.length);
+  return levelOfRms(Math.sqrt(energy / samples.length));
+}
+
+function levelOfRms(rms) {
   return Math.min(1, Math.max(0, (rms - LEVEL_FLOOR) * LEVEL_GAIN) ** 0.7);
+}
+
+function spokeSinceMute(activeSession) {
+  return activeSession.turnBased ? activeSession.lastSpeechStartedAt > mutedAt : lastInputSpeechAt > mutedAt;
 }
 
 // What the orb and the status line show, derived every frame.
@@ -157,6 +161,10 @@ function mood(micLevel, modelLevel, now) {
     if (remoteBusy) return { mood: "idle", level: 0, line: "Someone else is talking to it, try again soon" };
     return { mood: "idle", level: 0, line: "" };
   }
+  if (session.stopPending) return { mood: "thinking", level: 0, line: "Stopping…" };
+  if (now - stoppedAt < STOPPED_HOLD_MS) return { mood: "listening", level: micLevel, line: "Stopped" };
+  // Nothing of the model is heard while the stop button's mute lasts, so the line says what lifts it.
+  if (mutedResponse && !spokeSinceMute(session)) return { mood: "listening", level: micLevel, line: "Muted until you speak" };
   if (session.turnBased) return turnMood(micLevel, modelLevel, now);
   if (now - lastModelLoudAt < MODEL_HOLD_MS) return { mood: "speaking", level: modelLevel, line: "" };
   if (muted) return { mood: "idle", level: 0, line: "Microphone muted" };
@@ -185,20 +193,26 @@ function render(now) {
   const state = mood(micLevel, modelLevel, now);
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
+  skeleton.draw();
+  if (!ui.skeletonView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
 }
 
 function tick() {
-  ui.interruptBtn.disabled = mutedResponse || !isOpen() || performance.now() - lastModelLoudAt > INTERRUPT_WINDOW_MS;
+  const audible = performance.now() - lastModelLoudAt <= INTERRUPT_WINDOW_MS;
+  // A server stop is offered for the whole reply; a local mute only while there is something to hear.
+  const stoppable = Boolean(session) && session.cancellable && session.responseOpen;
+  ui.interruptBtn.disabled = mutedResponse || !isOpen() || !(audible || stoppable);
   let label;
   let pill;
   if (isOpen() && sessionStart !== null) {
-    const left = Math.max(0, SESSION_CAP_S - Math.floor((performance.now() - sessionStart) / 1000));
-    label = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
+    const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
+    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
     pill = "live";
-    if (window.DEMO_SESSION_CAP_S && left === 0) {
+    if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
       warn("Session time limit reached. Start a new conversation to continue.");
@@ -258,6 +272,9 @@ function renderTranscript() {
   ui.transcript.scrollTop = ui.transcript.scrollHeight;
   // The caption follows the answer being spoken, or the last one once it ends.
   ui.caption.textContent = paragraphs.at(-1);
+  // note (ratish): A native call can be one paragraph, so its caption follows the end; turn-based text arrives ahead of its voice.
+  ui.caption.dataset.follow = String(!session.turnBased);
+  ui.caption.scrollTop = session.turnBased ? 0 : ui.caption.scrollHeight;
 }
 
 function renderFrames() {
@@ -272,27 +289,18 @@ function setSheet(open) {
 }
 
 async function startCamera() {
-  if (startingCamera || camera.active || !session || !session.imageGranted) return;
-  startingCamera = true;
+  if (!session || !session.imageGranted) return;
   const activeSession = session;
+  const started = camera.start(activeSession, () => session === activeSession && isReady());
   setButtons();
   try {
-    await camera.start();
-    if (session !== activeSession || !isReady()) {
-      camera.stop();
-      return;
-    }
-    const params = activeSession.image;
-    activeSession.setFrameSource(() => camera.grab(params));
-    renderFrames();
+    if (await started) renderFrames();
   } finally {
-    startingCamera = false;
     setButtons();
   }
 }
 
 function stopCamera() {
-  if (session) session.setFrameSource(null);
   camera.stop();
   setButtons();
 }
@@ -319,23 +327,17 @@ async function ensurePlayback(rate) {
   await playbackContext.resume();
 }
 
-function rmsOf(samples) {
-  let energy = 0;
-  for (let index = 0; index < samples.length; index += 1) energy += samples[index] * samples[index];
-  return samples.length ? Math.sqrt(energy / samples.length) : 0;
-}
-
 // Sub-second streaming units stall on every network hiccup, so they get a deeper adaptive jitter buffer.
 const STREAMING_UNIT_MS = 500;
 const NATIVE_PLAYBACK = { jitterMs: JITTER_MS, maxJitterMs: JITTER_MS, maxMs: 2500, keepMs: 1500, catchUp: { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 } };
 const STREAMING_PLAYBACK = { jitterMs: 400, maxJitterMs: 900, maxMs: 3500, keepMs: 2200, catchUp: { slow: 0.5, fast: 1.0, skip: 2.0, slowRate: 1.06, fastRate: 1.12 } };
 
-function configurePlayback(unitMs) {
+function configurePlayback(unitMs, turnBased) {
   if (!playbackNode) return;
   const samples = (ms) => Math.round((playbackContext.sampleRate * ms) / 1000);
   const nativeUnitSamples = Number.isFinite(unitMs) && unitMs > 0 ? samples(unitMs) : 0;
   const { jitterMs, maxJitterMs, maxMs, keepMs, catchUp } = nativeUnitSamples > 0 && unitMs < STREAMING_UNIT_MS ? STREAMING_PLAYBACK : NATIVE_PLAYBACK;
-  playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples });
+  playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples, turnBased });
 }
 
 function pcm16ToFloat(bytes, sourceRate, targetRate) {
@@ -357,6 +359,9 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 
 function sessionListeners(activeSession) {
   let boundPlaybackNode = null;
+  let lastResponseId = null;
+  let afterPause = false;
+  let skippedMs = 0;
   return {
     state: (state) => {
       if (state !== "ready") stopCamera();
@@ -367,14 +372,15 @@ function sessionListeners(activeSession) {
       sessionStart = performance.now();
       await ensurePlayback(activeSession.outputRate);
       if (session !== activeSession || !isOpen()) return;
-      configurePlayback(activeSession.unitMs);
+      configurePlayback(activeSession.unitMs, activeSession.turnBased);
       const node = playbackNode;
       if (node !== boundPlaybackNode) {
         boundPlaybackNode = node;
         const generation = ++playbackGeneration;
         node.port.onmessage = ({ data }) => {
           if (session !== activeSession || playbackNode !== node || data.type !== "status" || data.generation !== generation) return;
-          const { droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen } = data;
+          const { droppedMs, rate, queueMs, targetMs, playedMs, pushedMs, buffering, underruns, outputRms, responseOpen } = data;
+          skeleton.voiceAt(skippedMs + pushedMs - queueMs, !buffering);
           activeSession.record("local", { type: "playback.status", generation, droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen });
         };
         node.port.postMessage({ type: "reset", generation });
@@ -387,28 +393,34 @@ function sessionListeners(activeSession) {
       if (!playbackNode) return;
       awaitingAudio = false;
       const samples = pcm16ToFloat(bytes, activeSession.outputRate, playbackContext.sampleRate);
-      // After a local interrupt, drop what the model is still saying. Models that
-      // answer in turns lift the mute at the next response.created; models that
-      // stream one response for the whole session lift it once they fall quiet.
       if (mutedResponse) {
-        mutedQuietMs = rmsOf(samples) < QUIET_RMS ? mutedQuietMs + (samples.length * 1000) / playbackContext.sampleRate : 0;
-        if (mutedQuietMs < UNMUTE_QUIET_MS) return;
+        // Note (ruoyu): A new response id is no proof of a new answer, a stopped model can continue the old one under it; only the user's next utterance lifts the mute, the server's speech_started where it has turn detection, the microphone's own level on a native model.
+        if (!spokeSinceMute(activeSession)) {
+          skippedMs += (samples.length / playbackContext.sampleRate) * 1000;
+          return;
+        }
         mutedResponse = false;
       }
       playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
     },
-    response: ({ open, id, status }) => {
-      if (open) mutedResponse = false;
+    response: ({ open, id, status, reason, stopConfirmed }) => {
+      // Only the server's cancelled response.done confirms a stop.
+      if (stopConfirmed) stoppedAt = performance.now();
       awaitingAudio = open;
       setButtons();
       if (playbackNode) {
+        // note (luojiaxuan): turn-based playback never trims, so once the user has taken the turn the previous reply's leftovers are dropped by its id.
+        if (open && activeSession.turnBased && lastResponseId !== null) playbackNode.port.postMessage({ type: "cancel", responseId: lastResponseId });
         if (open) playbackNode.port.postMessage({ type: "open" });
         // A cancelled reply stops now; a completed one plays out what is buffered.
         else if (status === "cancelled") playbackNode.port.postMessage({ type: "cancel", responseId: id });
         else playbackNode.port.postMessage({ type: "flush" });
       }
       // A new answer means whatever is still queued belongs to the previous one.
-      if (open && playbackNode) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
+      // note (Haoling Pu): After a response that ended on a pause the model's audio goes on in the next one, so what is queued still plays.
+      if (open && playbackNode && !activeSession.turnBased && !afterPause) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
+      if (open) lastResponseId = id;
+      afterPause = !open && status === "completed" && reason === "pause";
       renderTranscript();
     },
     text: renderTranscript,
@@ -421,6 +433,8 @@ function sessionListeners(activeSession) {
     image: () => setButtons(),
     frame: renderFrames,
     warning: (message) => warn(message),
+    // A failure ends the call, so its reason stays up until the next call.
+    failed: (message) => warn(message, true),
   };
 }
 
@@ -432,7 +446,13 @@ async function connect() {
   stopCamera();
   sessionStart = null;
   muted = false;
+  mutedResponse = false;
+  mutedAt = -Infinity;
+  stoppedAt = -Infinity;
   session = null;
+  skeleton.reset();
+  ui.skeletonView.hidden = true;
+  ui.orb.hidden = false;
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
@@ -451,6 +471,7 @@ async function connect() {
       outputModalities: options.outputModalities,
       instructions: options.instructions,
       extension: options.extension,
+      turnDetection: options.turnDetection,
     });
     activeSession.listeners = sessionListeners(activeSession);
     session = activeSession;
@@ -539,6 +560,7 @@ async function startMic() {
     pendingContext = null;
     pendingNode.port.onmessage = ({ data }) => {
       if (data.type !== "frame" || captureNode !== pendingNode) return;
+      if (!muted && levelOfRms(data.rms) > MIC_TALK_LEVEL) lastInputSpeechAt = performance.now();
       feedInput(new Int16Array(data.frame));
     };
   } finally {
@@ -552,7 +574,7 @@ async function startMic() {
 async function stopInput() {
   micGeneration += 1;
   // Frames ride on the microphone clock; drop any grab still in flight.
-  if (session) session.stopFrames();
+  camera.dropGrab();
   if (captureStream) captureStream.getTracks().forEach((track) => track.stop());
   captureStream = null;
   captureNode = null;
@@ -573,7 +595,8 @@ async function closeNow() {
 
 function interrupt() {
   mutedResponse = true;
-  mutedQuietMs = 0;
+  mutedAt = performance.now();
+  if (session) session.cancelReply();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
   setButtons();
 }
@@ -622,7 +645,13 @@ pollStatus();
 setButtons();
 tick();
 requestAnimationFrame(render);
-settings.init().catch((error) => warn(`Settings: ${error.message}`));
+settings.init().then(() => {
+  const model = window.DEMO_MODEL_NAME || settings.capabilities?.model;
+  if (model) {
+    ui.brandName.textContent = model;
+    document.title = `${model} Live`;
+  }
+}).catch((error) => warn(`Settings: ${error.message}`));
 
 ui.traceBtn.addEventListener("click", () => {
   if (!lastSession) return;

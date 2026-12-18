@@ -8,23 +8,15 @@ SGLang's scheduler/worker boundary is an explicit protocol:
   ForwardBatch.init_new applies per-forward overrides passed as explicit
   keyword arguments, never by mutating the batch.
 
-Omni owns its scheduler loop and model-runner wrapper, so it cannot rely on
-sglang.srt.managers.scheduler.Scheduler.run_batch to provide that protocol.
-This adapter is the single compatibility boundary used by both synchronous and
-lookahead execution.
-
-Upstream's protocol also splits scheduler writes and model forwards onto
-separate CUDA streams, fenced by the decode CUDA-graph read-done event. That
-two-stream contract belongs to the upstream-style overlap loop, which Omni
-refuses to run (OmniScheduler._event_loop_overlap raises), so this bridge
-is deliberately single-stream: launch-current/resolve-previous on one stream.
+This adapter handles ordinary synchronous and single-stream lookahead execution.
+Native speculative workers use OmniScheduler.run_speculative_batch for their cross-stream handoff and result completion.
 """
 
 from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 import torch
 
@@ -36,10 +28,6 @@ if TYPE_CHECKING:
     from sglang_omni.model_runner.model_worker import ModelWorker
 else:
     pass
-
-
-class SpeculativeAlgorithm(Protocol):
-    def is_none(self) -> bool: ...
 
 
 def attn_forward_context(
@@ -73,17 +61,11 @@ class SGLangExecutionBridge:
         *,
         device: torch.device,
         worker: "ModelWorker",
-        spec_algorithm: SpeculativeAlgorithm,
         future_map: "FutureMap",
+        blocking_completion: bool = False,
     ) -> None:
         from sglang.srt.managers.overlap_utils import RelayPayload
 
-        if not spec_algorithm.is_none():
-            raise NotImplementedError(
-                "Omni's SGLang execution bridge does not support speculative decoding"
-            )
-        else:
-            pass
         self.device = device
         self.worker = worker
         self.runner = worker.model_runner
@@ -93,7 +75,12 @@ class SGLangExecutionBridge:
         # note (ratish): launch first scheduling holds two steps in flight, the one just
         # launched and the one before it, so two events serve every launch.
         self.completion_events: list[torch.cuda.Event | torch.xpu.Event] = [
-            self.device_module.Event() for _ in range(2)
+            (
+                torch.cuda.Event(blocking=True)
+                if blocking_completion and device.type == "cuda"
+                else self.device_module.Event()
+            )
+            for _ in range(2)
         ]
         self.completion_event_slot: int = 0
 
@@ -137,6 +124,11 @@ class SGLangExecutionBridge:
         else:
             pass
         indices = batch.req_pool_indices
+        if batch.beam_tail is not None:
+            # Sampling covered one row per request; the beam coordinator relays the member rows.
+            indices = indices[: batch.beam_tail.num_base_rows]
+        else:
+            pass
         self.future_map.stash(
             indices,
             self.relay_payload_type(bonus_tokens=next_token_ids),

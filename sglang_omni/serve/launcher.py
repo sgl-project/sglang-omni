@@ -33,28 +33,35 @@ import signal
 import socket
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from types import FrameType
-from typing import TypedDict
+from typing import Literal, Protocol, TypedDict
 
 import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
+from sglang.srt.entrypoints.server_utils import set_prometheus_multiproc_dir
 from sglang.srt.utils.network import NetworkAddress
 
 from sglang_omni.client import Client
 from sglang_omni.client.types import GenerateChunk
 from sglang_omni.config import PipelineConfig
+from sglang_omni.config.runtime import apply_engine_writes, metrics_label_engine_writes
 from sglang_omni.http import admin_auth
 from sglang_omni.models.model_capabilities import get_model_capabilities
+from sglang_omni.native_generation.config import native_generation_metrics_enabled
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.preprocessing.resource_connector import export_media_policy
+from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SECONDS
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
+from sglang_omni.profiler.event_recorder_types import DEFAULT_MAX_EVENT_FILE_BYTES
 from sglang_omni.profiler.profiler_control import ProfilerControlClient
 from sglang_omni.proto.messages import StreamMessage
+from sglang_omni.serve.audio_metrics import OmniMetrics, create_omni_metrics
 from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.protocol import (
     DEFAULT_TTS_BATCH_MAX_ITEMS,
@@ -62,6 +69,7 @@ from sglang_omni.serve.protocol import (
     CreateSpeechRequest,
 )
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
+from sglang_omni.serve.realtime.types import ProtocolError, RuntimeLimits
 from sglang_omni.serve.server_warmup import TranscriptionWarmupRequest
 from sglang_omni.serve.services import ServiceProcesses
 from sglang_omni.serve.stage_routes import (
@@ -142,7 +150,7 @@ class PipelineUvicornServer(uvicorn.Server):
     """Keep Uvicorn's graceful handling without re-raising process signals.
 
     Uvicorn re-raises a captured SIGTERM after HTTP shutdown. That terminates
-    the interpreter before ``_run_server`` can stop spawned pipeline workers.
+    the interpreter before _run_server can stop spawned pipeline workers.
     The pipeline launcher owns child-process cleanup, so it restores the
     original handlers but deliberately consumes the already-handled signal.
 
@@ -365,6 +373,7 @@ class StartReq(BaseModel):
     config: dict[str, object] | None = None
     event_dir: str | None = None
     enable_torch: bool = True
+    event_buffer_capacity: int | None = Field(default=None, gt=0, strict=True)
 
 
 class StopReq(BaseModel):
@@ -374,6 +383,34 @@ class StopReq(BaseModel):
 class StartRequestProfileReq(BaseModel):
     run_id: str | None = None
     event_dir: str | None = None
+    event_buffer_capacity: int | None = Field(default=None, gt=0, strict=True)
+    mode: Literal["performance", "runtime"] = "performance"
+    sampling_unit: Literal["request", "session"] | None = None
+    sample_rate: float | None = Field(
+        default=None,
+        gt=0,
+        le=1,
+        allow_inf_nan=False,
+        strict=True,
+    )
+    max_event_file_bytes: int | None = Field(default=None, gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_runtime_configuration(self) -> StartRequestProfileReq:
+        if self.mode == "runtime":
+            if self.sampling_unit is None or self.sample_rate is None:
+                raise ValueError("runtime mode requires sampling_unit and sample_rate")
+            else:
+                pass
+        elif (
+            self.sampling_unit is not None
+            or self.sample_rate is not None
+            or self.max_event_file_bytes is not None
+        ):
+            raise ValueError("runtime options require mode='runtime'")
+        else:
+            pass
+        return self
 
 
 def default_event_dir(profiler_dir: str, run_id: str) -> str:
@@ -422,13 +459,23 @@ def mount_profiler_routes(
         if event_dir is not None:
             try:
                 _get_event_recorder().start(
-                    run_id=run_id, event_dir=event_dir, stage="coordinator"
+                    run_id=run_id,
+                    event_dir=event_dir,
+                    stage="coordinator",
+                    event_buffer_capacity=req.event_buffer_capacity,
                 )
-            except Exception:
+            except RuntimeError as exc:
+                logger.warning(
+                    "Failed to start coordinator request event recorder",
+                    exc_info=False,
+                )
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except Exception as exc:
                 logger.warning(
                     "Failed to start coordinator request event recorder",
                     exc_info=True,
                 )
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
         else:
             pass
         await profiler_ctl.broadcast_start(
@@ -437,6 +484,9 @@ def mount_profiler_routes(
             config=req.config,
             event_dir=event_dir,
             enable_torch=req.enable_torch,
+            event_buffer_capacity=(
+                req.event_buffer_capacity if event_dir is not None else None
+            ),
         )
         return {
             "run_id": run_id,
@@ -465,21 +515,60 @@ def mount_profiler_routes(
         else:
             pass
         try:
+            max_event_file_bytes = req.max_event_file_bytes
+            if req.mode == "runtime" and max_event_file_bytes is None:
+                max_event_file_bytes = DEFAULT_MAX_EVENT_FILE_BYTES
+            else:
+                pass
             _get_event_recorder().start(
-                run_id=run_id, event_dir=event_dir, stage="coordinator"
+                run_id=run_id,
+                event_dir=event_dir,
+                stage="coordinator",
+                event_buffer_capacity=req.event_buffer_capacity,
+                mode=req.mode,
+                sampling_unit=req.sampling_unit,
+                sample_rate=req.sample_rate,
+                max_event_file_bytes=max_event_file_bytes,
             )
-        except Exception:
+        except RuntimeError as exc:
+            logger.warning(
+                "Failed to start coordinator request event recorder",
+                exc_info=False,
+            )
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
             logger.warning(
                 "Failed to start coordinator request event recorder",
                 exc_info=True,
             )
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
         await profiler_ctl.broadcast_start(
             run_id=run_id,
             trace_path_template="",
             event_dir=event_dir,
             enable_torch=False,
+            event_buffer_capacity=req.event_buffer_capacity,
+            mode=req.mode,
+            sampling_unit=req.sampling_unit,
+            sample_rate=req.sample_rate,
+            max_event_file_bytes=max_event_file_bytes,
         )
-        return {"run_id": run_id, "event_dir": event_dir}
+        response: dict[str, str | float | int | None] = {
+            "run_id": run_id,
+            "event_dir": event_dir,
+        }
+        if req.mode == "runtime":
+            response.update(
+                {
+                    "mode": req.mode,
+                    "sampling_unit": req.sampling_unit,
+                    "sample_rate": req.sample_rate,
+                    "max_event_file_bytes": max_event_file_bytes,
+                }
+            )
+        else:
+            pass
+        return response
 
     @router.post("/stop_profile")
     async def stop(req: StopReq):
@@ -488,7 +577,7 @@ def mount_profiler_routes(
         recorder = _get_event_recorder()
         active = recorder.active_run_id() if recorder.is_active() else None
         if recorder.is_active() and (run_id is None or active == run_id):
-            recorder.stop(run_id=active)
+            recorder.stop(run_id=run_id, wait=False)
         else:
             pass
         await profiler_ctl.broadcast_stop(run_id=run_id)
@@ -501,7 +590,7 @@ def mount_profiler_routes(
         recorder = _get_event_recorder()
         active = recorder.active_run_id() if recorder.is_active() else None
         if recorder.is_active() and (run_id is None or active == run_id):
-            recorder.stop(run_id=active)
+            recorder.stop(run_id=run_id, wait=False)
         else:
             pass
         await profiler_ctl.broadcast_stop(run_id=run_id)
@@ -576,6 +665,12 @@ async def send_warmup_requests(
     return True
 
 
+class ServerReadyCallback(Protocol):
+    """Callback invoked when the server transitions to ready."""
+
+    def __call__(self) -> None: ...
+
+
 async def warm_up_server(
     server: PipelineUvicornServer,
     app: FastAPI,
@@ -586,18 +681,25 @@ async def warm_up_server(
         ChatCompletionRequest | CreateSpeechRequest | TranscriptionWarmupRequest
     ],
     timeout_s: float,
+    realtime_warmup: Callable[[float], Awaitable[None]] | None = None,
+    on_server_ready: ServerReadyCallback | None = None,
 ) -> None:
     """Mark the server up once its warmup requests have crossed every stage.
 
     A fresh process builds kernels on its first request; this keeps that cost
-    off user requests. Every process then freezes the heap warmup built. A failed
-    warmup stops the server and raises; a shutdown that starts first drops the
-    request in flight and leaves the server down.
+    off user requests. The realtime deployment's warmup, when it has one, runs
+    after the requests. Every process then freezes the heap warmup built. A
+    failed warmup stops the server and raises; a shutdown that starts first
+    drops the work in flight and leaves the server down.
     """
     while not server.started:
         await asyncio.sleep(SERVER_START_POLL_S)
-    if not requests:
+    if not requests and realtime_warmup is None:
         app.state.server_status = ServerStatus.UP
+        if on_server_ready is not None:
+            on_server_ready()
+        else:
+            pass
         await freeze_serving_gc(server, coordinator)
         return
     else:
@@ -607,7 +709,28 @@ async def warm_up_server(
         is_warmed_up = await send_warmup_requests(
             server, base_url=base_url, requests=requests, timeout_s=timeout_s
         )
-    except (httpx.HTTPError, RuntimeError) as exc:
+        if is_warmed_up and realtime_warmup is not None:
+            warmup_task = asyncio.create_task(
+                asyncio.wait_for(realtime_warmup(timeout_s), timeout_s)
+            )
+            try:
+                while not warmup_task.done() and not server.should_exit:
+                    await asyncio.wait({warmup_task}, timeout=SERVER_START_POLL_S)
+                if warmup_task.done():
+                    warmup_task.result()
+                else:
+                    is_warmed_up = False
+            finally:
+                # note (Junnan Li): run_server cancels this coroutine on shutdown, and the warmup session must not outlive the pipeline.
+                if not warmup_task.done():
+                    warmup_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await warmup_task
+                else:
+                    pass
+        else:
+            pass
+    except (httpx.HTTPError, ProtocolError, RuntimeError, TimeoutError) as exc:
         logger.error(f"Server warmup failed, stopping the server: {exc!r}")
         server.should_exit = True
         raise
@@ -620,10 +743,15 @@ async def warm_up_server(
     # it runs before the server is up, as the freeze would keep them for good.
     gc.collect()
     app.state.server_status = ServerStatus.UP
+    if on_server_ready is not None:
+        on_server_ready()
+    else:
+        pass
     await freeze_serving_gc(server, coordinator)
+    realtime_note = "" if realtime_warmup is None else " and a realtime session"
     logger.info(
-        f"Server warmup of {len(requests)} request(s) finished in "
-        f"{time.perf_counter() - start:.1f} s; the server is ready"
+        f"Server warmup of {len(requests)} request(s){realtime_note} "
+        f"and GC freeze completed in {time.perf_counter() - start:.1f} s"
     )
 
 
@@ -636,27 +764,73 @@ async def run_server(
     log_level: str = "info",
     client_kwargs: ClientOptions | None = None,
     enable_realtime: bool = False,
+    realtime_session_update_timeout_s: float | None = None,
+    realtime_idle_timeout_s: float | None = None,
     allowed_local_media_path: str | None = None,
     allowed_media_domains: list[str] | None = None,
     tts_batch_max_items: int = DEFAULT_TTS_BATCH_MAX_ITEMS,
+    enable_speech_sse_named_events: bool = False,
     skip_server_warmup: bool = False,
 ) -> None:
     """Start the pipeline and run the OpenAI server.
 
-    This is the async entry point.  For a blocking call use :func:`launch_server`.
+    This is the async entry point.  For a blocking call use launch_server.
     """
     export_media_policy(allowed_local_media_path, allowed_media_domains)
+    deployment_factory = type(pipeline_config).realtime_deployment_factory
+    realtime_timeout_overrides_seconds = {
+        timeout_name: timeout_seconds
+        for timeout_name, timeout_seconds in (
+            ("session_update_timeout_s", realtime_session_update_timeout_s),
+            ("idle_timeout_s", realtime_idle_timeout_s),
+        )
+        if timeout_seconds is not None
+    }
+    # note (Haiyang Luo): Validate overrides before starting any pipeline process.
+    RuntimeLimits(**realtime_timeout_overrides_seconds)
+    if realtime_timeout_overrides_seconds and (
+        not enable_realtime or deployment_factory is None
+    ):
+        raise ValueError(
+            "Realtime timeout overrides require --enable-realtime and a pipeline "
+            "with a shared duplex realtime deployment"
+        )
+    else:
+        pass
+    for stage in pipeline_config.stages:
+        stage.check_launch_inputs()
     # 0. Check port availability before loading models
     port = find_available_port(host, port)
     export_server_port(port)
+    metrics_label_writes = metrics_label_engine_writes(pipeline_config)
+    serves_metrics = bool(metrics_label_writes) or native_generation_metrics_enabled(
+        pipeline_config
+    )
+    omni_metrics: OmniMetrics | None = None
+    if serves_metrics:
+        pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
+        # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
+        # so it must exist before the stage processes start and import prometheus_client.
+        set_prometheus_multiproc_dir()
+        omni_metrics = create_omni_metrics()
+    else:
+        pass
 
-    async with ServiceProcesses(pipeline_config.services) as services:
+    server_start_seconds = time.monotonic()
+    async with ServiceProcesses(
+        pipeline_config.services,
+        service_startup_policy=pipeline_config.service_startup_policy,
+    ) as services:
+        pipeline_start_seconds = time.monotonic()
+        services_elapsed_seconds = pipeline_start_seconds - server_start_seconds
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
         startup_timeout = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
         await mp_runner.start(timeout=startup_timeout)
+        http_setup_start_seconds = time.monotonic()
+        pipeline_elapsed_seconds = http_setup_start_seconds - pipeline_start_seconds
         coordinator = mp_runner.coordinator
 
-        # Plans are resolved once inside ``mp_runner.start()`` (which applies
+        # Plans are resolved once inside mp_runner.start() (which applies
         # stage fusion); read them back from the runner for logging rather than
         # recomputing on the un-fused config.
         placement_plan = mp_runner.prep.placement_plan
@@ -672,9 +846,8 @@ async def run_server(
         )
         log_model_capabilities(pipeline_config)
         logger.info(
-            "Pipeline '%s' started (%d GPU(s))",
-            pipeline_config.name,
-            len(gpu_ids),
+            f"Pipeline {pipeline_config.name!r} started ({len(gpu_ids)} GPU(s)) "
+            f"in {pipeline_elapsed_seconds:.2f} s"
         )
 
         try:
@@ -694,16 +867,26 @@ async def run_server(
                 ] * num_replicas
             cl_kwargs = client_kwargs or {}
             client = Client(coordinator, **cl_kwargs)
-            deployment_factory = type(pipeline_config).realtime_deployment_factory
             if enable_realtime and deployment_factory is not None:
                 realtime_deployment: RealtimeDeployment | None = import_string(
                     deployment_factory
                 )(client, pipeline_config)
+                if realtime_timeout_overrides_seconds:
+                    realtime_deployment = replace(
+                        realtime_deployment,
+                        limits=replace(
+                            realtime_deployment.limits,
+                            **realtime_timeout_overrides_seconds,
+                        ),
+                    )
+                else:
+                    pass
             else:
                 realtime_deployment = None
+            resolved_model_name = model_name or pipeline_config.name
             app = create_app(
                 client,
-                model_name=model_name or pipeline_config.name,
+                model_name=resolved_model_name,
                 supports_image_api=pipeline_config.supports_image_api,
                 image_decode_mode=pipeline_config.image_decode_mode(),
                 image_decode_steps=pipeline_config.image_decode_steps(),
@@ -720,11 +903,17 @@ async def run_server(
                 required_speech_reference_count=(
                     pipeline_config.required_speech_reference_count
                 ),
+                speaker_embedding_size=pipeline_config.resolve_speaker_embedding_size(),
                 speech_reference_text_required=(
                     pipeline_config.speech_reference_text_required
                 ),
                 speech_reference_text_excludes_instructions=(
                     pipeline_config.speech_reference_text_excludes_instructions
+                ),
+                speech_request_validator_cls=(
+                    import_string(pipeline_config.speech_request_validator_factory)
+                    if pipeline_config.speech_request_validator_factory is not None
+                    else None
                 ),
                 additional_speech_languages=pipeline_config.additional_speech_languages,
                 max_speech_input_chars=pipeline_config.max_speech_input_chars,
@@ -738,13 +927,19 @@ async def run_server(
                 allowed_local_media_path=allowed_local_media_path,
                 allowed_media_domains=allowed_media_domains,
                 tts_batch_max_items=tts_batch_max_items,
+                enable_speech_sse_named_events=enable_speech_sse_named_events,
                 architectures=[pipeline_config.architecture],
                 audio_chunking=pipeline_config.resolved_audio_chunking,
                 interleaved_output=type(pipeline_config).interleaved_output,
+                audio_metrics=omni_metrics.audio if omni_metrics is not None else None,
             )
             profiler_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
             profiler_ctl = ProfilerControlClient(mp_runner.stage_control_endpoints)
             mount_profiler_routes(app, profiler_ctl, profiler_dir)
+            if omni_metrics is not None:
+                omni_metrics.mount(app)
+            else:
+                pass
             # Added last, and refused where a stage prefix reaches Omni's own routes.
             omni_routes = list(app.router.routes)
             for stage_name, prefixes, socket_path in mp_runner.stage_http_routes:
@@ -764,6 +959,7 @@ async def run_server(
                 port=port,
                 log_level=log_level,
                 timeout_keep_alive=KEEP_ALIVE_S,
+                ws_per_message_deflate=pipeline_config.ws_per_message_deflate,
             )
             server = PipelineUvicornServer(config)
             # note (ratish): a wildcard bind address is not a destination, so the
@@ -775,6 +971,20 @@ async def run_server(
             else:
                 loopback_host = host
             base_url = NetworkAddress(loopback_host, port).to_url()
+
+            def log_server_ready() -> None:
+                ready_seconds = time.monotonic()
+                ready_elapsed_seconds = ready_seconds - server_start_seconds
+                http_setup_and_warmup_elapsed_seconds = (
+                    ready_seconds - http_setup_start_seconds
+                )
+                logger.info(
+                    f"Server ready for {resolved_model_name!r} in {ready_elapsed_seconds:.2f} s "
+                    f"(services={services_elapsed_seconds:.2f} s, "
+                    f"pipeline={pipeline_elapsed_seconds:.2f} s, "
+                    f"http_setup_and_warmup={http_setup_and_warmup_elapsed_seconds:.2f} s)"
+                )
+
             warmup_task = asyncio.create_task(
                 warm_up_server(
                     server,
@@ -785,6 +995,12 @@ async def run_server(
                     timeout_s=float(
                         os.environ.get("SGLANG_OMNI_WARMUP_TIMEOUT", "600")
                     ),
+                    realtime_warmup=(
+                        None
+                        if skip_server_warmup or realtime_deployment is None
+                        else realtime_deployment.warmup
+                    ),
+                    on_server_ready=log_server_ready,
                 )
             )
             try:
@@ -797,7 +1013,28 @@ async def run_server(
                     await warmup_task
         finally:
             logger.info("Shutting down pipeline …")
-            await mp_runner.stop()
+            try:
+                await mp_runner.stop()
+            finally:
+                recorder = _get_event_recorder()
+                try:
+                    recorder.deactivate()
+                    finalization_complete = await asyncio.to_thread(
+                        recorder.wait_for_finalizations,
+                        DEFAULT_FINALIZATION_TIMEOUT_SECONDS,
+                    )
+                    if not finalization_complete:
+                        logger.warning(
+                            f"Coordinator profiler event finalization did not finish "
+                            f"within {DEFAULT_FINALIZATION_TIMEOUT_SECONDS:g}s"
+                        )
+                    else:
+                        pass
+                except Exception:
+                    logger.warning(
+                        "Coordinator profiler cleanup failed during shutdown",
+                        exc_info=True,
+                    )
             logger.info("Pipeline stopped.")
 
 
@@ -864,9 +1101,12 @@ def launch_server(
     log_level: str = "info",
     client_kwargs: ClientOptions | None = None,
     enable_realtime: bool = False,
+    realtime_session_update_timeout_s: float | None = None,
+    realtime_idle_timeout_s: float | None = None,
     allowed_local_media_path: str | None = None,
     allowed_media_domains: list[str] | None = None,
     tts_batch_max_items: int = DEFAULT_TTS_BATCH_MAX_ITEMS,
+    enable_speech_sse_named_events: bool = False,
     skip_server_warmup: bool = False,
 ) -> None:
     """Blocking helper: start the pipeline and OpenAI-compatible server.
@@ -879,18 +1119,21 @@ def launch_server(
             Defaults to the pipeline name.
         log_level: Uvicorn log level.
         client_kwargs: Extra keyword arguments forwarded to
-            :class:`~sglang_omni.client.Client`.
-        enable_realtime: If True, mount the WebSocket ``/v1/realtime``
+            sglang_omni.client.Client.
+        enable_realtime: If True, mount the WebSocket /v1/realtime
             endpoint (OpenAI Realtime API).
+        realtime_session_update_timeout_s: Set the timeout for the first session.update, in seconds. To keep the pipeline configuration, use None.
+        realtime_idle_timeout_s: Set the idle timeout for shared sessions, in seconds. To keep the pipeline configuration, use None.
         allowed_local_media_path: Directory that local media references in TTS
-            requests must resolve inside. ``file://`` references are disabled
+            requests must resolve inside. file:// references are disabled
             when omitted; bare local paths remain allowed by default but are
             also restricted to this directory once it is configured.
         allowed_media_domains: Domains allowed for remote TTS reference audio.
         tts_batch_max_items: Maximum items accepted by
-            ``/v1/audio/speech/batch``.
-        skip_server_warmup: Report ready without sending the pipeline's
-            warmup requests first.
+            /v1/audio/speech/batch.
+        enable_speech_sse_named_events: Add event names to speech SSE frames.
+        skip_server_warmup: Report ready without running the pipeline's
+            warmup requests or its realtime deployment's warmup first.
     """
     apply_gpu_compat_env_defaults()
     sigterm_received = False
@@ -911,9 +1154,12 @@ def launch_server(
             log_level=log_level,
             client_kwargs=client_kwargs,
             enable_realtime=enable_realtime,
+            realtime_session_update_timeout_s=realtime_session_update_timeout_s,
+            realtime_idle_timeout_s=realtime_idle_timeout_s,
             allowed_local_media_path=allowed_local_media_path,
             allowed_media_domains=allowed_media_domains,
             tts_batch_max_items=tts_batch_max_items,
+            enable_speech_sse_named_events=enable_speech_sse_named_events,
             skip_server_warmup=skip_server_warmup,
         )
         previous_handler = signal.getsignal(signal.SIGTERM)

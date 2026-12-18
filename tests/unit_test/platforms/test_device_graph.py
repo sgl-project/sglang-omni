@@ -3,20 +3,37 @@
 
 from __future__ import annotations
 
+import gc
 import inspect
-from contextlib import nullcontext
+import runpy
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace, TracebackType
+from typing import Literal
 
 import pytest
 import torch
 
+import sglang_omni.platforms.device_graph as device_graph_module
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import (
     CudaDeviceGraphBackend,
+    DeviceGraphBackend,
     NpuDeviceGraphBackend,
     XpuDeviceGraphBackend,
+    batch_capture,
+    freeze_gc_for_capture,
 )
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from tests.unit_test.fixtures.accelerator import require_device_streams
+
+
+def test_graph_backend_import_without_xpu_pool_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delattr(torch.xpu, "_POOL_HANDLE", raising=False)
+    module = runpy.run_path(inspect.getfile(CudaDeviceGraphBackend))
+
+    assert module["XpuGraphPoolHandle"] == tuple[int, int]
 
 
 def recording_module(graph_attr: str) -> SimpleNamespace:
@@ -31,6 +48,34 @@ def recording_module(graph_attr: str) -> SimpleNamespace:
         return nullcontext()
 
     return SimpleNamespace(calls=calls, graph=graph, **{graph_attr: Graph})
+
+
+def install_npu_internal_format(
+    monkeypatch: pytest.MonkeyPatch,
+    module: SimpleNamespace,
+    *,
+    initial: bool = True,
+) -> None:
+    """Back torch_npu's option getter with a fake torch.npu config/set_option."""
+
+    def set_option(options: dict[str, str]) -> None:
+        module.config.allow_internal_format = (
+            options["ALLOW_INTERNAL_FORMAT"] == "enable"
+        )
+
+    module.config = SimpleNamespace(allow_internal_format=initial)
+    module.set_option = set_option
+    monkeypatch.setattr(
+        device_graph_module,
+        "torch_npu",
+        SimpleNamespace(
+            _C=SimpleNamespace(
+                _npu_getOption=lambda name: (
+                    b"enable" if module.config.allow_internal_format else b"disable"
+                )
+            )
+        ),
+    )
 
 
 def test_cuda_backend_records_into_a_cuda_graph(monkeypatch) -> None:
@@ -79,37 +124,77 @@ def test_xpu_backend_records_into_an_xpu_graph_without_error_mode(monkeypatch) -
 
 
 @pytest.mark.parametrize("thread_local_errors", [False, True])
+@pytest.mark.parametrize("initial_internal_format", [True, False])
 def test_npu_backend_records_into_an_npu_graph(
-    monkeypatch, thread_local_errors
+    monkeypatch: pytest.MonkeyPatch,
+    thread_local_errors: bool,
+    initial_internal_format: bool,
 ) -> None:
     module = recording_module("NPUGraph")
+    install_npu_internal_format(monkeypatch, module, initial=initial_internal_format)
     monkeypatch.setattr(torch, "npu", module, raising=False)
     pool = object()
     stream = object()
+    seen_internal_format: list[bool] = []
 
     with NpuDeviceGraphBackend().capture(
         pool=pool, stream=stream, thread_local_errors=thread_local_errors
     ) as graph:
-        pass
+        seen_internal_format.append(module.config.allow_internal_format)
 
     assert isinstance(graph, module.NPUGraph)
     expected = {"npu_graph": graph, "pool": pool, "stream": stream}
     if thread_local_errors:
         expected["capture_error_mode"] = "thread_local"
     assert module.calls == [expected]
+    assert seen_internal_format == [False]
+    assert module.config.allow_internal_format is initial_internal_format
 
 
-def test_each_backend_uses_the_keyword_its_torch_context_declares() -> None:
-    """The stub tests above accept any keyword, so pin the real ones here.
+@pytest.mark.parametrize("initial_internal_format", [True, False])
+def test_npu_backend_restores_internal_formats_after_a_failed_capture(
+    monkeypatch: pytest.MonkeyPatch, initial_internal_format: bool
+) -> None:
+    module = recording_module("NPUGraph")
+    install_npu_internal_format(monkeypatch, module, initial=initial_internal_format)
+    monkeypatch.setattr(torch, "npu", module, raising=False)
 
-    Both contexts are plain Python classes that a build without the device still
-    exposes, so this runs anywhere.
-    """
-    cuda = inspect.signature(torch.cuda.graph).parameters
-    xpu = inspect.signature(torch.xpu.graph).parameters
+    with pytest.raises(RuntimeError, match="capture failed"):
+        with NpuDeviceGraphBackend().capture(
+            pool=None, stream=None, thread_local_errors=False
+        ):
+            assert module.config.allow_internal_format is False
+            raise RuntimeError("capture failed")
 
-    assert "cuda_graph" in cuda and "capture_error_mode" in cuda
-    assert "xpu_graph" in xpu and "capture_error_mode" not in xpu
+    assert module.config.allow_internal_format is initial_internal_format
+
+
+@pytest.mark.parametrize(
+    "backend,graph_keyword,has_capture_error_mode",
+    [
+        ("cuda", "cuda_graph", True),
+        pytest.param(
+            "xpu",
+            "xpu_graph",
+            False,
+            marks=pytest.mark.skipif(
+                not hasattr(torch.xpu, "graph"),
+                reason="This PyTorch build does not provide XPU graph contexts",
+            ),
+        ),
+    ],
+)
+def test_each_backend_uses_the_keyword_its_torch_context_declares(
+    backend: Literal["cuda", "xpu"],
+    graph_keyword: str,
+    has_capture_error_mode: bool,
+) -> None:
+    """Verify the real graph context keywords for each available backend."""
+    graph_context = torch.cuda.graphs.graph if backend == "cuda" else torch.xpu.graph
+    parameters = inspect.signature(graph_context).parameters
+
+    assert graph_keyword in parameters
+    assert ("capture_error_mode" in parameters) == has_capture_error_mode
 
 
 @pytest.mark.parametrize(
@@ -132,6 +217,7 @@ def test_a_capture_that_raises_still_closes_its_context(backend, monkeypatch) ->
     module.graph = lambda **kwargs: Ctx()
     module.XPUGraph = module.CUDAGraph
     module.NPUGraph = module.CUDAGraph
+    install_npu_internal_format(monkeypatch, module)
     monkeypatch.setattr(torch, "cuda", module)
     monkeypatch.setattr(torch, "xpu", module)
     monkeypatch.setattr(torch, "npu", module, raising=False)
@@ -165,6 +251,7 @@ def test_a_graph_context_that_suppresses_is_honored(backend, monkeypatch) -> Non
     module.graph = lambda **kwargs: Ctx()
     module.XPUGraph = module.CUDAGraph
     module.NPUGraph = module.CUDAGraph
+    install_npu_internal_format(monkeypatch, module)
     monkeypatch.setattr(torch, "cuda", module)
     monkeypatch.setattr(torch, "xpu", module)
     monkeypatch.setattr(torch, "npu", module, raising=False)
@@ -197,19 +284,25 @@ def test_each_backend_pools_through_its_own_module(
 @pytest.mark.parametrize(
     "backend, graph_attr, module_name",
     [
+        (
+            ROCMOmniPlatform().get_device_graph_backend(torch.device("cuda", 0)),
+            "CUDAGraph",
+            "cuda",
+        ),
         (NpuDeviceGraphBackend(), "NPUGraph", "npu"),
         (XpuDeviceGraphBackend(), "XPUGraph", "xpu"),
     ],
 )
 @pytest.mark.parametrize("inference_mode_enabled", [False, True])
 def test_backend_opens_the_capture_outside_inference_mode(
-    backend: NpuDeviceGraphBackend | XpuDeviceGraphBackend,
+    backend: DeviceGraphBackend | None,
     graph_attr: str,
     module_name: str,
     inference_mode_enabled: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Capture setup must leave cached tensors mutable outside inference mode."""
+    assert backend is not None
     begin_modes: list[bool] = []
 
     class CaptureContext:
@@ -227,6 +320,7 @@ def test_backend_opens_the_capture_outside_inference_mode(
 
     module = recording_module(graph_attr)
     module.graph = lambda **kwargs: CaptureContext()
+    install_npu_internal_format(monkeypatch, module)
     monkeypatch.setattr(torch, module_name, module, raising=False)
 
     with torch.inference_mode(inference_mode_enabled):
@@ -274,3 +368,266 @@ def test_captures_in_either_mode_leave_later_captures_working(
 
     for output in outputs:
         assert float(output) == pytest.approx(8.0, abs=1e-4)
+
+
+@pytest.mark.accelerator
+def test_a_non_reclaiming_capture_replays_and_leaves_later_captures_working() -> None:
+    device = require_device_streams()
+    backend = current_platform.get_device_graph_backend(device)
+    assert backend is not None
+    if not backend.supports_non_reclaiming_capture():
+        pytest.skip(f"{device.type} reclaims on every capture")
+    else:
+        pass
+    device_module = torch.get_device_module(device)
+    static = torch.zeros(8, device=device)
+    pool = backend.graph_pool_handle()
+    stream = device_module.Stream(device=device)
+
+    with torch.inference_mode():
+        stream.wait_stream(device_module.current_stream(device))
+        with device_module.stream(stream):
+            for _ in range(2):
+                static.cos().sum()
+        device_module.current_stream(device).wait_stream(stream)
+        entry_stream = device_module.current_stream(device)
+        with backend.capture(
+            pool=pool, stream=stream, thread_local_errors=True, reclaim_memory=False
+        ) as graph:
+            assert device_module.current_stream(device) == stream
+            replayed = static.cos().sum()
+        device_module.synchronize(device)
+        assert device_module.current_stream(device) == entry_stream
+
+        static.fill_(1.0)
+        graph.replay()
+        device_module.synchronize(device)
+        eager = static.cos().sum()
+        assert float(replayed) == pytest.approx(float(eager), abs=1e-4)
+
+    later = []
+    later_graphs = []
+    for mode in (torch.inference_mode(), torch.no_grad()):
+        with mode, backend.capture() as later_graph:
+            later.append(static.cos().sum())
+        later_graphs.append(later_graph)
+    for later_graph in later_graphs:
+        later_graph.replay()
+    device_module.synchronize(device)
+    for output in later:
+        assert float(output) == pytest.approx(float(eager), abs=1e-4)
+
+    with torch.inference_mode(), backend.capture(reclaim_memory=False) as own_stream:
+        streamless = static.cos().sum()
+    own_stream.replay()
+    device_module.synchronize(device)
+    assert float(streamless) == pytest.approx(float(eager), abs=1e-4)
+
+
+def test_freeze_gc_for_capture_reuses_sglang_and_preserves_outer_freeze(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if gc.get_freeze_count() > 0:
+        pytest.skip("Test requires an unfrozen Python GC heap")
+
+    sglang_calls: list[bool] = []
+
+    @contextmanager
+    def fake_sglang_freeze_gc(*, enable_cudagraph_gc: bool):
+        sglang_calls.append(enable_cudagraph_gc)
+        gc.collect()
+        gc.freeze()
+        try:
+            yield
+        finally:
+            gc.unfreeze()
+            gc.collect()
+
+    import sglang.srt.model_executor.runner.base_cuda_graph_runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "freeze_gc", fake_sglang_freeze_gc)
+
+    with freeze_gc_for_capture():
+        frozen_inside_outer = gc.get_freeze_count()
+        assert frozen_inside_outer > 0
+        with freeze_gc_for_capture():
+            assert gc.get_freeze_count() == frozen_inside_outer
+        # Exiting the nested guard must keep the outer freeze intact.
+        assert gc.get_freeze_count() == frozen_inside_outer
+
+    assert gc.get_freeze_count() == 0
+    assert sglang_calls == [False]
+
+
+def test_batch_capture_centralizes_stream_pool_and_explicit_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[object, ...]] = []
+    pool_handle = (3, 7)
+
+    class FakeStream:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def wait_stream(self, other: FakeStream) -> None:
+            events.append(("wait_stream", self.name, other.name))
+
+        def synchronize(self) -> None:
+            events.append(("sync", self.name))
+
+    caller_stream = FakeStream("caller")
+    capture_stream = FakeStream("capture")
+    fake_cuda = SimpleNamespace(
+        current_stream=lambda device: caller_stream,
+        Stream=lambda device: capture_stream,
+        device=lambda device: nullcontext(),
+        stream=lambda stream: nullcontext(),
+        empty_cache=lambda: events.append(("empty_cache",)),
+    )
+    monkeypatch.setattr(torch, "get_device_module", lambda device: fake_cuda)
+
+    class FakeBackend:
+        def graph_pool_handle(self) -> tuple[int, int]:
+            events.append(("pool",))
+            return pool_handle
+
+        def supports_non_reclaiming_capture(self) -> bool:
+            return True
+
+        @contextmanager
+        def capture(
+            self,
+            *,
+            pool=None,
+            stream=None,
+            thread_local_errors: bool = False,
+            reclaim_memory: bool = True,
+        ):
+            events.append(
+                ("capture", pool, stream.name, thread_local_errors, reclaim_memory)
+            )
+            yield SimpleNamespace(replay=lambda: None, reset=lambda: None)
+
+    device = torch.device("cuda", 0)
+    with batch_capture(
+        FakeBackend(),
+        device=device,
+        thread_local_errors=True,
+        freeze_gc=False,
+    ) as batch:
+        assert batch.pool == pool_handle
+        assert batch.reclaim_memory is False
+        batch.flush_allocator()
+        with batch.capture():
+            pass
+        with batch.capture():
+            pass
+        assert batch.captured_count == 2
+
+    assert events == [
+        ("wait_stream", "capture", "caller"),
+        ("pool",),
+        ("sync", "capture"),
+        ("empty_cache",),
+        ("capture", pool_handle, "capture", True, False),
+        ("capture", pool_handle, "capture", True, False),
+        ("wait_stream", "caller", "capture"),
+    ]
+
+
+def test_batch_capture_defaults_to_reclaiming_on_reclaiming_backend_and_allows_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capture_reclaim_flags: list[bool] = []
+
+    class FakeStream:
+        def wait_stream(self, other: FakeStream) -> None:
+            return None
+
+        def synchronize(self) -> None:
+            return None
+
+    fake_cuda = SimpleNamespace(
+        current_stream=lambda device: FakeStream(),
+        Stream=lambda device: FakeStream(),
+        device=lambda device: nullcontext(),
+        stream=lambda stream: nullcontext(),
+        empty_cache=lambda: None,
+    )
+    monkeypatch.setattr(torch, "get_device_module", lambda device: fake_cuda)
+
+    class ReclaimingBackend:
+        def __init__(self, non_reclaiming: bool) -> None:
+            self.non_reclaiming = non_reclaiming
+
+        def graph_pool_handle(self) -> tuple[int, int]:
+            return (1, 1)
+
+        def supports_non_reclaiming_capture(self) -> bool:
+            return self.non_reclaiming
+
+        @contextmanager
+        def capture(
+            self,
+            *,
+            pool=None,
+            stream=None,
+            thread_local_errors: bool = False,
+            reclaim_memory: bool = True,
+        ):
+            capture_reclaim_flags.append(reclaim_memory)
+            yield SimpleNamespace(replay=lambda: None, reset=lambda: None)
+
+    with batch_capture(
+        ReclaimingBackend(non_reclaiming=False),
+        device=torch.device("cuda", 0),
+        freeze_gc=False,
+    ) as batch:
+        assert batch.reclaim_memory is True
+        with batch.capture():
+            pass
+
+    with batch_capture(
+        ReclaimingBackend(non_reclaiming=True),
+        device=torch.device("cuda", 0),
+        reclaim_memory=True,
+        freeze_gc=False,
+    ) as batch:
+        assert batch.reclaim_memory is True
+        with batch.capture():
+            pass
+
+    assert capture_reclaim_flags == [True, True]
+
+
+@pytest.mark.accelerator
+def test_batch_capture_replays_multiple_shapes_on_device() -> None:
+    device = require_device_streams()
+    backend = current_platform.get_device_graph_backend(device)
+    assert backend is not None
+    device_module = torch.get_device_module(device)
+    captured_entries: list[tuple[torch.Tensor, object, torch.Tensor]] = []
+
+    with torch.inference_mode(), freeze_gc_for_capture():
+        with batch_capture(
+            backend, device=device, thread_local_errors=True
+        ) as capture_batch:
+            flushed = False
+            for index, size in enumerate((16, 8, 4)):
+                static_input = torch.zeros(size, device=device)
+                for _ in range(3 if index == 0 else 1):
+                    static_input.sin().sum()
+                if not flushed and not capture_batch.reclaim_memory:
+                    capture_batch.flush_allocator()
+                    flushed = True
+                with capture_batch.capture() as graph:
+                    output = static_input.cos().sum()
+                captured_entries.append((static_input, graph, output))
+        assert capture_batch.captured_count == 3
+
+        for static_input, graph, output in captured_entries:
+            static_input.fill_(0.5)
+            graph.replay()
+            device_module.synchronize(device)
+            expected = static_input.cos().sum()
+            assert float(output) == pytest.approx(float(expected), abs=1e-4)

@@ -1,16 +1,22 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession } from "./session.js";
+import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { Camera, CameraControl } from "./camera.js";
+import { ReplyMediaGate } from "./reply_media_gate.js";
+import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
+import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
+import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
-const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
+const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
 const LEVEL_FLOOR = 0.008;
 const LEVEL_GAIN = 5;
 const MIC_TALK_LEVEL = 0.12;
 const MODEL_TALK_LEVEL = 0.04;
 const CAPTION_FADE_MS = 5000;
+const COPY_LABEL_MS = 1500;
 // Output quieter than this counts as silence when deciding to end a local interrupt.
 const QUIET_RMS = 0.01;
 const UNMUTE_QUIET_MS = 400;
@@ -20,7 +26,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "screen", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset", "avatarView", "motionView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -32,7 +38,7 @@ function wsUrl() {
 
 const CLOSE_MESSAGES = {
   4401: "This demo needs an access link with a token.",
-  4408: "The 10-minute limit was reached. Thanks for trying the demo!",
+  4408: "The session time limit was reached. Thanks for trying the demo!",
   4429: "Someone else is talking to the model right now, please try again in a minute.",
 };
 
@@ -49,6 +55,20 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
+const mediaGate = new ReplyMediaGate({
+  post: (message, transfer) => {
+    // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
+    if (message.type === "push") videoView.voiceStarted(message.responseId);
+    if (message.type === "push") motionView.voiceStarted(message.responseId);
+    playbackNode.port.postMessage(message, transfer);
+  },
+  record: (event) => session.record("local", event),
+  isPageHidden: () => document.hidden,
+});
+const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
+const motionView = new MotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(motionView));
 let playbackAnalyser = null;
 let playbackRate = 24000;
 let eventChain = Promise.resolve();
@@ -65,7 +85,14 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
+const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
+const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
+// Note (ruoyu): an empty field is not sent, so a fresh page sends only output_modalities and the profile's prompt and
+// turn detection apply; filled fields are kept per deployment model in this browser until Reset to defaults. No text-only
+// replies: the captions and conversation.item.truncate follow audio playback, so without audio the caption stays faint
+// and a barge-in truncates at 0 ms.
+const settings = new Settings(ui, { capabilitiesUrl, defaultInstructions: window.DEMO_INSTRUCTIONS || "", offersTextOnly: false });
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 
 // Deployment-specific text comes from config.js, so one page serves any duplex model.
@@ -111,8 +138,11 @@ function setButtons() {
   ui.muteBtn.setAttribute("aria-pressed", String(muted));
   ui.muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-  ui.micOn.hidden = muted;
-  ui.micOff.hidden = !muted;
+  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+  ui.micOn.toggleAttribute("hidden", muted);
+  ui.micOff.toggleAttribute("hidden", !muted);
+  camera.render(Boolean(session && session.image && isReady()));
+  settings.lock(call);
 }
 
 // Level (0..1) from an analyser's current time-domain window.
@@ -164,6 +194,10 @@ function render(now) {
   const state = mood(micLevel, modelLevel, now);
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
+  videoView.draw();
+  if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
+  motionView.draw();
+  if (!ui.motionView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
@@ -174,10 +208,11 @@ function tick() {
   let label;
   let pill;
   if (isOpen() && sessionStart !== null) {
-    const left = Math.max(0, SESSION_CAP_S - Math.floor((performance.now() - sessionStart) / 1000));
-    label = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
+    const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
+    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
     pill = "live";
-    if (window.DEMO_SESSION_CAP_S && left === 0) {
+    if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
       warn("Session time limit reached. Start a new conversation to continue.");
@@ -220,7 +255,9 @@ async function pollStatus() {
 }
 
 function renderTranscript() {
-  const text = session ? session.transcript : "";
+  let text = session ? session.transcript : "";
+  // The transcript keeps the text of screen blocks, without the tags around them, when the reply audio skips them.
+  if (session && session.skipsScreenBlocks) text = text.replace(/<\/?screen>/gi, "");
   const paragraphs = text.split("\n").filter((line) => line.trim());
   // Audio-only models never send text; the transcript control appears with the first words.
   ui.transcriptBtn.hidden = !paragraphs.length;
@@ -228,6 +265,8 @@ function renderTranscript() {
     ui.transcript.innerHTML = '<p class="empty">What the model says will appear here.</p>';
     ui.caption.textContent = "";
     delete ui.caption.dataset.key;
+    ui.screen.hidden = true;
+    ui.screenText.textContent = "";
     return;
   }
   ui.transcript.replaceChildren(...paragraphs.map((line) => {
@@ -240,13 +279,19 @@ function renderTranscript() {
 }
 
 // The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
+// The screen shows the blocks a played progress point has passed, so it follows playback too. An earlier reply's blocks stay for follow-up questions, dimmed so that a newer reply without blocks never seems to own them.
 function renderHeard() {
+  const screen = session ? session.screen : { text: "", earlier: false };
+  ui.screen.hidden = !screen.text;
+  ui.screen.dataset.earlier = String(screen.earlier);
+  if (ui.screenText.textContent !== screen.text) ui.screenText.textContent = screen.text;
   const id = session && session.lastReplyId;
   const reply = id && session.reply(id);
   if (!reply || !reply.text) return;
   const parts = session.captionParts(id);
   const key = `${id}:${parts.heard.length}:${parts.pending.length}`;
   if (ui.caption.dataset.key === key) return;
+  const sameReply = (ui.caption.dataset.key || "").startsWith(`${id}:`);
   ui.caption.dataset.key = key;
   const heard = document.createElement("span");
   heard.className = "heard";
@@ -255,6 +300,39 @@ function renderHeard() {
   pending.className = "pending";
   pending.textContent = parts.pending;
   ui.caption.replaceChildren(heard, pending);
+  // Before the server reports progress the whole reply counts as heard, so the caption stays at its start, where playback starts.
+  const lineHeight = parseFloat(getComputedStyle(ui.caption).lineHeight);
+  let heardBottom;
+  if (reply.progress.length || reply.keptEnd !== null) {
+    heardBottom = heard.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().top + ui.caption.scrollTop;
+  } else {
+    heardBottom = 0;
+  }
+  // The line after the heard one stays in view too, unless only two lines fit: then the heard line is the last one, clear of both fades.
+  const lookahead = ui.caption.clientHeight >= 3 * lineHeight ? lineHeight : 0;
+  const lineTop = Math.ceil((heardBottom + lookahead - ui.caption.clientHeight) / lineHeight) * lineHeight;
+  const maxTop = ui.caption.scrollHeight - ui.caption.clientHeight;
+  const top = Math.min(Math.max(0, lineTop), maxTop);
+  ui.caption.scrollTo({ top, behavior: sameReply ? "smooth" : "auto" });
+  ui.caption.dataset.above = String(top > 0);
+  ui.caption.dataset.below = String(lookahead > 0 && top < maxTop - 1);
+}
+
+async function startCamera() {
+  if (!session || !session.image) return;
+  const activeSession = session;
+  const started = camera.start(activeSession, () => session === activeSession && isReady());
+  setButtons();
+  try {
+    await started;
+  } finally {
+    setButtons();
+  }
+}
+
+function stopCamera() {
+  camera.stop();
+  setButtons();
 }
 
 function setSheet(open) {
@@ -312,11 +390,14 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 function sessionListeners() {
   return {
     state: (state) => {
+      if (state !== "ready") stopCamera();
       if (state === "closed" || state === "error") stopInput();
       setButtons();
     },
     granted: async () => {
       sessionStart = performance.now();
+      // Note (Junnan Li): Follow before the await, as a reply's audio may arrive while the playback starts.
+      mediaGate.follow(session.pluginOutputPorts, drawsPluginFormat);
       await ensurePlayback(session.outputRate);
       setButtons();
       // One tap starts everything: the microphone follows the grant.
@@ -330,18 +411,24 @@ function sessionListeners() {
       // answer in turns lift the mute at the next response.created; models that
       // stream one response for the whole session lift it once they fall quiet.
       if (mutedResponse) {
+        if (session.turnBased) return;
         mutedQuietMs = rmsOf(samples) < QUIET_RMS ? mutedQuietMs + (samples.length * 1000) / playbackContext.sampleRate : 0;
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
-      playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
+      mediaGate.audio(samples, responseId);
     },
     response: ({ open, id, status }) => {
       if (open) mutedResponse = false;
+      if (open) mediaGate.open(id);
       awaitingAudio = open;
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
-      if (playbackNode && !open) playbackNode.port.postMessage({ type: status === "cancelled" ? "cancel" : "flush", responseId: id });
+      if (playbackNode && !open) mediaGate.end(id, status);
+      if (!open && status === "cancelled") {
+        videoView.drop(id);
+        motionView.drop(id);
+      }
       renderTranscript();
     },
     text: renderTranscript,
@@ -357,12 +444,19 @@ async function connect() {
   if (!window.DEMO_WS_URL) throw new Error("This page is not configured with a server address.");
   connecting = true;
   await stopInput();
+  stopCamera();
   sessionStart = null;
   muted = false;
   session = null;
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
+  mediaGate.clear();
+  videoView.reset();
+  motionView.reset();
+  ui.motionView.hidden = true;
+  ui.avatarView.hidden = true;
+  ui.orb.hidden = false;
   setButtons();
   let activeSocket = null;
   try {
@@ -370,9 +464,14 @@ async function connect() {
     await ensurePlayback(playbackRate);
     activeSocket = new WebSocket(wsUrl());
     socket = activeSocket;
+    const options = settings.sessionOptions();
     const activeSession = new DuplexSession({
       transport: (event) => activeSocket.send(JSON.stringify(event)),
       now: () => performance.now(),
+      outputModalities: options.outputModalities,
+      instructions: options.instructions,
+      extension: options.extension,
+      turnDetection: options.turnDetection,
       listeners: sessionListeners(),
     });
     session = activeSession;
@@ -400,9 +499,11 @@ async function connect() {
       connecting = false;
       socket = null;
       await stopInput();
+      stopCamera();
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
+      mediaGate.clear();
       setButtons();
       pollStatus();
     });
@@ -433,7 +534,9 @@ async function startMic() {
   let pendingContext = null;
   const stale = () => generation !== micGeneration || socket !== activeSocket || !isReady();
   try {
-    pendingStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    pendingStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...settings.micConstraint() }, video: false });
+    // Note (ruoyu): device names are only visible once the microphone permission is granted.
+    settings.refreshDevices().catch(() => {});
     if (stale()) throw new Error("the session changed while the microphone permission was pending");
     pendingContext = new AudioContext({ latencyHint: "interactive" });
     await pendingContext.audioWorklet.addModule("worklet.js");
@@ -482,6 +585,7 @@ async function stopInput() {
 async function closeNow() {
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   if (session && isOpen()) session.close();
   else if (socket) socket.close();
   setButtons();
@@ -490,7 +594,9 @@ async function closeNow() {
 function interrupt() {
   mutedResponse = true;
   mutedQuietMs = 0;
+  if (session) session.cancelReply();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   setButtons();
 }
 
@@ -504,29 +610,63 @@ ui.muteBtn.addEventListener("click", () => {
   muted = !muted;
   setButtons();
 });
+ui.cameraBtn.addEventListener("click", () => (camera.active ? stopCamera() : startCamera().catch((error) => warn(`Camera: ${error.message}`))));
 ui.interruptBtn.addEventListener("click", interrupt);
 ui.endBtn.addEventListener("click", () => closeNow().catch((error) => warn(error.message)));
 ui.transcriptBtn.addEventListener("click", () => setSheet(ui.sheet.dataset.open !== "true"));
+// A browser that refuses the clipboard gets the card's text selected instead, for the user to copy.
+ui.screenCopy.addEventListener("click", () => {
+  navigator.clipboard.writeText(ui.screenText.textContent).then(
+    () => { ui.screenCopy.textContent = "Copied"; },
+    () => {
+      document.getSelection().selectAllChildren(ui.screenText);
+      ui.screenCopy.textContent = "Selected";
+    },
+  ).then(() => setTimeout(() => { ui.screenCopy.textContent = "Copy"; }, COPY_LABEL_MS));
+});
 ui.sheetClose.addEventListener("click", () => setSheet(false));
 ui.themeBtn.addEventListener("click", () => {
   const next = isDark() ? "light" : "dark";
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem("theme", next); } catch {}
 });
+function setPanel(open) {
+  ui.settingsPanel.dataset.open = String(open);
+  ui.settingsBtn.setAttribute("aria-expanded", String(open));
+  if (open) setSheet(false);
+}
+ui.settingsBtn.addEventListener("click", () => setPanel(ui.settingsPanel.dataset.open !== "true"));
+ui.settingsClose.addEventListener("click", () => setPanel(false));
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") setSheet(false);
+  if (event.key === "Escape") {
+    setSheet(false);
+    setPanel(false);
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mediaGate.pageHidden();
 });
 try {
   const saved = localStorage.getItem("theme");
   if (saved) document.documentElement.dataset.theme = saved;
 } catch {}
 window.addEventListener("beforeunload", () => { if (session && isOpen()) session.close(); });
+// The caption's room changes with the window and with what the stage and the dock show around it.
+new ResizeObserver(() => {
+  delete ui.caption.dataset.key;
+  renderHeard();
+}).observe(ui.caption);
 setInterval(tick, 250);
 setInterval(pollStatus, STATUS_POLL_MS);
 pollStatus();
 setButtons();
 tick();
 requestAnimationFrame(render);
+settings.init().then(() => {
+  // note (ratish): The 20 MB body loads with the page, since a download that began with a call's first motion took the tunnel the call's stream needs and held its motion back for seconds.
+  const ports = (settings.capabilities && settings.capabilities.plugin_output_ports) || [];
+  if (ports.some((port) => port.format === SMPLH_FLAME_MOTION)) motionView.loadBody();
+}).catch((error) => warn(`Settings: ${error.message}`));
 
 ui.traceBtn.addEventListener("click", () => {
   if (!lastSession) return;

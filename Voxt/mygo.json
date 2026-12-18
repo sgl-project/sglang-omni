@@ -1,0 +1,30 @@
+{
+  "name": "Voxt",
+  "identifier": "dev.hehehai.voxtnew",
+  "version": "2.2.0",
+  "main": "./app",
+  "copyright": "Copyright © 2026 the SGLang-Omni Team. Licensed under the Apache License 2.0.",
+  "out": "build",
+  "urlSchemes": [
+    "voxtnew"
+  ],
+  "resources": [
+    "LICENSE",
+    "NOTICE",
+    "LICENSES"
+  ],
+  "macos": {
+    "minimumSystemVersion": "15.0",
+    "infoPlist": {
+      "CFBundleDevelopmentRegion": "en",
+      "LSApplicationCategoryType": "public.app-category.productivity",
+      "NSMicrophoneUsageDescription": "Voxt records your voice while you use its shortcut or during a meeting you start, and recognises it on this Mac, or with the speech service you set up.",
+      "NSAudioCaptureUsageDescription": "Voxt records the sound other apps play during a meeting you start, and recognises it on this Mac, or with the speech service you chose for meetings.",
+      "NSSpeechRecognitionUsageDescription": "System dictation recognises your voice with macOS's own speech recognition, on this Mac: the audio never leaves it."
+    },
+    "entitlements": "helper/Support/app.entitlements",
+    "helperEntitlements": {
+      "helper/voxtnew-helper": "helper/Support/helper.entitlements"
+    }
+  }
+}

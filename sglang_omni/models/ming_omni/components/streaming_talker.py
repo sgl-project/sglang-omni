@@ -2,8 +2,8 @@
 """Streaming talker scheduler for Ming-Omni V1.
 
 Consumes text segments emitted by the segmenter stage and produces audio
-chunks by driving ``MingOmniTalker.omni_audio_generation(stream=True, ...)``.
-Each audio chunk is published on the outbox stream channel with ``target=None``
+chunks by driving MingOmniTalker.omni_audio_generation(stream=True, ...).
+Each audio chunk is published on the outbox stream channel with target=None
 so the stage runtime forwards it directly to the coordinator (terminal).
 """
 
@@ -74,8 +74,8 @@ class RequestState:
 class MingStreamingTalkerScheduler:
     """Stream-aware scheduler that turns text segments into audio chunks.
 
-    Same inbox/outbox/start/stop/abort contract as ``SimpleScheduler`` /
-    ``MingStreamingSegmenterScheduler`` so the V1 stage runtime drives it
+    Same inbox/outbox/start/stop/abort contract as SimpleScheduler /
+    MingStreamingSegmenterScheduler so the V1 stage runtime drives it
     without branching.
     """
 
@@ -472,7 +472,7 @@ class MingStreamingTalkerScheduler:
     ) -> None:
         """Resolve relative prompt-wav paths and validate the manifest.
 
-        Mutates ``voice_dict`` in place so each entry's ``prompt_wav_path``
+        Mutates voice_dict in place so each entry's prompt_wav_path
         becomes an absolute path on disk.
         """
         if self.voice is not None and self.voice not in voice_dict:
@@ -512,7 +512,10 @@ class MingStreamingTalkerScheduler:
             pass
         from transformers import AutoTokenizer
 
-        from sglang_omni.models.ming_omni.talker import MingOmniTalker, SpkembExtractor
+        from sglang_omni.models.ming_omni.talker.modeling_ming_omni_talker import (
+            MingOmniTalker,
+            SpkembExtractor,
+        )
         from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
 
         t_start = time.perf_counter()

@@ -11,7 +11,12 @@ import numpy as np
 import torch
 from sentencepiece import SentencePieceProcessor
 
-from sglang_omni.models.personaplex.architecture import MIMI_WEIGHTS_GLOB, SAMPLE_RATE
+from sglang_omni.models.personaplex.architecture import (
+    DEFAULT_AUDIO_TEMPERATURE,
+    DEFAULT_AUDIO_TOP_K,
+    MIMI_WEIGHTS_GLOB,
+    SAMPLE_RATE,
+)
 from sglang_omni.models.personaplex.code2wav_stream import (
     PersonaPlexCode2WavScheduler,
     trim_to_caller,
@@ -43,6 +48,7 @@ from sglang_omni.models.personaplex.prompts import (
     tokenize_text_prompt,
 )
 from sglang_omni.models.personaplex.request_builders import stage_request_params
+from sglang_omni.models.personaplex.sampling import AudioSampling
 from sglang_omni.models.personaplex.session_hooks import (
     FRAMES_PER_UNIT,
     Code2WavHooks,
@@ -109,6 +115,7 @@ def prompt_preparer(
     voice_prompt_cache = StageOutputCache(
         max_bytes=voice_prompt_cache_bytes,
         size_fn=voice_prompt_size,
+        name="voice_prompt",
     )
 
     def prepare_prompt(request: OmniRequest) -> PersonaPlexState:
@@ -250,6 +257,7 @@ def create_lm_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     context_length: int | None = None,
+    depformer_cuda_graph_batch_sizes: list[int],
     server_args_overrides: dict[str, object] | None = None,
     **overrides: object,
 ) -> OmniScheduler[SGLangARRequestData]:
@@ -261,6 +269,10 @@ def create_lm_executor(
         max_running_requests=DEFAULT_LM_MAX_RUNNING_REQUESTS,
         context_length=context_length,
         enable_async_decode=enable_async_decode,
+        depformer_cuda_graph_batch_sizes=depformer_cuda_graph_batch_sizes,
+        depformer_cuda_graph_sampling=AudioSampling(
+            DEFAULT_AUDIO_TEMPERATURE, DEFAULT_AUDIO_TOP_K
+        ),
     )
     return builder.build(
         model_path,
@@ -274,6 +286,9 @@ def create_lm_executor(
 def create_session_lm_executor(
     model_path: str,
     *,
+    depformer_cuda_graph_batch_sizes: list[int],
+    audio_temperature: float,
+    audio_top_k: int,
     dtype: str | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
@@ -288,6 +303,8 @@ def create_session_lm_executor(
         # Note (Junnan Li): A unit decodes one or two frames, so async
         # lookahead past it would only be discarded.
         enable_async_decode=False,
+        depformer_cuda_graph_batch_sizes=depformer_cuda_graph_batch_sizes,
+        depformer_cuda_graph_sampling=AudioSampling(audio_temperature, audio_top_k),
     )
     return builder.build(
         model_path,
@@ -364,6 +381,7 @@ def create_session_code2wav_executor(
     *,
     max_open_sessions: int,
     max_graph_frames: int = max(FRAMES_PER_UNIT),
+    relays_agent_frames: bool = False,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
@@ -379,7 +397,8 @@ def create_session_code2wav_executor(
         max_chunk_frames=max(FRAMES_PER_UNIT),
     )
     return SessionScheduler(
-        Code2WavHooks(decode_slots), max_open_sessions=max_open_sessions
+        Code2WavHooks(decode_slots, relays_agent_frames=relays_agent_frames),
+        max_open_sessions=max_open_sessions,
     )
 
 

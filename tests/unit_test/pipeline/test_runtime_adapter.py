@@ -2,7 +2,7 @@
 """Unit tests for the stage factory kwargs resolution.
 
 Factory kwargs come from exactly two channels: the pipeline author's
-``stage_factory_kwargs`` hook (code), and the stage's typed consumer groups
+stage_factory_kwargs hook (code), and the stage's typed consumer groups
 (configuration). These tests pin the overlay order, the pass-through of
 free-form group keys, and the placement kwargs that only the launch planner
 may supply.
@@ -109,7 +109,7 @@ def test_the_author_kwarg_holds_when_the_user_says_nothing() -> None:
 
 
 def test_engine_keys_merge_over_the_authors_server_args() -> None:
-    """Both channels feed ``server_args_overrides``; per-key, config wins."""
+    """Both channels feed server_args_overrides; per-key, config wins."""
     stage = make_stage(engine={"mem_fraction_static": 0.72})
     config = HookedPipelineConfig(model_path="dummy-model", stages=[stage])
 

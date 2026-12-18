@@ -9,12 +9,13 @@ import re
 from pathlib import Path
 from typing import ClassVar, TypedDict
 
+from sglang.srt.utils.device import is_gfx942_supported
+
 from sglang_omni.config import (
     CustomVoiceConfig,
     EngineStageConfig,
     FactoryArgs,
     PipelineConfig,
-    ProcessConfig,
     StageConfig,
 )
 from sglang_omni.config.runtime import (
@@ -22,18 +23,28 @@ from sglang_omni.config.runtime import (
     resolve_stage_typed_kwargs,
 )
 from sglang_omni.config.schema import stage_process_name
+from sglang_omni.config.topology import (
+    compile_logical_processes,
+    resolve_coordinator_max_in_flight,
+)
 from sglang_omni.platforms import current_platform
 from sglang_omni.serve.protocol import CreateSpeechRequest
 from sglang_omni.serve.server_warmup import warmup_tone_wav_bytes
 from sglang_omni.utils.json import JsonValue
 
 _PKG = "sglang_omni.models.qwen3_tts"
+# CPU has no accelerator placement id.
+_DEFAULT_STAGE_GPU: int | None = None if current_platform.is_cpu() else 0
 _QWEN3_TTS_CUSTOM_VARIANT_MARKERS = (
     "custom_voice",
     "customvoice",
     "voice_design",
     "voicedesign",
 )
+QWEN3_TTS_MAX_RUNNING_REQUESTS = 64
+QWEN3_TTS_MAX_QUEUED_REQUESTS = 64
+# note (ericligit05): KiB, the unit torch reads HIPBLASLT_WORKSPACE_SIZE in.
+ROCM_HIPBLASLT_WORKSPACE_KIB = "1"
 
 
 class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
@@ -44,7 +55,9 @@ class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
     initial_cuda_graph: bool
     followup_cuda_graph: bool
     async_decode: bool
-    running_stream_count: int
+    max_in_flight: int | None
+    codec_state_slots: int | None
+    shares_engine_speech_tokenizer: bool
 
 
 class Qwen3TTSPipelineConfig(PipelineConfig):
@@ -62,15 +75,17 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
 
     @classmethod
     def generation_admission_defaults(cls) -> dict[str, int]:
-        from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
-
-        defaults = Qwen3TtsEngineBuilder().generation_defaults(dtype="bfloat16")
-        return {k: defaults[k] for k in ("max_running_requests", "max_queued_requests")}
+        # note (ratish): constants here, so the launcher reads them without importing the engine.
+        return {
+            "max_running_requests": QWEN3_TTS_MAX_RUNNING_REQUESTS,
+            "max_queued_requests": QWEN3_TTS_MAX_QUEUED_REQUESTS,
+        }
 
     model_path: str
     # note (0xtoward): Keep deterministic inference opt-in because it serializes
     # preprocessing and vocoder decoding and disables the vocoder CUDA graphs,
     # reducing throughput.
+
     enable_deterministic_inference: bool = False
     stages: list[StageConfig] = [
         StageConfig(
@@ -90,7 +105,7 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             process="pipeline",
             factory_path=f"{_PKG}.stages.create_vocoder_executor",
             factory=FactoryArgs(dtype="bfloat16"),
-            gpu=0,
+            gpu=_DEFAULT_STAGE_GPU,
             terminal=True,
             can_accept_stream_before_payload=True,
         ),
@@ -99,11 +114,26 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             process="pipeline",
             factory_path=f"{_PKG}.stages.create_sglang_tts_engine_executor",
             factory=FactoryArgs(dtype="bfloat16"),
-            gpu=0,
+            gpu=_DEFAULT_STAGE_GPU,
             next="vocoder",
             stream_to=["vocoder"],
         ),
     ]
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        process = stage_process_name(self.stage_named(stage_name))
+        written = "HIPBLASLT_WORKSPACE_SIZE" in self.env_defaults or any(
+            "HIPBLASLT_WORKSPACE_SIZE" in stage.env
+            for stage in self.stages
+            if stage_process_name(stage) == process
+        )
+        if current_platform.is_rocm() and not written and is_gfx942_supported():
+            # note (ericligit05): hipBLASLt's split-K GEMMs hang captured graphs on gfx942 when they share a handle, and a 1 KiB workspace leaves them no room.
+            env_defaults["HIPBLASLT_WORKSPACE_SIZE"] = ROCM_HIPBLASLT_WORKSPACE_KIB
+        else:
+            pass
+        return env_defaults
 
     def preprocessing_in_own_process(self) -> bool:
         stages = {stage.name: stage for stage in self.stages}
@@ -119,37 +149,26 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             pass
         if stage_name == "vocoder":
             engine_stage = self.stage_named("tts_engine")
-            # note (Haoling Pu): the overrides the engine factory receives, where
-            # engine.* and factory.server_args_overrides both land.
-            server_args_overrides = {
-                **resolve_stage_factory_kwargs(engine_stage, self).get(
-                    "server_args_overrides", {}
-                ),
-                **resolve_stage_typed_kwargs(engine_stage).get(
-                    "server_args_overrides", {}
-                ),
-            }
-            if "max_running_requests" in server_args_overrides:
-                running_request_count = int(
-                    server_args_overrides["max_running_requests"]
-                )
-            else:
-                running_request_count = type(self).generation_admission_defaults()[
-                    "max_running_requests"
-                ]
+            logical_process_plan, _ = compile_logical_processes(self)
+            # note (ratish): a stream keeps its Codec slot from its first decode to its last, after its engine slot frees, and no replica has a cap of its own, so one vocoder replica may hold every request the coordinator admits.
+            max_in_flight = resolve_coordinator_max_in_flight(
+                self, logical_process_plan=logical_process_plan
+            )
             engine_process = stage_process_name(engine_stage)
-            if stage_process_name(self.stage_named(stage_name)) == engine_process:
-                # note (Haoling Pu): each replica of a shared process decodes the
-                # streams its own engine runs.
-                kwargs["running_stream_count"] = running_request_count
-            else:
-                # note (Haoling Pu): requests bind to vocoder replicas round-robin
-                # with no per-replica cap, so one replica may hold every stream
-                # the engine replicas run together.
-                kwargs["running_stream_count"] = (
-                    running_request_count
-                    * self.processes.get(engine_process, ProcessConfig()).num_replicas
+            vocoder_stage = self.stage_named(stage_name)
+            vocoder_process = stage_process_name(vocoder_stage)
+            vocoder_settings = resolve_stage_typed_kwargs(vocoder_stage)
+            engine_settings = resolve_stage_typed_kwargs(engine_stage)
+            # note (ratish): a process's stages share one GPU, and the tokenizer loader keeps one copy per checkpoint, device, dtype and attention implementation there; a separate frontend loads its own copy before a vocoder in its process, so only the engine's copy is one the vocoder loads first.
+            kwargs["shares_engine_speech_tokenizer"] = (
+                vocoder_process == engine_process
+                and all(
+                    vocoder_settings.get(name) == engine_settings.get(name)
+                    for name in ("model_path", "device", "dtype", "attn_implementation")
                 )
+            )
+            kwargs["max_in_flight"] = max_in_flight
+            kwargs["codec_state_slots"] = max_in_flight
         else:
             pass
         # The vocoder captures its decode graphs during the asynchronous decode
@@ -206,6 +225,16 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             **resolve_stage_typed_kwargs(engine_stage),
         }
         return load_qwen3_tts_checkpoint_config(engine_factory_kwargs["model_path"])
+
+    def resolve_speaker_embedding_size(self) -> int | None:
+        checkpoint_config = self.load_engine_checkpoint_config()
+        model_type = normalize_qwen3_tts_model_type(
+            checkpoint_config.get("tts_model_type")
+        )
+        if model_type != "base":
+            return None
+        else:
+            return int(checkpoint_config["speaker_encoder_config"]["enc_dim"])
 
     def resolve_custom_voice_config(self) -> CustomVoiceConfig | None:
         checkpoint_config = self.load_engine_checkpoint_config()

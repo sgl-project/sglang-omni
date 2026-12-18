@@ -1,0 +1,104 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+)
+
+// Keep the controls visible until the task and its background services stop.
+func (a *app) tasksBusy() bool {
+	if a.tasks.sending || a.tasks.setup.busy || (a.sess.Task && a.sess.State.Live()) {
+		return true
+	}
+	for _, item := range a.tasks.items {
+		if !item.atRest() || item.inserting || item.services != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) setTasksOn(on bool) {
+	if on == a.prefs.Features.TasksOn || (!on && a.tasksBusy()) {
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = on })
+	if on {
+		a.openTasks()
+	} else {
+		if a.router.Path() == tasksPath {
+			a.router.Replace("/home")
+			a.pageShown("/home")
+		}
+		a.panel.selected = false
+		a.closeIdleTaskRuns()
+		a.syncTaskPanel()
+	}
+	a.overlaySync()
+}
+
+func (a *app) closeIdleTaskRuns() {
+	if warm := a.tasks.warm; warm != nil {
+		a.tasks.warm = nil
+		a.async(warm.Close)
+	}
+	for _, item := range a.tasks.items {
+		a.leaveTaskRun(item)
+	}
+}
+
+func (a *app) tasksSettingsModel() settingsTasksViewState {
+	return buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+}
+
+func (a *app) chooseTasksFolder() {
+	chooseFolder(a, i18n.T("Choose the task folder"), i18n.T("Choose"), func(dir string) {
+		// Tasks that ask still write in their folder without asking: not all
+		// of the home.
+		if rel, err := filepath.Rel(dir, a.homeDir); err != nil || rel != ".." && !strings.HasPrefix(rel, "../") {
+			a.toast(i18n.T("That folder holds your whole home folder. Choose another one."))
+			return
+		}
+		a.updateSettings(func(s *settings.Settings) { s.Features.TaskDir = dir })
+	})
+}
+
+// setTaskAsk chooses whether tasks ask before they go beyond their
+// folder. It is read as a task's process starts.
+func (a *app) setTaskAsk(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = on })
+}
+
+func (a *app) taskBackupDir() string { return filepath.Join(a.harnessDir(), "Backups") }
+
+func (a *app) setTaskBackup(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskBackup = on })
+}
+
+func (a *app) showTaskBackups(versions bool) {
+	dir := a.taskBackupDir()
+	if versions {
+		dir = filepath.Join(a.taskHome(), "Versions")
+	}
+	a.async(func() {
+		err := os.MkdirAll(dir, 0700)
+		info, statErr := os.Lstat(dir)
+		a.post(func() {
+			if err != nil || statErr != nil || !info.IsDir() {
+				a.toast(i18n.T("Could not open the backup folder."))
+				return
+			}
+			a.openStorageFolder(dir)
+		})
+	})
+}
+
+func (a *app) setTaskKeys(keys string) {
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Task = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
+	})
+}

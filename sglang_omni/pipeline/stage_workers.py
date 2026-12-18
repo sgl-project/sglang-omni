@@ -12,8 +12,9 @@ import queue
 import re
 import sys
 import time
+import traceback
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
@@ -21,6 +22,7 @@ from multiprocessing.sharedctypes import Synchronized
 from multiprocessing.synchronize import Event
 from typing import Literal, Sequence
 
+import torch
 from sglang.srt.utils import kill_itself_when_parent_died
 from torch._dynamo.callback import CallbackArgs, callback_handler
 
@@ -31,7 +33,7 @@ from sglang_omni.config.runtime import (
 from sglang_omni.pipeline.control_plane import StageControlPlane
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
 from sglang_omni.pipeline.stage.input import AggregatedInput, DirectInput
-from sglang_omni.pipeline.stage.runtime import Stage
+from sglang_omni.pipeline.stage.runtime import ProcessFailureCallback, Stage
 from sglang_omni.pipeline.stage.stream_queue import StreamQueue
 from sglang_omni.pipeline.tp_control import (
     TPFollowerControlPlane,
@@ -39,17 +41,25 @@ from sglang_omni.pipeline.tp_control import (
     TPWorkQueueMessage,
 )
 from sglang_omni.platforms import current_platform, get_platform_spec
+from sglang_omni.profiler.event_recorder import (
+    DEFAULT_FINALIZATION_TIMEOUT_SECONDS,
+    get_recorder,
+)
 from sglang_omni.proto import AbortMessage, AdminResultMessage
 from sglang_omni.scheduling.message import StageScheduler
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
 )
-from sglang_omni.utils.gpu_memory import gpu_startup_lock
+from sglang_omni.utils.gpu_memory import StartupLockWaitCallback, gpu_startup_lock
 from sglang_omni.utils.imports import import_string
 from sglang_omni.utils.ipc_weights import prepare_weight_share_process_compat
 from sglang_omni.utils.logging import configure_dependency_loggers
-from sglang_omni.utils.process import exit_without_teardown
+from sglang_omni.utils.process import (
+    exit_without_teardown,
+    register_prewarm_cuda_ipc_handle,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +68,12 @@ logger = logging.getLogger(__name__)
 class StageLaunchConfig:
     """Resolved launch metadata for one logical stage instance.
 
-    ``StageWorkerProcessSpec`` is the OS-process payload. A worker process may
+    StageWorkerProcessSpec is the OS-process payload. A worker process may
     carry multiple launch configs for colocated non-TP stages, while TP ranks
     each get their own launch config and process.
 
     All string references (factory, merge_fn) are dotted import
-    paths resolved by the child via :func:`import_string`.
+    paths resolved by the child via import_string.
     """
 
     # Identity
@@ -133,6 +143,8 @@ class StageLaunchConfig:
     is_stream_receiver: bool = False
     can_accept_stream_before_payload: bool = False
     disable_direct_cuda_ipc_payload: bool = False
+    torch_profiler_owner: bool = False
+    torch_profiler_process_has_owner: bool = False
 
     # Same-process full payload wiring
     same_process_targets: set[str] = field(default_factory=set)
@@ -191,12 +203,13 @@ class StageWorkerProcessSpec:
     startup_progress: Synchronized | None = field(
         default=None, repr=False, compare=False
     )
+    failure_event: Event | None = field(default=None, repr=False, compare=False)
 
 
 def get_worker_process_env(spec: StageWorkerProcessSpec) -> dict[str, str]:
     """Return the spawn-time env overrides for *spec*.
 
-    Hard invariant: a TP stage (``tp_size > 1``) must own its OS process
+    Hard invariant: a TP stage (tp_size > 1) must own its OS process
     exclusively. Its CUDA env remap and NCCL settings depend on being the sole
     tenant, so mixing a TP stage with any other stage in the same process group
     is a placement bug. A stage that owns native child processes also owns its
@@ -355,6 +368,7 @@ class StageGroup:
         self._processes: list[BaseProcess] = (
             []
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        self.failure_events: list[Event] = []
         self.ready_events: list[Event] = []
         self.startup_error_channels: list[Queue[str]] = []
         self.startup_progress: list[Synchronized] = []
@@ -403,7 +417,7 @@ class StageGroup:
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     def process_start_attempts(self) -> set[str]:
-        """Return process names whose ``Process.start()`` was called."""
+        """Return process names whose Process.start() was called."""
         return set(
             self._process_start_attempts
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -416,13 +430,16 @@ class StageGroup:
         """Spawn the OS process(es) owned by this group."""
         for spec in self.process_specs:
             event = ctx.Event()
+            failure_event = ctx.Event()
             startup_error_channel = ctx.Queue()
             progress = ctx.Value("q", 0)
             proc_name = process_name(spec)
             proc = ctx.Process(
                 target=stage_process_main,
                 args=(
-                    replace(spec, startup_progress=progress),
+                    replace(
+                        spec, startup_progress=progress, failure_event=failure_event
+                    ),
                     event,
                     startup_error_channel,
                 ),
@@ -446,6 +463,7 @@ class StageGroup:
             self._processes.append(
                 proc
             )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            self.failure_events.append(failure_event)
             self.ready_events.append(event)
             self.startup_error_channels.append(startup_error_channel)
             self.startup_progress.append(progress)
@@ -477,6 +495,26 @@ class StageGroup:
         reported = [False] * len(self.ready_events)
 
         while True:
+            failure_summary = self.failure_summary()
+            if failure_summary:
+                details = ""
+                for failure_event, startup_error_channel in zip(
+                    self.failure_events, self.startup_error_channels
+                ):
+                    if failure_event.is_set():
+                        try:
+                            traceback_text = startup_error_channel.get(timeout=0.2)
+                        except queue.Empty:
+                            pass
+                        else:
+                            details += f"\nStartup failure detail:\n{traceback_text}"
+                    else:
+                        pass
+                raise RuntimeError(
+                    f"Stage process failure during startup: {failure_summary}{details}"
+                )
+            else:
+                pass
             now = time.monotonic()
             pending: Event | None = None
             remaining = timeout
@@ -539,6 +577,16 @@ class StageGroup:
             else:
                 pass
             await loop.run_in_executor(None, pending.wait, min(remaining, 1.0))
+
+    def failure_summary(self) -> str:
+        """Identify workers that reported a fatal error before exiting."""
+        return ", ".join(
+            f"{spec.process_name} (pid={process.pid})"
+            for spec, process, failure_event in zip(
+                self.process_specs, self.processes, self.failure_events
+            )
+            if failure_event.is_set()
+        )
 
     def any_dead(self) -> bool:
         """Return True if any process in the group exited while runner is active."""
@@ -604,6 +652,7 @@ class StageGroup:
         finally:
             self.close_control_channels()
             self._processes.clear()  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            self.failure_events.clear()
             self.ready_events.clear()
             self.startup_error_channels.clear()
             self.startup_progress.clear()
@@ -612,6 +661,27 @@ class StageGroup:
 # Set by the parent when it narrows a stage that owns native child processes
 # to its GPUs, so the child maps placement to local device ids.
 NATIVE_GPUS_NARROWED_ENV = "SGLANG_OMNI_NATIVE_GPUS_NARROWED"
+
+
+def finalize_stage_process_recorder(log: logging.Logger) -> None:
+    """Bound recorder finalization at the stage process shutdown boundary."""
+    try:
+        recorder = get_recorder()
+        recorder.deactivate()
+        finalization_complete = recorder.wait_for_finalizations(
+            timeout_seconds=DEFAULT_FINALIZATION_TIMEOUT_SECONDS
+        )
+        if not finalization_complete:
+            log.warning(
+                f"Stage process profiler event finalization did not finish within "
+                f"{DEFAULT_FINALIZATION_TIMEOUT_SECONDS:g}s"
+            )
+        else:
+            pass
+    except Exception:
+        log.warning(
+            "Stage process profiler cleanup failed during shutdown", exc_info=True
+        )
 
 
 def stage_process_main(
@@ -651,7 +721,7 @@ def stage_process_main(
             prepare_accelerator_environment(stage_spec, log)
         apply_gpu_compat_env_defaults()
         prepare_weight_share_process_compat()
-        run_process(spec, ready_event, log)
+        run_process(spec, ready_event, log, startup_error_channel)
     except (KeyboardInterrupt, SystemExit) as exc:
         destroy_torch_distributed_process_group(log)
         reclaim_process_gpu_memory(
@@ -659,6 +729,7 @@ def stage_process_main(
             log,
             reason=f"stage process {spec.process_name} terminated during startup",
         )
+        finalize_stage_process_recorder(log)
         if isinstance(exc, SystemExit):
             raise
         else:
@@ -668,11 +739,17 @@ def stage_process_main(
         # interrupted child had.
         exit_without_teardown(1)
     except Exception as exc:
-        import traceback
-
         traceback_text = "".join(
             traceback.format_exception(type(exc), exc, exc.__traceback__)
         )
+        if startup_error_channel is not None:
+            startup_error_channel.put(traceback_text)
+        else:
+            pass
+        if spec.failure_event is not None:
+            spec.failure_event.set()
+        else:
+            pass
         with suppress(Exception):
             traceback.clear_frames(exc.__traceback__)
         log.error("Stage process %s failed\n%s", spec.process_name, traceback_text)
@@ -682,14 +759,12 @@ def stage_process_main(
             log,
             reason=f"stage process {spec.process_name} exit after failure",
         )
-        if startup_error_channel is not None:
-            startup_error_channel.put(traceback_text)
-        else:
-            pass
+        finalize_stage_process_recorder(log)
         sys.exit(1)
     # note (Richard Wang): tearing down every module and object of a stage that
     # held a model takes seconds after the stage stopped, and the server's stop
     # waits for it, while the operating system releases the process at exit.
+    finalize_stage_process_recorder(log)
     exit_without_teardown(0)
 
 
@@ -704,31 +779,82 @@ def report_startup_progress(spec: StageWorkerProcessSpec) -> None:
         progress.value += 1
 
 
+# note (db-ol): held so torch cannot reset its CUDA IPC ref counter file mid export.
+_cuda_ipc_warm_shares: list[torch.Tensor] = []
+
+
+def prewarm_cuda_ipc_export(spec: StageWorkerProcessSpec, log: logging.Logger) -> None:
+    """Hold one CUDA IPC share before constructing stages when this process has a GPU.
+
+    The ref counter file is process global, so the single threaded held slot keeps a
+    later export from being reset, up to the file rollover the relay pool never hits.
+    """
+    if not (current_platform.is_cuda() or current_platform.is_rocm()):
+        return
+    else:
+        pass
+    gpu_ids = stage_gpu_ids(host_owned_stage_specs(spec))
+    if not gpu_ids:
+        return
+    else:
+        pass
+    tensor = torch.empty(1, dtype=torch.uint8, device=f"cuda:{gpu_ids[0]}")
+    shared = (
+        tensor.untyped_storage()._share_cuda_()
+    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    _cuda_ipc_warm_shares.append(tensor)
+    register_prewarm_cuda_ipc_handle(shared[4])
+    log.info(f"Warmed CUDA IPC on cuda:{gpu_ids[0]} before constructing stages")
+
+
 def run_process(
     spec: StageWorkerProcessSpec,
     ready_event: Event,
     log: logging.Logger,
+    startup_error_channel: Queue[str] | None = None,
 ) -> None:
     """Construct and drive all stages owned by one OS process.
 
     Multi-stage semantics (since the topology PR):
-    - All stages in ``spec.stage_specs`` share this OS process and one asyncio
-      event loop. ``asyncio.gather`` runs them concurrently; **if any stage
-      raises, the whole process exits** and ``MultiProcessPipelineRunner``'s
-      ``_monitor_children`` will fail-all in-flight requests on the
+    - All stages in spec.stage_specs share this OS process and one asyncio
+      event loop. asyncio.gather runs them concurrently; **if any stage
+      raises, the whole process exits** and MultiProcessPipelineRunner's
+      _monitor_children will fail-all in-flight requests on the
       coordinator. There is no per-stage failure isolation inside one process
       group.
-    - Scheduler construction is serialized by :func:`gpu_startup_lock` per GPU
-      inside :func:`_construct_scheduler` — so when N stages on the same GPU
-      live in this process, cold-start time degrades from ``max`` to ``sum``
+    - Scheduler construction is serialized by gpu_startup_lock per GPU
+      inside _construct_scheduler — so when N stages on the same GPU
+      live in this process, cold-start time degrades from max to sum
       across them.
     """
     local_dispatcher = LocalStageDispatcher()
     stages: list[Stage] = []
+    failure_reported = False
+
+    def report_failure(exc: BaseException) -> None:
+        nonlocal failure_reported
+        # note (Richard Wang): an orderly SIGINT stop raises KeyboardInterrupt or asyncio cancellation here, so only an Exception is a stage failure.
+        if failure_reported or not isinstance(exc, Exception):
+            return
+        else:
+            pass
+        if startup_error_channel is not None:
+            startup_error_channel.put("".join(traceback.format_exception(exc)))
+        else:
+            pass
+        if spec.failure_event is not None:
+            spec.failure_event.set()
+        else:
+            pass
+        failure_reported = True
 
     # note (Richard Wang): each finished torch.compile frame counts as startup
     # progress, since a cold compile and autotune can run for many minutes.
     def on_compile_end(_args: CallbackArgs) -> None:
+        report_startup_progress(spec)
+
+    # note (Yuanfan Chen): a process queued on its GPU's startup lock is not stalled, and the process holding the lock still answers to its own deadline.
+    def on_startup_lock_wait() -> None:
         report_startup_progress(spec)
 
     callback_handler.register_end_callback(on_compile_end)
@@ -748,6 +874,9 @@ def run_process(
             ready_event.set()
             tasks = [asyncio.create_task(stage.run()) for stage in stages]
             await asyncio.gather(*tasks)
+        except BaseException as exc:
+            report_failure(exc)
+            raise
         finally:
             for task in tasks:
                 task.cancel()
@@ -762,18 +891,27 @@ def run_process(
                     pass
 
     try:
+        prewarm_cuda_ipc_export(spec, log)
         for stage_spec in spec.stage_specs:
             stages.append(
                 construct_stage(
                     stage_spec,
                     log,
                     local_dispatcher=local_dispatcher,
+                    process_failure_callback=(
+                        spec.failure_event.set
+                        if spec.failure_event is not None
+                        else None
+                    ),
+                    startup_lock_wait_callback=on_startup_lock_wait,
+                    process_cache_owner=spec.stage_specs[0].stage_name,
                 )
             )
             report_startup_progress(spec)
         local_dispatcher.register_many(stages)
         asyncio.run(_start_and_run())
-    except BaseException:
+    except BaseException as exc:
+        report_failure(exc)
         cleanup_constructed_stages(
             stages,
             log,
@@ -859,8 +997,6 @@ def reclaim_process_gpu_memory(
         pass
     gc.collect()
     try:
-        import torch
-
         if current_platform.is_cpu():
             return
         else:
@@ -898,6 +1034,10 @@ def construct_stage(
     spec: StageLaunchConfig,
     log: logging.Logger,
     local_dispatcher: LocalStageDispatcher | None = None,
+    process_failure_callback: ProcessFailureCallback | None = None,
+    startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    process_cache_owner: str | None = None,
 ) -> Stage:
     gpu_id = spec.gpu_id
     # A stage whose native engine owns subprocesses never computes in this
@@ -918,7 +1058,10 @@ def construct_stage(
         spec.tp_size,
     )
 
-    scheduler = construct_scheduler(spec, gpu_id, log)
+    stage_caches = StageCacheRegistry()
+    scheduler = construct_scheduler(
+        spec, gpu_id, log, startup_lock_wait_callback, stage_caches=stage_caches
+    )
 
     def _target_list(targets: str | list[str] | None) -> list[str]:
         if targets is None:
@@ -1080,6 +1223,7 @@ def construct_stage(
 
     # --- Construct Stage ---
     stage = Stage(
+        process_failure_callback=process_failure_callback,
         name=spec.stage_name,
         role=spec.role,
         get_next=get_next,
@@ -1093,6 +1237,8 @@ def construct_stage(
         input_handler=input_handler,
         comm_config=spec.comm_config,
         scheduler=scheduler,
+        stage_caches=stage_caches,
+        process_cache_owner=process_cache_owner,
         project_payload=project_payload or None,
         stream_targets=spec.stream_targets or None,
         get_stream_done_targets=get_stream_done_targets,
@@ -1103,6 +1249,8 @@ def construct_stage(
         local_dispatcher=local_dispatcher,
         can_accept_stream_before_payload=spec.can_accept_stream_before_payload,
         disable_direct_cuda_ipc_payload=spec.disable_direct_cuda_ipc_payload,
+        torch_profiler_owner=spec.torch_profiler_owner,
+        torch_profiler_process_has_owner=spec.torch_profiler_process_has_owner,
         tp_fanout=tp_fanout,
         is_terminal=spec.is_terminal,
         replica_topology=spec.replica_topology or None,
@@ -1142,8 +1290,6 @@ def apply_total_reserve_cap(
         return
     else:
         pass
-    import torch
-
     if not torch.cuda.is_available():
         return
     else:
@@ -1168,12 +1314,16 @@ def construct_scheduler(
     spec: StageLaunchConfig,
     gpu_id: int | None,
     log: logging.Logger,
+    startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    stage_caches: StageCacheRegistry | None = None,
 ) -> StageScheduler:
     """Build a scheduler, serializing GPU factory work per visible device."""
 
     from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 
     apply_total_reserve_cap(spec, gpu_id, log)
+    # Module-level caches belong to the process, even if one stage imports them first.
     factory = import_string(spec.factory)
     factory_args = apply_typed_stage_kwargs(
         factory,
@@ -1191,19 +1341,24 @@ def construct_scheduler(
     )
 
     def _invoke() -> StageScheduler:
-        if kv_cache_bytes is None:
-            return factory(**factory_args)
-        else:
-            pass
-        with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
-            return factory(**factory_args)
+        cache_scope = (
+            stage_cache_scope(stage_caches)
+            if stage_caches is not None
+            else nullcontext()
+        )
+        with cache_scope:
+            if kv_cache_bytes is None:
+                return factory(**factory_args)
+            else:
+                with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
+                    return factory(**factory_args)
 
     if gpu_id is None:
         return _invoke()
     else:
         pass
 
-    with gpu_startup_lock(int(gpu_id)) as lock_path:
+    with gpu_startup_lock(int(gpu_id), startup_lock_wait_callback) as lock_path:
         log.info(f"Acquired GPU startup lock for stage {spec.stage_name}: {lock_path}")
         return _invoke()
 

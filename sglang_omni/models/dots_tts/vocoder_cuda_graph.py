@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import torch
 from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
-from sglang.srt.utils.common import get_available_gpu_memory
+from sglang.srt.utils import get_available_gpu_memory
 
 logger = logging.getLogger(__name__)
 HIT_RATE_LOG_EVERY = 1024

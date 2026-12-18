@@ -725,6 +725,68 @@ def test_preprocess_excludes_reference_speech_from_instruct_llm_prompt(
     assert prepared.flow_prompt_speech_token.tolist() == [[40]]
 
 
+def test_projected_rows_keep_the_display_text_and_only_replace_the_target() -> None:
+    set_cosyvoice3_preprocessing_context(
+        model=FakeModel(),
+        tokenizer=FakeTokenizer(),
+        speech_tokenizer=FakeSpeechTokenizer(),
+        speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
+    )
+    payload = make_payload({"text": "original translation"}, request_id="aligned")
+    rows = torch.full((2, 4), 0.5)
+    payload.data = {"target_embeddings": rows}
+    result = preprocess_cosyvoice3_payload(payload)
+    prepared = pop_prepared_cosyvoice3_request(result)
+    assert prepared is not None
+    assert prepared.state.text == "original translation"
+    assert prepared.target_text_token_count == 2
+    assert prepared.input_ids.numel() == 5
+    torch.testing.assert_close(prepared.prompt_input_embeds[2:4], rows)
+
+
+@pytest.mark.parametrize("shape", [(0, 4), (3,), (3, 5)])
+def test_projected_text_rejects_invalid_rows(shape: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match="embedding"):
+        prepare_cosyvoice3_request(
+            model=FakeModel(),
+            tokenizer=FakeTokenizer(),
+            state=FunCosyVoice3State(text="hello"),
+            reference_artifact=None,
+            stream=None,
+            target_embeddings=torch.empty(shape),
+        )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_different_projected_speech_cannot_share_target_cache_keys() -> None:
+    model = EmbeddingModel().cuda()
+    model.config = SimpleNamespace(hidden_size=4)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+
+    def prepare(value: float) -> CosyVoice3PreparedRequest:
+        return prepare_cosyvoice3_request(
+            model=model,
+            tokenizer=FakeTokenizer(),
+            state=FunCosyVoice3State(text="hello"),
+            reference_artifact=None,
+            stream=stream,
+            target_embeddings=torch.full((2, 4), value),
+        )
+
+    first = prepare(0.25)
+    second = prepare(0.5)
+    torch.cuda.current_stream().wait_stream(stream)
+    expected = hello_prompt_rows(model)
+    expected[2:4] = 0.25
+    torch.testing.assert_close(first.prompt_input_embeds, expected)
+    assert first.input_ids_list[:2] == second.input_ids_list[:2]
+    assert first.input_ids_list[2:4] != second.input_ids_list[2:4]
+    assert first.input_ids_list[-1] == second.input_ids_list[-1] == TASK_ID
+
+
 HOLD_CYCLES = 1_000_000_000
 
 
@@ -933,6 +995,14 @@ def test_result_adapter_preserves_reference_conditioning_for_vocoder(
         engine_start_s=10.0,
         finish_reason="length",
     )
+    data.spec_tokens_details = {
+        "spec_accept_rate": 0.5,
+        "spec_accept_length": 2.0,
+        "spec_num_correct_drafts": 1,
+        "spec_num_proposed_drafts": 2,
+        "spec_verify_ct": 1,
+        "spec_correct_drafts_histogram": [0, 1],
+    }
     monkeypatch.setattr(request_builders.time, "perf_counter", lambda: 10.5)
 
     result = apply_sglang_cosyvoice3_result(payload, data)
@@ -953,6 +1023,7 @@ def test_result_adapter_preserves_reference_conditioning_for_vocoder(
     assert restored.sample_rate == 24000
     assert restored.engine_time_s == pytest.approx(0.5)
     assert restored.finish_reason == "length"
+    assert restored.spec_tokens_details == data.spec_tokens_details
 
 
 def test_result_adapter_filters_silent_runs_without_mutating_ar_history() -> None:

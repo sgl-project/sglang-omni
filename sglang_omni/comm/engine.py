@@ -34,6 +34,7 @@ from sglang_omni.pipeline.control_plane import PullSocket, PushSocket, send_to_e
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.comm_trace import elapsed_ms as _comm_elapsed_ms
 from sglang_omni.profiler.comm_trace import emit as _comm_trace
+from sglang_omni.profiler.comm_trace import enabled as _comm_trace_enabled
 from sglang_omni.profiler.comm_trace import now_ns as _comm_now_ns
 from sglang_omni.proto import (
     DataAckMessage,
@@ -42,6 +43,7 @@ from sglang_omni.proto import (
     KVTransferReadyMessage,
     StagePayload,
 )
+from sglang_omni.proto.session import SessionIdentityDict
 from sglang_omni.relay.base import Relay, RelayOperation
 
 logger = logging.getLogger(__name__)
@@ -74,6 +76,21 @@ class PendingTransfer(msgspec.Struct):
     cleanup_requested: bool = False
 
 
+def pending_transfer_bytes(pending: PendingTransfer) -> int | None:
+    total = 0
+    for op in pending.ops:
+        try:
+            size = op.metadata["transfer_info"]["size"]
+        except Exception:
+            return None
+        if type(size) is not int or size < 0:
+            return None
+        else:
+            pass
+        total += size
+    return total
+
+
 class PayloadSendJob(msgspec.Struct, frozen=True):
     relay: Relay
     control_plane: stage_io.StageMessageSender
@@ -86,6 +103,7 @@ class PayloadSendJob(msgspec.Struct, frozen=True):
     ready: asyncio.Future[DataRef]
     enqueued_ns: int
     replica_bindings: dict[str, int] | None = None
+    generation: int = 0
 
 
 class StreamSendJob(msgspec.Struct, frozen=True):
@@ -102,6 +120,8 @@ class StreamSendJob(msgspec.Struct, frozen=True):
     ready: asyncio.Future[DataRef]
     enqueued_ns: int
     replica_bindings: dict[str, int] | None = None
+    generation: int = 0
+    session_sampling_identity: SessionIdentityDict | None = None
 
 
 class CommEngine:
@@ -215,6 +235,7 @@ class CommEngine:
         to_stage: str,
         target_endpoint: str,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> DataRef:
         if not isinstance(payload, StagePayload):
             raise TypeError(
@@ -239,6 +260,7 @@ class CommEngine:
                 ready=ready,
                 enqueued_ns=enqueue_start,
                 replica_bindings=replica_bindings,
+                generation=generation,
             )
         )
         _comm_trace(
@@ -322,6 +344,8 @@ class CommEngine:
         metadata: dict[str, object] | None,
         transport: TransportKind,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
+        session_sampling_identity: SessionIdentityDict | None = None,
     ) -> None:
         queue = self.send_queue_for(target_stage)
         loop = asyncio.get_running_loop()
@@ -342,6 +366,8 @@ class CommEngine:
                 ready=ready,
                 enqueued_ns=enqueue_start,
                 replica_bindings=replica_bindings,
+                generation=generation,
+                session_sampling_identity=session_sampling_identity,
             )
         )
         _comm_trace(
@@ -394,7 +420,7 @@ class CommEngine:
         transfer_id: str | None = None,
         lease: KVPageLease | None = None,
     ) -> DataRef:
-        """Transfer this rank's pages to the same rank of ``to_stage``."""
+        """Transfer this rank's pages to the same rank of to_stage."""
         from_stage = self.router.stage_name
         transfer_id = transfer_id or (
             f"{request_id}:kv_pages:{from_stage}:{to_stage}:{uuid4().hex}"
@@ -1019,6 +1045,7 @@ class CommEngine:
                 data_ref=data_ref,
                 ops=[op],
                 replica_bindings=job.replica_bindings,
+                generation=job.generation,
             )
             control_ms = _comm_elapsed_ms(control_start)
             _comm_trace(
@@ -1079,6 +1106,8 @@ class CommEngine:
                 ops=ops,
                 chunk_id=job.chunk_id,
                 replica_bindings=job.replica_bindings,
+                generation=job.generation,
+                session_sampling_identity=job.session_sampling_identity,
             )
             control_ms = _comm_elapsed_ms(control_start)
             _comm_trace(
@@ -1118,6 +1147,8 @@ class CommEngine:
         ops: list[RelayOperation],
         chunk_id: int | None = None,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
+        session_sampling_identity: SessionIdentityDict | None = None,
     ) -> asyncio.Task[bool]:
         """Publish a relay object and arm its existing ACK lifecycle."""
 
@@ -1132,6 +1163,8 @@ class CommEngine:
             data_ref=data_ref,
             chunk_id=chunk_id,
             replica_bindings=replica_bindings,
+            generation=generation,
+            session_sampling_identity=session_sampling_identity,
         )
 
     async def publish_registered_data_ready(
@@ -1145,6 +1178,8 @@ class CommEngine:
         data_ref: DataRef,
         chunk_id: int | None = None,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
+        session_sampling_identity: SessionIdentityDict | None = None,
     ) -> asyncio.Task[bool]:
         object_id = data_ref.object_id
         try:
@@ -1158,6 +1193,8 @@ class CommEngine:
                     data_ref=data_ref.to_dict(),
                     chunk_id=chunk_id,
                     replica_bindings=replica_bindings,
+                    generation=generation,
+                    session_sampling_identity=session_sampling_identity,
                 ),
             )
         except BaseException as exc:
@@ -1193,6 +1230,7 @@ class CommEngine:
 
     async def watch_pending(self, object_id: str, pending: PendingTransfer) -> bool:
         retained = False
+        watch_start = _comm_now_ns() if _comm_trace_enabled() else None
         try:
             ack = (
                 asyncio.shield(pending.ack)
@@ -1206,6 +1244,14 @@ class CommEngine:
                 await op.wait_for_completion(timeout=self.ack_timeout_s)
             return pending.cleanup_requested
         except asyncio.CancelledError as exc:
+            self.trace_pending_failure(object_id, pending, exc, watch_start)
+            for operation in pending.ops:
+                try:
+                    operation.record_sender_cancellation(exc)
+                except Exception:
+                    logger.exception(
+                        f"Failed to record sender cancellation for transfer {object_id!r}"
+                    )
             if pending.retain_pending_on_failure and not pending.receiver_terminal:
                 # A local failure is not proof that the peer stopped reading.
                 self.retain_pending_kv_transfer(object_id, pending, exc)
@@ -1214,6 +1260,7 @@ class CommEngine:
                 pass
             raise
         except Exception as exc:
+            self.trace_pending_failure(object_id, pending, exc, watch_start)
             if pending.retain_pending_on_failure and not pending.receiver_terminal:
                 self.retain_pending_kv_transfer(object_id, pending, exc)
                 retained = True
@@ -1241,6 +1288,26 @@ class CommEngine:
             else:
                 pass
 
+    def trace_pending_failure(
+        self,
+        object_id: str,
+        pending: PendingTransfer,
+        error: BaseException,
+        watch_start: int | None,
+    ) -> None:
+        if watch_start is None or not _comm_trace_enabled():
+            return
+        else:
+            pass
+        _comm_trace(
+            "comm_transfer_failed",
+            object_id=object_id,
+            num_ops=len(pending.ops),
+            error=type(error).__name__,
+            timeout_s=self.ack_timeout_s,
+            elapsed_ms=round(_comm_elapsed_ms(watch_start), 6),
+        )
+
     def retain_pending_kv_transfer(
         self,
         object_id: str,
@@ -1249,13 +1316,17 @@ class CommEngine:
     ) -> None:
         self.pending.pop(object_id, None)
         self.retained_pending_kv_transfers.append(pending)
-        _comm_trace(
-            "comm_kv_pending_retained",
-            object_id=object_id,
-            retained_count=len(self.retained_pending_kv_transfers),
-            num_ops=len(pending.ops),
-            error=type(error).__name__,
-        )
+        if _comm_trace_enabled():
+            _comm_trace(
+                "comm_kv_pending_retained",
+                object_id=object_id,
+                retained_count=len(self.retained_pending_kv_transfers),
+                num_ops=len(pending.ops),
+                bytes=pending_transfer_bytes(pending),
+                error=type(error).__name__,
+            )
+        else:
+            pass
         logger.error(
             "Retaining pending KV transfer %s after sender failure: %s",
             object_id,

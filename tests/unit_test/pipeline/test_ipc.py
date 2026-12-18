@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import gc
 import signal
+import threading
+import time
 import weakref
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from traceback import format_exception
 from types import FrameType, SimpleNamespace
@@ -29,9 +31,18 @@ from sglang_omni.config.schema import (
     ProcessConfig,
     StageConfig,
 )
-from sglang_omni.config.topology import compile_logical_processes
+from sglang_omni.config.topology import (
+    compile_logical_processes,
+    resolve_coordinator_max_in_flight,
+)
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
 from sglang_omni.profiler.event_recorder import get_recorder
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminResponse,
+    AdminResult,
+)
 from sglang_omni.serve import launcher
 from sglang_omni.serve.openai_api import ServerStatus
 from sglang_omni.serve.protocol import (
@@ -39,6 +50,7 @@ from sglang_omni.serve.protocol import (
     ChatMessage,
     CreateSpeechRequest,
 )
+from sglang_omni.serve.realtime.types import ProtocolError
 from sglang_omni.serve.server_warmup import (
     TranscriptionWarmupRequest,
     warmup_tone_wav_bytes,
@@ -381,7 +393,7 @@ def test_coordinator_cap_follows_an_entry_stage_that_admits_requests(
     plan, _ = compile_logical_processes(config)
 
     assert (
-        mp_runner.resolve_coordinator_max_in_flight(config, logical_process_plan=plan)
+        resolve_coordinator_max_in_flight(config, logical_process_plan=plan)
         == expected_max_in_flight
     )
 
@@ -408,6 +420,7 @@ async def test_mp_runner_stop_cleans_runtime_dir(
             session_route=None,
             session_graph=None,
             max_output_lead_ms=None,
+            tentative_barge_in_sources_resolver=None,
         ) -> None:
             del (
                 abort_endpoint,
@@ -420,6 +433,7 @@ async def test_mp_runner_stop_cleans_runtime_dir(
                 session_route,
                 session_graph,
                 max_output_lead_ms,
+                tentative_barge_in_sources_resolver,
             )
             self.max_total_backlog_bytes = max_total_backlog_bytes
             self.control_plane = SimpleNamespace(
@@ -464,6 +478,9 @@ async def test_mp_runner_stop_cleans_runtime_dir(
         async def wait_ready(self, timeout: float) -> None:
             del timeout
 
+        def failure_summary(self) -> str:
+            return ""
+
         def any_dead(self) -> bool:
             return False
 
@@ -500,6 +517,9 @@ async def run_launcher_with_fake_runner(
     replica_counts: tuple[int, ...] = (1,),
     host: str = "0.0.0.0",
     created_runners: list[object] | None = None,
+    runner_stop_error: Exception | None = None,
+    runner_start_mock: AsyncMock | None = None,
+    skip_server_warmup: bool = False,
 ) -> tuple[object, FastAPI, SimpleNamespace]:
     app = FastAPI()
     profiler_calls = SimpleNamespace(starts=[], stops=[])
@@ -540,10 +560,18 @@ async def run_launcher_with_fake_runner(
 
         async def start(self, timeout: float) -> None:
             del timeout
+            if runner_start_mock is not None:
+                await runner_start_mock()
+            else:
+                pass
             self.started = True
 
         async def stop(self) -> None:
             self.stopped = True
+            if runner_stop_error is not None:
+                raise runner_stop_error
+            else:
+                pass
 
         async def wait_failed(self) -> None:
             await asyncio.Future()
@@ -570,8 +598,12 @@ async def run_launcher_with_fake_runner(
     monkeypatch.setattr(launcher, "create_app", fake_create_app)
     if serve_mock is not None:
         monkeypatch.setattr(launcher.uvicorn.Server, "serve", serve_mock)
+    else:
+        pass
 
-    await launcher.run_server(config, host=host, port=8000)
+    await launcher.run_server(
+        config, host=host, port=8000, skip_server_warmup=skip_server_warmup
+    )
     assert runner_ref is not None
     return runner_ref, app, profiler_calls
 
@@ -616,6 +648,33 @@ async def test_launcher_passes_moss_tts_speech_input_limit(
     )
 
     assert app.state.create_app_kwargs["max_speech_input_chars"] is None
+
+
+@pytest.mark.parametrize(
+    ("update", "deflate"), [({}, False), ({"ws_per_message_deflate": True}, True)]
+)
+@pytest.mark.asyncio
+async def test_launcher_passes_ws_per_message_deflate_to_uvicorn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    update: dict[str, bool],
+    deflate: bool,
+) -> None:
+    uvicorn_kwargs = []
+    uvicorn_config = launcher.uvicorn.Config
+
+    def record_config(*args, **kwargs) -> uvicorn.Config:
+        uvicorn_kwargs.append(kwargs)
+        return uvicorn_config(*args, **kwargs)
+
+    monkeypatch.setattr(launcher.uvicorn, "Config", record_config)
+    await run_launcher_with_fake_runner(
+        config=make_config(tmp_path).model_copy(update=update),
+        serve_mock=AsyncMock(return_value=None),
+        monkeypatch=monkeypatch,
+    )
+
+    assert [kwargs["ws_per_message_deflate"] for kwargs in uvicorn_kwargs] == [deflate]
 
 
 def route_warmup_to(
@@ -923,7 +982,18 @@ async def test_launcher_sends_one_warmup_request_per_replica_of_the_most_replica
         base_url: str,
         requests: list[ChatCompletionRequest],
         timeout_s: float,
+        realtime_warmup: Callable[[float], Awaitable[None]] | None,
+        on_server_ready: launcher.ServerReadyCallback | None = None,
     ) -> Coroutine[None, None, None]:
+        del (
+            server,
+            app,
+            coordinator,
+            base_url,
+            timeout_s,
+            realtime_warmup,
+            on_server_ready,
+        )
         warmup_requests.append(requests)
         return asyncio.sleep(0)
 
@@ -965,7 +1035,18 @@ async def test_launcher_warms_up_through_the_bind_host_or_loopback_for_a_wildcar
         base_url: str,
         requests: list[ChatCompletionRequest],
         timeout_s: float,
+        realtime_warmup: Callable[[float], Awaitable[None]] | None,
+        on_server_ready: launcher.ServerReadyCallback | None = None,
     ) -> Coroutine[None, None, None]:
+        del (
+            server,
+            app,
+            coordinator,
+            requests,
+            timeout_s,
+            realtime_warmup,
+            on_server_ready,
+        )
         warmup_base_urls.append(base_url)
         return asyncio.sleep(0)
 
@@ -998,6 +1079,100 @@ async def test_failed_warmup_stops_the_server_before_it_reports_up(
             base_url="http://127.0.0.1:8000",
             requests=[request],
             timeout_s=5,
+        )
+
+    assert app.state.server_status is ServerStatus.STARTING
+    assert server.should_exit is True
+
+
+@pytest.mark.asyncio
+async def test_realtime_warmup_runs_before_the_server_reports_up() -> None:
+    server = make_started_server()
+    app = FastAPI()
+    app.state.server_status = ServerStatus.STARTING
+    warmup_calls: list[tuple[ServerStatus, float]] = []
+
+    async def warm_up_realtime(timeout_s: float) -> None:
+        warmup_calls.append((app.state.server_status, timeout_s))
+
+    await launcher.warm_up_server(
+        server,
+        app,
+        StubCoordinator(),
+        base_url="http://127.0.0.1:8000",
+        requests=[],
+        timeout_s=5,
+        realtime_warmup=warm_up_realtime,
+    )
+
+    assert warmup_calls == [(ServerStatus.STARTING, 5)]
+    assert app.state.server_status is ServerStatus.UP
+
+
+@pytest.mark.asyncio
+async def test_cancelled_server_warmup_cancels_the_realtime_warmup() -> None:
+    server = make_started_server()
+    app = FastAPI()
+    app.state.server_status = ServerStatus.STARTING
+    started = asyncio.Event()
+    cancelled: list[bool] = []
+
+    async def warm_up_realtime(timeout_s: float) -> None:
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    warmup = asyncio.create_task(
+        launcher.warm_up_server(
+            server,
+            app,
+            StubCoordinator(),
+            base_url="http://127.0.0.1:8000",
+            requests=[],
+            timeout_s=30,
+            realtime_warmup=warm_up_realtime,
+        )
+    )
+    await started.wait()
+
+    warmup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await warmup
+
+    assert cancelled == [True]
+    assert app.state.server_status is ServerStatus.STARTING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("warmup session failed"),
+        ProtocolError("admission_rejected", "warmup session refused"),
+    ],
+)
+async def test_failed_realtime_warmup_stops_the_server_before_it_reports_up(
+    error: Exception,
+) -> None:
+    server = make_started_server()
+    app = FastAPI()
+    app.state.server_status = ServerStatus.STARTING
+
+    async def warm_up_realtime(timeout_s: float) -> None:
+        raise error
+
+    with pytest.raises(type(error), match=str(error)):
+        await launcher.warm_up_server(
+            server,
+            app,
+            StubCoordinator(),
+            base_url="http://127.0.0.1:8000",
+            requests=[],
+            timeout_s=5,
+            realtime_warmup=warm_up_realtime,
         )
 
     assert app.state.server_status is ServerStatus.STARTING
@@ -1040,7 +1215,7 @@ async def test_launcher_uses_runner_and_mounts_profiler_routes(
     finally:
         rec = get_recorder()
         if rec.is_active():
-            rec.stop()
+            rec.stop(wait=True)
 
 
 def test_start_profile_request_only_mode_does_not_require_trace_template(
@@ -1078,7 +1253,217 @@ def test_start_profile_request_only_mode_does_not_require_trace_template(
     finally:
         rec = get_recorder()
         if rec.is_active():
-            rec.stop()
+            rec.stop(wait=True)
+
+
+@pytest.mark.parametrize("endpoint", ["/start_profile", "/start_request_profile"])
+def test_profiler_start_routes_pass_event_buffer_capacity(
+    endpoint: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeRecorder:
+        def __init__(self) -> None:
+            self.capacities: list[int | None] = []
+
+        def start(
+            self,
+            run_id: str,
+            event_dir: str,
+            stage: str,
+            *,
+            event_buffer_capacity: int | None = None,
+            mode: str = "performance",
+            sampling_unit: str | None = None,
+            sample_rate: float | None = None,
+            max_event_file_bytes: int | None = None,
+        ) -> str:
+            self.capacities.append(event_buffer_capacity)
+            return "/tmp/events.jsonl"
+
+    class FakeProfilerControl:
+        def __init__(self) -> None:
+            self.capacities: list[int | None] = []
+
+        async def broadcast_start(
+            self,
+            run_id: str,
+            trace_path_template: str,
+            config: dict[str, object] | None = None,
+            stages: list[str] | None = None,
+            event_dir: str | None = None,
+            enable_torch: bool = True,
+            event_buffer_capacity: int | None = None,
+            mode: str = "performance",
+            sampling_unit: str | None = None,
+            sample_rate: float | None = None,
+            max_event_file_bytes: int | None = None,
+        ) -> None:
+            self.capacities.append(event_buffer_capacity)
+
+    recorder = FakeRecorder()
+    control = FakeProfilerControl()
+    monkeypatch.setattr(launcher, "_get_event_recorder", lambda: recorder)
+    app = FastAPI()
+    launcher.mount_profiler_routes(app, control, profiler_dir=str(tmp_path))
+    event_dir = str(tmp_path / "events")
+    body: dict[str, object] = {
+        "run_id": "capacity-test",
+        "event_dir": event_dir,
+        "event_buffer_capacity": 1500,
+    }
+    if endpoint == "/start_profile":
+        body["enable_torch"] = False
+    else:
+        pass
+
+    with TestClient(app) as client:
+        response = client.post(endpoint, json=body)
+
+    assert response.status_code == 200
+    assert recorder.capacities == [1500]
+    assert control.capacities == [1500]
+    if endpoint == "/start_request_profile":
+        assert response.json() == {"run_id": "capacity-test", "event_dir": event_dir}
+    else:
+        pass
+
+
+@pytest.mark.parametrize("invalid_capacity", [0, -1, True, 1.5, "1500"])
+def test_profiler_start_routes_reject_invalid_event_buffer_capacity(
+    invalid_capacity: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeRecorder:
+        def __init__(self) -> None:
+            self.starts = 0
+
+        def start(
+            self,
+            run_id: str,
+            event_dir: str,
+            stage: str,
+            *,
+            event_buffer_capacity: int | None = None,
+        ) -> str:
+            self.starts += 1
+            return "/tmp/events.jsonl"
+
+    class FakeProfilerControl:
+        def __init__(self) -> None:
+            self.starts = 0
+
+        async def broadcast_start(
+            self,
+            run_id: str,
+            trace_path_template: str,
+            config: dict[str, object] | None = None,
+            stages: list[str] | None = None,
+            event_dir: str | None = None,
+            enable_torch: bool = True,
+            event_buffer_capacity: int | None = None,
+        ) -> None:
+            self.starts += 1
+
+    recorder = FakeRecorder()
+    control = FakeProfilerControl()
+    monkeypatch.setattr(launcher, "_get_event_recorder", lambda: recorder)
+    app = FastAPI()
+    launcher.mount_profiler_routes(app, control, profiler_dir=str(tmp_path))
+    event_dir = str(tmp_path / "events")
+    request_body: dict[str, object] = {
+        "run_id": "invalid-capacity",
+        "event_dir": event_dir,
+        "enable_torch": False,
+        "event_buffer_capacity": invalid_capacity,
+    }
+
+    with TestClient(app) as client:
+        for endpoint in ("/start_profile", "/start_request_profile"):
+            response = client.post(endpoint, json=request_body)
+            assert response.status_code == 422
+
+    assert recorder.starts == 0
+    assert control.starts == 0
+
+
+def test_runtime_profile_route_forwards_runtime_configuration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.serve import launcher
+
+    class FakeRecorder:
+        def __init__(self) -> None:
+            self.configurations: list[dict[str, object]] = []
+
+        def start(self, **configuration: object) -> str:
+            self.configurations.append(configuration)
+            return "/tmp/events.jsonl"
+
+    class FakeProfilerControl:
+        def __init__(self) -> None:
+            self.configurations: list[dict[str, object]] = []
+
+        async def broadcast_start(self, **configuration: object) -> None:
+            self.configurations.append(configuration)
+
+    recorder = FakeRecorder()
+    control = FakeProfilerControl()
+    monkeypatch.setattr(launcher, "_get_event_recorder", lambda: recorder)
+    app = FastAPI()
+    launcher.mount_profiler_routes(app, control, profiler_dir=str(tmp_path))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/start_request_profile",
+            json={
+                "run_id": "runtime-test",
+                "event_dir": str(tmp_path / "events"),
+                "mode": "runtime",
+                "sampling_unit": "session",
+                "sample_rate": 0.01,
+                "event_buffer_capacity": 1024,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["mode"] == "runtime"
+    assert response.json()["max_event_file_bytes"] == 268435456
+    assert recorder.configurations[0]["mode"] == "runtime"
+    assert recorder.configurations[0]["sampling_unit"] == "session"
+    assert recorder.configurations[0]["sample_rate"] == 0.01
+    assert recorder.configurations[0]["max_event_file_bytes"] == 268435456
+    assert control.configurations[0]["enable_torch"] is False
+    assert control.configurations[0]["mode"] == "runtime"
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [
+        {"mode": "runtime"},
+        {"mode": "runtime", "sampling_unit": "request"},
+        {"mode": "runtime", "sample_rate": 0.1},
+        {"mode": "runtime", "sampling_unit": "other", "sample_rate": 0.1},
+        {"mode": "runtime", "sampling_unit": "request", "sample_rate": 0},
+        {"mode": "runtime", "sampling_unit": "request", "sample_rate": 1.01},
+        {"mode": "runtime", "sampling_unit": "session", "sample_rate": True},
+        {"mode": "runtime", "sampling_unit": "session", "sample_rate": float("inf")},
+        {"mode": "performance", "sampling_unit": "request", "sample_rate": 0.1},
+        {
+            "mode": "runtime",
+            "sampling_unit": "session",
+            "sample_rate": 0.1,
+            "max_event_file_bytes": 0,
+        },
+    ],
+)
+def test_request_profile_model_rejects_invalid_runtime_configuration(
+    configuration: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        launcher.StartRequestProfileReq.model_validate(configuration)
 
 
 class RecordingProfilerControl:
@@ -1090,6 +1475,116 @@ class RecordingProfilerControl:
 
     async def broadcast_stop(self, **kwargs: object) -> None:
         self.calls.append("stop")
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_flush_cache_route_reports_stage_outcomes(
+    busy: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SGLANG_OMNI_ADMIN_KEY", raising=False)
+    message = (
+        "prefix cache busy with active requests or retained sessions" if busy else "ok"
+    )
+    result = AdminResult(
+        op_id="flush-operation",
+        action=ADMIN_FLUSH_CACHE,
+        stage="thinker",
+        success=not busy,
+        message=message,
+        data={
+            "prefix_cache": "busy" if busy else "flushed",
+            "busy_stage_caches": [],
+            "process_cache_owner": "thinker",
+            "busy_process_caches": [],
+        },
+        error=message if busy else None,
+    )
+    admin_response: AdminResponse = {
+        "op_id": result.op_id,
+        "action": result.action,
+        "success": result.success,
+        "message": result.message,
+        "results": [result.to_dict()],
+    }
+    admin = AsyncMock(return_value=admin_response)
+    from sglang_omni.serve.openai_api import create_app
+
+    app = create_app(SimpleNamespace(admin=admin), model_name="test-model")
+    with TestClient(app) as client:
+        response = client.post("/flush_cache")
+        assert client.get("/flush_cache").status_code == 405
+        operation = client.get("/openapi.json").json()["paths"]["/flush_cache"]["post"]
+    assert response.status_code == (400 if busy else 200)
+    assert response.json() == ({"detail": admin_response} if busy else admin_response)
+    assert "requestBody" not in operation
+    for status, schema_name in {
+        "200": "AdminResponse",
+        "400": "AdminErrorResponse",
+        "504": "AdminErrorResponse",
+    }.items():
+        schema = operation["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{schema_name}"
+    admin.assert_awaited_once_with(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_cache_stats_route_uses_the_admin_response_schema(
+    success: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "admin-key")
+    message = "ok" if success else "cache snapshot failed"
+    data = {
+        "prefix_cache": {"new_tokens": 4, "cached_tokens": 6, "cached_share": 0.6},
+        "stage_caches": {},
+        "process_cache_owner": "thinker",
+        "process_caches": {},
+    }
+    result = AdminResult(
+        op_id="snapshot-operation",
+        action=ADMIN_CACHE_STATS,
+        stage="thinker",
+        success=success,
+        message=message,
+        data=data if success else {},
+        error=None if success else message,
+    )
+    admin_response: AdminResponse = {
+        "op_id": result.op_id,
+        "action": result.action,
+        "success": success,
+        "message": message,
+        "results": [result.to_dict()],
+    }
+    admin = AsyncMock(return_value=admin_response)
+    from sglang_omni.serve.openai_api import create_app
+
+    app = create_app(SimpleNamespace(admin=admin), model_name="test-model")
+    with TestClient(app) as client:
+        assert client.get("/cache_stats").status_code == 401
+        assert (
+            client.get(
+                "/cache_stats", headers={"Authorization": "Bearer wrong-key"}
+            ).status_code
+            == 403
+        )
+        assert client.post("/cache_stats").status_code == 405
+        response = client.get(
+            "/cache_stats", headers={"Authorization": "Bearer admin-key"}
+        )
+        operation = client.get("/openapi.json").json()["paths"]["/cache_stats"]["get"]
+    assert response.status_code == (200 if success else 400)
+    expected_body = admin_response if success else {"detail": admin_response}
+    assert response.json() == expected_body
+    assert "requestBody" not in operation
+    schemas = {
+        "200": "AdminResponse",
+        "400": "AdminErrorResponse",
+        "504": "AdminErrorResponse",
+    }
+    for status, schema_name in schemas.items():
+        schema = operation["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{schema_name}"
+    admin.assert_awaited_once_with(ADMIN_CACHE_STATS, include_api_process_caches=True)
 
 
 @pytest.mark.parametrize(
@@ -1154,6 +1649,96 @@ async def test_launcher_stops_runner_when_server_raises(
     assert len(runners) == 1
     assert runners[0].started
     assert runners[0].stopped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "runner_stop_error",
+    [None, RuntimeError("runner stop failed")],
+    ids=["runner-stop-success", "runner-stop-failure"],
+)
+async def test_coordinator_shutdown_always_finalizes_profiler(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runner_stop_error: Exception | None,
+) -> None:
+    recorder = get_recorder()
+    if recorder.is_active():
+        recorder.stop(wait=True)
+    else:
+        pass
+    event_dir = tmp_path / "events"
+    recorder.start("shutdown-finalization", str(event_dir), "coordinator")
+
+    server_serve = AsyncMock(return_value=None)
+    if runner_stop_error is None:
+        await run_launcher_with_fake_runner(
+            config=make_config(tmp_path),
+            serve_mock=server_serve,
+            monkeypatch=monkeypatch,
+        )
+    else:
+        with pytest.raises(RuntimeError, match="runner stop failed"):
+            await run_launcher_with_fake_runner(
+                config=make_config(tmp_path),
+                serve_mock=server_serve,
+                monkeypatch=monkeypatch,
+                runner_stop_error=runner_stop_error,
+            )
+    assert recorder.is_active() is False
+    assert len(list(event_dir.glob("run_status_*.json"))) == 1
+
+
+@pytest.mark.asyncio
+async def test_coordinator_shutdown_waits_for_profiler_off_event_loop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = get_recorder()
+    if recorder.is_active():
+        recorder.stop(wait=True)
+    else:
+        pass
+    recorder.start("coordinator-shutdown", str(tmp_path / "events"), "coordinator")
+
+    loop = asyncio.get_running_loop()
+    wait_started = asyncio.Event()
+    release_wait = threading.Event()
+
+    def wait_for_finalizations(timeout_seconds: float) -> bool:
+        del timeout_seconds
+        loop.call_soon_threadsafe(wait_started.set)
+        return release_wait.wait(timeout=5)
+
+    monkeypatch.setattr(recorder, "wait_for_finalizations", wait_for_finalizations)
+    server_serve = AsyncMock(side_effect=RuntimeError("server failed"))
+    task = asyncio.create_task(
+        run_launcher_with_fake_runner(
+            config=make_config(tmp_path),
+            serve_mock=server_serve,
+            monkeypatch=monkeypatch,
+        )
+    )
+    try:
+        await asyncio.wait_for(wait_started.wait(), timeout=5)
+        assert task.done() is False
+        release_wait.set()
+        with pytest.raises(RuntimeError, match="server failed"):
+            await task
+    finally:
+        release_wait.set()
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        else:
+            pass
+        if recorder.is_active():
+            recorder.stop(wait=True)
+        else:
+            pass
 
 
 @pytest.mark.asyncio
@@ -1335,3 +1920,161 @@ def test_launcher_cleans_up_before_passing_on_sigterm(
         assert "RuntimeError: stop failed" in error_text
     else:
         pass
+
+
+@pytest.mark.parametrize("skip_warmup", [True, False])
+@pytest.mark.asyncio
+async def test_launcher_logs_pipeline_and_server_ready_phase_timings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    skip_warmup: bool,
+) -> None:
+    config = make_config(tmp_path)
+    posted: list[ChatCompletionRequest] = []
+    current_seconds = [100.0]
+    freeze_finished = asyncio.Event()
+    ready_statuses_at_freeze: list[ServerStatus] = []
+
+    def fake_monotonic() -> float:
+        return current_seconds[0]
+
+    async def timed_service_start(
+        services: launcher.ServiceProcesses,
+    ) -> launcher.ServiceProcesses:
+        current_seconds[0] += 12.0
+        return services
+
+    def timed_runner_start() -> None:
+        current_seconds[0] += 5.0
+
+    async def fake_serve(server: uvicorn.Server, sockets=None) -> None:
+        current_seconds[0] += 1.25
+        server.started = True
+        await freeze_finished.wait()
+
+    def timed_warmup_respond(request: httpx.Request) -> httpx.Response:
+        posted.append(ChatCompletionRequest.model_validate_json(request.content))
+        current_seconds[0] += 3.5
+        return httpx.Response(200)
+
+    async def timed_freeze_serving_gc(
+        server: launcher.PipelineUvicornServer, coordinator: StubCoordinator
+    ) -> None:
+        ready_statuses_at_freeze.append(server.config.app.state.server_status)
+        assert any(
+            "Server ready for " in record.getMessage() for record in caplog.records
+        ), "Server ready log must happen at ServerStatus.UP before freeze_serving_gc"
+        current_seconds[0] += 4.0
+        freeze_finished.set()
+
+    monkeypatch.setattr(
+        PipelineConfig,
+        "server_warmup_request_factory",
+        f"{__name__}.build_test_warmup_request",
+    )
+    route_warmup_to(monkeypatch, httpx.MockTransport(timed_warmup_respond))
+    monkeypatch.setattr(
+        launcher,
+        "time",
+        SimpleNamespace(
+            monotonic=fake_monotonic,
+            perf_counter=fake_monotonic,
+            strftime=time.strftime,
+        ),
+    )
+    monkeypatch.setattr(launcher.ServiceProcesses, "__aenter__", timed_service_start)
+    monkeypatch.setattr(launcher, "freeze_serving_gc", timed_freeze_serving_gc)
+    monkeypatch.setattr(launcher.uvicorn.Server, "_serve", fake_serve)
+    caplog.set_level("INFO", logger=launcher.__name__)
+
+    async with asyncio.timeout(5):
+        await run_launcher_with_fake_runner(
+            config=config,
+            serve_mock=None,
+            monkeypatch=monkeypatch,
+            host="127.0.0.1",
+            runner_start_mock=AsyncMock(side_effect=timed_runner_start),
+            skip_server_warmup=skip_warmup,
+        )
+
+    messages = caplog.messages
+    assert f"Pipeline {config.name!r} started (0 GPU(s)) in 5.00 s" in messages
+    assert ready_statuses_at_freeze == [ServerStatus.UP]
+    if skip_warmup:
+        assert not posted
+        expected_http_setup_and_warmup = 1.25
+    else:
+        assert len(posted) == 1
+        assert "and GC freeze completed in" in caplog.text
+        assert "the server is ready" not in caplog.text
+        expected_http_setup_and_warmup = 4.75
+    expected_total = 17.0 + expected_http_setup_and_warmup
+    expected_ready = (
+        f"Server ready for {config.name!r} in {expected_total:.2f} s "
+        f"(services=12.00 s, pipeline=5.00 s, "
+        f"http_setup_and_warmup={expected_http_setup_and_warmup:.2f} s)"
+    )
+    assert expected_ready in messages
+
+
+def test_create_app_admin_routes_auth_precedence_and_504_timeout_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.proto.admin import AdminTimeoutError
+    from sglang_omni.serve.openai_api import create_app
+
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "env-key")
+    partial_flush: AdminResponse = {
+        "op_id": "op-flush-timeout",
+        "action": ADMIN_FLUSH_CACHE,
+        "success": False,
+        "message": "stage talker timed out after 1.0s",
+        "results": [
+            AdminResult(
+                op_id="op-flush-timeout",
+                stage="thinker",
+                action=ADMIN_FLUSH_CACHE,
+                success=True,
+                message="ok",
+                data={"prefix_cache": "flushed"},
+            ).to_dict(),
+            AdminResult(
+                op_id="op-flush-timeout",
+                stage="talker",
+                action=ADMIN_FLUSH_CACHE,
+                success=False,
+                message="stage talker timed out after 1.0s",
+                data={"timed_out": True},
+                error="stage talker timed out after 1.0s",
+            ).to_dict(),
+        ],
+    }
+    admin = AsyncMock(side_effect=AdminTimeoutError(partial_flush))
+    app = create_app(
+        SimpleNamespace(admin=admin),
+        model_name="test-model",
+        admin_api_key="explicit-key",
+    )
+    with TestClient(app) as client:
+        assert client.post("/flush_cache").status_code == 401
+        assert (
+            client.post(
+                "/flush_cache", headers={"Authorization": "Bearer env-key"}
+            ).status_code
+            == 403
+        )
+        flush_resp = client.post(
+            "/flush_cache", headers={"Authorization": "Bearer explicit-key"}
+        )
+        assert flush_resp.status_code == 504
+        assert flush_resp.json() == {"detail": partial_flush}
+
+        stats_resp = client.get(
+            "/cache_stats", headers={"Authorization": "Bearer explicit-key"}
+        )
+        assert stats_resp.status_code == 504
+        assert stats_resp.json() == {"detail": partial_flush}
+
+        openapi = client.get("/openapi.json").json()["paths"]
+        assert "504" not in openapi["/model_info"]["get"]["responses"]

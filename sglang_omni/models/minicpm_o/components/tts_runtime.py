@@ -5,14 +5,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import numpy as np
 import torch
 
-from sglang_omni.models.minicpm_o.components.code2wav import (
-    OUTPUT_SAMPLE_RATE,
-    MiniCPMOCode2Wav,
-)
+from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SILENCE_TOKEN_ID,
     SpeakerPrompt,
@@ -45,6 +43,10 @@ class SynthesisRequest:
     codec_token_ids: list[int]
     is_turn_start: bool
     end_of_turn: bool
+
+
+class AudioChunkEmitter(Protocol):
+    def __call__(self, request_index: int, pcm: bytes, /) -> None: ...
 
 
 @dataclass(kw_only=True)
@@ -124,11 +126,14 @@ class MiniCPMOVocoderRuntime:
         return state
 
     def synthesize_batch(
-        self, requests: list[SynthesisRequest]
+        self,
+        requests: list[SynthesisRequest],
+        *,
+        emit_audio_chunk: AudioChunkEmitter | None = None,
     ) -> Iterator[tuple[int, np.ndarray | None]]:
         """Synthesize one unit of each of several distinct sessions, round by round.
 
-        Yields each request's index and waveform as soon as its last chunk is decoded.
+        With a callback, sends nonfinal PCM immediately and yields the final waveform.
         """
         states = [self.sessions[request.session_id] for request in requests]
         plans: list[list[tuple[list[int], bool]]] = []
@@ -156,13 +161,6 @@ class MiniCPMOVocoderRuntime:
                 waveform = None
             else:
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-                if (
-                    not requests[index].end_of_turn
-                    and waveform.size < OUTPUT_SAMPLE_RATE
-                ):
-                    waveform = np.pad(waveform, (OUTPUT_SAMPLE_RATE - waveform.size, 0))
-                else:
-                    pass
             if requests[index].end_of_turn:
                 self.reset_turn_state(states[index])
             else:
@@ -197,10 +195,15 @@ class MiniCPMOVocoderRuntime:
                     ]
                 )
                 for index, (pcm, caches) in zip(forward_indices, decoded, strict=True):
-                    pcm_chunks[index].append(pcm)
                     states[index].caches = caches
-                    if round_index == len(plans[index]) - 1:
+                    round_count = len(plans[index])
+                    if round_index == round_count - 1:
+                        pcm_chunks[index].append(pcm)
                         yield index, finish(index)
+                    elif emit_audio_chunk is None:
+                        pcm_chunks[index].append(pcm)
+                    elif pcm:
+                        emit_audio_chunk(index, pcm)
                     else:
                         pass
 
@@ -217,8 +220,8 @@ class MiniCPMOVocoderRuntime:
         else:
             return max(1, unheld_bytes // forward_bytes_per_stream)
 
-    def warm_up(self, reference_audio: bytes) -> None:
-        """Capture the flow's chunk graphs for this voice, then decode a stream prefill and an equal-length and a ragged chunk forward of every width a forward can reach."""
+    def warm_up(self, reference_audio: bytes, *, chunk_graph_max_streams: int) -> None:
+        """Capture the flow's chunk graphs for this voice if asked, then decode a stream prefill and an equal-length and a ragged chunk forward of every width a forward can reach."""
         # note (Junnan Li): A forward wider than every graph runs eagerly, and a compiled estimator compiles its equal and ragged forms once each.
         if self.max_open_sessions > CHUNK_GRAPH_MAX_STREAMS:
             forward_stream_counts = (2, CHUNK_GRAPH_MAX_STREAMS + 1)
@@ -248,25 +251,28 @@ class MiniCPMOVocoderRuntime:
         requests = [request for batch in batches for request in batch]
         for request in requests:
             self.open_session(request.session_id, reference_audio=reference_audio)
-        speaker = self.sessions[requests[0].session_id].speaker
-        up_rate = self.token2wav.flow.up_rate
-        widest_graph = min(CHUNK_GRAPH_MAX_STREAMS, self.max_open_sessions)
-        # note (Junnan Li): A steady chunk decodes CODEC_CHUNK_SIZE tokens; a turn's last chunk also decodes its lookahead, at most one token short of a full window.
-        self.token2wav.capture_chunk_graphs(
-            speaker.prompt,
-            speaker.base_caches,
-            stream_counts=tuple(
-                2**power
-                for power in range(widest_graph.bit_length())
-                if 2**power < widest_graph
+        if chunk_graph_max_streams > 0:
+            speaker = self.sessions[requests[0].session_id].speaker
+            up_rate = self.token2wav.flow.up_rate
+            widest_graph = min(chunk_graph_max_streams, self.max_open_sessions)
+            # note (Junnan Li): A steady chunk decodes CODEC_CHUNK_SIZE tokens; a turn's last chunk also decodes its lookahead, at most one token short of a full window.
+            self.token2wav.capture_chunk_graphs(
+                speaker.prompt,
+                speaker.base_caches,
+                stream_counts=tuple(
+                    2**power
+                    for power in range(widest_graph.bit_length())
+                    if 2**power < widest_graph
+                )
+                + (widest_graph,),
+                frame_counts=(
+                    CODEC_CHUNK_SIZE * up_rate,
+                    (CODEC_CHUNK_SIZE + self.token2wav.flow.pre_lookahead_len - 1)
+                    * up_rate,
+                ),
             )
-            + (widest_graph,),
-            frame_counts=(
-                CODEC_CHUNK_SIZE * up_rate,
-                (CODEC_CHUNK_SIZE + self.token2wav.flow.pre_lookahead_len - 1)
-                * up_rate,
-            ),
-        )
+        else:
+            pass
         for batch in batches:
             list(self.synthesize_batch(batch))
         for request in requests:

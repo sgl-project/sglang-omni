@@ -9,6 +9,7 @@ import json
 import logging
 import math
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
@@ -16,7 +17,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 import xxhash
-from sglang.srt.utils.hf_transformers.common import get_context_length
+from sglang.srt.hf_transformers import get_context_length
 from tokenizers.normalizers import NFC
 from transformers import AutoConfig, BatchFeature, PreTrainedTokenizerBase
 from transformers.models.qwen3_omni_moe.processing_qwen3_omni_moe import (
@@ -52,6 +53,7 @@ from sglang_omni.preprocessing.text import (
     split_content_parts,
 )
 from sglang_omni.preprocessing.transcription import prepare_audio
+from sglang_omni.preprocessing.video import check_caller_video_budget
 from sglang_omni.profiler.event_recorder import emit as _emit_event
 from sglang_omni.proto import StagePayload
 from sglang_omni.utils.audio import AudioDecodeError
@@ -178,11 +180,11 @@ _QWEN3_OMNI_SPECIAL_TOKEN_KEYS = (
 
 
 def extra_special_tokens_compat(model_dir: str) -> dict[str, str]:
-    """Rebuild ``extra_special_tokens`` for tokenizer_config exported by transformers 5.x.
+    """Rebuild extra_special_tokens for tokenizer_config exported by transformers 5.x.
 
-    transformers 5.x writes the multimodal special tokens (``image_token`` etc.)
-    as top-level keys in ``tokenizer_config.json`` instead of under the
-    ``extra_special_tokens`` dict that transformers 4.x expects.
+    transformers 5.x writes the multimodal special tokens (image_token etc.)
+    as top-level keys in tokenizer_config.json instead of under the
+    extra_special_tokens dict that transformers 4.x expects.
     """
     config_path = Path(model_dir) / "tokenizer_config.json"
     if not config_path.is_file():
@@ -330,8 +332,10 @@ class Qwen3OmniPreprocessor:
         video_min_pixels: int | None = None,
         video_max_pixels: int | None = None,
         video_total_pixels: int | None = None,
+        video_decode_threads: int,
     ) -> None:
         self.model_path = model_path
+        self.video_decode_threads = video_decode_threads
         self.default_video_fps = float(video_fps) if video_fps is not None else None
         self.default_video_max_frames = (
             int(video_max_frames) if video_max_frames is not None else None
@@ -353,7 +357,7 @@ class Qwen3OmniPreprocessor:
             self.max_seq_len = get_context_length(thinker_text_config)
         else:
             self.max_seq_len = max_seq_len
-        # Only override ``extra_special_tokens`` when the checkpoint omits them
+        # Only override extra_special_tokens when the checkpoint omits them
         # (transformers 5.x layout). Passing an empty dict would clobber the
         # tokens a transformers 4.x checkpoint already declares in its config.
         extra_special_tokens = extra_special_tokens_compat(self.model_dir)
@@ -475,6 +479,8 @@ class Qwen3OmniPreprocessor:
         """Convert simple messages to HF's structured multimodal format."""
         if num_images == 0 and num_audios == 0 and num_videos == 0:
             return messages
+        elif not messages:
+            messages = [{"role": "user", "content": []}]
         else:
             pass
 
@@ -810,6 +816,19 @@ class Qwen3OmniPreprocessor:
             request_videos = with_content_media(content_media.videos, raw_videos)
             request_audios = with_content_media(content_media.audios, raw_audios)
 
+            if request_videos is not None:
+                check_caller_video_budget(
+                    max_frames=inputs.get("video_max_frames"),
+                    min_pixels=inputs.get("video_min_pixels"),
+                    total_pixels=inputs.get("video_total_pixels"),
+                    max_pixels=inputs.get("video_max_pixels"),
+                    server_max_frames=self.default_video_max_frames,
+                    server_max_pixels=self.default_video_max_pixels,
+                    server_total_pixels=self.default_video_total_pixels,
+                )
+            else:
+                pass
+
             # Use async versions for concurrent loading
             # If we need audio from video, extract it during video loading to avoid duplicate downloads
             extract_audio_from_video_flag = bool(
@@ -832,6 +851,7 @@ class Qwen3OmniPreprocessor:
                     extract_audio=extract_audio_from_video_flag,
                     audio_target_sr=audio_target_sr,
                     resource_connector=connector,
+                    video_decode_threads=self.video_decode_threads,
                 ),
                 ensure_audio_list_async(
                     request_audios,
@@ -894,7 +914,6 @@ class Qwen3OmniPreprocessor:
         audio_cache_key = compute_audio_cache_key(audios)
         # Image and video keys follow the same rule and hash the loaded media.
         image_cache_key = compute_image_cache_key(images)
-        video_cache_key = compute_video_cache_key(videos)
 
         videos_kwargs: VideoProcessorKwargs = {}
         if sampled_video_fps:
@@ -947,14 +966,28 @@ class Qwen3OmniPreprocessor:
         else:
             pass
 
-        hf_inputs: BatchFeature = self.processor(
-            text=prompt_text,
-            images=images or None,
-            videos=videos or None,
-            audio=audios or None,
-            add_special_tokens=False,
-            return_tensors="pt",
-            **processor_kwargs,
+        # note (ratish): the video key only tags the encoder inputs, and the HF processor reads float32 frames without writing them, so the request's own thread hashes them while the processor runs; leaving the block waits for the hash on every exit.
+        with ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="qwen3-omni-video-cache-key"
+        ) as video_cache_key_executor:
+            video_cache_key_future = (
+                video_cache_key_executor.submit(compute_video_cache_key, videos)
+                if videos
+                else None
+            )
+            hf_inputs: BatchFeature = self.processor(
+                text=prompt_text,
+                images=images or None,
+                videos=videos or None,
+                audio=audios or None,
+                add_special_tokens=False,
+                return_tensors="pt",
+                **processor_kwargs,
+            )
+        video_cache_key = (
+            video_cache_key_future.result()
+            if video_cache_key_future is not None
+            else None
         )
 
         input_ids = hf_inputs["input_ids"][0]

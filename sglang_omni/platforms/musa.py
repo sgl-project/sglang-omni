@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from sglang.srt.platforms.device_mixin import PlatformEnum
+from sglang.srt.platforms.musa import MusaDeviceMixin
 
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import (
@@ -18,21 +17,8 @@ if TYPE_CHECKING:
 else:
     pass
 
-logger = logging.getLogger(__name__)
 
-try:
-    import torchada  # noqa: F401
-except ImportError as exc:
-    logger.warning(
-        f"Failed to import torchada: {exc}. MUSA platform compatibility will not work."
-    )
-
-
-class MUSAOmniPlatform(CUDAOmniPlatform):
-    _enum = PlatformEnum.MUSA
-    device_name = "musa"
-    device_type = "musa"
-
+class MUSAOmniPlatform(MusaDeviceMixin, CUDAOmniPlatform):
     def get_stage_process_env(
         self,
         spec: StageLaunchConfig,

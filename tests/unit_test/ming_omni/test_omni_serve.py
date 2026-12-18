@@ -45,7 +45,9 @@ def test_ming_config_manager_resolves_top_level_hf_architecture(monkeypatch) -> 
 
     config_manager = ConfigManager.from_model_path("inclusionAI/Ming-flash-omni-2.0")
 
-    assert calls == [(("inclusionAI/Ming-flash-omni-2.0",), {})]
+    assert calls == [
+        (("inclusionAI/Ming-flash-omni-2.0",), {"trust_remote_code": False})
+    ]
     assert isinstance(config_manager.config, MingOmniSpeechPipelineConfig)
     assert config_manager.config.model_path == "inclusionAI/Ming-flash-omni-2.0"
     assert config_manager.config.terminal_stages == ["decode", "talker"]
@@ -92,7 +94,7 @@ def test_ming_hf_config_registration_does_not_import_thinker() -> None:
 def test_sglang_loads_a_ming_checkpoint_with_the_ming_config(tmp_path) -> None:
     import json
 
-    from sglang.srt.utils.hf_transformers_utils import get_config, get_context_length
+    from sglang.srt.hf_transformers import get_config, get_context_length
 
     from sglang_omni.models.ming_omni import registration
     from sglang_omni.models.ming_omni.configuration import (

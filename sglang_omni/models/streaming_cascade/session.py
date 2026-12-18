@@ -3,16 +3,24 @@
 
 import asyncio
 import threading
-import time
 from collections.abc import AsyncIterator, Callable, Coroutine
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
+from typing import cast
 
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.config import ComponentGraphConfig
+from sglang_omni.models.streaming_cascade.dialog import Dialog
+from sglang_omni.models.streaming_cascade.synthesizers import OpenAISpeechSynthesizer
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    ResourceUsage,
+    SessionIdentity,
+    TentativeBargeInContext,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
@@ -26,7 +34,6 @@ from sglang_omni.proto.streams import (
 )
 from sglang_omni.scheduling.session import (
     DEFAULT_MAX_CONCURRENCY,
-    NODE_STAGE_MAX_OPEN_SESSIONS,
     ChunkEmitter,
     SessionContext,
     SessionHooks,
@@ -39,10 +46,29 @@ INPUT_BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ / 100
 class ComponentSession:
     """A component's input, output and lifecycle; all edges belong to the coordinator."""
 
-    def __init__(self, name: str, settings: ComponentGraphConfig) -> None:
+    def __init__(
+        self,
+        name: str,
+        settings: ComponentGraphConfig,
+        tentative_barge_in_context: TentativeBargeInContext | None = None,
+    ) -> None:
         self.name = name
         self.settings = settings
         self.component = COMPONENTS.build(settings.node(name).component)
+        self.component.place(settings, name)
+        self.tentative_barge_in_context = tentative_barge_in_context
+        if (
+            tentative_barge_in_context is not None
+            and tentative_barge_in_context.get("reply_admission_target") == name
+        ):
+            assert isinstance(self.component, OpenAISpeechSynthesizer)
+            self.component.enable_reply_admission()
+        else:
+            pass
+        if isinstance(self.component, Dialog):
+            self.component.tentative_barge_in = tentative_barge_in_context is not None
+        else:
+            pass
         self.queue: asyncio.Queue[tuple[TimedChunk, asyncio.Future[None]] | None] = (
             asyncio.Queue(maxsize=1)
         )
@@ -50,7 +76,6 @@ class ComponentSession:
         self.emit: ChunkEmitter | None = None
         self.fail: Callable[[BaseException], None] | None = None
         self.failure: BaseException | None = None
-        self.append_emit: ChunkEmitter | None = None
         self.is_speaking = False
         self.pending_settings: ComponentGraphConfig | None = None
         self.is_closing = False
@@ -79,11 +104,11 @@ class ComponentSession:
             pass
 
     def output(self, chunk: TimedChunk) -> None:
-        emit = self.append_emit or self.emit
-        if emit is None:
+        # note (luojiaxuan): every output goes out on the session's read, also while an append is in flight: a preempt drops what a cancelled append streams back, and an append only hands its chunk to the component's task.
+        if self.emit is None:
             raise RuntimeError("component has no output reader")
         else:
-            emit(chunk)
+            self.emit(chunk)
 
     async def inputs(self) -> AsyncIterator[TimedChunk]:
         while (item := await self.queue.get()) is not None:
@@ -91,7 +116,7 @@ class ComponentSession:
             yield chunk
             consumed.set_result(None)
 
-    async def append(self, chunk: TimedChunk, emit: ChunkEmitter) -> None:
+    async def append(self, chunk: TimedChunk) -> None:
         assert self.task is not None
         if self.task.done():
             self.task.result()
@@ -106,36 +131,30 @@ class ComponentSession:
             raise ValueError("PCM16 byte length must match duration_ms")
         else:
             pass
-        self.append_emit = emit
-        try:
-            await self.apply_pending()
-            event = control_type(chunk)
-            if event == CONFIGURE:
-                await self.configure(chunk)
-                return
-            elif event == SPEECH_STARTED or (chunk.format == PCM16 and chunk.payload):
-                self.is_speaking = True
-            elif event in (SPEECH_STOPPED, COMMIT):
-                self.is_speaking = False
-            else:
-                pass
-            consumed = asyncio.get_running_loop().create_future()
-            await self.queue.put((replace(chunk, eos=False), consumed))
-            await asyncio.wait(
-                {consumed, self.task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if self.task.done():
-                self.task.result()
-                raise RuntimeError("component stopped while handling input")
-            elif chunk.eos:
-                self.is_input_ended = True
-                await self.queue.put(None)
-                await self.task
-            else:
-                pass
-            await self.apply_pending()
-        finally:
-            self.append_emit = None
+        await self.apply_pending()
+        event = control_type(chunk)
+        if event == CONFIGURE:
+            await self.configure(chunk)
+            return
+        elif event == SPEECH_STARTED or (chunk.format == PCM16 and chunk.payload):
+            self.is_speaking = True
+        elif event in (SPEECH_STOPPED, COMMIT):
+            self.is_speaking = False
+        else:
+            pass
+        consumed = asyncio.get_running_loop().create_future()
+        await self.queue.put((replace(chunk, eos=False), consumed))
+        await asyncio.wait({consumed, self.task}, return_when=asyncio.FIRST_COMPLETED)
+        if self.task.done():
+            self.task.result()
+            raise RuntimeError("component stopped while handling input")
+        elif chunk.eos:
+            self.is_input_ended = True
+            await self.queue.put(None)
+            await self.task
+        else:
+            pass
+        await self.apply_pending()
 
     async def configure(self, chunk: TimedChunk) -> None:
         settings = (self.pending_settings or self.settings).apply(
@@ -143,6 +162,18 @@ class ComponentSession:
         )
         current = self.settings.node(self.name).component
         updated = settings.node(self.name).component
+        context = self.tentative_barge_in_context
+        if context is not None and not settings.supports_tentative_barge_in_contract(
+            context["reply_owner"],
+            context["transcript_source"],
+            context.get("reply_admission_target"),
+        ):
+            raise ValueError(
+                "component configuration must preserve "
+                "the admitted tentative barge-in contract"
+            )
+        else:
+            pass
         if current != updated and self.is_speaking:
             raise ValueError(
                 f"cannot replace {self.name!r} while speech is in progress"
@@ -162,6 +193,13 @@ class ComponentSession:
             != self.settings.node(self.name).component
         ):
             replacement = COMPONENTS.build(settings.node(self.name).component)
+            replacement.place(settings, self.name)
+            if isinstance(replacement, Dialog):
+                replacement.tentative_barge_in = (
+                    self.tentative_barge_in_context is not None
+                )
+            else:
+                pass
             replacement.adopt(self.component)
             previous, self.component = self.component, replacement
             self.task.cancel()
@@ -169,12 +207,21 @@ class ComponentSession:
             await previous.close()
             self.start()
         else:
-            pass
+            # note (Haoling Pu): a component also reads other nodes' settings where it is placed, such as the styles of the speech nodes a chat node feeds.
+            self.component.place(settings, self.name)
         self.settings = settings
 
     async def control(self, event: TimedChunk) -> None:
         await self.component.control(event)
         await self.apply_pending()
+
+    async def reply_admission(self, event: TimedChunk) -> None:
+        if self.is_closing:
+            raise RuntimeError("reply admission target is closing")
+        elif not isinstance(self.component, OpenAISpeechSynthesizer):
+            raise RuntimeError("reply admission target is not openai_speech")
+        else:
+            await self.component.apply_reply_admission(event)
 
     async def close(self) -> None:
         self.is_closing = True
@@ -219,7 +266,12 @@ class ComponentHooks(SessionHooks):
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         async def create() -> None:
             self.sessions[session_identity] = ComponentSession(
-                self.name, self.settings.apply(dict(request.params))
+                self.name,
+                self.settings.apply(dict(request.params)),
+                cast(
+                    TentativeBargeInContext | None,
+                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
+                ),
             )
 
         self.call(create())
@@ -239,31 +291,33 @@ class ComponentHooks(SessionHooks):
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
     ) -> StagePayload:
-        session = self.sessions[context.session_identity]
+        # note (luojiaxuan): the component's own task takes an interrupt as a control, so a preempt leaves the handoff to finish rather than losing the chunk and closing the session.
         future = asyncio.run_coroutine_threadsafe(
-            session.append(chunk, context.emit), self.loop
+            self.sessions[context.session_identity].append(chunk), self.loop
         )
-        deadline = time.monotonic() + self.timeout_s
-        while True:
-            try:
-                future.result(0.02)
-                break
-            except FutureTimeout:
-                if future.done():
-                    raise
-                elif context.cancelled.is_set():
-                    future.cancel()
-                    raise RuntimeError("component append cancelled")
-                elif time.monotonic() >= deadline:
-                    future.cancel()
-                    raise TimeoutError(f"component {self.name!r} append timed out")
-                else:
-                    pass
+        try:
+            future.result(self.timeout_s)
+        except FutureTimeout:
+            future.cancel()
+            raise TimeoutError(f"component {self.name!r} append timed out")
         payload.data = {"accepted": True}
         return payload
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         self.call(self.sessions[session_identity].control(event))
+
+    async def reply_admission(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> None:
+        async def apply() -> None:
+            session = self.sessions.get(session_identity)
+            if session is None:
+                raise ValueError("unknown or stale component session")
+            else:
+                await session.reply_admission(event)
+
+        future = asyncio.run_coroutine_threadsafe(apply(), self.loop)
+        await asyncio.wait_for(asyncio.wrap_future(future), timeout=self.timeout_s)
 
     def close(self, session_identity: SessionIdentity) -> None:
         session = self.sessions.pop(session_identity, None)
@@ -279,10 +333,10 @@ class ComponentHooks(SessionHooks):
 
 
 def create_scheduler(
-    name: str, settings: dict[str, object], timeout_s: float
+    name: str, settings: dict[str, object], timeout_s: float, max_open_sessions: int
 ) -> SessionScheduler:
     return SessionScheduler(
         ComponentHooks(name, ComponentGraphConfig.model_validate(settings), timeout_s),
-        max_open_sessions=NODE_STAGE_MAX_OPEN_SESSIONS,
+        max_open_sessions=max_open_sessions,
         max_concurrency=DEFAULT_MAX_CONCURRENCY,
     )

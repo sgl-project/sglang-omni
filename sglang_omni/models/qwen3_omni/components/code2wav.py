@@ -8,9 +8,7 @@ import torch
 import torch.nn.functional as F
 from sglang.kernels.ops.activation import silu_and_mul
 from sglang.kernels.ops.attention.flash_attention import flash_attn_with_kvcache
-from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 from sglang.kernels.ops.attention.rope import apply_rope_inplace_with_kvcache
-from sglang.kernels.ops.layernorm import rmsnorm
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
     Qwen3OmniMoeCode2WavConfig,
@@ -40,6 +38,7 @@ from sglang_omni.models.qwen3_omni.components.incremental_codec import (
     conv_stack_state_layout,
     slot_conv_stack,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.interface import JointRopeInplaceKernel
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
@@ -48,6 +47,8 @@ from sglang_omni.utils.channels_last_conv import (
 )
 from sglang_omni.utils.merged_projections import merge_projection_weights
 from sglang_omni.utils.snake_beta import FusedSnakeBeta
+
+rmsnorm = current_platform.get_rmsnorm()
 
 
 def causal_conv(
@@ -385,10 +386,12 @@ class Qwen3OmniIncrementalCodec:
             model
         ), "slot decodes need the fused channels-last code2wav"
         self.model = model
-        # note (ratish): FlashAttention 3 runs on SM 8.x and 9.x with CUDA 12.3 or newer; other
-        # GPUs gather each row's window out of the ring for SDPA.
-        self.is_paged_attention = _is_fa3_supported()
         transformer = model.pre_transformer.transformer
+        # note (ratish): where paged FlashAttention 3 cannot run, each row's window is
+        # gathered out of the ring for SDPA.
+        self.is_paged_attention = current_platform.supports_paged_fa3(
+            transformer.rotary_emb.inv_freq.device
+        )
         conv_histories, transconv_overlaps = conv_stack_state_layout(model)
         self.spec = CodecStateSpec(
             conv_histories=tuple(conv_histories),

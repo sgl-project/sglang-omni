@@ -7,13 +7,16 @@ import math
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, cached_property, partial
 from itertools import accumulate
+from typing import Literal
 
 import torch
 import torch.nn.functional as F
 from sglang.kernels.ops.attention.flash_attention import flash_attn_varlen_func
-from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
+from sglang.kernels.ops.attention.flash_attention_v4 import (
+    is_flash_attention_v4_available,
+)
 from torch import nn
 
 from sglang_omni.models.moss_tts.vocoder_kernels import (
@@ -22,6 +25,7 @@ from sglang_omni.models.moss_tts.vocoder_kernels import (
     commit_streaming_kv_,
     gather_streaming_kv,
 )
+from sglang_omni.platforms import current_platform
 
 # note (Zhang Yiyang): Bound SDPA fallback memory with query chunks.
 _SDPA_QUERY_CHUNK_SIZE = 512
@@ -53,6 +57,19 @@ def validate_attention_backend(attention_backend: str) -> str:
     return attention_backend
 
 
+@cache
+def packed_flash_version(device: torch.device) -> Literal[3, 4]:
+    device = torch.device(device)
+    if (
+        device.type == "cuda"
+        and torch.cuda.is_available()
+        and torch.cuda.get_device_capability(device)[0] == 12
+    ):
+        return 4
+    else:
+        return 3
+
+
 def packed_flash_device_unavailable_reason(device: torch.device) -> str | None:
     device = torch.device(device)
     if device.type != "cuda":
@@ -63,7 +80,12 @@ def packed_flash_device_unavailable_reason(device: torch.device) -> str | None:
         return "the CUDA runtime is unavailable"
     else:
         pass
-    if not _is_fa3_supported():
+    if packed_flash_version(device) == 4:
+        if is_flash_attention_v4_available():
+            return None
+        else:
+            return "SGLang packed FlashAttention (FA4) is unavailable"
+    elif not current_platform.supports_paged_fa3(device):
         return "SGLang packed FlashAttention (FA3) is unavailable"
     else:
         pass
@@ -351,7 +373,7 @@ class AttentionStreamingState(MossAudioTokenizerStreamingState):
     offset: torch.Tensor
 
     def reset_slots(self, state_slot_ids: torch.Tensor) -> None:
-        """Reset only the persistent rows addressed by ``state_slot_ids``."""
+        """Reset only the persistent rows addressed by state_slot_ids."""
         if state_slot_ids.numel() == 0:
             return
         else:
@@ -670,8 +692,8 @@ def apply_cached_streaming_rope(
     The regular codec implementation creates frequencies, phases, and two
     rotation graphs for every transformer layer and every decode step.  The
     packed cache already contains the exact FP32 table used by the reference
-    implementation, so flattening ``[B, H, T, D]`` into token-major rows lets
-    us reuse the one-kernel CUDA path.  ``offset`` remains a device tensor, which
+    implementation, so flattening [B, H, T, D] into token-major rows lets
+    us reuse the one-kernel CUDA path.  offset remains a device tensor, which
     keeps this helper capture-safe.
     """
     if q.shape != k.shape:
@@ -764,6 +786,27 @@ def apply_cached_streaming_rope(
     )
 
 
+def codec_sdpa(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, attn_mask: torch.Tensor
+) -> torch.Tensor:
+    # Note (jianan): PyTorch 2.14 XPU flash SDPA can return NaNs on a
+    # 16-query BF16 tail with head dimension 64 and a longer KV history.
+    if (
+        q.device.type == "xpu"
+        and q.dtype == torch.bfloat16
+        and q.shape[-2:] == (16, 64)
+    ):
+        # Keep the workaround local to this call. Fully masked padding rows
+        # must produce zeros, as in SDPA.
+        with torch.autocast("xpu", enabled=False):
+            scores = (q.float() @ k.float().transpose(-2, -1)) / math.sqrt(q.size(-1))
+            scores.masked_fill_(~attn_mask, -torch.inf)
+            probs = scores.softmax(dim=-1).masked_fill_(~attn_mask, 0.0)
+            return (probs @ v.float()).to(q.dtype)
+    else:
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+
+
 def run_query_chunked_sdpa(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -811,12 +854,11 @@ def run_query_chunked_sdpa(
                 pass
             attention_mask = (attention_mask & valid_keys)[:, None, :, :]
         output_chunks.append(
-            F.scaled_dot_product_attention(
+            codec_sdpa(
                 q[:, :, query_start:query_end],
                 k[:, :, key_start:key_end],
                 v[:, :, key_start:key_end],
                 attn_mask=attention_mask,
-                dropout_p=0.0,
             )
         )
     output = torch.cat(output_chunks, dim=2)
@@ -947,10 +989,18 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
         self.context = None if context is None else int(context)
         self.rope = rope
         self.attention_backend = validate_attention_backend(attention_backend)
-        self.flash_attn_varlen = flash_attn_varlen_func
         max_period = self.rope.max_period if self.rope is not None else 10000.0
         self.packed_rope_cache = packed_rope_cache or MossPackedRopeCache(
             max_period=max_period
+        )
+
+    @cached_property
+    def flash_attn_varlen(self) -> partial[torch.Tensor]:
+        # note (Zhang Yiyang): Bind only after weights leave the meta device.
+        return partial(
+            flash_attn_varlen_func,
+            ver=packed_flash_version(self.in_proj.weight.device),
+            num_splits=1,
         )
 
     def init_streaming_state(self, batch_size: int) -> AttentionStreamingState:
@@ -1038,17 +1088,17 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
     @staticmethod
     def get_backend_dtype(x: torch.Tensor) -> torch.dtype:
         backend_dtype = x.dtype
-        if x.device.type != "cuda":
+        if x.device.type not in ("cuda", "xpu"):
             return backend_dtype
         else:
             pass
         try:
-            autocast_enabled = torch.is_autocast_enabled("cuda")
+            autocast_enabled = torch.is_autocast_enabled(x.device.type)
         except TypeError:
             autocast_enabled = torch.is_autocast_enabled()
         if autocast_enabled:
             try:
-                backend_dtype = torch.get_autocast_dtype("cuda")
+                backend_dtype = torch.get_autocast_dtype(x.device.type)
             except TypeError:
                 backend_dtype = torch.get_autocast_gpu_dtype()
         else:
@@ -1578,9 +1628,7 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
             attention_mask &= delta < self.context
         else:
             pass
-        output = F.scaled_dot_product_attention(
-            q, all_k, all_v, attn_mask=attention_mask[:, None, :, :], dropout_p=0.0
-        )
+        output = codec_sdpa(q, all_k, all_v, attn_mask=attention_mask[:, None, :, :])
         return output.transpose(1, 2).reshape(
             query_positions.shape[0], query_positions.shape[1], self.embed_dim
         )
@@ -1622,3 +1670,34 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
             max_positions=max_positions,
             cache=self.packed_rope_cache,
         )
+
+
+@torch.inference_mode()
+def warmup_packed_attention(model: nn.Module) -> None:
+    device = next(model.parameters()).device
+    if packed_flash_version(device) != 4:
+        return
+    else:
+        pass
+    # note (Zhang Yiyang): Compile FA4 and packed RoPE before serving without graphs.
+    with torch.cuda.device(device):
+        cumulative_sequence_lengths = torch.tensor(
+            [0, 1], device=device, dtype=torch.int32
+        )
+        position_ids = torch.zeros(1, device=device, dtype=torch.long)
+        for attention in model.modules():
+            if not isinstance(attention, MossAudioTokenizerAttention):
+                continue
+            else:
+                pass
+            weight = attention.in_proj.weight
+            if not attention.supports_packed_attention(device, weight.dtype):
+                continue
+            else:
+                pass
+            attention(
+                weight.new_zeros((1, attention.embed_dim)),
+                cu_seqlens=cumulative_sequence_lengths,
+                max_seqlen=1,
+                position_ids=position_ids,
+            )

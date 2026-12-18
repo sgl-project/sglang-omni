@@ -12,11 +12,18 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+import zmq.asyncio
 
 import sglang_omni.platforms as platforms
 from sglang_omni.comm import stage_io
 from sglang_omni.comm.data_ref import DataRef, TransportKind
-from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
+from sglang_omni.pipeline.control_plane import (
+    ControlPlaneContext,
+    PullSocket,
+    PushSocket,
+    deserialize_message,
+    serialize_message,
+)
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
 from sglang_omni.pipeline.stage import runtime as stage_runtime_module
 from sglang_omni.pipeline.stage.input import AggregatedInput
@@ -24,17 +31,20 @@ from sglang_omni.pipeline.stage.runtime import Stage
 from sglang_omni.pipeline.stage.stream_queue import StreamQueue
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, construct_stage
 from sglang_omni.proto import (
+    CompleteMessage,
     DataReadyMessage,
     ShutdownMessage,
     StagePayload,
     SubmitMessage,
 )
+from sglang_omni.proto.messages import StreamChunkBatchMessage, StreamMessage
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
     SessionIdentity,
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.proto.streams import CONTROL, SESSION_CONTROL, YIELD_OUTPUT
 from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -178,9 +188,9 @@ def test_stage_routes_results_streams_and_clears_abort_state(monkeypatch) -> Non
         stream_msg = next(
             msg
             for target, _, msg in control_plane.sent_to_stage
-            if target == "talker" and msg.chunk_id == 0
+            if target == "talker" and isinstance(msg, StreamChunkBatchMessage)
         )
-        assert stream_msg.chunk_id == 0
+        assert stream_msg.chunk_ids == [0]
 
         stage_obj.stream_queue = StreamQueue()
         stage_obj.stream_queue.open("req-1")
@@ -272,15 +282,18 @@ def test_stage_process_accepts_iterable_dynamic_wait_sources() -> None:
 def test_stage_run_raises_when_scheduler_thread_crashes() -> None:
     async def run() -> None:
         scheduler = FakeScheduler(fail_start=RuntimeError("boom"))
+        reported = threading.Event()
         stage_obj = make_stage(
             scheduler=scheduler,
             control_plane=CloseAwareControlPlane(),
+            process_failure_callback=reported.set,
         )
 
         with pytest.raises(RuntimeError, match="Scheduler thread"):
             await asyncio.wait_for(stage_obj.run(), timeout=2.0)
 
         assert scheduler.stopped is True
+        assert reported.is_set()
 
     asyncio.run(run())
 
@@ -462,6 +475,7 @@ def test_stage_stop_waits_for_scheduler_model_path_terminalization(
         scheduler.pending_request_admissions = {}
         scheduler.shutdown_lock = threading.Lock()
         scheduler.shutdown_callback = None
+        scheduler.async_d2h_worker = None
 
         def run_loop() -> None:
             entered.set()
@@ -512,6 +526,7 @@ def test_stage_stop_warns_but_succeeds_on_a_stuck_scheduler_thread(
         scheduler.pending_request_admissions = {}
         scheduler.shutdown_lock = threading.Lock()
         scheduler.shutdown_callback = None
+        scheduler.async_d2h_worker = None
 
         def run_loop() -> None:
             entered.set()
@@ -540,6 +555,64 @@ def test_stage_stop_warns_but_succeeds_on_a_stuck_scheduler_thread(
             release.set()
             if stage_obj.scheduler_thread is not None:
                 await asyncio.to_thread(stage_obj.scheduler_thread.join, 1.0)
+
+    asyncio.run(run())
+
+
+def test_spec_stage_stop_retains_communication_until_inflight_work_drains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A valid speculative drain used to hard-exit when the local join timeout elapsed."""
+
+    async def run() -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        joining = threading.Event()
+        drained = threading.Event()
+        join_timeouts: list[float | None] = []
+        scheduler = FakeScheduler()
+        scheduler.enable_overlap = True
+
+        def forward() -> None:
+            entered.set()
+            release.wait()
+            drained.set()
+
+        scheduler.start = forward
+        relay = FakeRelay()
+        stage = make_stage(scheduler=scheduler, relay=relay)
+        monkeypatch.setattr(stage_runtime_module, "_SCHEDULER_THREAD_JOIN_TIMEOUT_S", 0)
+        monkeypatch.setattr(
+            stage_runtime_module,
+            "terminate_gpu_worker",
+            Mock(side_effect=RuntimeError("unexpected hard exit")),
+            raising=False,
+        )
+        await stage.start()
+        assert await asyncio.to_thread(entered.wait, 2)
+        thread = stage.scheduler_thread
+        original_join = thread.join
+
+        def join(timeout: float | None = None) -> None:
+            join_timeouts.append(timeout)
+            joining.set()
+            original_join(timeout)
+
+        monkeypatch.setattr(thread, "join", join)
+        stopping = asyncio.create_task(stage.stop())
+        try:
+            assert await asyncio.to_thread(joining.wait, 2)
+            assert join_timeouts == [None]
+            assert not stopping.done()
+            assert not stage.control_plane.closed
+            assert not relay.closed
+            assert not drained.is_set()
+        finally:
+            release.set()
+            await asyncio.wait_for(stopping, 2)
+        assert drained.is_set()
+        assert not thread.is_alive()
+        assert stage.control_plane.closed and relay.closed
 
     asyncio.run(run())
 
@@ -595,6 +668,89 @@ def test_relay_payload_and_cross_gpu_stream_contracts() -> None:
         stream_ref = DataRef.from_dict(msg.data_ref)
         assert stream_ref.metadata["token_id"] == 1
         assert [ref.path for ref in stream_ref.metadata_tensors] == ["hidden"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_audio_messages_survive_queued_sends(monkeypatch, stream: bool) -> None:
+    async def run() -> None:
+        context = zmq.asyncio.Context()
+        monkeypatch.setattr(ControlPlaneContext, "context", context)
+        receiver = PullSocket("inproc://audio")
+        sender = PushSocket(receiver.endpoint)
+        await receiver.start()
+        await sender.connect()
+        accepted = Mock()
+        sizes = (zmq.COPY_THRESHOLD - 1, zmq.COPY_THRESHOLD, 2**20, 2, 2**21)
+        try:
+            for index, size in enumerate(sizes):
+                audio = bytes([index]) * size
+                payload = {"audio_data": memoryview(audio) if index % 2 else audio}
+                if stream:
+                    message = StreamMessage(
+                        request_id=str(index), from_stage="vocoder", chunk=payload
+                    )
+                else:
+                    message = CompleteMessage(
+                        request_id=str(index),
+                        from_stage="vocoder",
+                        success=True,
+                        result=payload,
+                    )
+                await sender.send(message, on_submitted=accepted)
+            assert accepted.call_count == len(sizes)
+            for index, size in enumerate(sizes):
+                if index == 0:
+                    received = await asyncio.wait_for(receiver.recv(), timeout=2)
+                else:
+                    received = await receiver.recv_nowait()
+                assert received.request_id == str(index)
+                expected = {"audio_data": bytes([index]) * size}
+                if stream:
+                    assert isinstance(received, StreamMessage)
+                    assert received.chunk == expected
+                else:
+                    assert isinstance(received, CompleteMessage)
+                    assert received.result == expected
+            assert await receiver.recv_nowait() is None
+        finally:
+            sender.close()
+            receiver.close()
+            context.destroy(linger=0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_audio_send_cancellation_reports_transport_acceptance(accepted) -> None:
+    async def run() -> None:
+        message = CompleteMessage(
+            request_id="audio",
+            from_stage="vocoder",
+            success=True,
+            result={"audio_data": bytes(zmq.COPY_THRESHOLD)},
+        )
+        raw = asyncio.get_running_loop().create_future()
+        sender = PushSocket("unused")
+        sender.socket = Mock()
+        sender.socket.send_multipart.return_value = raw
+        submitted = Mock()
+        pending = asyncio.create_task(sender.send(message, on_submitted=submitted))
+        await asyncio.sleep(0)
+        sender.socket.send_multipart.assert_called_once()
+        header, audio = sender.socket.send_multipart.call_args.args[0]
+        assert deserialize_message(header).result == {"audio_data": None}
+        assert audio is message.result["audio_data"]
+        assert sender.socket.send_multipart.call_args.kwargs == {"copy": False}
+        if accepted:
+            raw.set_result(None)
+        else:
+            pass
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert submitted.call_count == int(accepted)
 
     asyncio.run(run())
 
@@ -1256,6 +1412,7 @@ def test_stage_sends_same_process_stream_chunk_as_local_object(monkeypatch) -> N
             "stage": "talker",
             "event_name": "stage_stream_chunk_received",
             "metadata": {"from_stage": "thinker", "chunk_id": 0},
+            "sampling_session_identity": None,
         }
     ]
 
@@ -1443,6 +1600,57 @@ def test_direct_cuda_ipc_payload_preserves_inline_cpu_tensors() -> None:
     assert not header.data["cpu"].is_cuda
     assert torch.equal(header.data["cpu"], torch.ones(1))
     assert [entry["path"] for entry in ref["tensors"]] == ["gpu"]
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_direct_cuda_ipc_payload_header_sends_a_cpu_views_own_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transfer_buffer = torch.arange(1 << 20, dtype=torch.int64)
+    grid = transfer_buffer[3:6].view(1, 3)
+    positions = transfer_buffer[8:20].view(3, 4).t()
+    payload = make_stage_payload(
+        data={
+            "gpu": torch.arange(2, device="cuda:0"),
+            "grid": grid,
+            "positions": positions,
+        }
+    )
+    monkeypatch.setattr(stage_io, "ipc_pickle", lambda value: b"cuda-handle")
+
+    payload_reference = stage_io.serialize_direct_cuda_ipc_payload(payload)
+    header = pickle.loads(payload_reference["header"])
+
+    assert len(payload_reference["header"]) < transfer_buffer.untyped_storage().nbytes()
+    assert torch.equal(header.data["grid"], grid)
+    assert torch.equal(header.data["positions"], positions)
+    assert header.data["positions"].stride() == positions.stride()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_direct_cuda_ipc_payload_header_copies_only_views_of_a_larger_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transfer_buffer = torch.arange(1 << 20, dtype=torch.int64)
+    features = transfer_buffer[: 3 << 18]
+    mask = torch.ones(1, dtype=torch.int64).expand(1 << 20)
+    payload = make_stage_payload(
+        data={
+            "gpu": torch.arange(2, device="cuda:0"),
+            "features": features,
+            "mask": mask,
+        }
+    )
+    monkeypatch.setattr(stage_io, "ipc_pickle", lambda value: b"cuda-handle")
+
+    payload_reference = stage_io.serialize_direct_cuda_ipc_payload(payload)
+    header = pickle.loads(payload_reference["header"])
+
+    assert len(payload_reference["header"]) < transfer_buffer.untyped_storage().nbytes()
+    assert torch.equal(header.data["features"], features)
+    assert torch.equal(header.data["mask"], mask)
 
 
 def test_direct_cuda_ipc_payload_allows_large_ordinary_header(monkeypatch) -> None:
@@ -1740,6 +1948,27 @@ def test_aborted_request_id_resubmit_fails_without_new_state() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("role", ["leader", "follower"])
+def test_tp_rank_runs_fanned_out_work_after_abort(role: str) -> None:
+    async def run() -> None:
+        scheduler = SimpleScheduler(lambda payload: payload)
+        stage = make_stage(role=role, scheduler=scheduler, tp_fanout=Mock())
+        payload = make_stage_payload(request_id="req-1")
+        if role == "leader":
+            await stage.execute(payload)
+            stage.on_abort("req-1")
+        else:
+            stage.on_abort("req-1")
+            await stage.execute(payload)
+        threading.Thread(target=scheduler.start, daemon=True).start()
+        try:
+            assert scheduler.outbox.get(timeout=5).request_id == "req-1"
+        finally:
+            scheduler.stop()
+
+    asyncio.run(run())
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_stage_routes_audio_cuda_payload_over_relay_when_direct_is_disabled(
@@ -1918,6 +2147,42 @@ def test_a_session_append_reaches_the_next_owner_before_the_stream() -> None:
             "vocoder",
         ]
         assert control_plane.sent_to_stage[1][2].is_done
+
+    asyncio.run(run())
+
+
+def test_invalid_reply_admission_does_not_preempt_requests() -> None:
+    async def run() -> None:
+        control_plane = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        stage = make_stage(
+            name="tts",
+            scheduler=scheduler,
+            control_plane=control_plane,
+        )
+        operation = SessionOperation(
+            "reply_admission",
+            SessionIdentity("graph:tts"),
+            ("tts",),
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": YIELD_OUTPUT},
+                SESSION_CONTROL,
+                turn=1,
+            ),
+            preempted_request_ids=("append-1",),
+        )
+        payload = make_stage_payload(request_id="admission-1")
+        payload.request.metadata[SESSION_METADATA_KEY] = operation.to_dict()
+
+        await stage.execute(payload)
+
+        assert scheduler.aborted == []
+        assert control_plane.completions[0].success is False
+        assert "invalid reply admission" in control_plane.completions[0].error
 
     asyncio.run(run())
 

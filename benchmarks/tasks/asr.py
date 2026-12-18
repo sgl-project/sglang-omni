@@ -2,13 +2,14 @@
 """Shared ASR task layer: transcription, WER scoring, and ASR speed assembly.
 
 Owns the ASR/WER primitives shared by the standalone ASR benchmark
-(benchmarks/eval/benchmark_asr_seedtts.py), the ASR CI gate
+(benchmarks/benchmarker/run.py), the ASR CI gate
 (tests/test_model/test_asr_ci_seedtts.py), the TTS WER stage
 (benchmarks.tasks.tts.run_seedtts_transcribe), and the talker WER paths.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import concurrent.futures
 import functools
@@ -19,13 +20,19 @@ import os
 import string
 import time
 import wave
+from dataclasses import dataclass
 
 import aiohttp
 import requests
 import torch
+import torchaudio
 from jiwer import process_words
 
-from benchmarks.benchmarker.data import RequestResult
+from benchmarks.benchmarker.data import (
+    RequestResult,
+    finish_reason_from_server,
+    is_capacity_rejection,
+)
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, SendFn
 from benchmarks.benchmarker.utils import get_wav_duration
 from benchmarks.dataset.seedtts import SampleInput
@@ -35,6 +42,7 @@ from benchmarks.metrics.wer import (
     calculate_asr_speed_metrics,
     calculate_wer_metrics,
 )
+from sglang_omni.utils.audio import load_with_torchaudio
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +62,27 @@ FUN_ASR_MODEL_PATH = "FunAudioLLM/Fun-ASR-Nano-2512-hf"
 DEFAULT_ASR_TRANSCRIBE_CONCURRENCY = 32
 # note (aaron): warmup requests sent before the timed window, per unit of concurrency.
 ASR_WARMUP_MULTIPLIER = 2
+# note (wilsonzheng0327): languages written without spaces between words are scored per character.
+CHARACTER_ERROR_LANGUAGES = frozenset({"zh", "ja", "yue"})
+ASR_LANGUAGES = ("en", *sorted(CHARACTER_ERROR_LANGUAGES))
+
+
+@dataclass(kw_only=True)
+class AsrOptions:
+    """The run options only the ASR benchmarks take."""
+
+    fallback_percentage: int = 0
+
+
+def add_asr_arguments(group: argparse._ArgumentGroup) -> None:
+    group.add_argument(
+        "--fallback-percentage",
+        type=int,
+        choices=range(0, 101),
+        default=0,
+        metavar="0-100",
+        help="Share of clips sent with repetition_penalty=1.2. Whether they decode plainly depends on the server: a draft that applies the penalty keeps them.",
+    )
 
 
 @functools.lru_cache(maxsize=1)
@@ -72,12 +101,12 @@ def _get_en_normalizer():
 
 
 def normalize_text(text: str, lang: str) -> str:
-    if lang == "zh":
+    if lang in CHARACTER_ERROR_LANGUAGES:
         try:
             from zhon.hanzi import punctuation as zh_punct
         except ImportError as exc:
             raise RuntimeError(
-                "Chinese WER requires zhon (zhon.hanzi.punctuation). "
+                "Character error rate requires zhon (zhon.hanzi.punctuation). "
                 "Install pinned deps with uv pip install -e ."
             ) from exc
 
@@ -95,9 +124,7 @@ def normalize_text(text: str, lang: str) -> str:
 
 
 def _load_wav_mono_16k(wav_path: str) -> torch.Tensor:
-    import torchaudio
-
-    audio, sample_rate = torchaudio.load(wav_path)
+    audio, sample_rate = load_with_torchaudio(wav_path, source_name="ASR benchmark")
     if audio.ndim == 2 and audio.shape[0] > 1:
         audio = audio.mean(dim=0, keepdim=True)
     audio = audio.squeeze(0).to(torch.float32)
@@ -262,7 +289,7 @@ def load_asr_model(lang: str, device: str, generation_mode: str | None = None):
     """
     mode_suffix = f" for {generation_mode} generation" if generation_mode else ""
     del device
-    if lang not in {"en", "zh"}:
+    if lang not in ASR_LANGUAGES:
         raise ValueError(f"Unsupported language: {lang}")
     raise ValueError(
         "WER transcription requires a running SGLang Omni ASR server"
@@ -282,6 +309,7 @@ def transcribe(asr: dict, wav_path: str, lang: str, device: str) -> str:
 
 def apply_wer(output: SampleOutput, hyp_text: str, lang: str) -> SampleOutput:
     """Fill output with normalized texts and per-sample WER fields."""
+    output.is_transcribed = True
     output.whisper_text = hyp_text
     output.ref_norm = normalize_text(output.target_text, lang)
     output.hyp_norm = normalize_text(hyp_text, lang)
@@ -321,6 +349,7 @@ def make_asr_send_fn(
     lang: str = "en",
     *,
     stream: bool = False,
+    fallback_sample_ids: frozenset[str] = frozenset(),
 ) -> SendFn:
     """Return a send_fn(session, sample) -> RequestResult that transcribes one
     SeedTTS reference clip via the Omni /v1/audio/transcriptions endpoint.
@@ -346,6 +375,8 @@ def make_asr_send_fn(
         form.add_field("model", model_name)
         form.add_field("language", "en" if lang == "en" else lang)
         form.add_field("response_format", "json")
+        if sample.sample_id in fallback_sample_ids:
+            form.add_field("repetition_penalty", "1.2")
         if stream:
             form.add_field("stream", "true")
         form.add_field(
@@ -359,8 +390,11 @@ def make_asr_send_fn(
         start_time = time.perf_counter()
         try:
             async with session.post(api_url, data=form, headers=headers) as response:
+                result.http_status = response.status
                 if response.status != 200:
-                    result.error = f"HTTP {response.status}: {await response.text()}"
+                    body = await response.text()
+                    result.is_rejected = is_capacity_rejection(response.status, body)
+                    result.error = f"HTTP {response.status}: {body}"
                 elif stream:
                     result.text = await _consume_transcription_stream(
                         response, result, start_time
@@ -368,8 +402,17 @@ def make_asr_send_fn(
                     result.is_success = True
                 else:
                     payload = await response.json()
-                    result.text = str(payload.get("text", ""))
-                    result.is_success = True
+                    if not isinstance(payload, dict) or not isinstance(
+                        payload.get("text"), str
+                    ):
+                        raise ValueError("Missing or invalid transcription text")
+                    else:
+                        result.text = payload["text"]
+                        # note (wilsonzheng0327): the endpoint reports only a token-cap stop and leaves a normal stop off the reply.
+                        result.finish_reason = finish_reason_from_server(
+                            payload.get("finish_reason")
+                        )
+                        result.is_success = True
         except (
             aiohttp.ClientError,
             asyncio.TimeoutError,
@@ -413,6 +456,7 @@ async def _consume_transcription_stream(
             last_delta_t = now
         elif event_type == "transcript.text.done":
             final_text = event.get("text")
+            result.finish_reason = finish_reason_from_server(event.get("finish_reason"))
         elif event_type == "error":
             raise ValueError("Stream error event: {}".format(event.get("error")))
     if not isinstance(final_text, str):
@@ -434,13 +478,26 @@ async def run_asr_transcription(
     request_timeout_s: int = QWEN3_ASR_REQUEST_TIMEOUT_S,
     disable_tqdm: bool = True,
     stream: bool = False,
+    fallback_percentage: int = 0,
+    session: aiohttp.ClientSession | None = None,
 ) -> tuple[list[RequestResult], float]:
     """Transcribe samples against a running ASR router at one concurrency.
 
     Returns (outputs, wall_clock_s) via the shared BenchmarkRunner.
     """
     api_url = f"http://{host}:{port}/v1/audio/transcriptions"
-    send_fn = make_asr_send_fn(model_path, api_url, lang=lang, stream=stream)
+    fallback_sample_ids = frozenset(
+        sample.sample_id
+        for index, sample in enumerate(samples)
+        if (index + 1) * fallback_percentage // 100 > index * fallback_percentage // 100
+    )
+    send_fn = make_asr_send_fn(
+        model_path,
+        api_url,
+        lang=lang,
+        stream=stream,
+        fallback_sample_ids=fallback_sample_ids,
+    )
     runner = BenchmarkRunner(
         RunConfig(
             max_concurrency=concurrency,
@@ -449,7 +506,7 @@ async def run_asr_transcription(
             timeout_s=request_timeout_s,
         )
     )
-    outputs = await runner.run(samples, send_fn)
+    outputs = await runner.run(samples, send_fn, session=session)
     return outputs, runner.wall_clock_s
 
 
@@ -488,6 +545,7 @@ def build_asr_eval_results(
         per_sample.append(
             {
                 "id": output.sample_id,
+                "is_transcribed": output.is_transcribed,
                 "is_success": output.is_success,
                 "wer": output.wer if output.is_success else None,
                 "ref_text": output.target_text,

@@ -2,6 +2,7 @@
 """Model computations executed by the shared session stage scheduler."""
 
 import logging
+import threading
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,11 +31,14 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     UNIT_SAMPLES,
     LogMelFilterBank,
     MiniCPMOPerceptionState,
+    PerceptionStepPlan,
     PreparedImageFeatures,
     StreamingAudioProcessor,
     audio_feature_batch,
+    decode_frame,
 )
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
+    CHUNK_GRAPH_MAX_STREAMS,
     MiniCPMOVocoderRuntime,
     SynthesisRequest,
 )
@@ -48,18 +52,23 @@ from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_MAX_SESSIONS,
     DEFAULT_SPEECH_SETTINGS,
     DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+    DEFAULT_WINDOW_SETTINGS,
+    MiniCPMODuplexWindow,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.preprocessing.audio import AudioMediaIO
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
+from sglang_omni.proto.streams import PCM16_BYTES_PER_SAMPLE
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.session import (
     BatchedSessionHooks,
     SessionAppend,
     SessionScheduler,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
 from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.gpu_memory import format_bytes_gib, get_gpu_device_info
@@ -68,8 +77,6 @@ logger = logging.getLogger(__name__)
 
 # note (Junnan Li): A session's first unit and every later unit differ in mel window and encoder history, so warm-up runs one of each.
 WARM_UP_UNITS = 2
-# note (Junnan Li): One vocoder forward with the chunk graphs costs about this much before its width adds to it.
-FORWARD_FLOOR_MS = 45
 # note (0xtoward): these KV formats store per-block scales, so their bytes per token are not one element size.
 BLOCK_QUANTIZED_KV_CACHE_DTYPES = ("nvfp4", "fp4_mx_block16", "mxfp8")
 
@@ -109,33 +116,55 @@ class PerceptionHooks(BatchedSessionHooks):
         self.mel_filter_bank = mel_filter_bank
         self.reference_cache_capacity = reference_cache_capacity
         self.reference_embeds_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
+        self.reference_cache_lock: threading.Lock = threading.Lock()
         self.states: dict[SessionIdentity, MiniCPMOPerceptionState] = {}
+        self.silence_unit_plan: PerceptionStepPlan | None = None
+        register_stage_cache(self, "reference_embeds_cache")
+
+    def clear(self) -> None:
+        """Drop cached reference embeddings. Open sessions retain their embeddings."""
+        with self.reference_cache_lock:
+            self.reference_embeds_cache.clear()
+
+    def cache_stats(self) -> StageCacheStats:
+        with self.reference_cache_lock:
+            return {
+                "hits": None,
+                "misses": None,
+                "merged": None,
+                "evictions": None,
+                "entries": len(self.reference_embeds_cache),
+                "bytes": None,
+            }
 
     def reference_embeds(self, reference_audio: bytes) -> torch.Tensor:
         """The thinker embeddings of one reference audio, encoded once per distinct reference."""
         reference_key = hash_bytes(reference_audio)
-        if reference_key in self.reference_embeds_cache:
-            self.reference_embeds_cache.move_to_end(reference_key)
-        else:
-            waveform, _ = AudioMediaIO(target_sr=SAMPLE_RATE).load_bytes(
-                reference_audio
+        with self.reference_cache_lock:
+            cached_embeds = self.reference_embeds_cache.get(reference_key)
+            if cached_embeds is not None:
+                self.reference_embeds_cache.move_to_end(reference_key)
+                return cached_embeds
+            else:
+                pass
+        waveform, _ = AudioMediaIO(target_sr=SAMPLE_RATE).load_bytes(reference_audio)
+        batch = audio_feature_batch(
+            self.processor.process_audio(
+                np.asarray(waveform, dtype=np.float32).reshape(-1),
+                sampling_rate=SAMPLE_RATE,
             )
-            batch = audio_feature_batch(
-                self.processor.process_audio(
-                    np.asarray(waveform, dtype=np.float32).reshape(-1),
-                    sampling_rate=SAMPLE_RATE,
-                )
-            )
-            self.reference_embeds_cache[reference_key] = self.audio_encoder(
-                audio_features=batch.audio_features,
-                audio_feature_lens=batch.audio_feature_lens,
-            )["audio_embeds"]
-            # note (Junnan Li): Open sessions hold their own reference to the embeddings, so eviction does not affect them.
+        )
+        reference_embeds = self.audio_encoder(
+            audio_features=batch.audio_features,
+            audio_feature_lens=batch.audio_feature_lens,
+        )["audio_embeds"]
+        with self.reference_cache_lock:
+            self.reference_embeds_cache[reference_key] = reference_embeds
             if len(self.reference_embeds_cache) > self.reference_cache_capacity:
                 self.reference_embeds_cache.popitem(last=False)
             else:
                 pass
-        return self.reference_embeds_cache[reference_key]
+        return reference_embeds
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         self.states[session_identity] = MiniCPMOPerceptionState.open(
@@ -148,6 +177,7 @@ class PerceptionHooks(BatchedSessionHooks):
             ),
             image_encoder=self.image_encoder,
             max_slice_nums=request.params["max_slice_nums"],
+            stack_frames=request.params["stack_frames"],
             mel_filter_bank=self.mel_filter_bank,
         )
 
@@ -165,15 +195,23 @@ class PerceptionHooks(BatchedSessionHooks):
                 else:
                     pcm, encoded_images = chunk.payload, ()
                 # note (Junnan Li): Frames are acked before decoding, so a bad frame is dropped, not fatal.
-                prepared_image_features: list[PreparedImageFeatures] = []
+                frames: list[Image.Image] = []
                 for encoded_image in encoded_images:
                     try:
-                        prepared_image_features.append(
-                            state.prepare_image(encoded_image)
-                        )
+                        frames.append(decode_frame(encoded_image))
                     except (OSError, ValueError, Image.DecompressionBombError) as exc:
                         logger.warning(
                             f"Dropping undecodable frame of unit {chunk.seq}: {exc}"
+                        )
+                prepared_image_features: list[PreparedImageFeatures] = []
+                for image, max_slice_nums in state.unit_images(frames):
+                    try:
+                        prepared_image_features.append(
+                            state.prepare_image(image, max_slice_nums)
+                        )
+                    except ValueError as exc:
+                        logger.warning(
+                            f"Dropping unprocessable image of unit {chunk.seq}: {exc}"
                         )
                 image_embeds = state.encode_images(tuple(prepared_image_features))
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
@@ -216,6 +254,10 @@ class PerceptionHooks(BatchedSessionHooks):
                 unit.payload.data = unit.state.build_step_plan(
                     audio_embeds, unit.image_embeds
                 )
+                if unit.state.audio_chunk_index == 1:
+                    unit.payload.data["silence_unit_plan"] = self.silence_unit_plan
+                else:
+                    pass
         return [append.payload for append in appends]
 
     def warm_up(self, max_batch_size: int) -> None:
@@ -233,6 +275,7 @@ class PerceptionHooks(BatchedSessionHooks):
                     audio_encoder=self.audio_encoder,
                     image_encoder=self.image_encoder,
                     max_slice_nums=1,
+                    stack_frames=1,
                     mel_filter_bank=self.mel_filter_bank,
                 )
                 for _ in range(batch_size)
@@ -247,12 +290,14 @@ class PerceptionHooks(BatchedSessionHooks):
                     state.mel_chunk(window_log_mel)
                     for state, window_log_mel in zip(states, log_mel, strict=True)
                 ]
-                for state, (_, audio_encoder_state) in zip(
+                for state, (audio_embeds, audio_encoder_state) in zip(
                     states,
                     self.audio_encoder.forward_streaming_batch(chunks),
                     strict=True,
                 ):
                     state.finish_audio(audio_encoder_state)
+                    # note (bianyutong): Every session drafts on this one unit of silence; its encoder history only moves acceptance, since the draft is verified.
+                    self.silence_unit_plan = state.build_step_plan(audio_embeds)
             # note (Junnan Li): The forward took the histories, so the same chunks now run without one.
             self.audio_encoder.forward_streaming_batch(chunks)
 
@@ -267,24 +312,32 @@ class PerceptionHooks(BatchedSessionHooks):
 class SpeechState:
     session_id: str
     clock_ms: float = 0
+    turn: int = 0
 
 
 def vocoder_runs_unit(payload: StagePayload, chunk: TimedChunk) -> bool:
-    """A listening unit carries no codec tokens; only a turn or input end flushes the vocoder."""
+    """A listening unit carries no codec tokens unless it speaks a turn the model ended; only a turn or input end flushes the vocoder."""
     talker_result = payload.data
     return bool(
         talker_result["end_of_turn"]
         or chunk.eos
+        or talker_result["codec_tokens"]
         or (not talker_result["is_listen"] and talker_result["talker_conditions"])
     )
 
 
 class SpeechHooks(BatchedSessionHooks):
-    # note (Junnan Li): Units that wait for another session's unit wait at most half the forward that unit would otherwise run alone.
-    gather_window_ms = FORWARD_FLOOR_MS / 2
-
-    def __init__(self, runtime: MiniCPMOVocoderRuntime, reference_audio: bytes) -> None:
+    def __init__(
+        self,
+        runtime: MiniCPMOVocoderRuntime,
+        reference_audio: bytes,
+        *,
+        gather_window_ms: float,
+        stream_decode_chunks: bool = False,
+    ) -> None:
         self.runtime, self.reference_audio = runtime, reference_audio
+        self.gather_window_ms = gather_window_ms
+        self.stream_decode_chunks = stream_decode_chunks
         self.states: dict[SessionIdentity, SpeechState] = {}
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
@@ -302,7 +355,86 @@ class SpeechHooks(BatchedSessionHooks):
     def gathers_peers(self, payload: StagePayload, chunk: TimedChunk) -> bool:
         return vocoder_runs_unit(payload, chunk)
 
+    def emit_voice(
+        self,
+        append: SessionAppend,
+        waveform: np.ndarray | bytes | None,
+        *,
+        text: str,
+        delegates: list[str],
+        end_of_turn: bool,
+        is_speech_cut: bool,
+        eos: bool,
+        is_partial_unit: bool = False,
+    ) -> None:
+        chunk, context = append.chunk, append.context
+        state = self.states[context.session_identity]
+        talker_result = append.payload.data
+        pcm = b""
+        if isinstance(waveform, bytes):
+            pcm = waveform
+        elif waveform is not None:
+            samples = np.asarray(waveform, dtype=np.float32).reshape(-1)
+            pcm = np.clip(samples * 32768, -32768, 32767).astype("<i2").tobytes()
+        else:
+            pass
+        duration_ms = (len(pcm) // PCM16_BYTES_PER_SAMPLE) * 1000 / OUTPUT_SAMPLE_RATE
+        context.emit(
+            TimedChunk(
+                "voice",
+                state.clock_ms,
+                duration_ms,
+                chunk.seq,
+                dict(
+                    text=text,
+                    pcm=pcm,
+                    end_of_turn=end_of_turn,
+                    is_listen=(
+                        None
+                        if chunk.eos and chunk.duration_ms == 0
+                        else talker_result["is_listen"]
+                    ),
+                    model_end_of_turn=end_of_turn,
+                    is_speech_cut=is_speech_cut,
+                    is_partial_unit=is_partial_unit,
+                    delegates=delegates,
+                ),
+                eos=eos,
+                turn=state.turn,
+            )
+        )
+        state.clock_ms += duration_ms
+        if end_of_turn:
+            state.turn += 1
+        else:
+            pass
+
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
+        for append in appends:
+            if append.payload.data["ends_previous_turn"]:
+                ((_, waveform),) = self.runtime.synthesize_batch(
+                    [
+                        SynthesisRequest(
+                            session_id=self.states[
+                                append.context.session_identity
+                            ].session_id,
+                            codec_token_ids=[],
+                            is_turn_start=False,
+                            end_of_turn=True,
+                        )
+                    ]
+                )
+                self.emit_voice(
+                    append,
+                    waveform,
+                    text="",
+                    delegates=[],
+                    end_of_turn=True,
+                    is_speech_cut=True,
+                    eos=False,
+                )
+            else:
+                pass
         is_turn_end = [
             append.payload.data["end_of_turn"] or append.chunk.eos for append in appends
         ]
@@ -312,44 +444,35 @@ class SpeechHooks(BatchedSessionHooks):
             if vocoder_runs_unit(append.payload, append.chunk)
         ]
 
+        text_sent: set[int] = set()
+
+        def emit_audio_chunk(position: int, pcm: bytes) -> None:
+            index = speaking_indices[position]
+            append = appends[index]
+            self.emit_voice(
+                append,
+                pcm,
+                text="" if index in text_sent else append.payload.data["text"],
+                delegates=[],
+                end_of_turn=False,
+                is_speech_cut=False,
+                eos=False,
+                is_partial_unit=True,
+            )
+            text_sent.add(index)
+
         def emit(index: int, waveform: np.ndarray | None) -> None:
-            chunk, payload, context = (
-                appends[index].chunk,
-                appends[index].payload,
-                appends[index].context,
+            talker_result = appends[index].payload.data
+            self.emit_voice(
+                appends[index],
+                waveform,
+                text="" if index in text_sent else talker_result["text"],
+                delegates=talker_result["delegates"],
+                end_of_turn=is_turn_end[index],
+                is_speech_cut=talker_result["is_speech_cut"],
+                eos=appends[index].chunk.eos,
             )
-            state = self.states[context.session_identity]
-            talker_result = payload.data
-            pcm = b""
-            duration_ms = 0
-            if waveform is not None:
-                samples = np.asarray(waveform, dtype=np.float32).reshape(-1)
-                pcm = np.clip(samples * 32768, -32768, 32767).astype("<i2").tobytes()
-                duration_ms = len(samples) * 1000 / OUTPUT_SAMPLE_RATE
-            else:
-                pass
-            context.emit(
-                TimedChunk(
-                    "voice",
-                    state.clock_ms,
-                    duration_ms,
-                    chunk.seq,
-                    dict(
-                        text=talker_result["text"],
-                        pcm=pcm,
-                        end_of_turn=is_turn_end[index],
-                        is_listen=(
-                            None
-                            if chunk.eos and chunk.duration_ms == 0
-                            else talker_result["is_listen"]
-                        ),
-                        model_end_of_turn=talker_result["end_of_turn"],
-                    ),
-                    eos=chunk.eos,
-                )
-            )
-            state.clock_ms += duration_ms
-            payload.data = None
+            appends[index].payload.data = None
 
         speaking = set(speaking_indices)
         for index in range(len(appends)):
@@ -368,7 +491,8 @@ class SpeechHooks(BatchedSessionHooks):
                     end_of_turn=is_turn_end[index],
                 )
                 for index in speaking_indices
-            ]
+            ],
+            emit_audio_chunk=emit_audio_chunk if self.stream_decode_chunks else None,
         ):
             emit(speaking_indices[position], waveform)
         return [append.payload for append in appends]
@@ -389,7 +513,9 @@ def create_perception_scheduler(
     dtype: str = "bfloat16",
     reference_audio: str | None = None,
     max_open_sessions: int = DEFAULT_MAX_SESSIONS,
+    batch_sessions: bool,
 ) -> SessionScheduler:
+    register_minicpm_o_hf_config()
     device = str(resolve_concrete_device(device, gpu_id))
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
     encoder = MiniCPMOAudioEncoder(model_path, device=device, dtype=dtype)
@@ -414,6 +540,7 @@ def create_perception_scheduler(
     return SessionScheduler(
         hooks,
         max_open_sessions=max_open_sessions,
+        batch_sessions=batch_sessions,
     )
 
 
@@ -426,8 +553,19 @@ def create_thinker_scheduler(
     server_args_overrides: dict[str, JsonValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
     kv_cache_tokens: int | None = None,
+    sliding_window_mode: Literal[
+        "off", "basic"
+    ] = DEFAULT_WINDOW_SETTINGS.sliding_window_mode,
+    basic_window_high_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_high_tokens,
+    basic_window_low_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_low_tokens,
 ) -> OmniScheduler:
-    builder = MiniCPMOThinkerEngineBuilder()
+    builder = MiniCPMOThinkerEngineBuilder(
+        window=MiniCPMODuplexWindow(
+            sliding_window_mode=sliding_window_mode,
+            basic_window_high_tokens=basic_window_high_tokens,
+            basic_window_low_tokens=basic_window_low_tokens,
+        )
+    )
     if kv_cache_tokens is None:
         return builder.build(
             model_path,
@@ -452,7 +590,7 @@ def create_thinker_scheduler(
             pass
         _, cache_dtype = configure_kv_cache_dtype(
             server_args_kv_cache_dtype=cache_format,
-            model=None,
+            quant_config=None,
             model_dtype=model_dtype,
             is_draft_worker=False,
             is_dflash=False,
@@ -506,13 +644,31 @@ def create_speech_scheduler(
     gpu_id: int | None = None,
     reference_audio: str | None = None,
     max_open_sessions: int = DEFAULT_MAX_SESSIONS,
+    batch_sessions: bool,
     max_state_bytes_per_session: int = DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
     dtype: Literal["float32", "float16", "bfloat16"] = DEFAULT_SPEECH_SETTINGS.dtype,
     enable_dit_torch_compile: bool = DEFAULT_SPEECH_SETTINGS.enable_dit_torch_compile,
     enable_hift_torch_compile: bool = DEFAULT_SPEECH_SETTINGS.enable_hift_torch_compile,
     n_timesteps: int = DEFAULT_SPEECH_SETTINGS.n_timesteps,
+    enable_chunk_cuda_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_cuda_graph,
+    enable_chunk_npu_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_npu_graph,
+    chunk_npu_graph_max_streams: int = DEFAULT_SPEECH_SETTINGS.chunk_npu_graph_max_streams,
+    enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
+    gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+    stream_decode_chunks: bool = DEFAULT_SPEECH_SETTINGS.stream_decode_chunks,
 ) -> SessionScheduler:
-    device = str(resolve_concrete_device(device, gpu_id))
+    resolved_device = resolve_concrete_device(device, gpu_id)
+    device = str(resolved_device)
+    if enable_chunk_npu_graph:
+        if resolved_device.type != "npu" or dtype != "float32":
+            raise ValueError("Speech Flow NPU graphs require an NPU and float32")
+        else:
+            pass
+        validate_npu_graph_environment("MiniCPM-o Speech Flow")
+        # note (GitWJW): NPU graph capture rejects weights loaded in internal format.
+        torch.npu.config.allow_internal_format = False
+    else:
+        pass
     # note (Junnan Li): Sessions stream one reference each, so the batched-offline options stay off.
     codec = MiniCPMOCode2Wav(
         model_path,
@@ -531,6 +687,11 @@ def create_speech_scheduler(
         decode_stream_priority=CODE2WAV_DECODE_STREAM_PRIORITY,
         enable_flow_block_compile=False,
     )
+    if enable_fused_qkv:
+        for block in codec.token2wav.flow.decoder.estimator.blocks:
+            block.attn.enable_fused_qkv()
+    else:
+        pass
     runtime = MiniCPMOVocoderRuntime(
         codec,
         max_state_bytes_per_session=max_state_bytes_per_session,
@@ -538,9 +699,26 @@ def create_speech_scheduler(
     )
     reference_audio_bytes = Path(codec.default_prompt_wav).read_bytes()
     # note (Junnan Li): Code2Wav warms only the offline flow, so the streaming chunk graphs and compiled forms are built here.
-    runtime.warm_up(reference_audio_bytes)
+    if resolved_device.type == "npu":
+        # note (GitWJW): The widest captured batch sets the size of the shared attention window.
+        chunk_graph_max_streams = (
+            chunk_npu_graph_max_streams if enable_chunk_npu_graph else 0
+        )
+    else:
+        chunk_graph_max_streams = (
+            CHUNK_GRAPH_MAX_STREAMS if enable_chunk_cuda_graph else 0
+        )
+    runtime.warm_up(
+        reference_audio_bytes, chunk_graph_max_streams=chunk_graph_max_streams
+    )
     return SessionScheduler(
-        SpeechHooks(runtime, reference_audio_bytes),
+        SpeechHooks(
+            runtime,
+            reference_audio_bytes,
+            gather_window_ms=gather_window_ms,
+            stream_decode_chunks=stream_decode_chunks,
+        ),
         max_open_sessions=max_open_sessions,
         max_state_bytes_per_session=max_state_bytes_per_session,
+        batch_sessions=batch_sessions,
     )

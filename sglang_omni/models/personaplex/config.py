@@ -19,7 +19,12 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.models.personaplex.architecture import (
+    DEFAULT_AUDIO_TEMPERATURE,
+    DEFAULT_AUDIO_TOP_K,
+)
 from sglang_omni.models.personaplex.hf_config import PERSONAPLEX_ARCH
+from sglang_omni.proto.streams import PluginPort
 
 MODEL_STAGES_PREFIX = "sglang_omni.models.personaplex.stages"
 PREPROCESSING_STAGE = "preprocessing"
@@ -30,12 +35,24 @@ CODE2WAV_STAGE = "code2wav"
 DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
 
 
-class PersonaPlexLMFactoryArgs(FactoryArgs):
+class PersonaPlexDepformerFactoryArgs(FactoryArgs):
+    depformer_cuda_graph_batch_sizes: list[PositiveInt] = Field(
+        default_factory=lambda: [1, 2, 4, 8, 16, 32]
+    )
+
+
+class PersonaPlexLMFactoryArgs(PersonaPlexDepformerFactoryArgs):
     enable_async_decode: bool = False
 
 
 class PersonaPlexLMStageConfig(EngineStageConfig):
     factory: PersonaPlexLMFactoryArgs = Field(default_factory=PersonaPlexLMFactoryArgs)
+
+
+class PersonaPlexSessionLMStageConfig(EngineStageConfig):
+    factory: PersonaPlexDepformerFactoryArgs = Field(
+        default_factory=PersonaPlexDepformerFactoryArgs
+    )
 
 
 class PersonaPlexCode2WavFactoryArgs(FactoryArgs):
@@ -119,11 +136,11 @@ def personaplex_session_stages_factory() -> list[StageConfig]:
             gpu=0,
             next=LM_STAGE,
         ),
-        EngineStageConfig(
+        PersonaPlexSessionLMStageConfig(
             name=LM_STAGE,
             process="lm",
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_lm_executor",
-            factory=FactoryArgs(dtype="bfloat16"),
+            factory=PersonaPlexDepformerFactoryArgs(dtype="bfloat16"),
             gpu=0,
             engine=EngineArgs(mem_fraction_static=0.3),
             next=CODE2WAV_STAGE,
@@ -225,10 +242,10 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
         "sglang_omni.models.personaplex.realtime.create_realtime_deployment"
     )
     is_realtime_only: ClassVar[bool] = True
-    # Note (wilsonzheng0327): The offline LM and code2wav factory fields have no
-    # session counterpart.
+    # Note (wilsonzheng0327): Async LM decode and offline code2wav factory fields
+    # have no session counterpart.
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
-        LM_STAGE: EngineStageConfig
+        LM_STAGE: PersonaPlexSessionLMStageConfig
     }
 
     max_sessions: int = Field(default=1, ge=1)
@@ -258,6 +275,9 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
     def lm_request_slots(self) -> int:
         return self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
 
+    def plugin_output_ports(self) -> tuple[PluginPort, ...]:
+        return ()
+
     def lm_max_running_requests(self) -> int:
         """The LM's concurrency: its engine setting, else the session slots."""
         engine = self.stage_named(LM_STAGE).engine
@@ -267,9 +287,19 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
     def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
         if stage_name == LM_STAGE:
             return {
+                "audio_temperature": (
+                    self.sampling.audio_temperature
+                    if self.sampling.audio_temperature is not None
+                    else DEFAULT_AUDIO_TEMPERATURE
+                ),
+                "audio_top_k": (
+                    self.sampling.audio_top_k
+                    if self.sampling.audio_top_k is not None
+                    else DEFAULT_AUDIO_TOP_K
+                ),
                 "server_args_overrides": {
                     "max_running_requests": self.lm_request_slots()
-                }
+                },
             }
         else:
             return {"max_open_sessions": self.max_sessions}

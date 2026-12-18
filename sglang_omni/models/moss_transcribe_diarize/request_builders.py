@@ -25,6 +25,7 @@ from transformers import PreTrainedTokenizerBase, ProcessorMixin
 from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
     BatchedAudioEncoderService,
 )
+from sglang_omni.models.moss_transcribe_diarize.fast_features import TrimmedWhisperFbank
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
@@ -33,6 +34,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.audio import audio_item_identity
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +101,8 @@ def only_audio(value: object) -> object:
 
 def audio_source_from_payload(payload: StagePayload) -> object:
     """Extended source resolver: MOSS accepts more sources than the shared
-    default (``audio_data``, single-item ``audios`` lists, metadata fallbacks,
-    and ``{"data"|"path"|"url": ...}`` dict entries)."""
+    default (audio_data, single-item audios lists, metadata fallbacks,
+    and {"data"|"path"|"url": ...} dict entries)."""
     inputs = payload.request.inputs
     if isinstance(inputs, dict):
         for key in ("audio_bytes", "bytes", "file", "audio_data"):
@@ -379,6 +381,31 @@ def extract_audio_features(
     )
 
 
+def extract_audio_features_fast(
+    processor: ProcessorMixin,
+    audio: np.ndarray,
+    fast_fbank: TrimmedWhisperFbank | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    """extract_audio_features, using the verified single-window fast log-mel."""
+    if fast_fbank is None or not fast_fbank.supports(int(audio.shape[0])):
+        return extract_audio_features(processor, audio)
+    else:
+        pass
+    audio_feature_lengths = audio_feature_lengths_from_waveform(
+        processor,
+        int(audio.shape[0]),
+    )
+    input_features = torch.from_numpy(
+        fast_fbank.compute(np.asarray(audio, dtype=np.float32))
+    ).unsqueeze(0)
+    return (
+        input_features,
+        audio_feature_lengths,
+        torch.zeros_like(audio_feature_lengths),
+        int(audio_feature_lengths.sum().item()),
+    )
+
+
 def make_moss_transcribe_diarize_scheduler_adapters(
     processor: ProcessorMixin,
     tokenizer: PreTrainedTokenizerBase,
@@ -386,6 +413,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
     context_length: int,
     duration_scaled_default: bool = True,
     audio_encoder_service: BatchedAudioEncoderService | None = None,
+    enable_trimmed_fbank: bool = True,
 ) -> tuple[
     Callable[[StagePayload], MossTranscribeDiarizeRequestData],
     Callable[[MossTranscribeDiarizeRequestData], StagePayload],
@@ -399,6 +427,11 @@ def make_moss_transcribe_diarize_scheduler_adapters(
     eos_token_id = int(tokenizer.eos_token_id)
     vocab_size = int(tokenizer.vocab_size)
     audio_token = str(processor.audio_token)
+    fast_fbank = (
+        TrimmedWhisperFbank.verified(processor.feature_extractor)
+        if enable_trimmed_fbank
+        else None
+    )
     default_prompt = render_prompt(processor, DEFAULT_TRANSCRIBE_DIARIZE_PROMPT)
     default_prompt_parts = prompt_token_parts(
         default_prompt,
@@ -449,7 +482,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 audio_feature_lengths,
                 audio_chunk_mapping,
                 audio_token_count,
-            ) = extract_audio_features(processor, audio)
+            ) = extract_audio_features_fast(processor, audio, fast_fbank)
         else:
             features = None
             audio_chunk_mapping = torch.zeros_like(audio_feature_lengths)
@@ -484,7 +517,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "audio_feature_lengths": audio_feature_lengths,
@@ -492,7 +524,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "audio_fingerprint": fingerprint,
             },
         )
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_item.offsets = offsets
 
         if audio_encoder_service is not None:
@@ -642,6 +674,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "usage": {"engine_time_s": engine_time_s},
                 "finish_reason": data.finish_reason,
                 "weight_version": getattr(data, "weight_version", None),
+                "spec_tokens_details": data.spec_tokens_details,
                 "modality": "text",
             },
         )

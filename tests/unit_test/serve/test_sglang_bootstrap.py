@@ -69,6 +69,7 @@ def test_create_sglang_infrastructure_runs_the_upstream_initialization_phases(
     )
 
     server_args = SimpleNamespace(
+        speculative_algorithm=None,
         attention_backend=None,
         decode_attention_backend=None,
         prefill_attention_backend=None,
@@ -97,10 +98,6 @@ def test_a_stage_that_does_not_opt_in_refuses_a_draft(monkeypatch, published) ->
         "describe_sglang_runtime_configuration",
         lambda *args: "runtime configuration",
     )
-    monkeypatch.setattr(
-        "sglang.srt.runtime_context.get_spec",
-        lambda: SimpleNamespace(speculative_algorithm="DFLASH"),
-    )
 
     class FakeRunner:
         model = object()
@@ -121,6 +118,7 @@ def test_a_stage_that_does_not_opt_in_refuses_a_draft(monkeypatch, published) ->
 
     monkeypatch.setattr(model_worker_module, "ModelWorker", FakeWorker)
     server_args = SimpleNamespace(
+        speculative_algorithm="DFLASH",
         attention_backend=None,
         decode_attention_backend=None,
         prefill_attention_backend=None,
@@ -182,6 +180,7 @@ def test_before_memory_pool_runs_after_the_weights_and_before_the_pool(
         lambda *args: ("tree_cache", args),
     )
     server_args = SimpleNamespace(
+        speculative_algorithm=None,
         attention_backend=None,
         decode_attention_backend=None,
         prefill_attention_backend=None,
@@ -224,6 +223,7 @@ def test_an_engine_is_refused_in_a_process_with_a_published_context(
     )
     monkeypatch.setattr(model_worker_module, "ModelWorker", constructed)
     server_args = SimpleNamespace(
+        speculative_algorithm=None,
         attention_backend=None,
         decode_attention_backend=None,
         prefill_attention_backend=None,
@@ -253,6 +253,7 @@ def test_a_construction_that_failed_after_publishing_is_not_retried(
     )
     monkeypatch.setattr(model_worker_module, "ModelWorker", publish_then_fail)
     server_args = SimpleNamespace(
+        speculative_algorithm=None,
         attention_backend=None,
         decode_attention_backend=None,
         prefill_attention_backend=None,
@@ -399,6 +400,7 @@ def test_create_sglang_infrastructure_consumes_scoped_kv_budget(
     )
 
     server_args = SimpleNamespace(
+        speculative_algorithm=None,
         attention_backend=None,
         decode_attention_backend=None,
         prefill_attention_backend=None,

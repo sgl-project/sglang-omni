@@ -15,7 +15,6 @@ import logging
 import torch
 from sglang.srt.utils import get_available_gpu_memory
 
-from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
 
 logger = logging.getLogger(__name__)
@@ -70,18 +69,17 @@ class WhisperEncoderCudaGraphRunner:
             dtype=self.dtype,
         )
         static_pos = torch.arange(encoder_len, device=self.device, dtype=torch.long)
-        with current_platform.graph_capture_attention():
-            self.warmup(static_feat, static_pos, forward_batch)
-            if self.pool is None:
-                self.pool = self.device_module.graph_pool_handle()
-            else:
-                pass
-            with self.graph_backend.capture(
-                pool=self.pool,
-                stream=self.capture_stream,
-                thread_local_errors=True,
-            ) as graph:
-                static_out = self.encoder(static_feat, static_pos, forward_batch)
+        self.warmup(static_feat, static_pos, forward_batch)
+        if self.pool is None:
+            self.pool = self.device_module.graph_pool_handle()
+        else:
+            pass
+        with self.graph_backend.capture(
+            pool=self.pool,
+            stream=self.capture_stream,
+            thread_local_errors=True,
+        ) as graph:
+            static_out = self.encoder(static_feat, static_pos, forward_batch)
         self.graphs[c] = (graph, static_feat, static_pos, static_out)
         logger.info(
             f"Captured MOSS-TD encoder graph chunks={c} -> "
@@ -140,3 +138,29 @@ class WhisperEncoderCudaGraphRunner:
             pass
         graph.replay()
         return static_out[:n].clone()
+
+    def can_run_chunks(self, chunk_count: int, input_feature_len: int) -> bool:
+        return input_feature_len == self.input_feature_len and any(
+            c >= chunk_count for c in self.graphs
+        )
+
+    @torch.no_grad()
+    def run_chunks(self, chunks: list[torch.Tensor]) -> torch.Tensor:
+        """Replay on host mel chunks copied straight into the static input.
+
+        Each chunk lands in its static slot with one host-to-device copy that
+        also casts to the encoder dtype, skipping the host stack and the
+        intermediate device tensor. The returned view aliases the static output
+        and stays valid until the next replay on this runner's stream.
+        """
+        n = len(chunks)
+        chunk_bucket = min(c for c in self.graphs if c >= n)
+        graph, static_feat, _static_pos, static_out = self.graphs[chunk_bucket]
+        for index, chunk in enumerate(chunks):
+            static_feat[index].copy_(chunk)
+        if n < chunk_bucket:
+            static_feat[n:].zero_()
+        else:
+            pass
+        graph.replay()
+        return static_out[:n]

@@ -3,15 +3,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Literal, Protocol, TypedDict
 
 import msgpack
 import msgspec
 from typing_extensions import NotRequired
 
 SESSION_METADATA_KEY: Literal["omni_session"] = "omni_session"
+TENTATIVE_BARGE_IN_METADATA_KEY: Literal["tentative_barge_in"] = "tentative_barge_in"
 GRAPH_INPUT = "input"
 # Note (Junnan Li): msgspec encodes bytes as base64 text by default; keep them native on both sides.
 BUILTIN_TYPES = (bytes,)
@@ -24,6 +25,7 @@ DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 DEFAULT_MAX_CHUNK_BYTES = 1024 * 1024
 DEFAULT_OPERATION_TIMEOUT_S = 30.0
 DEFAULT_IDLE_TIMEOUT_S = 300.0
+DEFAULT_SESSION_UPDATE_TIMEOUT_S = 60.0
 DEFAULT_MAX_OUTPUT_LEAD_MS = 1000.0
 # Note (Junnan Li): Msgpack bin headers grow by 1 byte at 256 bytes and 3 bytes at 65536.
 MSGPACK_BIN8_LIMIT = 256
@@ -62,7 +64,9 @@ class OutputChunkDict(TypedDict):
     kind: Literal["data", "input_done"]
 
 
-SessionOperationKind = Literal["open", "append", "close", "control", "read"]
+SessionOperationKind = Literal[
+    "open", "append", "fragment", "close", "control", "read", "reply_admission"
+]
 
 
 class SessionOperationDict(TypedDict):
@@ -83,6 +87,31 @@ class SessionIdentity:
 
     def to_dict(self) -> SessionIdentityDict:
         return {"id": self.id, "open_index": self.open_index}
+
+
+@dataclass(frozen=True)
+class TentativeBargeInSources:
+    """The boundary and transcript nodes for one supported cascade graph."""
+
+    speech_boundary_source: str
+    transcript_source: str
+    reply_admission_target: str | None = None
+
+
+class TentativeBargeInContext(TypedDict):
+    """The component roles admitted for one recovery-enabled graph session."""
+
+    reply_owner: str
+    transcript_source: str
+    reply_admission_target: NotRequired[str]
+
+
+class TentativeBargeInSourcesResolver(Protocol):
+    """Resolve per-open recovery sources against effective request settings."""
+
+    def __call__(
+        self, graph: SessionGraph, params: Mapping[str, object]
+    ) -> TentativeBargeInSources | None: ...
 
 
 @dataclass(frozen=True)
@@ -166,7 +195,7 @@ class OutputChunk:
 
 
 def parse_input(entry: str) -> tuple[str, str | None]:
-    """The source and format of an input written `source` or `source:format`; a None format takes every format."""
+    """The source and format of an input written source or source:format; a None format takes every format."""
     source, _, format = entry.partition(":")
     return source, format or None
 
@@ -187,11 +216,11 @@ def control_targets(
 
 @dataclass(frozen=True)
 class ControlEdge:
-    """A control event of `source` delivered to the node as a control operation, not as input.
+    """A control event of source delivered to the node as a control operation, not as input.
 
-    `source` is `input` or a node, `event` the control type it carries;
+    source is input or a node, event the control type it carries;
     Every stage on the node route receives the event in route order;
-    `should_preempt` cancels the node's in-flight appends first.
+    should_preempt cancels the node's in-flight appends first.
     """
 
     source: str
@@ -201,14 +230,14 @@ class ControlEdge:
 
 @dataclass(frozen=True)
 class DataEdge:
-    """A data input of a node written with the bound of its edge; `source` is written like a plain input.
+    """A data input of a node written with the bound of its edge; source is written like a plain input.
 
-    The edge from one source holds at most `capacity` chunks the node has
-    not taken yet, `SessionLimits.max_pending_chunks` when None. When it is
-    full, `block` holds the producer and `drop_oldest` drops the edge's
-    oldest chunk. On the client's input edge `block` rejects the append, and
-    `drop_oldest` confirms the dropped input to the client as taken, so a
-    real-time node keeps the newest input. `feedback` marks the edge that closes a cycle: the graph's
+    The edge from one source holds at most capacity chunks the node has
+    not taken yet, SessionLimits.max_pending_chunks when None. When it is
+    full, block holds the producer and drop_oldest drops the edge's
+    oldest chunk. On the client's input edge block rejects the append, and
+    drop_oldest confirms the dropped input to the client as taken, so a
+    real-time node keeps the newest input. feedback marks the edge that closes a cycle: the graph's
     order leaves it out, and it must not block, since two nodes each held
     on the other's full edge never wake.
     """
@@ -223,10 +252,10 @@ class DataEdge:
 class SessionNode:
     """One node of a session graph: a linear stage route and the sources it reads.
 
-    An input is `input` (the session input), `input:<format>`, `<node>` or
-    `<node>:<format>`, or a `DataEdge` naming one of these with the bound
+    An input is input (the session input), input:<format>, <node> or
+    <node>:<format>, or a DataEdge naming one of these with the bound
     of its edge; without a format the node takes every chunk its source
-    emits. The inputs naming one source are one edge. `controls` are the
+    emits. The inputs naming one source are one edge. controls are the
     control edges the node receives.
     """
 
@@ -249,7 +278,7 @@ class SessionNode:
         return edges
 
     def bound(self, source: str) -> DataEdge:
-        """The edge from `source` with its declared bound, or with the default one."""
+        """The edge from source with its declared bound, or with the default one."""
         return next(
             (
                 entry
@@ -263,22 +292,30 @@ class SessionNode:
 
 @dataclass(frozen=True)
 class SessionGraph:
-    """Nodes routed by chunk format; `publish` names the formats of each node that reach the client.
+    """Nodes routed by chunk format; publish names the formats of each node that reach the client.
 
-    `order` is the nodes upstream first; a cycle of data edges is declared
-    by a feedback edge (see `DataEdge`).
+    order is the nodes upstream first; a cycle of data edges is declared
+    by a feedback edge (see DataEdge).
     """
 
     nodes: dict[str, SessionNode]
     publish: dict[str, tuple[str, ...]]
     # note (Junnan Li): Reply components may emit untimed chunks; the coordinator gives their published outputs one shared media clock.
     shared_timeline: bool = False
+    # Note (Junnan Li): (node, format) of the published plugin streams, which their node stamps on the input timeline; a shared timeline keeps their stamps and moves no clock by them.
+    plugin_streams: frozenset[tuple[str, str]] = frozenset()
+    reply_owner: str | None = None
+    tentative_barge_in_sources: TentativeBargeInSources | None = None
 
     def __post_init__(self) -> None:
         if not self.nodes or GRAPH_INPUT in self.nodes:
             raise ValueError(
                 f"a graph names at least one node, none called {GRAPH_INPUT!r}"
             )
+        else:
+            pass
+        if self.reply_owner is not None and self.reply_owner not in self.nodes:
+            raise ValueError(f"reply owner {self.reply_owner!r} is not a graph node")
         else:
             pass
         for name, node in self.nodes.items():
@@ -421,7 +458,12 @@ class SessionOperation:
     stage it reaches aborts them, dropping their results and anything they
     send it later. A read
     targets the terminal owner and stays open until the close answers it; the
-    chunks the stage emits outside an append stream on it.
+    chunks the stage emits outside an append stream on it. A fragment carries
+    one of the leading fragments of a chunk over max_chunk_bytes to the
+    route's first owner, which holds it; the append of the last fragment
+    restores the chunk there and carries it on along the route. A reply_admission
+    targets one stage and applies private reply-scoped admission control outside
+    ordinary append ordering without preempting requests.
     """
 
     operation: SessionOperationKind
@@ -483,3 +525,36 @@ def wire_size(chunk_fields: TimedChunkDict | OutputChunkDict) -> int:
         return len(packed_without_payload) + payload_size + header_growth
     else:
         return len(msgpack.packb(chunk_fields, use_bin_type=True))
+
+
+def fragment_chunk(
+    chunk: TimedChunk, seq: int, max_chunk_bytes: int
+) -> Iterator[tuple[TimedChunk, bool]]:
+    """Split the msgpack encoding of chunk into fragments numbered from seq, each within max_chunk_bytes, with whether another follows.
+
+    A fragment keeps the chunk's fields but seq, so it travels with the
+    chunk's turn, and carries a piece of the encoding as its payload.
+    """
+    encoded = msgpack.packb(chunk.to_dict(), use_bin_type=True)
+    start = 0
+    while start < len(encoded):
+        fragment = replace(chunk, seq=seq, payload=b"")
+        envelope_bytes = wire_size(fragment.to_dict()) + MSGPACK_BIN32_HEADER_GROWTH
+        if max_chunk_bytes <= envelope_bytes:
+            raise ValueError(
+                f"max_chunk_bytes {max_chunk_bytes} leaves no room for a fragment's "
+                f"payload past its {envelope_bytes}-byte envelope"
+            )
+        else:
+            pass
+        end = start + max_chunk_bytes - envelope_bytes
+        yield replace(fragment, payload=encoded[start:end]), end < len(encoded)
+        start = end
+        seq += 1
+
+
+def join_fragments(fragments: Sequence[TimedChunk]) -> TimedChunk:
+    """The chunk whose encoding fragments carry in order, at the seq of the last."""
+    encoded = b"".join(fragment.payload for fragment in fragments)
+    chunk = TimedChunk.from_dict(msgpack.unpackb(encoded, raw=False))
+    return replace(chunk, seq=fragments[-1].seq)

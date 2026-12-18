@@ -32,7 +32,22 @@ sgl-omni serve \
   --port 8000
 ```
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install the [Tekken tokenizer dependencies](#prerequisites). The generation stage and vocoder share one Ascend 910 NPU.
+
+```bash
+sgl-omni serve \
+  --model-path mistralai/Voxtral-4B-TTS-2603 \
+  --config examples/configs/voxtral_tts.yaml \
+  --port 8000
+```
+
 ## Synthesizing Speech
+
+### Async Decode
+
+The CUDA generation stage enables Async Decode by default. It launches the next decode step before collecting the previous step's CPU outputs, with audio feedback kept on the GPU. Disable it with `--tts_generation.factory.enable_async_decode false`; optionally set `--tts_generation.factory.async_decode_min_batch_size 2` to use it only for batches of at least two requests. The minimum batch size defaults to 1. Prefill drains pending decode results first, and both streaming and non-streaming requests are supported.
 
 ### Preset Voice
 
@@ -184,6 +199,7 @@ The requests above work unchanged. The native server differs from the CUDA serve
   503, and `/health` shows the queue.
 - A request not finished `--request-timeout-s` (default 600) seconds after it arrives, time in
   the queue included, is cancelled: it returns 504, or its stream ends early.
+- A request body over 1 MiB returns 413.
 - Output varies between requests: the acoustic head samples flow-matching noise.
 
 Measured on an M4 MacBook Air (16 GB), warm: 3.3 s load, 0.55–0.85 s to the first streamed

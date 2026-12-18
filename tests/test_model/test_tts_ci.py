@@ -36,16 +36,23 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
+import httpx
 import pytest
 
 from benchmarks.dataset.prepare import DATASETS, download_dataset
-from benchmarks.eval.benchmark_tts_seedtts import (
-    TtsSeedttsBenchmarkConfig,
-    run_tts_seedtts_benchmark,
+from benchmarks.dataset.seedtts import load_seedtts_samples
+from benchmarks.eval.benchmark_tts_generation_budget import (
+    PROBE_CASES,
+    run_generation_probe,
 )
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.performance import print_saved_tts_speed_summary
 from benchmarks.metrics.wer import print_wer_summary
+from benchmarks.tasks.tts_seedtts import (
+    TtsSeedttsBenchmarkConfig,
+    run_tts_seedtts_benchmark,
+)
+from sglang_omni.serve.protocol import CreateSpeechRequest, SpeechReference
 from tests.test_model.conftest import (
     TTS_STAGE_CONSISTENCY,
     TTS_STAGE_NONSTREAM,
@@ -115,7 +122,6 @@ TTS_SIMILARITY_MAX_SAMPLES = 50
 # CI machines and compute the thresholds based on the results.
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-WER_MODULE = "benchmarks.eval.benchmark_tts_seedtts"
 
 
 def validate_speed_results_keys(speed_results: dict) -> None:
@@ -198,7 +204,7 @@ def run_wer_transcribe(
     device: str = "cuda:0",
 ) -> dict:
     """Transcribe saved audio and compute WER via Qwen3-ASR router."""
-    from benchmarks.eval.benchmark_tts_seedtts import (
+    from benchmarks.tasks.tts_seedtts import (
         TtsSeedttsBenchmarkConfig,
         run_tts_seedtts_transcribe,
     )
@@ -258,17 +264,17 @@ def run_similarity(
     """Compute SeedTTS speaker similarity in CI."""
     wait_for_gpu_memory_release()
 
+    # note (wilsonzheng0327): the dataset, sample cap and model come from the speed_results.json this pass saved.
     cmd = [
         sys.executable,
         "-m",
-        WER_MODULE,
-        "--similarity-only",
-        "--meta",
-        meta,
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        TTS_MODEL_PATH,
+        "--benchmark",
+        "tts/seedtts-en",
+        "--metrics",
+        "similarity",
         "--device",
         device,
     ]
@@ -338,14 +344,13 @@ def run_utmos(output_dir: str, *, device: str = "cuda:0") -> dict:
     cmd = [
         sys.executable,
         "-m",
-        WER_MODULE,
-        "--utmos-only",
-        "--meta",
-        DATASETS["seedtts-50"],
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        TTS_MODEL_PATH,
+        "--benchmark",
+        "tts/seedtts-en",
+        "--metrics",
+        "utmos",
         "--device",
         device,
     ]
@@ -783,6 +788,60 @@ def wer_input_dirs(
             generated_path = Path(output_dir) / "generated.json"
             assert generated_path.exists(), f"WER metadata missing: {generated_path}"
     return SPEED_OUTPUT_DIRS
+
+
+@pytest.mark.benchmark
+@pytest.mark.accelerator
+@pytest.mark.parametrize(
+    "stream",
+    [
+        pytest.param(False, marks=pytest.mark.tts_stage(TTS_STAGE_NONSTREAM)),
+        pytest.param(True, marks=pytest.mark.tts_stage(TTS_STAGE_STREAM)),
+    ],
+)
+def test_qwen3_tts_repeated_short_speech_budget(
+    request: pytest.FixtureRequest, tmp_path: Path, stream: bool
+) -> None:
+    """The server default never cuts repeated short speech that the 2048-frame limit let finish."""
+    if "qwen3-tts" not in TTS_MODEL_PATH.lower():
+        pytest.skip("The codec-frame budget belongs to Qwen3-TTS")
+    else:
+        pass
+    router_server = request.getfixturevalue("router_server")
+    speech_request = CreateSpeechRequest(
+        input="unused", model=TTS_MODEL_PATH, voice=PRESET.voice or "default"
+    )
+    if PRESET.voice_clone:
+        sample = load_seedtts_samples(
+            request.getfixturevalue("dataset_repo"), max_samples=1
+        )[0]
+        speech_request.references = [
+            SpeechReference(audio_path=sample.ref_audio, text=sample.ref_text)
+        ]
+    else:
+        pass
+    output_dir = (
+        Path(resolve_stage_output_dir(tmp_path, f"generation_budget_{stream}"))
+        / f"attempt-{os.environ.get('OMNI_CI_ATTEMPT', '1')}"
+        / "samples"
+    )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(timeout=BENCHMARK_TIMEOUT) as client:
+            results = await run_generation_probe(
+                client,
+                f"http://127.0.0.1:{router_server.port}/v1",
+                speech_request,
+                list(PROBE_CASES),
+                range(8),
+                stream,
+                output_dir,
+                keep_passing_audio=False,
+            )
+        failures = [result.model_dump() for result in results if result.errors]
+        assert not failures, f"Generation-budget failures: {failures}"
+
+    asyncio.run(run())
 
 
 @pytest.mark.tts_stage(TTS_STAGE_NONSTREAM)

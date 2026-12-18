@@ -67,7 +67,10 @@ class MingTalkerExecutor:
         """Load talker model and VAE (runs in thread pool)."""
         from transformers import AutoTokenizer
 
-        from sglang_omni.models.ming_omni.talker import MingOmniTalker, SpkembExtractor
+        from sglang_omni.models.ming_omni.talker.modeling_ming_omni_talker import (
+            MingOmniTalker,
+            SpkembExtractor,
+        )
         from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
 
         logger.info(
@@ -292,7 +295,7 @@ class MingTalkerExecutor:
     ) -> None:
         """Resolve relative prompt-wav paths and validate the manifest.
 
-        Mutates ``voice_dict`` in place so each entry's ``prompt_wav_path``
+        Mutates voice_dict in place so each entry's prompt_wav_path
         becomes an absolute path on disk.
         """
         if self.voice is not None and self.voice not in voice_dict:

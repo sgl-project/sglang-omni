@@ -9,7 +9,7 @@ from typing import Literal, Protocol, runtime_checkable
 
 # A consumer that stops puts a wakeup into its own queue to release a blocked get.
 IncomingMessageType = Literal[
-    "new_request", "stream_chunk", "stream_done", "abort", "admin", "wakeup"
+    "new_request", "stream_chunk", "stream_done", "abort", "admin", "stop", "wakeup"
 ]
 
 
@@ -18,6 +18,13 @@ class IncomingMessage:
     request_id: str
     type: IncomingMessageType
     data: object = None
+    generation: int = 0
+
+
+class StreamSentCallback(Protocol):
+    """Runs on the stage event loop once a stream chunk is handed to the transport."""
+
+    def __call__(self) -> None: ...
 
 
 @dataclass
@@ -27,6 +34,7 @@ class OutgoingMessage:
     data: object = None
     target: str | None = None
     metadata: dict[str, object] | None = None
+    on_sent: StreamSentCallback | None = None
 
 
 def put_messages(
@@ -71,7 +79,7 @@ class ResultOwningScheduler(StageScheduler, Protocol):
     The stage claims each result before it signals stream completion or routes
     it, and skips a result whose claim fails. Once routing settles, routed,
     failed, cancelled or dropped, the stage releases the result, with
-    ``delivered`` telling whether a transport accepted it. Schedulers that do
+    delivered telling whether a transport accepted it. Schedulers that do
     not implement both methods own nothing and are routed unchanged.
     """
 

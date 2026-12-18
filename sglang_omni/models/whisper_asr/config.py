@@ -15,6 +15,7 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
 
 _PKG = "sglang_omni.models.whisper_asr"
 
@@ -97,6 +98,15 @@ class WhisperASRPipelineConfig(PipelineConfig):
             terminal=True,
         )
     ]
+
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, float | bool]:
+        if current_platform.is_npu():
+            return {"mem_fraction_static": 0.50}
+        elif current_platform.is_cuda():
+            # note (ericligit05): uniform prompts replay one whole-decoder prefill graph instead of per-layer attention dispatch.
+            return {"enable_dense_prefill_cuda_graph": True}
+        else:
+            return {}
 
 
 EntryClass = WhisperASRPipelineConfig

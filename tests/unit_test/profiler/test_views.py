@@ -7,7 +7,11 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
+from sglang_omni.profiler.__main__ import main as profiler_main
 from sglang_omni.profiler.views import (
+    assess_completeness,
     build_report,
     hop_breakdown,
     reconstruct_timelines,
@@ -21,6 +25,36 @@ def write_events(path: Path, events: list[dict]) -> None:
         for ev in events:
             fp.write(json.dumps(ev))
             fp.write("\n")
+
+
+def write_status(
+    path: Path,
+    *,
+    complete: bool,
+    reasons: list[str],
+    scope: str = "event_storage",
+) -> None:
+    path.write_text(
+        json.dumps(
+            {
+                "complete": complete,
+                "completeness_scope": scope,
+                "incomplete_reasons": reasons,
+                "accepted_events": 0,
+                "processed_events": 0,
+                "written_events": 0,
+                "unwritten_events": 0,
+                "dropped_events": 0,
+                "metadata_snapshot_failures": 0,
+                "metadata_truncations": 0,
+                "serialization_failures": 0,
+                "event_file_open_failures": 0,
+                "write_failures": 0,
+                "finalization_failures": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def make_ev(request_id, stage, name, ts, **md):
@@ -341,9 +375,9 @@ def test_stage_breakdown_emits_both_intervals_sharing_opener(
 ) -> None:
     """Two intervals sharing the same opener must both appear.
 
-    Regression for review finding P1: ``scheduler_prefill_start`` participates
-    in both ``-> scheduler_first_emit`` AND ``-> stage_first_stream_chunk_sent``.
-    Before the fix, the earlier-arriving close (``scheduler_first_emit``) popped
+    Regression for review finding P1: scheduler_prefill_start participates
+    in both -> scheduler_first_emit AND -> stage_first_stream_chunk_sent.
+    Before the fix, the earlier-arriving close (scheduler_first_emit) popped
     the opener, leaving nothing for the later close — so the issue #501
     "thinker first token" / TTFCC interval silently disappeared from the
     report.
@@ -431,3 +465,200 @@ def test_build_report_returns_all_three_views(tmp_path: Path) -> None:
     assert any(
         r["src"] == "encoder" and r["dst"] == "thinker" for r in rep["hop_breakdown"]
     )
+
+
+def test_missing_status_sidecar_is_unknown_and_not_complete(tmp_path: Path) -> None:
+    event_path = tmp_path / f"events_coordinator_{os.getpid()}.jsonl"
+    write_events(event_path, [make_ev("r1", "coordinator", "event", 1)])
+
+    completeness = assess_completeness(tmp_path)
+
+    assert completeness["state"] == "unknown"
+    assert completeness["complete"] is False
+    assert completeness["expected_status_files"] == 1
+    assert completeness["found_status_files"] == 0
+    assert "missing_status_sidecar" in completeness["incomplete_reasons"]
+
+
+def test_incomplete_status_sidecar_propagates_to_report(tmp_path: Path) -> None:
+    event_path = tmp_path / f"events_coordinator_{os.getpid()}.jsonl"
+    write_events(event_path, [make_ev("r1", "coordinator", "event", 1)])
+    write_status(
+        tmp_path / f"run_status_{os.getpid()}.json",
+        complete=False,
+        reasons=["producer_buffer_overflow"],
+    )
+
+    report = build_report(tmp_path)
+
+    assert report["completeness"]["state"] == "incomplete"
+    assert report["completeness"]["complete"] is False
+    assert report["completeness"]["incomplete_reasons"] == ["producer_buffer_overflow"]
+
+
+def test_complete_status_sidecar_allows_complete_report(tmp_path: Path) -> None:
+    event_path = tmp_path / f"events_coordinator_{os.getpid()}.jsonl"
+    write_events(event_path, [make_ev("r1", "coordinator", "event", 1)])
+    write_status(
+        tmp_path / f"run_status_{os.getpid()}.json",
+        complete=True,
+        reasons=[],
+    )
+
+    report = build_report(tmp_path)
+
+    assert report["completeness"]["state"] == "complete"
+    assert report["completeness"]["complete"] is True
+    assert report["completeness"]["scope"] == "event_storage"
+
+
+def test_complete_runtime_status_and_cli_report_sampled_scope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process_id = os.getpid()
+    write_events(
+        tmp_path / f"events_coordinator_{process_id}.jsonl",
+        [make_ev("r1", "coordinator", "event", 1)],
+    )
+    write_status(
+        tmp_path / f"run_status_{process_id}.json",
+        complete=True,
+        reasons=[],
+        scope="sampled_event_storage",
+    )
+
+    report = build_report(tmp_path)
+
+    assert report["completeness"]["state"] == "complete"
+    assert report["completeness"]["complete"] is True
+    assert report["completeness"]["scope"] == "sampled_event_storage"
+    assert profiler_main([str(tmp_path), "--format", "json"]) == 0
+    assert (
+        json.loads(capsys.readouterr().out)["completeness"]["scope"]
+        == "sampled_event_storage"
+    )
+    assert profiler_main([str(tmp_path), "--format", "table"]) == 0
+    assert (
+        "# Completeness: complete (scope: sampled_event_storage)"
+        in capsys.readouterr().out
+    )
+
+
+def test_incomplete_runtime_status_preserves_scope_and_reasons(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process_id = os.getpid()
+    write_events(
+        tmp_path / f"events_coordinator_{process_id}.jsonl",
+        [make_ev("r1", "coordinator", "event", 1)],
+    )
+    write_status(
+        tmp_path / f"run_status_{process_id}.json",
+        complete=False,
+        reasons=["event_file_open_failure"],
+        scope="sampled_event_storage",
+    )
+
+    report = build_report(tmp_path)
+
+    assert report["completeness"]["state"] == "incomplete"
+    assert report["completeness"]["complete"] is False
+    assert report["completeness"]["scope"] == "sampled_event_storage"
+    assert report["completeness"]["incomplete_reasons"] == ["event_file_open_failure"]
+    assert profiler_main([str(tmp_path), "--format", "table"]) == 0
+    assert (
+        "# Completeness: incomplete (scope: sampled_event_storage) "
+        "(event_file_open_failure)"
+    ) in capsys.readouterr().out
+
+
+def test_mixed_status_scopes_cannot_produce_complete_report(tmp_path: Path) -> None:
+    process_ids = (os.getpid(), os.getpid() + 1)
+    for request_id, process_id, scope in zip(
+        ("r1", "r2"), process_ids, ("event_storage", "sampled_event_storage")
+    ):
+        write_events(
+            tmp_path / f"events_coordinator_{process_id}.jsonl",
+            [make_ev(request_id, "coordinator", "event", 1)],
+        )
+        write_status(
+            tmp_path / f"run_status_{process_id}.json",
+            complete=True,
+            reasons=[],
+            scope=scope,
+        )
+
+    completeness = assess_completeness(tmp_path)
+
+    assert completeness["state"] == "incomplete"
+    assert completeness["complete"] is False
+    assert completeness["scope"] == "mixed"
+    assert "mixed_completeness_scopes" in completeness["incomplete_reasons"]
+
+
+def test_unrecognized_status_scope_is_not_complete(tmp_path: Path) -> None:
+    process_id = os.getpid()
+    write_events(
+        tmp_path / f"events_coordinator_{process_id}.jsonl",
+        [make_ev("r1", "coordinator", "event", 1)],
+    )
+    write_status(
+        tmp_path / f"run_status_{process_id}.json",
+        complete=True,
+        reasons=[],
+        scope="unexpected_scope",
+    )
+
+    completeness = assess_completeness(tmp_path)
+
+    assert completeness["state"] == "unknown"
+    assert completeness["complete"] is False
+    assert completeness["scope"] == "unknown"
+    assert "invalid_completeness_scope" in completeness["incomplete_reasons"]
+
+
+def test_status_without_event_file_prevents_complete_report(tmp_path: Path) -> None:
+    process_a_pid = os.getpid()
+    process_b_pid = process_a_pid + 1
+    write_events(
+        tmp_path / f"events_coordinator_{process_a_pid}.jsonl",
+        [make_ev("r1", "coordinator", "event", 1)],
+    )
+    write_status(
+        tmp_path / f"run_status_{process_a_pid}.json",
+        complete=True,
+        reasons=[],
+    )
+    write_status(
+        tmp_path / f"run_status_{process_b_pid}.json",
+        complete=False,
+        reasons=["producer_buffer_overflow"],
+    )
+
+    completeness = assess_completeness(tmp_path)
+
+    assert completeness["state"] == "incomplete"
+    assert completeness["complete"] is False
+    assert completeness["expected_status_files"] == 2
+    assert completeness["found_status_files"] == 2
+    assert "status_without_event_file" in completeness["incomplete_reasons"]
+    assert "producer_buffer_overflow" in completeness["incomplete_reasons"]
+
+
+def test_inconsistent_complete_status_is_not_accepted(tmp_path: Path) -> None:
+    event_path = tmp_path / f"events_coordinator_{os.getpid()}.jsonl"
+    write_events(event_path, [make_ev("r1", "coordinator", "event", 1)])
+    write_status(
+        tmp_path / f"run_status_{os.getpid()}.json",
+        complete=True,
+        reasons=[],
+    )
+    status_path = tmp_path / f"run_status_{os.getpid()}.json"
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    status["dropped_events"] = 1
+    status_path.write_text(json.dumps(status), encoding="utf-8")
+
+    completeness = assess_completeness(tmp_path)
+
+    assert completeness["state"] == "incomplete"
+    assert completeness["complete"] is False

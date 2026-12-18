@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Literal, Mapping
 
 from sglang_omni.pipeline.control_plane import PushSocket
 from sglang_omni.proto import ProfilerStartMessage, ProfilerStopMessage
@@ -46,6 +46,11 @@ class ProfilerControlClient:
         stages: list[str] | None = None,
         event_dir: str | None = None,
         enable_torch: bool = True,
+        event_buffer_capacity: int | None = None,
+        mode: Literal["performance", "runtime"] = "performance",
+        sampling_unit: Literal["request", "session"] | None = None,
+        sample_rate: float | None = None,
+        max_event_file_bytes: int | None = None,
     ) -> None:
         await self.start()
         assert self.socks is not None
@@ -55,6 +60,11 @@ class ProfilerControlClient:
             trace_path_template=trace_path_template,
             event_dir=event_dir,
             enable_torch=enable_torch,
+            event_buffer_capacity=event_buffer_capacity,
+            mode=mode,
+            sampling_unit=sampling_unit,
+            sample_rate=sample_rate,
+            max_event_file_bytes=max_event_file_bytes,
         )
         for s in targets:
             sock = self.socks.get(s)
@@ -74,7 +84,7 @@ class ProfilerControlClient:
     async def broadcast_stop(
         self, run_id: str | None = None, stages: list[str] | None = None
     ) -> None:
-        """Broadcast stop. ``run_id=None`` is a wildcard."""
+        """Broadcast stop. run_id=None is a wildcard."""
         await self.start()
         assert self.socks is not None
         targets = stages or list(self.socks.keys())
