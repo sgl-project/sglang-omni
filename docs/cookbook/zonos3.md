@@ -142,7 +142,7 @@ sgl-omni serve --model-path Zonos3-Small --port 8000 \
     --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/Zonos3-Small-DFlash2-draft
 ```
 
-A drafted server serves greedy text only. It rejects with HTTP 400 every request for speech or sound, guidance (`reference_cfg`, `instruction_cfg`, `tag_cfg`), scripted text, `top_logprobs`, or a text `temperature` above 0. Text tasks decode greedily by default, so plain transcription and chat requests need no extra fields. Serve speech from a separate server without a draft.
+Speculative decoding is off by default because a drafted server serves greedy text only. It rejects with HTTP 400 every request for speech or sound, guidance (`reference_cfg`, `instruction_cfg`, `tag_cfg`), scripted text, `top_logprobs`, or a text `temperature` above 0; Zonos3 has no per-request plain fallback yet, so a drafted server does not decode these requests without its draft. Text tasks decode greedily by default, so plain transcription and chat requests need no extra fields. Turn the draft on only for a server dedicated to greedy text, such as transcription, translation or text chat, and serve speech from a separate server without a draft.
 
 A drafted engine runs at most 12 requests at once on GPUs under 120 GiB and 32 on larger ones, the most whose verify state fits at the default memory fraction. Greedy answers can differ from a server without a draft in the last bits of the logits, as they already do between batch sizes on one server; transcription WER is unchanged.
 
