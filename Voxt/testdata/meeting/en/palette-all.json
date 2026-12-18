@@ -99,11 +99,6 @@
         "title": "Audio"
       },
       {
-        "id": "go/settings/overlay",
-        "group": "Settings",
-        "title": "Overlay style"
-      },
-      {
         "id": "go/settings/shortcuts",
         "group": "Settings",
         "title": "Shortcuts"

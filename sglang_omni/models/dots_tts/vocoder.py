@@ -14,12 +14,23 @@ from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunne
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.pipeline_state import build_usage
-from sglang_omni.scheduling.streaming_vocoder import StreamingVocoderBase
+from sglang_omni.scheduling.streaming_vocoder import (
+    StreamingVocoderBase,
+    vocoder_decode_stream_priority,
+)
 from sglang_omni.scheduling.vocoder_base import BatchVocoderBase
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
-_LENGTH_BUCKET_FRAMES = 32
+LENGTH_BUCKET_FRAMES = 32
 logger = logging.getLogger(__name__)
+
+
+def record_latent_stream(latents: torch.Tensor) -> None:
+    # note (0xtoward): EOS orders the producer writes, but the allocator must also wait for the decoder's reads.
+    if latents.device.type == "cuda":
+        latents.record_stream(torch.cuda.current_stream(latents.device))
+    else:
+        pass
 
 
 class DotsTTSBatchVocoder(BatchVocoderBase[DotsTTSState, torch.Tensor]):
@@ -42,17 +53,15 @@ class DotsTTSBatchVocoder(BatchVocoderBase[DotsTTSState, torch.Tensor]):
         buckets: dict[int, list[tuple[int, torch.Tensor]]] = {}
         for index, (_state, latents) in enumerate(items):
             self.validate_latents(latents)
+            record_latent_stream(latents)
             frames = int(latents.shape[1])
-            bucket = (frames + _LENGTH_BUCKET_FRAMES - 1) // _LENGTH_BUCKET_FRAMES
+            bucket = (frames + LENGTH_BUCKET_FRAMES - 1) // LENGTH_BUCKET_FRAMES
             buckets.setdefault(bucket, []).append((index, latents))
 
         bucket_sizes = [len(bucket_items) for bucket_items in buckets.values()]
         if not self.logged_batch and max(bucket_sizes, default=0) > 1:
             logger.info(
-                "dots.tts AudioVAE batched decode is active: requests=%d "
-                "bucket_sizes=%s",
-                len(items),
-                bucket_sizes,
+                f"dots.tts AudioVAE batched decode is active: requests={len(items)} bucket_sizes={bucket_sizes}"
             )
             self.logged_batch = True
         else:
@@ -177,6 +186,8 @@ class DotsTTSStreamingVocoder(
         *,
         optimize: bool,
         enable_streaming_audio_vae_cuda_graph: bool = True,
+        enable_incremental_audio_vae: bool = True,
+        stream_intake_max: int | None = None,
         merge_steps: int = 4,
         max_batch_size: int = 4,
         max_batch_wait_ms: int = 2,
@@ -199,7 +210,18 @@ class DotsTTSStreamingVocoder(
             raise ValueError("dots.tts vocoder stream_slots must be positive")
         else:
             pass
+        if stream_intake_max is not None and stream_intake_max < 1:
+            raise ValueError("dots.tts stream_intake_max must be positive")
+        else:
+            self.enable_incremental_audio_vae = bool(enable_incremental_audio_vae)
         self.codec = codec
+        self.decode_stream = (
+            torch.cuda.Stream(
+                device=codec.device, priority=vocoder_decode_stream_priority(torch.cuda)
+            )
+            if codec.device.type == "cuda"
+            else None
+        )
         self.optimize = bool(optimize)
         self.merge_steps = int(merge_steps) if optimize else 1
         self.stream_slots = int(stream_slots)
@@ -208,9 +230,8 @@ class DotsTTSStreamingVocoder(
         )
         self.batch_vocoder = DotsTTSBatchVocoder(codec)
         self.slot_pool = slot_pool
-        # note (guozhihao-224): coalesce width follows max_batch_size only;
-        # stream_slots is admission capacity and must not redefine the batch cap.
-        self.stream_chunk_batch_max = int(max_batch_size)
+        self.step_batch_max = int(max_batch_size)
+        self.stream_chunk_batch_max = stream_intake_max or self.step_batch_max
         super().__init__(
             self.batch_vocoder.decode_payload,
             batch_compute_fn=self.batch_vocoder.decode_payloads,
@@ -220,6 +241,24 @@ class DotsTTSStreamingVocoder(
             stream_source_hint="dots.tts",
             stream_input_modality="audio_latents",
         )
+
+    def start(self) -> None:
+        if self.decode_stream is None:
+            super().start()
+        else:
+            stream = self.decode_stream
+            stream.wait_stream(torch.cuda.default_stream(stream.device))
+            with torch.cuda.stream(stream):
+                logger.info(
+                    f"dots.tts AudioVAE decode stream priority={stream.priority}"
+                )
+                super().start()
+
+    def on_serving_stop(self) -> None:
+        if self.decode_stream is not None:
+            self.decode_stream.synchronize()
+        else:
+            pass
 
     def ensure_slot_pool(self) -> DotsVocoderSlotPool:
         """Allocate the slot pool at executor setup (not the first live chunk)."""
@@ -254,6 +293,7 @@ class DotsTTSStreamingVocoder(
             )
         else:
             pass
+        record_latent_stream(codes)
         return codes.to(self.codec.device)
 
     def ingest(
@@ -276,10 +316,7 @@ class DotsTTSStreamingVocoder(
     def decode_delta(
         self, request_id: str, state: DotsStreamState, *, is_final: bool
     ) -> torch.Tensor | None:
-        """Stream-done drain: pending -> slot step, flush, release.
-
-        Steady chunks are emitted by the coalesced run_step pump.
-        """
+        """Drain pending patches, emit the decoder tail, and release the slot."""
         del request_id
         if not is_final:
             return None
@@ -292,19 +329,14 @@ class DotsTTSStreamingVocoder(
                 state.slot = pool.acquire()
             else:
                 pass
-            if state.slot is not None and state.pending:
-                take = len(state.pending)
-                patches, state.pending = state.pending[:take], state.pending[take:]
-                # note (db-ol): compiled stream_step cudagraph trees corrupt the
-                # backbone decode graph replay in this process, see issue 1392;
-                # the slot pool stays on the eager kernels (#1395).
+            while state.slot is not None and state.pending:
+                patches = state.pending[: self.merge_steps]
                 chunk = pool.step({state.slot: torch.cat(patches, dim=1)})[state.slot]
+                del state.pending[: len(patches)]
                 if chunk.numel():
                     chunks.append(chunk)
                 else:
                     pass
-            else:
-                pass
             if state.slot is not None:
                 tail = pool.flush(state.slot)
                 pool.release(state.slot)
@@ -346,6 +378,7 @@ class DotsTTSStreamingVocoder(
             return None
         else:
             pass
+        record_latent_stream(tts_state.generated_latents)
         with self.codec.lock:
             return self.codec.inference.decode_latents(
                 tts_state.generated_latents.to(self.codec.device)
@@ -358,7 +391,13 @@ class DotsTTSStreamingVocoder(
         else:
             pass
         with self.codec.lock:
-            self.get_or_create_pool_locked().release(state.slot)
+            pool = self.get_or_create_pool_locked()
+            # note (0xtoward): Abort can run on another thread. Reset the slot before its next use on the decode stream.
+            if self.decode_stream is None:
+                pool.release(state.slot)
+            else:
+                with torch.cuda.stream(self.decode_stream):
+                    pool.release(state.slot)
         state.slot = None
 
     def select_step_participants(self) -> list[tuple[str, DotsStreamState]]:
@@ -378,7 +417,7 @@ class DotsTTSStreamingVocoder(
         for entry in slotted:
             frames = self.step_frames(entry[1])
             by_frames.setdefault(frames, []).append(entry)
-        return max(by_frames.values(), key=len)[: self.stream_chunk_batch_max]
+        return max(by_frames.values(), key=len)[: self.step_batch_max]
 
     def build_step_plan(
         self, participants: list[tuple[str, DotsStreamState]]
@@ -440,12 +479,19 @@ class DotsTTSStreamingVocoder(
                 chunk_size=self.codec.patch_size * self.merge_steps,
                 latent_dim=self.codec.latent_dim,
             )
-            pool.graph_runner = (
-                self.capture_step_graphs(pool)
-                if self.enable_streaming_audio_vae_cuda_graph
-                and pool.device.type == "cuda"
-                else None
-            )
+            if (
+                pool.device.type != "cuda"
+                or not self.enable_streaming_audio_vae_cuda_graph
+            ):
+                pass
+            elif self.enable_incremental_audio_vae:
+                pool.enable_incremental(self.step_batch_max, self.codec.patch_size)
+                if pool.incremental is None:
+                    pool.graph_runner = self.capture_step_graphs(pool)
+                else:
+                    pass
+            else:
+                pool.graph_runner = self.capture_step_graphs(pool)
             self.slot_pool = pool
             logger.info(
                 f"dots.tts streaming vocoder slot pool ready: "
@@ -469,17 +515,21 @@ class DotsTTSStreamingVocoder(
         # note (lennox): only single-request final drains use intermediate lengths.
         return [
             (batch, self.codec.patch_size * patches)
-            for batch in range(
-                1, min(self.stream_chunk_batch_max, self.stream_slots) + 1
-            )
+            for batch in range(1, min(self.step_batch_max, self.stream_slots) + 1)
             for patches in range(1, self.merge_steps + 1)
             if batch == 1 or patches in (1, self.merge_steps)
         ]
 
     @property
     def cuda_graph_count(self) -> int:
-        runner = None if self.slot_pool is None else self.slot_pool.graph_runner
-        return 0 if runner is None else len(runner.captured_keys)
+        if self.slot_pool is None:
+            return 0
+        elif self.slot_pool.incremental is not None:
+            return self.slot_pool.incremental.graph_count
+        elif self.slot_pool.graph_runner is not None:
+            return len(self.slot_pool.graph_runner.captured_keys)
+        else:
+            return 0
 
     def ensure_slot(self, state: DotsStreamState) -> None:
         if state.slot is not None:

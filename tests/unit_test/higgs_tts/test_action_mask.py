@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for :func:`delay_pattern_action_mask` (RL trainable-action mask).
+"""Tests for delay_pattern_action_mask (RL trainable-action mask).
 
-The mask selects exactly the ``T x N`` real-audio parallelogram of a delayed code
-matrix -- the inverse geometry of :func:`apply_delay_pattern`. CPU-only.
+The mask selects exactly the T x N real-audio parallelogram of a delayed code
+matrix -- the inverse geometry of apply_delay_pattern. CPU-only.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 @pytest.mark.parametrize("t_raw,n", [(1, 8), (10, 8), (1, 1)])
 def test_mask_is_inverse_of_apply_delay_pattern(t_raw: int, n: int):
-    """Mask == the non-BOC/EOC cells of a real delayed matrix == ``c<=r<c+T``."""
+    """Mask == the non-BOC/EOC cells of a real delayed matrix == c<=r<c+T."""
     torch.manual_seed(t_raw * 100 + n)
     raw_TN = torch.randint(0, 1024, (t_raw, n), device=DEVICE)  # real codes only
     delayed = apply_delay_pattern(raw_TN)
@@ -36,7 +36,7 @@ def test_mask_is_inverse_of_apply_delay_pattern(t_raw: int, n: int):
 
 
 def test_T_recovered_from_cb0_eoc_only():
-    """``T`` comes from codebook 0's EOC, not an EOC appearing in another cb."""
+    """T comes from codebook 0's EOC, not an EOC appearing in another cb."""
     n, t_raw = 4, 5
     delayed = apply_delay_pattern(torch.randint(0, 1024, (t_raw, n), device=DEVICE))
     delayed[1, 2] = EOC_ID  # spurious early EOC in cb2; cb0's EOC must still win
@@ -49,7 +49,7 @@ def test_T_recovered_from_cb0_eoc_only():
 
 
 def test_no_cb0_eoc_means_T_equals_L():
-    """Length-truncated generation (cb0 never emits EOC) ⇒ ``T = L``."""
+    """Length-truncated generation (cb0 never emits EOC) ⇒ T = L."""
     n, L = 3, 5
     delayed = torch.randint(0, 1024, (L, n), device=DEVICE)
     for c in range(n):

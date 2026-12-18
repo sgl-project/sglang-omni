@@ -7,6 +7,7 @@ import torch
 import torch._dynamo
 import torch.nn.functional as F
 from sglang.srt.layers.layernorm import RMSNorm
+from sglang.srt.utils import is_xpu
 from torch import nn
 from transformers import Qwen3Config
 from transformers.activations import ACT2FN
@@ -272,10 +273,13 @@ def create_block_causal_mask(
 
 
 def make_qwen3_rms_norm(hidden_size: int, eps: float) -> RMSNorm:
+    # The XPU RMSNorm kernel drops the HF multiply order that the CUDA path keeps,
+    # and the deviation reaches NaN across these 42 two-branch layers.
     return RMSNorm(
         hidden_size,
         eps=eps,
         cast_x_before_out_mul=True,
+        force_native=is_xpu(),
     )
 
 
@@ -307,8 +311,9 @@ class Qwen3MLP(nn.Module):
             packed = torch.cat(
                 [self.gate_proj.weight, self.up_proj.weight], dim=0
             ).contiguous()
-            self.gate_proj.weight.set_(packed[: self.intermediate_size])
-            self.up_proj.weight.set_(packed[self.intermediate_size :])
+            local_intermediate_size = self.gate_proj.weight.shape[0]
+            self.gate_proj.weight.set_(packed[:local_intermediate_size])
+            self.up_proj.weight.set_(packed[local_intermediate_size:])
         self._npu_gate_up_weight = packed
         return packed
 

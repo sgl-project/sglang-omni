@@ -36,12 +36,14 @@ func intp(v int) *int { return &v }
 func (r *run) readSelection(listened <-chan struct{}) string {
 	defer r.m.update(r, func(s *Snapshot) { s.ReadingSelection = false })
 	cfg := r.m.cfg
+	source := r.selectionSource()
 	timeout, params := cfg.ReadTimeout, proto.SelectionParams{
-		AllowCopy:      AllowCopy(r.req.Target.BundleID),
+		AllowCopy:      AllowCopy(source.BundleID),
 		CopyTimeoutMS:  selectionCopyMS,
 		CaretSettleMS:  intp(selectionSettleMS),
 		CaretPollMS:    intp(selectionPollMS),
 		ModifierWaitMS: intp(selectionModifierWaitMS),
+		PID:            source.PID,
 	}
 	if r.req.Kind == store.KindRewrite {
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS

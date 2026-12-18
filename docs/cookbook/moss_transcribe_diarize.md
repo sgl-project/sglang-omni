@@ -152,7 +152,7 @@ SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 `mem_fraction_static=0.70` to leave enough memory for all eight encoder graph
 buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
-**Ascend NPU**
+### Ascend NPU
 
 ```bash
 sgl-omni serve \
@@ -256,7 +256,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-The selector takes its top 16 with FlashInfer's top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer's prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with `uv pip install flashinfer-jit-cache==0.7.2 --index-url https://flashinfer.ai/whl/cu130` to skip the compile.
+The selector takes its top 16 with FlashInfer's top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer's prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with `uv pip install flashinfer-jit-cache==0.7.4 --index-url https://flashinfer.ai/whl/cu130` to skip the compile.
 
 The notes below apply to both drafts:
 
@@ -265,7 +265,7 @@ The notes below apply to both drafts:
 - **Context.** Every output budget leaves room for the few tokens each speculative step reserves, 16 with the default settings: a `max_new_tokens` that would not leave them is lowered to the remaining context less that reserve, where the server without a draft would take up to the remaining context.
 - **Capacity.** The draft's KV shares the pool, one slot per token, and is kept in fp8 (`speculative_draft_kv_cache_dtype fp8_e4m3`), which halves the 5-layer draft's share. With the memory of one H100 80GB at `mem_fraction_static=0.80` (measured on an H200 at 0.454), the pool holds 524k tokens, against 573k without the draft and 484k with the draft's KV in bf16. That decides whether 16 `aishell4_long` meetings of 37 to 40 minutes fit at once: with a bf16 draft KV at most 14 ran, and first output p95 was 48 to 51 s against 18 s without the draft; with fp8, 15 ran and first output p95 was 13 to 15 s, at the same throughput, acceptance, CER and DER. Given the same pool, the draft reaches first output sooner than the server without it (48 s against 148 s at 484k tokens), because it finishes meetings sooner. Long audio at high concurrency can still fill the pool; the scheduler then retracts requests and finishes them later, and every file completed.
 - **Compilation.** Torch compile is turned off under the draft: on SGLang 0.5.23 the compiled path makes each verify step about four times slower. Without a draft it stays on.
-- **Sampling.** `repetition_penalty` applies as ordinary decoding does: each verified position is penalized over the transcript so far and the drafted tokens before it. On one H200 with every `movies800times` clip sent at 1.2, no request failed, and transcripts differed from a synchronous server without the draft about as often as they do with no penalty (79 and 35 of 400 at 1 and 16 concurrent requests, against 100 and 28), while the penalty itself changes 392 of 400. Throughput fell 4% at one request and 10% at 16, and the logged acceptance length 6%. Requests with `frequency_penalty`, `presence_penalty`, `min_p` or logprobs are rejected, because the draft worker applies those penalties once per verify block, drops `min_p`, and skips the sampler that records logprobs.
+- **Sampling.** `repetition_penalty` applies as ordinary decoding does: each verified position is penalized over the transcript so far and the drafted tokens before it. On one H200 with every `movies800times` clip sent at 1.2, no request failed, and transcripts differed from a synchronous server without the draft about as often as they do with no penalty (79 and 35 of 400 at 1 and 16 concurrent requests, against 100 and 28), while the penalty itself changes 392 of 400. Throughput fell 4% at one request and 10% at 16, and the logged acceptance length 6%. Requests with `frequency_penalty`, `presence_penalty` or `min_p` are rejected, because the draft worker applies those penalties once per verify block and drops `min_p`. Logprobs come from the verify rows, computed as decoding without the draft computes them.
 - **Scheduling.** By default each verify round overlaps with host work (speculative overlap), and the scheduler processes every prefill's result before it chooses the next batch, so a new request's first token does not wait for the verify round launched after its prefill. Decode rounds still overlap. Add `--asr.factory.enable_async_decode false` to run the synchronous verify loop instead; plain fallback always runs it. `--asr.factory.prefill_drain_below_batch_size N` drains a prefill only while fewer than N requests are decoding, and 0 never drains. It applies only with the draft and overlap; otherwise the scheduler ignores it without a warning. On one H200 with the DFlash draft on streamed `movies800times`, the default ran at 1.10x to 1.17x the synchronous verify loop's throughput from 1 to 32 requests, with first output p95 0.0 to 1.2 ms later than synchronous and 3.7 to 3.9 ms earlier than the server without a draft at 16 requests. Overlap without the drain (N = 0) had up to 4% more throughput, but its first output p95 was 2.8 to 3.0 ms later than the default at 16 requests. Async prefill stays off under the draft. Setting `enable_mixed_chunk` is rejected.
 
 Gain over the same server without a draft, on one H200 with SGLang 0.5.23, the default server config and the prefix cache off (`python -m benchmarks.eval.speculative_sweep`). Each draft ran on its own GPU of one node, against its own server without a draft. `movies800times` is the mean of 3 passes per load and `aishell4_long` one pass over its first 8 recordings (`--max-samples 8`):
@@ -303,51 +303,39 @@ Thanks to the Moss team for providing the benchmark datasets, we prepare movies8
 
 
 ```bash
-# Short-sequence ASR / diarization
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset movies800times \
-  --concurrency 16 \
+# Start the server once; the benchmarks below run against it.
+sgl-omni serve --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize --port 8000 \
   --asr.engine.max_running_requests 16 \
   --asr.engine.cuda_graph_max_bs 16 \
-  --mem-fraction-static 0.80 \
+  --mem-fraction-static 0.80
+
+# Short-sequence ASR / diarization
+python -m benchmarks run asr/movies800times \
+  --concurrency 16 \
   --output-dir results/moss_transcribe_diarize_movies800times
 
 # note (Xinyu): Add one dedicated request-event profiling pass after the measured
 # evaluation. This pass is excluded from reported accuracy and speed metrics.
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset movies800times \
+python -m benchmarks run asr/movies800times \
   --concurrency 16 \
   --profile-events \
-  --profile-event-dir /tmp/moss_td_bench_profile \
+  --profile-dir /tmp/moss_td_bench_profile \
   --output-dir results/moss_transcribe_diarize_movies800times_profile
 
-# Long-sequence ASR / diarization
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset aishell4_long \
+# Long-sequence ASR / diarization (sends a 65536 token budget, with an 1800 s timeout)
+python -m benchmarks run asr/aishell4-long \
   --concurrency 16 \
-  --asr.engine.max_running_requests 16 \
-  --asr.engine.cuda_graph_max_bs 16 \
-  --mem-fraction-static 0.80 \
-  --max-new-tokens 65536 \
-  --request-timeout-s 1800 \
   --output-dir results/moss_transcribe_diarize_aishell4_long
 
-# Long-sequence English podcast ASR / diarization
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset googletime \
+# Long-sequence English podcast ASR / diarization (same budget and timeout)
+python -m benchmarks run asr/googletime \
   --concurrency 16 \
-  --asr.engine.max_running_requests 16 \
-  --asr.engine.cuda_graph_max_bs 16 \
-  --mem-fraction-static 0.80 \
-  --max-new-tokens 65536 \
-  --request-timeout-s 1800 \
   --output-dir results/moss_transcribe_diarize_googletime
 ```
 
 `--profile-events` starts request-level event recording through the serve
 profiler endpoints, runs one extra pass, and adds its `stage_breakdown`,
-`hop_breakdown`, and speed metrics under `profile` in both
-`transcribe_diarize_results.json` and `transcribe_diarize_speed_results.json`.
+`hop_breakdown`, and speed metrics under the load's `profile` in `results.json`.
 The event directory is a server-side path, so report generation requires the
 benchmark process to see the same filesystem. For router or DP deployments,
 pass every worker serve URL with a comma-separated `--profile-urls` value.
@@ -383,7 +371,7 @@ Here we provide the benchmark results of movies800times on a single H200 141GB G
 - **RTF mean** — Average ratio of processing time to input audio duration per request. `<1` is faster than real time.
 - **audio_s/s** — Total seconds of input audio processed divided by total benchmark wall-clock time.
 
-To reproduce the results, follow the commands above or the entry point in [`benchmark_asr_transcribe_diarize.py`](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/eval/benchmark_asr_transcribe_diarize.py).
+To reproduce the results, follow the commands above. `python -m benchmarks list -v` shows each benchmark's dataset and defaults.
 
 ## Acknowledgments
 

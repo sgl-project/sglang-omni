@@ -20,6 +20,7 @@ from sglang_omni.scheduling.types import SchedulerRequest
 from sglang_omni.vendor.sglang.core import (
     ForwardBatch,
     GenerationBatchResult,
+    Req,
     ScheduleBatch,
 )
 
@@ -33,6 +34,7 @@ def collect_s2pro_step_outputs(
     result: GenerationBatchResult,
     requests: list[SchedulerRequest],
     *,
+    chunked_request: Req | None,
     output_codes: torch.Tensor,
     output_semantic_ids: torch.Tensor,
     im_end_token_id: int,
@@ -54,7 +56,7 @@ def collect_s2pro_step_outputs(
             continue
         else:
             pass
-        if data.req.inflight_middle_chunks > 0:
+        if data.req is chunked_request:
             continue
         else:
             pass
@@ -197,8 +199,8 @@ class FishS2ProModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del forward_batch, schedule_batch
-        self.collect_step_outputs(result, requests)
+        del forward_batch
+        self.collect_step_outputs(result, requests, schedule_batch.chunked_req)
 
     def post_decode(
         self,
@@ -208,7 +210,7 @@ class FishS2ProModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> None:
         del forward_batch, schedule_batch
-        self.collect_step_outputs(result, requests)
+        self.collect_step_outputs(result, requests, None)
 
     def post_decode_launch(
         self,
@@ -245,6 +247,7 @@ class FishS2ProModelRunner(ModelRunner):
         collect_s2pro_step_outputs(
             result,
             requests,
+            chunked_request=None,
             output_codes=codes,
             output_semantic_ids=host_codes[:, 0],
             im_end_token_id=self.im_end_token_id,
@@ -356,11 +359,15 @@ class FishS2ProModelRunner(ModelRunner):
         return text_embeds
 
     def collect_step_outputs(
-        self, result: GenerationBatchResult, requests: list[SchedulerRequest]
+        self,
+        result: GenerationBatchResult,
+        requests: list[SchedulerRequest],
+        chunked_request: Req | None,
     ) -> None:
         collect_s2pro_step_outputs(
             result,
             requests,
+            chunked_request=chunked_request,
             output_codes=self.model.output_codes,
             output_semantic_ids=self.model.output_semantic_ids,
             im_end_token_id=self.im_end_token_id,

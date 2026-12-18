@@ -807,7 +807,7 @@ def resolve_x_vector_only_mode(
 
 
 def text_length_budget(text_tokens: int) -> int:
-    """The codec frames a target text of `text_tokens` tokens may take without an explicit max_new_tokens."""
+    """The codec frames a target text of text_tokens tokens may take without an explicit max_new_tokens."""
     return min(
         QWEN3_TTS_DEFAULT_MAX_NEW_TOKENS,
         math.ceil(
@@ -1969,7 +1969,15 @@ def build_sglang_qwen3_tts_request(
     ref_code_len = (
         int(prepared.ref_code.shape[0]) if prepared.ref_code is not None else 0
     )
-    subtalker = resolve_subtalker_sampling(gen_kwargs)
+    if (
+        temperature == 0.0
+        and "subtalker_dosample" not in state.generation_kwargs
+        and "subtalker_temperature" not in state.generation_kwargs
+    ):
+        subtalker_kwargs = {**gen_kwargs, "subtalker_dosample": False}
+    else:
+        subtalker_kwargs = gen_kwargs
+    subtalker = resolve_subtalker_sampling(subtalker_kwargs)
     data = Qwen3TTSSGLangRequestData(
         input_ids=prepared.input_ids,
         attention_mask=prepared.attention_mask,

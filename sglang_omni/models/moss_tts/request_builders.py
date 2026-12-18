@@ -60,12 +60,12 @@ def new_moss_tts_sampling_seed() -> int:
 
 
 def derive_moss_tts_sampling_seed(public_seed: int) -> int:
-    """Derive a stable per-request sampling seed from a public ``seed``.
+    """Derive a stable per-request sampling seed from a public seed.
 
-    Mirrors the Qwen3-TTS pattern: ``multinomial_with_seed`` combines this
+    Mirrors the Qwen3-TTS pattern: multinomial_with_seed combines this
     per-request seed with a per-(step, channel) position, so a row's sampled
     token depends only on its own seed and position -- never on its batch
-    neighbours. This makes ``seed`` reproducible at any batch size, not just 1.
+    neighbours. This makes seed reproducible at any batch size, not just 1.
     """
     return derive_sampling_seed("moss-tts", int(public_seed))
 
@@ -281,13 +281,13 @@ def resolve_token_count(
     params: Mapping[str, object],
     tts_params: Mapping[str, object],
 ) -> tuple[str, int | None]:
-    """Resolve the duration token count and return ``(clean_text, count)``.
+    """Resolve the duration token count and return (clean_text, count).
 
-    The upstream v1.5 processor takes the duration via ``build_user_message(
-    text=..., tokens=...)`` and writes it into the ``- Tokens:`` field, so the
-    inline ``${token:N}`` prefix must be stripped out of ``text`` while its value
-    becomes ``tokens``. Explicit ``token_count`` / ``duration_tokens`` / ``tokens``
-    params and the ``${token:N}`` prefix are all validated as ``> 0``. Other
+    The upstream v1.5 processor takes the duration via build_user_message(
+    text=..., tokens=...) and writes it into the - Tokens: field, so the
+    inline ${token:N} prefix must be stripped out of text while its value
+    becomes tokens. Explicit token_count / duration_tokens / tokens
+    params and the ${token:N} prefix are all validated as > 0. Other
     markup ([pause Xs], pinyin, IPA, ...) is passed through unchanged.
     """
     for source in (tts_params, params):
@@ -775,11 +775,6 @@ def make_moss_tts_stream_output_builder() -> (
     ) -> list[OutgoingMessage]:
         params = getattr(getattr(data.stage_payload, "request", None), "params", None)
         if not isinstance(params, dict) or not bool(params.get("stream", False)):
-            return []
-        else:
-            pass
-        req = data.req
-        if req is not None and int(getattr(req, "inflight_middle_chunks", 0) or 0):
             return []
         else:
             pass

@@ -249,10 +249,7 @@ class CFMGraphExecutor:
                     runtime.synchronize()
             else:
                 pass
-            with (
-                current_platform.graph_capture_attention(),
-                graph_backend.capture(thread_local_errors=True) as graph,
-            ):
+            with graph_backend.capture(thread_local_errors=True) as graph:
                 self.graph = graph
                 (
                     self.gen_lat_placeholder,
@@ -559,7 +556,7 @@ class MingOmniTalker(nn.Module):
         Args:
             tokenizer: If provided, sets the model tokenizer before graph init.
                        This is needed because the tokenizer must be available
-                       for ``omni_audio_generation_func``.
+                       for omni_audio_generation_func.
         """
         if tokenizer is not None:
             self.tokenizer = tokenizer
@@ -750,12 +747,9 @@ class MingOmniTalker(nn.Module):
                         inputs_embeds_placeholder.copy_(inputs_embeds)
                         cache_position_placeholder.copy_(cache_position)
 
-                        with (
-                            current_platform.graph_capture_attention(),
-                            graph_backend.capture(
-                                thread_local_errors=True
-                            ) as model_graph,
-                        ):
+                        with graph_backend.capture(
+                            thread_local_errors=True
+                        ) as model_graph:
                             outputs_placeholder = self.model(
                                 position_ids=None,
                                 cache_position=cache_position_placeholder,

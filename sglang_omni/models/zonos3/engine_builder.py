@@ -9,13 +9,13 @@ import shutil
 import tempfile
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.environ import envs
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.zonos3 import CAPABILITIES
-from sglang_omni.models.zonos3.gdn_prefill_graph import install_gdn_prefill_graph
 from sglang_omni.models.zonos3.hf_config import (
     CHECKPOINT_FILE_NAME,
     LANGUAGE_MODEL_DIRECTORY,
@@ -98,10 +98,12 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
         return shim_directory
 
     def pre_infra_setup(self, checkpoint_directory: str) -> None:
-        """Register the classes the shim config names and the gated delta net backend; the directory is the contract."""
+        """Register the classes the shim config names and size the gated delta net prefill graphs; the directory is the contract."""
         AutoConfig.register(MODEL_TYPE, Zonos3Config, exist_ok=True)
         ModelRegistry.models[SGLANG_ARCHITECTURE] = Zonos3SGLangModel
-        install_gdn_prefill_graph()
+        # note (ratish): the linear backend reads both when the stage builds it; off by default, the extend would break the prefill graph at every GDN layer.
+        envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.set(self.cuda_graph)
+        envs.SGLANG_GDN_PREFILL_GRAPH_MAX_SEQS.set(self.max_running_requests)
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {

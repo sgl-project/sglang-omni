@@ -23,6 +23,7 @@ from sglang_omni.models.firered_tts3.flow_execution import (
 )
 from sglang_omni.models.firered_tts3.flow_graph import (
     DEFAULT_CAPTURE_SIZES,
+    FLOW_GRAPH_DEVICE_TYPES,
     FlowGraphRunner,
 )
 from sglang_omni.models.firered_tts3.hf_config import (
@@ -37,6 +38,7 @@ from sglang_omni.models.firered_tts3.request_builders import (
     build_stream_output,
 )
 from sglang_omni.models.firered_tts3.sglang_model import FireRedTTS3SGLangModel
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
@@ -267,9 +269,13 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
             else (model.dit, model.dit)
         )
         device = next(model.dit.parameters()).device
-        if device.type != "cuda":
+        if (
+            device.type not in FLOW_GRAPH_DEVICE_TYPES
+            or current_platform.get_device_graph_backend(device) is None
+        ):
             logger.warning(
-                "FireRedTTS3 flow CUDA graph needs a CUDA device; staying eager"
+                f"FireRedTTS3 flow graph stays eager: {device.type} has no "
+                "validated device graph backend"
             )
             return
         else:
@@ -296,7 +302,8 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
             mode=self.flow_mode,
             dit_fallback=dit_fallback,
         )
-        reserved_before_bytes = torch.cuda.memory_reserved(device)
+        device_module = torch.get_device_module(device)
+        reserved_before_bytes = device_module.memory_reserved(device)
         started = time.perf_counter()
         for batch_size in capture_batch_sizes:
             history_latents = torch.zeros(
@@ -331,7 +338,7 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
                 pass
         self.flow_graphs = runner
         reserved_mib = (
-            torch.cuda.memory_reserved(device) - reserved_before_bytes
+            device_module.memory_reserved(device) - reserved_before_bytes
         ) / 2**20
         logger.info(
             f"FireRedTTS3 flow CUDA graphs captured: sizes={capture_batch_sizes} "

@@ -3,15 +3,19 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt import platforms as srt_platforms
+from sglang.srt.arg_groups.model_override_base import (
+    attention_backends_of,
+    resolved_view,
+)
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
+from sglang.srt.runtime_context import get_platform
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -41,6 +45,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_default_prefill_cuda_graph_bs,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 
 if TYPE_CHECKING:
@@ -126,6 +131,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         self.speculative_reserve_tokens = 0
         self.engine_context_padding = 0
         self.context_length = 0
+        self.cpu_kv_pool_page_size: int | None = None
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         self.tokenizer = AutoTokenizer.from_pretrained(
@@ -150,6 +156,46 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if self.uses_torch_mps():
             overrides["enable_torch_compile"] = False
+        elif self.uses_cpu() and not (
+            current_platform.is_cpu() and srt_platforms.current_platform.is_cpu()
+        ):
+            # SGLang picks its fused kernels by its own platform, which SGLANG_OMNI_PLATFORM_SPEC does not change.
+            raise ValueError(
+                f"{self.model_name} requires both SGLang-Omni and SGLang to select CPU. "
+                "Set SGLANG_USE_CPU_ENGINE=1 before launching, unset SGLANG_PLATFORM "
+                "and SGLANG_OMNI_PLATFORM_SPEC if they select a non-CPU platform, and "
+                "set SGLANG_PLUGINS to exclude any non-CPU platform plugin."
+            )
+        elif self.uses_cpu():
+            page_size = overrides.get("page_size")
+            if page_size is None:
+                page_size = 1
+            elif (
+                isinstance(page_size, bool)
+                or not isinstance(page_size, int)
+                or page_size < 1
+            ):
+                raise ValueError(
+                    f"page_size must be a positive integer, got {page_size!r}"
+                )
+            else:
+                pass
+            if (
+                overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                # The CPU KV pool would otherwise be sized from free host RAM.
+                # Pin the page size so the resolved size can be checked before allocation.
+                overrides["page_size"] = page_size
+                self.cpu_kv_pool_page_size = page_size
+                pages_per_request = -(-self.context_length // page_size)
+                # Two extra pages cover the admission page and reserve for each request.
+                tokens_per_request = (pages_per_request + 2) * page_size
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * tokens_per_request
+                )
+            else:
+                pass
         else:
             pass
 
@@ -173,45 +219,28 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
             from sglang_omni.speculative.dflash_draft import (
-                ReducedVocabularyDFlashWorker,
-                materialize_draft_checkpoint,
+                dflash_speculative_reserve_tokens,
+                prepare_dflash_draft,
             )
 
-            # note (wilsonzheng0327): SGLang reads the draft config while resolving
-            # the server args, so the flat copy must exist before that.
-            self.draft_checkpoint = materialize_draft_checkpoint(
-                str(draft_model_path), overrides.get("speculative_draft_model_revision")
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides
             )
-            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
-            overrides["speculative_draft_model_revision"] = None
-            self.speculative_worker_class = ReducedVocabularyDFlashWorker
             # note (wilsonzheng0327): async decode under a draft means speculative
             # overlap, which this runner has not opted into.
             self.enable_async_decode = False
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1 by about 17%.
+            # note (wilsonzheng0327): the compiled path made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1 by about 17%.
             overrides["enable_torch_compile"] = False
-            dflash_block_size = overrides.get("speculative_dflash_block_size")
-            num_draft_tokens = overrides.get("speculative_num_draft_tokens")
-            # note (wilsonzheng0327): SGLang verifies speculative_dflash_block_size tokens per step, else speculative_num_draft_tokens, else the draft's block size.
-            if dflash_block_size is not None:
-                draft_width = int(dflash_block_size)
-            elif num_draft_tokens is not None:
-                draft_width = int(num_draft_tokens)
-            else:
-                with open(
-                    os.path.join(self.draft_checkpoint.name, "config.json")
-                ) as config_file:
-                    draft_width = int(
-                        json.load(config_file)["dflash_config"]["block_size"]
-                    )
             # note (wilsonzheng0327): the context fits a 30 s clip and the full budget
             # exactly, and a draft request must stay two verify widths below the context.
-            self.speculative_reserve_tokens = 2 * draft_width
+            self.speculative_reserve_tokens = dflash_speculative_reserve_tokens(
+                overrides, self.draft_checkpoint.name
+            )
             self.engine_context_padding = self.speculative_reserve_tokens + 1
             self.context_length += self.engine_context_padding
 
@@ -242,6 +271,44 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 )
             else:
                 pass
+        elif self.uses_cpu():
+            view = resolved_view(server_args)
+            backends = attention_backends_of(view)
+            if any(
+                backend not in ("intel_amx", "torch_native") for backend in backends
+            ):
+                raise ValueError(
+                    f"{self.model_name} on CPU supports intel_amx or torch_native for "
+                    f"both prefill and decode attention; got prefill {backends[0]} "
+                    f"and decode {backends[1]}"
+                )
+            elif view.attention_backend == "ascend":
+                raise ValueError(
+                    f"{self.model_name} on CPU cannot use attention_backend ascend, "
+                    "which selects the Ascend KV cache"
+                )
+            elif "intel_amx" in backends and not get_platform().has_amx:
+                raise ValueError(
+                    f"{self.model_name} on a CPU without AMX needs torch_native "
+                    f"attention; got prefill {backends[0]} and decode {backends[1]}"
+                )
+            elif view.dtype in ("float", "float32"):
+                raise ValueError(
+                    f"{self.model_name} on CPU needs dtype bfloat16, since SGLang's CPU "
+                    f"attention and RMSNorm kernels reject float32; got {view.dtype}"
+                )
+            elif (
+                self.cpu_kv_pool_page_size is not None
+                and view.page_size != self.cpu_kv_pool_page_size
+            ):
+                raise ValueError(
+                    f"{self.model_name} capped the CPU KV pool for page_size "
+                    f"{self.cpu_kv_pool_page_size}, but SGLang resolved page_size "
+                    f"{view.page_size}; set page_size to {view.page_size} or set "
+                    "max_total_tokens"
+                )
+            else:
+                pass
         else:
             pass
         super().validate_before_infrastructure(server_args)
@@ -262,11 +329,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         # note (wilsonzheng0327): the reserve was sized before the server args resolved.
         if self.speculative_worker_class is None:
             pass
-        elif get_alloc_reserve_per_decode() != self.speculative_reserve_tokens:
+        elif get_decode_reserve() != self.speculative_reserve_tokens:
             raise RuntimeError(
                 f"{self.model_name} sized its context for a "
                 f"{self.speculative_reserve_tokens}-token speculative reserve, but "
-                f"the scheduler reserves {get_alloc_reserve_per_decode()}"
+                f"the scheduler reserves {get_decode_reserve()}"
             )
         else:
             pass
@@ -286,9 +353,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         else:
             pass
         model_runner = super().make_model_runner(model_worker, output_proc)
-        # note (wilsonzheng0327): the shared verify penalty is validated on CUDA only, where Fun-ASR's draft runs; realtime requests with a prefix set repetition_penalty.
+        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA and Intel XPU, where Fun-ASR's draft runs; realtime requests with a prefix set repetition_penalty.
         model_runner.speculative_repetition_penalty_owner = (
-            "verify_logits" if current_platform.is_cuda() else None
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
         )
         return model_runner
 
@@ -352,6 +421,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             "sampling_backend": "pytorch",
             "dtype": dtype,
         }
+        self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
         else:
@@ -483,7 +553,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 min_emit_interval_s=self.stream_emit_interval_s,
             ),
             "enable_async_decode": (
-                False if self.uses_torch_mps() else self.enable_async_decode
+                False
+                if self.uses_torch_mps() or self.uses_cpu()
+                else self.enable_async_decode
             ),
             "async_decode_min_batch_size": self.async_decode_min_batch_size,
             "prefill_coalesce_requests": (

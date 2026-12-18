@@ -2,11 +2,21 @@ package omni
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
+
+// socketMsg is one item queued for live.write: raw is a pre-encoded WebSocket
+// JSON frame (control messages or audio when no pauseCut is active); pcm is
+// raw PCM16 audio filtered through pauseCut on the writer goroutine so Silero
+// never blocks Send.
+type socketMsg struct {
+	pcm []byte
+	raw []byte
+}
 
 // speechOnly is what of pcm a SpeechOnly model gets: the speech Silero
 // finds, each pause over LongGapMS shortened (vad.Compact); false when
@@ -40,23 +50,86 @@ func (a *ASR) speechOnlyTimed(ctx context.Context, requestID uint64, pcm []byte)
 	return compacted.PCM, true
 }
 
-// pauseCut keeps a SpeechOnly model's live pauses off its realtime
-// socket: the server decodes fixed windows, and one without speech comes
-// back as words. It passes the speech (vad.Detector's), PreRollMS before
-// it and GapKeepMS/2 after it. Not safe for concurrent use.
+// pauseCut keeps a SpeechOnly model's live pauses and background noise off its
+// realtime socket: the server decodes fixed windows, and one without speech
+// comes back as words. With a Silero ModelStream it uses neural speech
+// probabilities (falling back to vad.Detector on error or when nil). It passes
+// the speech, PreRollMS before it and GapKeepMS/2 after it. push and setModel
+// are called on the writer goroutine only; close is safe concurrently.
 type pauseCut struct {
-	d       *vad.Detector
-	keep    int    // bytes passed after the speech
-	preRoll int    // bytes
-	after   int    // bytes passed since the speech
-	held    []byte // the latest pre-roll while it drops
+	d             *vad.Detector
+	mu            sync.Mutex
+	ms            vad.ModelStream
+	closed        bool
+	modelBroken   bool // writer goroutine only
+	modelSpeaking bool // writer goroutine only
+	keep          int  // bytes passed after the speech
+	preRoll       int  // bytes
+	after         int  // bytes passed since the speech
+	held          []byte
 }
 
 func newPauseCut() *pauseCut {
+	return newPauseCutWithModel(nil)
+}
+
+func newPauseCutWithModel(ms vad.ModelStream) *pauseCut {
 	p := vad.Defaults()
 	bytesOf := func(ms int) int { return ms * sampleRate / 1000 * 2 }
 	keep := bytesOf(p.GapKeepMS / 2)
-	return &pauseCut{d: vad.NewDetector(sampleRate, p), keep: keep, preRoll: bytesOf(p.PreRollMS), after: keep}
+	return &pauseCut{d: vad.NewDetector(sampleRate, p), ms: ms, keep: keep, preRoll: bytesOf(p.PreRollMS), after: keep}
+}
+
+func (c *pauseCut) setModel(ms vad.ModelStream) {
+	if ms == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		ms.Close()
+		return
+	}
+	c.ms = ms
+	c.mu.Unlock()
+}
+
+func (c *pauseCut) close() {
+	c.mu.Lock()
+	c.closed = true
+	ms := c.ms
+	c.ms = nil
+	c.mu.Unlock()
+	if ms != nil {
+		ms.Close()
+	}
+}
+
+func (c *pauseCut) frameSpeaking(frame []byte) bool {
+	c.d.Write(frame)
+	c.mu.Lock()
+	ms := c.ms
+	c.mu.Unlock()
+	if ms != nil && !c.modelBroken {
+		probs, err := ms.Feed(frame)
+		if err != nil {
+			c.modelBroken = true
+			c.close()
+		} else {
+			if len(probs) > 0 {
+				thr := ms.Threshold()
+				c.modelSpeaking = false
+				for _, p := range probs {
+					if p >= thr {
+						c.modelSpeaking = true
+						break
+					}
+				}
+			}
+			return c.modelSpeaking
+		}
+	}
+	return c.d.Speaking()
 }
 
 // push takes the next chunk and returns what to send (nil in a pause)
@@ -65,8 +138,7 @@ func newPauseCut() *pauseCut {
 // recording, not only with what the socket got.
 func (c *pauseCut) push(pcm []byte) (out []byte, dropped int) {
 	for _, frame := range asr.Frames(pcm, 100*time.Millisecond, sampleRate) {
-		c.d.Write(frame)
-		if c.d.Speaking() {
+		if c.frameSpeaking(frame) {
 			out = append(out, c.held...)
 			out = append(out, frame...)
 			c.held, c.after = nil, 0

@@ -7,11 +7,25 @@ final class SystemCaptureTests: XCTestCase {
     final class Run {}
 
     func testTapPlanLeavesOutOwnProcesses() {
-        let p = systemTapPlan(ownPIDs: [812, 0, 1, 811, 812], outputUID: "BuiltInSpeakerDevice")
-        XCTAssertEqual(p.excludedPIDs, [812, 811])
-        XCTAssertEqual(p.outputUID, "BuiltInSpeakerDevice")
+        let p = systemTapPlan(ownPIDs: [812, 0, 1, 811, 812])
+        XCTAssertEqual(p.pids, [812, 811])
         XCTAssertTrue(p.mono && p.mixdown && p.isPrivate && p.exclusive)
         XCTAssertFalse(p.muted, "the user must still hear the call")
+    }
+
+    func testSelfTestTapsTheHelperAloneAndMuted() {
+        let p = systemAudioTestPlan(helperPID: 812)
+        XCTAssertEqual(p.pids, [812])
+        XCTAssertFalse(p.exclusive, "no other app's sound")
+        XCTAssertTrue(p.muted, "the tone must not reach the speakers")
+        XCTAssertTrue(p.mono && p.mixdown && p.isPrivate)
+    }
+
+    func testSelfTestHearsItsToneAndNotSilence() {
+        // The tone comes back at 0.7 times its level over Bluetooth.
+        let tone: [Float] = [0, 0.7 * systemAudioTestTone, -0.7 * systemAudioTestTone]
+        XCTAssertTrue(tone.withUnsafeBufferPointer(systemAudioTestHeard))
+        XCTAssertFalse([Float](repeating: 0, count: 512).withUnsafeBufferPointer(systemAudioTestHeard))
     }
 
     func testOneOfEachKind() throws {

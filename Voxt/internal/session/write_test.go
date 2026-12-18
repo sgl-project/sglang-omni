@@ -429,7 +429,8 @@ func TestWrite(t *testing.T) {
 // user speaks, for up to RewriteReadTimeout, with a longer ⌘C wait: a
 // long selection that takes longer than Translate's ReadTimeout to read is
 // rewritten. Rewrite gave up at ReadTimeout and wrote from the
-// instruction alone, ignoring a long selection (#3644).
+// instruction alone, ignoring a long selection (#3644). The read names
+// the target app: the Rewrite card can take the front before it.
 func TestRewriteReadsASlowSelection(t *testing.T) {
 	sel := &fakeSelector{text: "a long paragraph to shorten", delay: 200 * time.Millisecond}
 	model := &fakeLLM{text: "Short."}
@@ -450,7 +451,8 @@ func TestRewriteReadsASlowSelection(t *testing.T) {
 	if p := sel.params(); len(p) != 1 || p[0].CopyTimeoutMS != rewriteCopyMS ||
 		p[0].CaretSettleMS == nil || *p[0].CaretSettleMS != selectionSettleMS ||
 		p[0].CaretPollMS == nil || *p[0].CaretPollMS != selectionPollMS ||
-		p[0].ModifierWaitMS == nil || *p[0].ModifierWaitMS != selectionModifierWaitMS {
+		p[0].ModifierWaitMS == nil || *p[0].ModifierWaitMS != selectionModifierWaitMS ||
+		p[0].PID != slack.PID {
 		t.Errorf("selection params %+v", p)
 	}
 }
@@ -774,5 +776,23 @@ func TestSelectionBudgetsFitTimeouts(t *testing.T) {
 	rewriteWorst := time.Duration(selectionSettleMS+selectionModifierWaitMS+rewriteCopyMS+selectionOverheadMS) * time.Millisecond
 	if DefaultRewriteReadTimeout < rewriteWorst {
 		t.Errorf("Rewrite's read timeout %v < worst read %v", DefaultRewriteReadTimeout, rewriteWorst)
+	}
+}
+
+func TestHistoryKeepsLLMWithFrozenClock(t *testing.T) {
+	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	h := newHarness(t, &fakeFile{text: "x"}, &fakeLLM{text: "早上好"}, func(c *Config, _ *settings.Settings) {
+		c.Select = &fakeSelector{text: "Good morning"}
+		c.Now = func() time.Time { return now }
+	})
+	if _, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack}); err != nil {
+		t.Fatal(err)
+	}
+	end := h.rec.wait(t)
+	if end.Timings.LLM != 0 {
+		t.Fatalf("the frozen clock advanced: %v", end.Timings.LLM)
+	}
+	if entries := h.hist.all(); len(entries) != 1 || entries[0].LLMProvider != "deepseek" || entries[0].LLMModel != "deepseek-chat" {
+		t.Errorf("entries %+v", entries)
 	}
 }

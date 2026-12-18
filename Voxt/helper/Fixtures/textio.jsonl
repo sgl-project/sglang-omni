@@ -27,9 +27,9 @@
 {"to":"helper","msg":{"id":"c32","method":"textio.paste","params":{"text":"Hi","targetPid":9286,"press":[{"key":36}],"verifyMs":1000}}}
 {"to":"app","msg":{"id":"c32","result":{"posted":true,"restored":false,"clipboardTaken":false,"ms":1003.8,"check":"unchanged","checkMs":1000.1,"field":{"role":"AXTextArea","before":{"length":0,"selection":{"location":0,"length":0}},"after":{"length":0,"selection":{"location":0,"length":0}}},"secureInput":{"pid":1702,"bundleId":"com.apple.Terminal","name":"Terminal"},"pressSkipped":true,"kept":true}}}
 {"to":"helper","msg":{"id":"c33","method":"textio.paste","params":{"text":"Hi","verifyMs":1000}}}
-{"to":"app","msg":{"id":"c33","result":{"posted":true,"restored":true,"clipboardTaken":false,"ms":503.1,"check":"unknown","field":{"role":"AXWebArea"}}}}
+{"to":"app","msg":{"id":"c33","result":{"posted":true,"restored":false,"restorePending":true,"clipboardTaken":false,"ms":3.1,"check":"unknown","field":{"role":"AXWebArea"}}}}
 {"to":"helper","msg":{"id":"c34","method":"textio.paste","params":{"text":"Hi","targetPid":9286,"verifyMs":1000}}}
-{"to":"app","msg":{"id":"c34","result":{"posted":true,"restored":true,"clipboardTaken":false,"ms":1002.4,"check":"unknown","field":{"role":"AXWebArea","before":{"length":0,"marker":true},"after":{"length":0,"marker":true}}}}}
+{"to":"app","msg":{"id":"c34","result":{"posted":true,"restored":false,"restorePending":true,"clipboardTaken":false,"ms":1002.4,"check":"unknown","field":{"role":"AXWebArea","before":{"length":0,"marker":true},"after":{"length":0,"marker":true}}}}}
 {"to":"helper","msg":{"id":"c35","method":"textio.read","params":{"pid":9286,"range":{"location":1,"length":620}}}}
 {"to":"app","msg":{"id":"c35","result":{"text":"👍 Claude Code 已经改好了","range":{"location":0,"length":20},"length":20,"element":140551043}}}
 {"to":"helper","msg":{"id":"c36","method":"textio.read","params":{"pid":901,"range":{"location":0,"length":40}}}}
@@ -38,3 +38,5 @@
 {"to":"app","msg":{"id":"c37","result":{"range":{"location":0,"length":0},"length":0,"element":0,"error":"secure"}}}
 {"to":"helper","msg":{"id":"c38","method":"textio.read","params":{"pid":812,"range":{"location":0,"length":40}}}}
 {"to":"app","msg":{"id":"c38","result":{"range":{"location":0,"length":0},"length":0,"element":0,"error":"not front"}}}
+{"to":"helper","msg":{"id":"c39","method":"textio.waitForRestore"}}
+{"to":"app","msg":{"id":"c39","result":{}}}

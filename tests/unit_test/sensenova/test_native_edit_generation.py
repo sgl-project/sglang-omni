@@ -1,6 +1,7 @@
 """Exercise reference conditioning and prefix memory admission on CPU."""
 
 import inspect
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -30,9 +31,17 @@ from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import (
     prepare_flash_kv_cache,
 )
 from tests.unit_test.fixtures.sensenova import (
+    mock_cpu_device_memory,
     tiny_sensenova_model,
     tiny_sensenova_tokenizer,
+    torch_fused_op_backend,
 )
+
+
+@pytest.fixture(autouse=True)
+def cpu_fused_ops() -> Iterator[None]:
+    with torch_fused_op_backend():
+        yield
 
 
 @pytest.fixture
@@ -363,6 +372,22 @@ def test_prefix_estimate_covers_allocated_caches(
     )
 
 
+def test_edit_prefix_estimate_ignores_offload_placeholders() -> None:
+    """Unloaded decoder layers still need their full KV caches during editing."""
+    model = tiny_sensenova_model(num_hidden_layers=3)
+    required_bytes = estimate_it2i_prefix_memory_bytes(
+        model, [64, 64], (2048, 2048), [(32, 32)]
+    )
+    for layer in model.language_model.model.layers[1:]:
+        for projection in (layer.self_attn.k_proj, layer.self_attn.v_proj):
+            projection.weight.data = projection.weight.new_empty(1)
+
+    assert (
+        estimate_it2i_prefix_memory_bytes(model, [64, 64], (2048, 2048), [(32, 32)])
+        == required_bytes
+    )
+
+
 def test_prefix_attention_is_budgeted_sequentially(
     edit_model_and_tokenizer: tuple[NEOChatModel, PreTrainedTokenizerFast],
 ) -> None:
@@ -390,9 +415,7 @@ def test_edit_loop_checks_cancellation_between_steps(
         "get_global_server_args",
         lambda: SimpleNamespace(comfyui_mode=False),
     )
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (4 * 1024**3, 0))
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
-    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 0)
+    mock_cpu_device_memory(monkeypatch)
     monkeypatch.setattr(cancellation.CancellationState, "enabled", True)
     original_progress_bar = stage_base.PipelineStage.progress_bar
 

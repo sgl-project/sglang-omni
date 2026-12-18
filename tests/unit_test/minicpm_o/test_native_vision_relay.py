@@ -37,7 +37,7 @@ def perception() -> MiniCPMOPerceptionState:
     tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
     tokenizer.convert_tokens_to_ids.side_effect = dict(
         zip(REQUIRED_SPECIAL_TOKENS, range(1, 17))
-    ).__getitem__
+    ).get
     audio_encoder = Mock()
     audio_encoder.forward_streaming_batch.side_effect = lambda chunks: [
         (torch.full((10, 4), 9.0), None) for _ in chunks
@@ -99,10 +99,12 @@ def thinker_adapter(tokenizer: Mock) -> ThinkerAdapter:
     return ThinkerAdapter(
         tokenizer,
         100,
+        random_seed=0,
         window=DEFAULT_WINDOW_SETTINGS,
         rotary_embedding=SimpleNamespace(
             head_size=64, rotary_dim=64, is_neox_style=True, cos_sin_cache=None
         ),
+        is_draft_enabled=True,
     )
 
 
@@ -277,10 +279,13 @@ def test_image_audio_commit_atomically(
     request = adapter.build(IDENTITY, TimedChunk("audio", 0, 1000, 0, b""), payload)
     history = EmbeddingSpan(start=1, end=3, input_embeds=torch.ones(2, 4))
     unit = SimpleNamespace(
-        session_identity=IDENTITY, session_request=None, embedding_spans=[]
+        session_identity=IDENTITY,
+        session_request=None,
+        embedding_spans=[],
+        is_draft=False,
     )
     session = SimpleNamespace(unit=unit, embedding_spans=[history])
-    native = Mock(session_id=IDENTITY.id, req_nodes={})
+    native = Mock(session_id=IDENTITY.id, turns={})
     native.create_req.return_value = Mock(
         origin_input_ids=[7] * 12 + list(request.req.origin_input_ids), to_finish=None
     )

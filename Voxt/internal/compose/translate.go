@@ -241,6 +241,25 @@ func Written(text, code string) bool {
 	return n > 0 && s >= 0.5
 }
 
+// TranslateInto is the language Translate writes text in when the user
+// did not pick one for this text: target, but the main language when text
+// is already in target's script and not in the main language's (Chinese
+// into English and English into Chinese, #3897). Where both share a
+// script (English and French), common words tell them apart; text they do
+// not tell apart keeps target.
+func TranslateInto(target, main, text string) string {
+	if main == "" || !Written(text, target) {
+		return target
+	}
+	if Written(text, main) && (!LanguageMismatch(text, main) || LanguageMismatch(text, target)) {
+		return target
+	}
+	if lang.Canonical(main) == "zh" {
+		return "zh-Hans" // Translate's code for Chinese (TargetLanguages)
+	}
+	return main
+}
+
 // fold is s without case, spaces and punctuation.
 func fold(s string) string {
 	return strings.Map(func(r rune) rune {
