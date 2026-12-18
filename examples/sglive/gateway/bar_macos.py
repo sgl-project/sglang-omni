@@ -1,25 +1,33 @@
-"""The status bar of desktop mode on macOS: a panel above every window that takes no click and no focus."""
+"""The status bar of desktop mode on macOS: glass above every window that takes no click and no focus."""
 
 from __future__ import annotations
 
 import queue
+import time
 
 import AppKit
 from gateway.bar import (
-    BACKGROUND,
-    LABEL,
+    BAR_HEIGHT,
+    CARD_HEIGHT,
+    CIRCLE,
+    GAP,
     PHASE_COLORS,
-    STATUS_LABEL,
-    TEXT,
-    VOICE_LABEL,
+    PILL_HEIGHT,
+    PILL_WIDTH,
+    VOICE_COLOR,
+    VOICE_TITLE,
+    WAVE_BAR_GAP,
+    WAVE_BAR_WIDTH,
+    WAVE_WEIGHTS,
+    WIDTH,
+    Phase,
     start_reading,
+    wave_heights,
 )
 
-WIDTH, HEIGHT = 760, 60
 MARGIN = 12
-LABEL_WIDTH = 40
-ROW_HEIGHT = 20
 POLL_SECONDS = 0.05
+Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
 def color(hex_color: str, alpha: float = 1.0) -> AppKit.NSColor:
@@ -27,11 +35,29 @@ def color(hex_color: str, alpha: float = 1.0) -> AppKit.NSColor:
     return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(red, green, blue, alpha)
 
 
-def label(text: str, x: float, y: float, width: float) -> AppKit.NSTextField:
-    field = AppKit.NSTextField.labelWithString_(text)
-    field.setFrame_(((x, y), (width, ROW_HEIGHT)))
-    field.setFont_(AppKit.NSFont.systemFontOfSize_(14))
-    field.setTextColor_(color(TEXT))
+def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
+    view = AppKit.NSVisualEffectView.alloc().initWithFrame_(frame)
+    view.setMaterial_(AppKit.NSVisualEffectMaterialHUDWindow)
+    view.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
+    view.setState_(AppKit.NSVisualEffectStateActive)
+    view.setWantsLayer_(True)
+    view.layer().setCornerRadius_(radius)
+    view.layer().setMasksToBounds_(True)
+    return view
+
+
+def shape(frame: Frame, radius: float, border: float = 0) -> AppKit.NSView:
+    view = AppKit.NSView.alloc().initWithFrame_(frame)
+    view.setWantsLayer_(True)
+    view.layer().setCornerRadius_(radius)
+    view.layer().setBorderWidth_(border)
+    return view
+
+
+def label(frame: Frame, font: AppKit.NSFont) -> AppKit.NSTextField:
+    field = AppKit.NSTextField.labelWithString_("")
+    field.setFrame_(frame)
+    field.setFont_(font)
     field.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
     return field
 
@@ -49,7 +75,7 @@ def main() -> None:
                 visible.origin.x + (visible.size.width - WIDTH) / 2,
                 visible.origin.y + MARGIN,
             ),
-            (WIDTH, HEIGHT),
+            (WIDTH, BAR_HEIGHT + GAP + CARD_HEIGHT),
         ),
         AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
         AppKit.NSBackingStoreBuffered,
@@ -68,32 +94,89 @@ def main() -> None:
     panel.setOpaque_(False)
     panel.setBackgroundColor_(AppKit.NSColor.clearColor())
     panel.setHasShadow_(False)
-    content = panel.contentView()
-    content.setWantsLayer_(True)
-    content.layer().setCornerRadius_(14)
-    content.layer().setBackgroundColor_(color(BACKGROUND, 0.9).CGColor())
-    text_x = MARGIN + LABEL_WIDTH
-    text_width = WIDTH - text_x - MARGIN
-    voice_label = label(VOICE_LABEL, MARGIN, 32, LABEL_WIDTH)
-    voice_label.setTextColor_(color(LABEL))
-    status_label = label(STATUS_LABEL, MARGIN, 8, LABEL_WIDTH)
-    voice = label("", text_x, 32, text_width)
-    status = label("", text_x, 8, text_width)
-    for field in (voice_label, status_label, voice, status):
-        content.addSubview_(field)
+    # The glass is dark whatever the system appearance is, so its text is always the light one.
+    panel.setAppearance_(
+        AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
+    )
+    small = AppKit.NSFont.monospacedSystemFontOfSize_weight_(
+        10, AppKit.NSFontWeightBold
+    )
+    body = AppKit.NSFont.systemFontOfSize_(13.5)
+
+    card = glass(((0, BAR_HEIGHT + GAP), (WIDTH, CARD_HEIGHT)), 16)
+    card_outline = shape(((0, 0), (WIDTH, CARD_HEIGHT)), 16, 1.4)
+    card_outline.layer().setBorderColor_(color(VOICE_COLOR, 0.72).CGColor())
+    dot = shape(((14, CARD_HEIGHT - 21), (6, 6)), 3)
+    dot.layer().setBackgroundColor_(color(VOICE_COLOR).CGColor())
+    title = label(((26, CARD_HEIGHT - 25), (160, 14)), small)
+    title.setStringValue_(VOICE_TITLE)
+    title.setTextColor_(color(VOICE_COLOR))
+    voice = label(((14, 9), (WIDTH - 28, 19)), body)
+    voice.setTextColor_(AppKit.NSColor.secondaryLabelColor())
+    for part in (card_outline, dot, title, voice):
+        card.addSubview_(part)
+
+    bar = glass(((0, 0), (WIDTH, BAR_HEIGHT)), BAR_HEIGHT / 2)
+    bar_outline = shape(((0, 0), (WIDTH, BAR_HEIGHT)), BAR_HEIGHT / 2, 1.5)
+    pill = shape(
+        ((7, (BAR_HEIGHT - PILL_HEIGHT) / 2), (PILL_WIDTH, PILL_HEIGHT)),
+        PILL_HEIGHT / 2,
+        1.2,
+    )
+    circle = shape(((3, 3), (CIRCLE, CIRCLE)), CIRCLE / 2)
+    waves = [shape(((0, 0), (0, 0)), WAVE_BAR_WIDTH / 2) for _ in WAVE_WEIGHTS]
+    for wave in waves:
+        circle.addSubview_(wave)
+    wave_left = (
+        CIRCLE - len(waves) * WAVE_BAR_WIDTH - (len(waves) - 1) * WAVE_BAR_GAP
+    ) / 2
+    phase_label = label(
+        ((CIRCLE + 10, (PILL_HEIGHT - 14) / 2), (PILL_WIDTH - CIRCLE - 16, 14)), small
+    )
+    pill.addSubview_(circle)
+    pill.addSubview_(phase_label)
+    status = label(
+        ((PILL_WIDTH + 19, (BAR_HEIGHT - 19) / 2), (WIDTH - PILL_WIDTH - 37, 19)), body
+    )
+    status.setTextColor_(AppKit.NSColor.labelColor())
+    for part in (bar_outline, pill, status):
+        bar.addSubview_(part)
+    panel.contentView().addSubview_(card)
+    panel.contentView().addSubview_(bar)
+    phase = Phase.IDLE
 
     def refresh(timer: AppKit.NSTimer) -> None:
+        nonlocal phase
         while True:
             try:
                 view = views.get_nowait()
             except queue.Empty:
-                return
+                break
             if view is None:
                 app.terminate_(None)
                 return
+            phase, tint = view.phase, PHASE_COLORS[view.phase]
+            card.setHidden_(not view.voice)
             voice.setStringValue_(view.voice)
             status.setStringValue_(view.status)
-            status_label.setTextColor_(color(PHASE_COLORS[view.phase]))
+            phase_label.setStringValue_(phase.value)
+            phase_label.setTextColor_(color(tint))
+            bar_outline.layer().setBorderColor_(color(tint, 0.72).CGColor())
+            pill.layer().setBorderColor_(color(tint, 0.72).CGColor())
+            pill.layer().setBackgroundColor_(color(tint, 0.15).CGColor())
+            circle.layer().setBackgroundColor_(color(tint, 0.18).CGColor())
+            for wave in waves:
+                wave.layer().setBackgroundColor_(color(tint).CGColor())
+        for index, height in enumerate(wave_heights(phase, time.monotonic())):
+            waves[index].setFrame_(
+                (
+                    (
+                        wave_left + index * (WAVE_BAR_WIDTH + WAVE_BAR_GAP),
+                        (CIRCLE - height) / 2,
+                    ),
+                    (WAVE_BAR_WIDTH, height),
+                )
+            )
 
     AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
         POLL_SECONDS, True, refresh

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import signal
 import sys
@@ -12,16 +13,35 @@ from enum import Enum
 from typing import BinaryIO
 
 LINE_CHARACTERS = 120
-READY = "就绪"
-VOICE_LABEL, STATUS_LABEL = "语音", "状态"
-BACKGROUND, TEXT, LABEL = "#161616", "#f2f2f2", "#8c8c8c"
+READY = "Ready"
+VOICE_TITLE = "LIVE VOICE"
+# The look both windows draw, in points: a card for the voice above a capsule for the agent.
+WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
+PILL_WIDTH, PILL_HEIGHT, CIRCLE = 112, 34, 28
+WAVE_BAR_WIDTH, WAVE_BAR_GAP = 2.4, 2.2
+WAVE_WEIGHTS = (0.55, 1.0, 0.82, 0.5)
+GLASS, TEXT, MUTED, VOICE_COLOR = "#1c1c1e", "#f5f5f7", "#a1a1aa", "#22d3ee"
 
 
 class Phase(Enum):
-    IDLE = "idle"
-    WORKING = "working"
-    CONFIRMING = "confirming"
-    FAILED = "failed"
+    """The value is the word the bar shows."""
+
+    IDLE = "READY"
+    HEARING = "HEARING"
+    WORKING = "WORKING"
+    CONFIRMING = "CONFIRM"
+    FAILED = "ERROR"
+    DICTATING = "DICTATION"
+
+
+PHASE_COLORS = {
+    Phase.IDLE: "#10b981",
+    Phase.HEARING: VOICE_COLOR,
+    Phase.WORKING: "#818cf8",
+    Phase.CONFIRMING: "#f59e0b",
+    Phase.FAILED: "#fb7185",
+    Phase.DICTATING: "#c084fc",
+}
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -31,13 +51,18 @@ class BarView:
     phase: Phase
 
 
-# The status label takes the color of the phase.
-PHASE_COLORS = {
-    Phase.IDLE: LABEL,
-    Phase.WORKING: "#64b5f6",
-    Phase.CONFIRMING: "#ffb74d",
-    Phase.FAILED: "#ef5350",
-}
+def wave_heights(phase: Phase, seconds: float) -> list[float]:
+    """Heights of the four bars of the wave, from 4 to 16 points: at rest when idle, quick while hearing."""
+    if phase is Phase.IDLE:
+        speed, swing = 0.0, 0.35
+    elif phase is Phase.HEARING:
+        speed, swing = 10.0, 1.0
+    else:
+        speed, swing = 3.2, 0.6
+    return [
+        4 + 12 * weight * swing * abs(math.cos(seconds * speed + index * 1.1))
+        for index, weight in enumerate(WAVE_WEIGHTS)
+    ]
 
 
 def one_line(text: str) -> str:
@@ -70,48 +95,47 @@ class Bar:
             self.is_hearing = False
         elif kind == "task":
             self.is_looking = event["route"] == "look"
-            self.phase, self.status = Phase.WORKING, "看屏幕中…"
+            self.phase, self.status = Phase.WORKING, "Looking at the screen…"
         elif kind == "action" and self.is_looking:
             self.phase = Phase.WORKING
-            self.status = f"第 {event['step'] + 1} 步 · {describe(event['action'])}"
+            self.status = f"Step {event['step'] + 1} · {describe(event['action'])}"
         elif kind == "action":
             self.phase, self.status = Phase.IDLE, f"✓ {describe(event['action'])}"
         elif kind == "confirm_request":
             self.phase = Phase.CONFIRMING
-            self.status = f"请说“确认”或“取消”：{describe(event['action'])}"
+            self.status = f'Say "confirm" or "cancel": {describe(event["action"])}'
         elif kind == "declined":
             self.is_looking, self.phase = False, Phase.IDLE
-            self.status = f"已取消：{describe(event['action'])}"
+            self.status = f"Cancelled: {describe(event['action'])}"
         elif kind == "done":
             self.is_looking, self.phase = False, Phase.IDLE
-            self.status = f"✓ {event['answer'] or '完成'}"
+            self.status = f"✓ {event['answer'] or 'Done'}"
         elif kind == "ignored":
-            self.phase, self.status = Phase.IDLE, "未执行（不是指令）"
+            self.phase, self.status = Phase.IDLE, "Ignored: not a request"
         elif kind == "stopped" and (self.phase is not Phase.IDLE or self.is_hearing):
             self.is_looking = self.is_hearing = False
-            self.phase, self.status = Phase.IDLE, f"■ 已停止（{event['reason']}）"
+            self.phase, self.status = Phase.IDLE, f"■ Stopped ({event['reason']})"
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
             self.phase = Phase.IDLE
-            self.status = "说“结束听写”退出" if event["on"] else "听写结束"
+            # The gateway leaves dictation on a Chinese phrase only, so that is the one to show.
+            self.status = (
+                'Say "结束听写" to leave' if event["on"] else "Dictation ended"
+            )
         elif kind == "error":
             self.is_looking, self.phase = False, Phase.FAILED
-            self.status = f"出错：{event['message']}"
+            self.status = event["message"]
         return self.view()
 
     def view(self) -> BarView:
+        # Note (Yanchuan Tang): speech holds the executor back, so hearing shows over the work it interrupts.
         if self.is_hearing:
-            voice = f"{one_line(self.heard)} …".lstrip()
+            voice, phase = f"{one_line(self.heard)} …".lstrip(), Phase.HEARING
+        elif self.is_dictating:
+            voice, phase = one_line(self.heard), Phase.DICTATING
         else:
-            voice = one_line(self.heard)
-        if self.is_dictating:
-            return BarView(
-                voice=voice,
-                status=one_line(f"听写 · {self.status}"),
-                phase=Phase.WORKING,
-            )
-        else:
-            return BarView(voice=voice, status=one_line(self.status), phase=self.phase)
+            voice, phase = one_line(self.heard), self.phase
+        return BarView(voice=voice, status=one_line(self.status), phase=phase)
 
 
 def read_views(events: BinaryIO, views: queue.Queue[BarView | None]) -> None:

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway.bar import Bar, BarView, Phase, read_views
+from gateway.bar import Bar, BarView, Phase, read_views, wave_heights
 from gateway.server import Gateway
 
 LOOK = {"type": "task", "text": "send the mail", "route": "look"}
@@ -63,15 +63,15 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
 @pytest.mark.parametrize(
     "events,phase,status",
     [
-        ([LOOK], Phase.WORKING, "看屏幕中…"),
+        ([LOOK], Phase.WORKING, "Looking at the screen…"),
         # Coordinates mean nothing to the person watching, the control's name does.
-        ([LOOK, CLICK], Phase.WORKING, "第 3 步 · click Send"),
+        ([LOOK, CLICK], Phase.WORKING, "Step 3 · click Send"),
         (
             [LOOK, CLICK, {"type": "done", "answer": "Mail sent."}],
             Phase.IDLE,
             "✓ Mail sent.",
         ),
-        ([LOOK, {"type": "done", "answer": ""}], Phase.IDLE, "✓ 完成"),
+        ([LOOK, {"type": "done", "answer": ""}], Phase.IDLE, "✓ Done"),
         # A request the router resolved by itself is over once its one action is shown: no done event follows it.
         (
             [
@@ -94,7 +94,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.CONFIRMING,
-            "请说“确认”或“取消”：click Send",
+            'Say "confirm" or "cancel": click Send',
         ),
         (
             [
@@ -103,12 +103,12 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 {"type": "declined", "action": CLICK["action"]},
             ],
             Phase.IDLE,
-            "已取消：click Send",
+            "Cancelled: click Send",
         ),
         (
             [LOOK, CLICK, {"type": "stopped", "reason": "voice"}],
             Phase.IDLE,
-            "■ 已停止（voice）",
+            "■ Stopped (voice)",
         ),
         # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
         (
@@ -123,17 +123,17 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
         (
             [LOOK, {"type": "done", "answer": ""}, {"type": "ignored", "text": "嗯"}],
             Phase.IDLE,
-            "未执行（不是指令）",
+            "Ignored: not a request",
         ),
         (
             [LOOK, {"type": "error", "message": "ReadTimeout:\n no reply"}],
             Phase.FAILED,
-            "出错：ReadTimeout: no reply",
+            "ReadTimeout: no reply",
         ),
         (
             [{"type": "dictation", "on": True}],
-            Phase.WORKING,
-            "听写 · 说“结束听写”退出",
+            Phase.DICTATING,
+            'Say "结束听写" to leave',
         ),
         (
             [
@@ -144,13 +144,13 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                     "action": {"action": "type_text", "text": "三点开会"},
                 },
             ],
-            Phase.WORKING,
-            "听写 · ✓ type_text 三点开会",
+            Phase.DICTATING,
+            "✓ type_text 三点开会",
         ),
         (
             [{"type": "dictation", "on": True}, {"type": "dictation", "on": False}],
             Phase.IDLE,
-            "听写结束",
+            "Dictation ended",
         ),
     ],
 )
@@ -159,6 +159,24 @@ def test_the_status_line_follows_the_agent(
 ) -> None:
     view = last_view(events)
     assert (view.phase, view.status) == (phase, status)
+
+
+def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
+    bar = Bar()
+    bar.apply(LOOK)
+    assert bar.apply({"type": "speech_started"}).phase is Phase.HEARING
+    assert bar.apply({"type": "speech_stopped"}).phase is Phase.WORKING
+
+
+def test_the_wave_rests_when_idle_and_stays_inside_its_circle() -> None:
+    moments = [step * 0.05 for step in range(200)]
+    assert len({tuple(wave_heights(Phase.IDLE, moment)) for moment in moments}) == 1
+    for phase in (Phase.HEARING, Phase.WORKING):
+        waves = [wave_heights(phase, moment) for moment in moments]
+        assert len({tuple(wave) for wave in waves}) > 1
+        assert all(
+            len(wave) == 4 and 4 <= min(wave) <= max(wave) <= 16 for wave in waves
+        )
 
 
 def test_a_long_line_is_cut() -> None:
@@ -185,9 +203,9 @@ def test_event_lines_become_views_and_the_end_of_the_stream_closes_the_bar() -> 
     read_views(stream, views)
     shown = [views.get_nowait() for _ in range(views.qsize())]
     assert [view and (view.voice, view.status) for view in shown] == [
-        ("", "就绪"),
-        ("打开邮件", "就绪"),
-        ("打开邮件", "看屏幕中…"),
+        ("", "Ready"),
+        ("打开邮件", "Ready"),
+        ("打开邮件", "Looking at the screen…"),
         None,
     ]
 
