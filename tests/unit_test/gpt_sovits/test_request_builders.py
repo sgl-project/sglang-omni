@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
+from collections.abc import Iterator
 from unittest.mock import Mock
 
 import numpy as np
@@ -714,6 +716,40 @@ def test_frontend_waits_on_host_only_without_a_colocated_engine(
     torch.testing.assert_close(
         local.data.sentences[0].phone_ids, result.data.sentences[0].phone_ids
     )
+
+
+def test_frontend_drops_a_cancelled_request_before_and_during_its_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request cancelled in the queue must not run the frontend, and one cancelled while it fails must not report the error."""
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    preprocessor = Mock(spec=GPTSoVITSPreprocessor, stream=object())
+    scheduler = PreprocessingScheduler(preprocessor)
+    payload = StagePayload(
+        request_id="request", request=voice_request("你好", 0.5), data=None
+    )
+    loop = Mock(spec=asyncio.AbstractEventLoop)
+
+    def failing_work(cancelled_request_id: str | None) -> Iterator[StagePayload]:
+        if cancelled_request_id is not None:
+            scheduler.abort(cancelled_request_id)
+        else:
+            pass
+        raise RuntimeError("reference decode failed")
+        yield payload
+
+    scheduler.abort("queued")
+    scheduler.run_single(IncomingMessage("queued", "new_request", payload), loop)
+    preprocessor.prepare_batches.assert_not_called()
+    assert scheduler.outbox.empty() and not scheduler.is_aborted("queued")
+
+    preprocessor.prepare_batches.return_value = failing_work("running")
+    scheduler.run_single(IncomingMessage("running", "new_request", payload), loop)
+    assert scheduler.outbox.empty() and not scheduler.is_aborted("running")
+
+    preprocessor.prepare_batches.return_value = failing_work(None)
+    with pytest.raises(RuntimeError, match="reference decode failed"):
+        scheduler.run_single(IncomingMessage("live", "new_request", payload), loop)
 
 
 def test_frontend_rejections_become_client_errors() -> None:

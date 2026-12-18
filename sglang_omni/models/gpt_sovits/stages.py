@@ -210,6 +210,11 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
         self.handoff_events = HandoffEvents()
 
     def run_single(self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop) -> None:
+        # note (XXXXRT666): As in SimpleScheduler, a request cancelled while queued skips G2P, BERT and the reference encoder, and its errors are dropped.
+        if self.consume_if_aborted(msg.request_id):
+            return
+        else:
+            pass
         first = isinstance(msg.data, StagePayload)
         if first:
             work = self.preprocessor.prepare_batches(
@@ -221,7 +226,14 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
         stream = self.preprocessor.stream
         assert stream is not None
         with torch.cuda.stream(stream):
-            result = next(work)
+            try:
+                result = next(work)
+            except Exception:
+                if self.consume_if_aborted(msg.request_id):
+                    return
+                else:
+                    pass
+                raise
             # note (XXXXRT666): Only the colocated AR stream needs to wait for these features.
             ready = self.handoff_events.record(stream)
         if self.consume_if_aborted(msg.request_id):
