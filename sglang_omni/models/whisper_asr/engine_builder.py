@@ -294,7 +294,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         self.speculative_num_steps = 0
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
-        from transformers import AutoConfig, AutoProcessor, GenerationConfig
+        from transformers import AutoConfig, AutoProcessor
 
         self.processor = AutoProcessor.from_pretrained(checkpoint_dir)
         self.tokenizer = self.processor.tokenizer

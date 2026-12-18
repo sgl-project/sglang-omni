@@ -99,9 +99,12 @@ class WhisperASRPipelineConfig(PipelineConfig):
         )
     ]
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, float]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, float | bool]:
         if current_platform.is_npu():
             return {"mem_fraction_static": 0.50}
+        elif current_platform.is_cuda():
+            # note (ericligit05): uniform prompts replay one whole-decoder prefill graph instead of per-layer attention dispatch.
+            return {"enable_dense_prefill_cuda_graph": True}
         else:
             return {}
 

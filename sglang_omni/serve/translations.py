@@ -97,12 +97,10 @@ def register_translations(app: FastAPI) -> None:
         segment_timestamps = response_format in speech_to_text.SEGMENT_RESPONSE_FORMATS
         # Note (Akazaakane): Reject unsupported subtitle requests before audio
         # decode and GPU dispatch, matching the transcription endpoint.
-        if (
-            segment_timestamps
-            and not speech_to_text.resolve_speech_to_text_adapter(
-                getattr(app.state, "architectures", None)
-            ).supports_segment_timestamps
-        ):
+        adapter = speech_to_text.resolve_speech_to_text_adapter(
+            getattr(app.state, "architectures", None)
+        )
+        if segment_timestamps and not adapter.supports_segment_timestamps:
             return invalid_request(
                 f"response_format {response_format!r} requires a "
                 "segment-timestamp capability",
@@ -125,7 +123,7 @@ def register_translations(app: FastAPI) -> None:
         )
 
         language = form.language
-        if language is None:
+        if language is None and adapter.supports_language_detection:
             language = await speech_to_text.detect_speech_language(
                 client,
                 audio_bytes=audio_bytes,
@@ -182,9 +180,7 @@ def register_translations(app: FastAPI) -> None:
         except HTTPException as exc:
             return http_exception_response(exc, param=None)
 
-        adapter = speech_to_text.resolve_speech_to_text_adapter(
-            getattr(app.state, "architectures", None)
-        )
+        reported_language = adapter.reported_language(language or result.language)
         try:
             # note (Junnan Li): verbose_json keeps transcription parity: with no
             # segment-timestamp channel, the shared adapter emits one placeholder
@@ -194,7 +190,7 @@ def register_translations(app: FastAPI) -> None:
                 response_format=form.response_format,
                 endpoint_path=TRANSLATIONS_ENDPOINT,
                 task="translate",
-                language=adapter.reported_language(language),
+                language=reported_language,
                 audio_bytes=audio_bytes,
                 architectures=getattr(app.state, "architectures", None),
                 duration_s=duration_s,
@@ -212,9 +208,7 @@ def register_translations(app: FastAPI) -> None:
                         else None
                     ),
                     language=(
-                        adapter.reported_language(result.language or language)
-                        if form.return_language_probability
-                        else None
+                        reported_language if form.return_language_probability else None
                     ),
                 ),
             )

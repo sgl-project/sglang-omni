@@ -29,6 +29,9 @@ from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.session_audio import StageGroup
 from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
+from sglang_omni.models.streaming_cascade.alignment import (
+    progress as alignment_progress,
+)
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     Replies,
@@ -106,6 +109,7 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_SYNTHESIZED,
     RESUME_OUTPUT,
     SEGMENTATION_MODE,
     SESSION_CONTROL,
@@ -272,6 +276,18 @@ def test_heard_prefix_is_certain_once_the_whole_reply_was_heard():
         False,
     )
     assert heard_prefix([(8, 1000.0)], 1500, "One two.  ") == (8, False)
+
+
+def test_forced_alignment_marks_its_progress_boundaries():
+    outputs: list[TimedChunk] = []
+    alignment_progress(outputs.append, 1, 4, 500.0, aligned=True)
+    assert control_type(outputs[0]) == REPLY_PROGRESS
+    assert outputs[0].payload == {
+        "type": REPLY_PROGRESS,
+        "text_end": 4,
+        "audio_ms": 500.0,
+        "aligned": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -1914,8 +1930,8 @@ async def test_openai_speech_flushes_each_reply_before_turn_done(backends):
     assert spoken == ["Hello world.", "Second sentence here", "Again"]
     labels = [control_type(o) or o.format for o in outputs]
     runs = [label for i, label in enumerate(labels) if i == 0 or labels[i - 1] != label]
-    assert runs == [PCM_F32, TURN_DONE] * 2
-    assert [o.turn for o in outputs if o.format == SESSION_CONTROL] == [1, 2]
+    assert runs == [PCM_F32, REPLY_SYNTHESIZED, TURN_DONE] * 2
+    assert [o.turn for o in outputs if o.format == SESSION_CONTROL] == [1, 1, 2, 2]
     samples = [
         np.frombuffer(o.payload, dtype="<f4") for o in outputs if o.modality == AUDIO
     ]

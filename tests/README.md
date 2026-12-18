@@ -60,6 +60,17 @@ tests/
     │   └── test_video.py
     ├── sampling/
     │   └── test_seed.py
+    ├── scripts/
+    │   ├── test_asr_ci_labels.py
+    │   ├── test_check_comment_backticks.py
+    │   ├── test_check_doc_style.py
+    │   ├── test_check_doc_style_navigation.py
+    │   ├── test_check_if_else.py
+    │   ├── test_docs_diff.py
+    │   ├── test_mac_ci_gate.py
+    │   ├── test_mac_metal_ci_gate.py
+    │   ├── test_review_docs.py
+    │   └── test_xpu_ci_model_labels.py
     ├── vendor/
     │   ├── test_sglang_layers_patch.py
     │   └── test_sglang_server_args.py

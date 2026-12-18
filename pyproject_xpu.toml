@@ -67,6 +67,7 @@ dependencies = [
     "av>=16.1.0",
     "soundfile>=0.12.0",
     "scipy>=1.10.0",
+    "mistral_common[audio]>=1.11.0",  # Voxtral TTS tokenizer
 
     # --- OpenAI Whisper ----------------------------------------------------
     "more-itertools",
@@ -99,6 +100,9 @@ dependencies = [
 
     # --- dots.tts ---
     "dots.tts==0.2.1",
+
+    # --- LLaDA2-Uni ---
+    "torchdiffeq>=0.2.4",     # LLaDA2-Uni image decoder sampling
 ]
 
 [project.optional-dependencies]

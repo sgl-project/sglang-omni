@@ -3,9 +3,10 @@
 // no checkpoint is read and no model runs.
 //
 //   stub_server --supervised
-//       --model-kind stub_asr|stub_speech|stub_ming_tts|stub_chat
+//       --model-kind stub_asr|stub_speech|stub_ming_tts|stub_gpt_sovits|
+//           stub_gpt_sovits_v5|stub_chat
 //       --model-directory DIR [--load-delay-ms N] [--max-queued-requests N]
-//       [--request-timeout-s S]
+//       [--request-timeout-s S] [--allowed-local-media-path DIR]
 //
 // stub_asr transcribes audio to its decoded sample count, with the language
 // and max_new_tokens fields as its generation metadata, and serves
@@ -17,7 +18,9 @@
 // stub_ming_tts reads a request as ming_tts_server does and answers its
 // reference's 16 kHz samples as silence, with the acoustic patch limit as its
 // completion tokens and the reference's 44.1 kHz sample count as its prompt
-// tokens.
+// tokens. stub_gpt_sovits and stub_gpt_sovits_v5 read one as gpt_sovits_server
+// does with a v2ProPlus and a v5turbo checkpoint, and answer the synthesis it
+// asks for as JSON, each byte one sample.
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -25,9 +28,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "common/asr_service.h"
@@ -37,6 +42,7 @@
 #include "common/service.h"
 #include "common/speech_service.h"
 #include "common/transcription.h"
+#include "gpt_sovits/gpt_sovits_request.h"
 #include "ming3_audio/ming3_audio_service.h"
 #include "ming_tts/ming_tts_request.h"
 
@@ -226,6 +232,70 @@ protected:
   int SampleRate() const override { return ming_tts::kAudioSampleRate; }
 };
 
+class StubGptSovitsModel : public speech_service::SpeechServedModel {
+public:
+  StubGptSovitsModel(gpt_sovits::SoVITSVersion version,
+                     std::optional<std::filesystem::path> allowed_directory,
+                     int max_queued_requests, double request_timeout_seconds)
+      : SpeechServedModel(gpt_sovits::kMaxRequestBodyBytes, max_queued_requests,
+                          request_timeout_seconds),
+        version_(version), allowed_directory_(std::move(allowed_directory)) {}
+  void ReleaseIdleMemory() override {}
+
+protected:
+  speech_service::SpeechJob ParseSpeech(const Json &body) override {
+    const auto request = std::make_shared<gpt_sovits::ParsedSpeechRequest>(
+        gpt_sovits::ParseSpeechRequest(body, version_, {}));
+    speech_service::SpeechJob job = request->job;
+    job.prepare = [this, request]() {
+      request->synthesis.reference_wav = omni_common::ReferenceFileBytes(
+          *request->reference.text, request->reference.is_base64,
+          allowed_directory_);
+    };
+    job.synthesize = [request](const speech_service::SpeechContext &context) {
+      const gpt_sovits::SynthesisRequest &synthesis = request->synthesis;
+      const std::string fields =
+          Json({{"text", synthesis.text},
+                {"is_english",
+                 synthesis.language == gpt_sovits::TextLanguage::kEnglish},
+                {"split_sentences", synthesis.split_sentences},
+                {"reference_bytes", synthesis.reference_wav.size()},
+                {"reference_text", synthesis.reference_text},
+                {"top_k", synthesis.sampling.top_k},
+                {"top_p", synthesis.sampling.top_p},
+                {"temperature", synthesis.sampling.temperature},
+                {"repetition_penalty", synthesis.sampling.repetition_penalty},
+                {"seed", synthesis.seed},
+                {"max_new_tokens", synthesis.max_new_tokens},
+                {"speed", synthesis.decode.speed},
+                {"noise_scale", synthesis.decode.noise_scale},
+                {"flow_steps", synthesis.decode.flow_steps},
+                {"guidance_rate", synthesis.decode.guidance_rate},
+                {"stream", synthesis.stream}})
+              .dump();
+      std::vector<float> samples;
+      for (const char character : fields) {
+        // Half a step up, so that the conversion to 16 bits rounds down to
+        // the byte.
+        samples.push_back(
+            (static_cast<float>(static_cast<unsigned char>(character)) + 0.5f) /
+            32768.0f);
+      }
+      context.send(std::move(samples));
+      return speech_service::SpeechResult{};
+    };
+    return job;
+  }
+
+  int SampleRate() const override {
+    return gpt_sovits::IsFlowMatching(version_) ? 48000 : 32000;
+  }
+
+private:
+  const gpt_sovits::SoVITSVersion version_;
+  const std::optional<std::filesystem::path> allowed_directory_;
+};
+
 class StubChatService : public omni_server::Service {
 public:
   StubChatService()
@@ -350,6 +420,23 @@ int main(int argc, char **argv) {
             ming_tts::kMaxRequestBodyBytes, max_queued_requests,
             request_timeout_seconds);
       });
+  std::optional<std::filesystem::path> allowed_directory;
+  const auto gpt_sovits_kind = [&allowed_directory](
+                                   const std::string &model_kind,
+                                   gpt_sovits::SoVITSVersion version) {
+    asr_service::ServedKind kind;
+    kind.model_kind = model_kind;
+    speech_service::AddSpeechFlags(kind, [&allowed_directory, version](
+                                             const std::filesystem::path &,
+                                             int max_queued_requests,
+                                             double request_timeout_seconds) {
+      return std::make_unique<StubGptSovitsModel>(version, allowed_directory,
+                                                  max_queued_requests,
+                                                  request_timeout_seconds);
+    });
+    speech_service::AddLocalMediaFlag(kind, allowed_directory);
+    return kind;
+  };
   const omni_server::ServedKind chat{
       "stub_chat",
       [](const std::filesystem::path &) {
@@ -357,8 +444,14 @@ int main(int argc, char **argv) {
       },
       {},
       {}};
-  return omni_server::Serve(argc, argv,
-                            {asr_service::CreateServedKind(asr),
-                             asr_service::CreateServedKind(speech),
-                             asr_service::CreateServedKind(ming_speech), chat});
+  return omni_server::Serve(
+      argc, argv,
+      {asr_service::CreateServedKind(asr),
+       asr_service::CreateServedKind(speech),
+       asr_service::CreateServedKind(ming_speech),
+       asr_service::CreateServedKind(gpt_sovits_kind(
+           "stub_gpt_sovits", gpt_sovits::SoVITSVersion::kV2ProPlus)),
+       asr_service::CreateServedKind(gpt_sovits_kind(
+           "stub_gpt_sovits_v5", gpt_sovits::SoVITSVersion::kV5Turbo)),
+       chat});
 }
