@@ -25,6 +25,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
     ListKind,
     move,
 )
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from torch import nn
 
 from sglang_omni.config.schema import EngineArgs
@@ -62,6 +63,8 @@ from sglang_omni.models.gpt_sovits.payload_types import (
     SentenceStream,
 )
 from sglang_omni.models.gpt_sovits.scheduler import (
+    LARGE_BURST_MIN_ROWS,
+    SMALL_BATCH_BURST_STEPS,
     GPTSoVITSScheduler,
     vocoder_stream_targets,
 )
@@ -622,9 +625,26 @@ def test_one_abort_ends_all_sentences(
 
 
 @pytest.mark.parametrize("async_decode", [True, False])
-def test_the_engine_asks_for_async_decode_unless_turned_off(async_decode: bool) -> None:
+@pytest.mark.parametrize("cuda", [True, False])
+def test_only_cuda_lookahead_can_launch_whole_prompts(
+    async_decode: bool,
+    cuda: bool,
+    scheduler: GPTSoVITSScheduler,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: cuda)
     builder = engine_builder(GPTSoVITSEngineFactoryArgs(async_decode=async_decode))
-    assert builder.extra_scheduler_kwargs()["enable_async_decode"] is async_decode
+    settings = builder.extra_scheduler_kwargs()
+    assert settings["enable_async_decode"] is async_decode
+    scheduler.async_prefill = settings["async_prefill"]
+    scheduler.session_bridge = None
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    batch = ScheduleBatch(
+        reqs=[build_request(10, 4096).req],
+        forward_mode=ForwardMode.EXTEND,
+        batch_is_full=False,
+    )
+    assert scheduler.is_async_prefill_batch(batch) is (cuda and async_decode)
 
 
 @pytest.mark.parametrize(
@@ -674,7 +694,7 @@ def test_burst_decode_steps_respects_context_kv_and_remaining_limits(
         return_hidden_states=False,
         seq_lens_cpu=torch.tensor([20, 20], dtype=torch.int64),
     )
-    assert scheduler.decode_burst_steps(batch) == DECODE_BURST_STEPS
+    assert scheduler.decode_burst_steps(batch) == SMALL_BATCH_BURST_STEPS
     batch.seq_lens_cpu = torch.tensor([98, 20], dtype=torch.int64)
     assert scheduler.decode_burst_steps(batch) == 2
     batch.seq_lens_cpu = torch.tensor([20, 20], dtype=torch.int64)
@@ -687,9 +707,37 @@ def test_burst_decode_steps_respects_context_kv_and_remaining_limits(
     del rows[0].output_ids[:]
     del rows[1].output_ids[:]
     scheduler.async_pending = SimpleNamespace(
-        batch=SimpleNamespace(out_cache_loc=torch.zeros(2, dtype=torch.int64))
+        batch=SimpleNamespace(
+            forward_mode=ForwardMode.DECODE,
+            out_cache_loc=torch.zeros(2, dtype=torch.int64),
+        )
     )
     assert scheduler.decode_burst_steps(batch) == 1
+    scheduler.async_prefill = True
+    scheduler.async_pending.batch.forward_mode = ForwardMode.EXTEND
+    assert scheduler.decode_burst_steps(batch) == SMALL_BATCH_BURST_STEPS
+    runner.sampler_graph_batch_sizes = (1, 2, 4, 8, 16)
+    batch.reqs = rows.copy()
+    for _ in range(LARGE_BURST_MIN_ROWS - len(rows)):
+        extra = build_request(10, 4096)
+        extra.req.omni_data = extra
+        batch.reqs.append(extra.req)
+    batch.seq_lens_cpu = torch.full((LARGE_BURST_MIN_ROWS,), 20)
+    assert scheduler.decode_burst_steps(batch) == DECODE_BURST_STEPS
+    free_tokens[0] = 5 * LARGE_BURST_MIN_ROWS
+    assert scheduler.decode_burst_steps(batch) == 4
+    free_tokens[0] = 100
+    batch.seq_lens_cpu[-1] = 98
+    assert scheduler.decode_burst_steps(batch) == 2
+    batch.seq_lens_cpu[-1] = 20
+    batch.reqs.pop()
+    batch.seq_lens_cpu = batch.seq_lens_cpu[:-1]
+    assert scheduler.decode_burst_steps(batch) == SMALL_BATCH_BURST_STEPS
+    batch.reqs = rows
+    batch.seq_lens_cpu = batch.seq_lens_cpu[: len(rows)]
+    for row in rows:
+        row.sampling_params.max_new_tokens = 3
+    assert scheduler.decode_burst_steps(batch) == 2
     scheduler.async_pending = None
     request.text_to_semantic.top_p = 0.9
     assert scheduler.decode_burst_steps(batch) == 1
@@ -700,23 +748,25 @@ def test_burst_decode_steps_respects_context_kv_and_remaining_limits(
     not torch.cuda.is_available() or torch.version.hip is not None,
     reason="NVIDIA CUDA required",
 )
+@pytest.mark.parametrize("burst_steps", [SMALL_BATCH_BURST_STEPS, DECODE_BURST_STEPS])
 @torch.inference_mode()
-def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> None:
+def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots(
+    burst_steps: int,
+) -> None:
     device = torch.device("cuda")
-    count, capacity, burst_steps = 3, 4, 3
+    count, capacity = 3, 4
     scratch_row = 5
     req_to_token = torch.zeros((scratch_row, 32), dtype=torch.int32, device=device)
     req_pool_indices = torch.tensor([1, 3, 0], dtype=torch.int64, device=device)
     seq_lens_before = torch.tensor([10, 12, 8], dtype=torch.int64, device=device)
     burst_slots = torch.tensor(
-        [[101, 102, 103], [201, 202, 203], [301, 302, 303]],
-        dtype=torch.int64,
-        device=device,
-    )
+        [[101], [201], [301]], dtype=torch.int64, device=device
+    ) + torch.arange(burst_steps, device=device)
     write_burst_slots(req_to_token, req_pool_indices, seq_lens_before, burst_slots)
-    assert req_to_token[1, 10:13].tolist() == [101, 102, 103]
-    assert req_to_token[3, 12:15].tolist() == [201, 202, 203]
-    assert req_to_token[0, 8:11].tolist() == [301, 302, 303]
+    for row, (pool_row, start) in enumerate(((1, 10), (3, 12), (0, 8))):
+        assert torch.equal(
+            req_to_token[pool_row, start : start + burst_steps], burst_slots[row]
+        )
 
     row_finished = torch.zeros(scratch_row + 1, dtype=torch.uint8, device=device)
     generated_counts = torch.tensor(
@@ -726,6 +776,22 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
         [3, 10, 10, 10, 10, 0], dtype=torch.int64, device=device
     )
     decode_inputs = torch.zeros((4, capacity), dtype=torch.int64, device=device)
+    # note (XXXXRT666): The next launch sees a prompt's first token before host-side EOS and length checks.
+    prepare_burst_decode(
+        req_pool_indices,
+        torch.tensor([EOS_TOKEN_ID, 22, 33], dtype=torch.int64, device=device),
+        seq_lens_before + burst_steps,
+        burst_slots,
+        row_finished,
+        generated_counts,
+        torch.tensor([1, 10, 10, 10, 10, 0], dtype=torch.int64, device=device),
+        decode_inputs,
+        capacity,
+        scratch_row,
+        EOS_TOKEN_ID,
+    )
+    assert decode_inputs[0].tolist() == [scratch_row, 3, scratch_row, scratch_row]
+    assert decode_inputs[3].tolist() == [0, 201, 0, 0]
     input_ids = torch.tensor([11, 22, 33], dtype=torch.int64, device=device)
     prepare_burst_decode(
         req_pool_indices,
@@ -738,6 +804,7 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
         decode_inputs,
         capacity,
         scratch_row,
+        EOS_TOKEN_ID,
     )
     assert decode_inputs[0].tolist() == [1, 3, 0, scratch_row]
     assert decode_inputs[1].tolist() == [11, 22, 33, 0]
@@ -748,12 +815,8 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
         (count * burst_steps,), -9, dtype=torch.int64, device=device
     )
     last_tokens = torch.zeros(capacity, dtype=torch.int64, device=device)
-    step_draws = [
-        [50, EOS_TOKEN_ID, 70, 999],
-        [51, 998, 71, 999],
-        [52, 997, 72, 999],
-    ]
-    for step, draws in enumerate(step_draws):
+    for step in range(burst_steps):
+        draws = [50 + step, EOS_TOKEN_ID if step == 0 else 998, 70 + step, 999]
         next_ids = torch.tensor(draws, dtype=torch.int64, device=device)
         for row in range(count):
             pool_row = int(decode_inputs[0, row].item())
@@ -777,11 +840,11 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
             EOS_TOKEN_ID,
         )
     assert burst_tokens.view(count, burst_steps).tolist() == [
-        [50, 51, 52],
-        [EOS_TOKEN_ID, -1, -1],
-        [70, 71, -1],
+        list(range(50, 50 + burst_steps)),
+        [EOS_TOKEN_ID] + [-1] * (burst_steps - 1),
+        [70, 71] + [-1] * (burst_steps - 2),
     ]
-    assert last_tokens[:count].tolist() == [52, EOS_TOKEN_ID, 71]
+    assert last_tokens[:count].tolist() == [49 + burst_steps, EOS_TOKEN_ID, 71]
     assert row_finished.tolist() == [1, 0, 0, 1, 0, 0]
 
 
@@ -869,6 +932,7 @@ def test_warm_burst_decode_and_prefix_attention_avoid_runtime_triton_recompiles(
                 decode_inputs,
                 max_batch_size,
                 scratch_row,
+                EOS_TOKEN_ID,
             )
             advance_burst_decode(
                 decode_inputs,

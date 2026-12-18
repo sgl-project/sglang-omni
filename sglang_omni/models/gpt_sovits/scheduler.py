@@ -37,6 +37,9 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerAr
 # note (XXXXRT666): refilling eight document rows together reduced 177 prefills to 31 at a 32-row limit on H200.
 DOCUMENT_REFILL_ROWS = 8
 MIN_DOCUMENT_BATCH_SIZE = 32
+# note (XXXXRT666): Six steps amortize scheduling for a busy decoder, while three keep the short and single-row tails responsive.
+LARGE_BURST_MIN_ROWS = 12
+SMALL_BATCH_BURST_STEPS = 3
 
 
 def engine_stream_targets(request_id: str, output: StagePayload) -> list[str]:
@@ -147,19 +150,23 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             return 1
         else:
             pass
-        if self.async_pending is not None and (
-            self.async_pending.batch.out_cache_loc is None
-            or self.async_pending.batch.out_cache_loc.ndim != 2
-        ):
-            # note (XXXXRT666): a single-step lookahead does not mark row_finished on EOS, so wait until it drains before starting a burst.
-            return 1
+        if self.async_pending is not None:
+            pending = self.async_pending.batch
+            if self.async_prefill and pending.forward_mode.is_extend():
+                # note (XXXXRT666): The prompt has already sampled one token on the device, before host retirement.
+                pending_steps = 1
+            elif pending.out_cache_loc is None or pending.out_cache_loc.ndim != 2:
+                return 1
+            else:
+                pending_steps = pending.out_cache_loc.shape[1]
         else:
-            pass
+            pending_steps = 0
         count = len(batch.reqs)
         if not 0 < count <= runner.sampler_graph_batch_sizes[-1]:
             return 1
         else:
             pass
+        max_remaining = 0
         for request in batch.reqs:
             request_data = request.omni_data
             if (
@@ -170,28 +177,21 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             ):
                 return 1
             else:
-                pass
+                max_remaining = max(
+                    max_remaining,
+                    request.sampling_params.max_new_tokens - len(request.output_ids),
+                )
         max_context = self.req_to_token_pool.req_to_token.shape[1]
-        context_room = min(
-            max_context - int(length) for length in batch.seq_lens_cpu.tolist()
-        )
-        pending_steps = (
-            self.async_pending.batch.out_cache_loc.shape[1]
-            if self.async_pending is not None
-            and self.async_pending.batch.out_cache_loc is not None
-            and self.async_pending.batch.out_cache_loc.ndim == 2
-            else 0
-        )
-        max_remaining = (
-            max(
-                request.sampling_params.max_new_tokens - len(request.output_ids)
-                for request in batch.reqs
-            )
-            - pending_steps
-        )
+        context_room = max_context - max(batch.seq_lens_cpu.tolist())
+        max_remaining -= pending_steps
         free_tokens = self.token_to_kv_pool_allocator.available_size()
         kv_room = (free_tokens - count) // count
-        return max(1, min(DECODE_BURST_STEPS, context_room, kv_room, max_remaining))
+        steps = (
+            DECODE_BURST_STEPS
+            if count >= LARGE_BURST_MIN_ROWS
+            else SMALL_BATCH_BURST_STEPS
+        )
+        return max(1, min(steps, context_room, kv_room, max_remaining))
 
     def update_running_batch(self, batch: ScheduleBatch) -> ScheduleBatch | None:
         initial_bs = batch.batch_size()
@@ -268,32 +268,27 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         eos_token_id = runner.eos_token_id
         self.deferred_responses.stream_released()
         burst_rows = result.next_token_ids.tolist()
-        still_in_batch_rows = [self.still_in_batch(request) for request in batch.reqs]
-        active_requests = [
-            request
-            for request, alive in zip(batch.reqs, still_in_batch_rows, strict=True)
-            if alive
-        ]
+        active_requests = []
         total_generated = 0
         self.token_to_kv_pool_allocator.free_group_begin()
-        for request, alive, raw_tokens in zip(
-            batch.reqs, still_in_batch_rows, burst_rows, strict=True
-        ):
-            if not alive:
+        for request, raw_tokens in zip(batch.reqs, burst_rows, strict=True):
+            if not self.still_in_batch(request):
                 continue
             else:
-                pass
+                active_requests.append(request)
             remaining = request.sampling_params.max_new_tokens - len(request.output_ids)
-            accepted: list[int] = []
-            for token_id in raw_tokens:
-                if token_id < 0 or len(accepted) >= remaining:
-                    break
-                else:
-                    accepted.append(token_id)
-                if token_id == eos_token_id:
-                    break
-                else:
-                    pass
+            # note (XXXXRT666): The device writes -1 after EOS or the limit. Only a partial burst needs a slice.
+            if -1 in raw_tokens:
+                remaining = min(remaining, raw_tokens.index(-1))
+            elif eos_token_id in raw_tokens:
+                remaining = min(remaining, raw_tokens.index(eos_token_id) + 1)
+            else:
+                pass
+            accepted = (
+                raw_tokens
+                if remaining >= len(raw_tokens)
+                else raw_tokens[: max(0, remaining)]
+            )
             request.time_stats.set_last_decode_finish_time()
             if accepted:
                 request.output_ids.extend(accepted)

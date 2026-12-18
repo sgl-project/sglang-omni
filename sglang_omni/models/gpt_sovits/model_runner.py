@@ -864,6 +864,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 self.decode_inputs,
                 capacity,
                 self.scratch_pool_row,
+                self.eos_token_id,
             )
             graph = self.decode_graphs[capacity]
             for step in range(burst_steps):
