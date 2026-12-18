@@ -235,6 +235,18 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
             return
         else:
             pass
+        device = next(model.dit.parameters()).device
+        if (
+            device.type not in FLOW_GRAPH_DEVICE_TYPES
+            or current_platform.get_device_graph_backend(device) is None
+        ):
+            logger.info(
+                f"FireRedTTS3 flow_mode={self.flow_mode} ignored: {device.type} "
+                "has no validated device graph backend"
+            )
+            return
+        else:
+            pass
         started = time.perf_counter()
         model.weights_locked = True
         self.flow_dit_stack = prepare_flow_dit(model.dit, self.flow_mode)
@@ -263,23 +275,12 @@ class FireRedTTS3EngineBuilder(TtsEngineBuilder[FireRedTTS3SGLangRequestData]):
 
     def capture_flow_graphs(self, model: FireRedTTS3SGLangModel) -> None:
         """Pre-capture the flow-loop CUDA graphs for the hot batch buckets."""
-        dit, dit_fallback = (
-            self.flow_dit_stack
-            if self.flow_dit_stack is not None
-            else (model.dit, model.dit)
-        )
-        device = next(model.dit.parameters()).device
-        if (
-            device.type not in FLOW_GRAPH_DEVICE_TYPES
-            or current_platform.get_device_graph_backend(device) is None
-        ):
-            logger.warning(
-                f"FireRedTTS3 flow graph stays eager: {device.type} has no "
-                "validated device graph backend"
-            )
+        if self.flow_dit_stack is None:
             return
         else:
             pass
+        dit, dit_fallback = self.flow_dit_stack
+        device = next(model.dit.parameters()).device
         conditioning_channels = int(model.config.dit_hidden_size) + int(
             model.config.spk_in_dim or 0
         )
