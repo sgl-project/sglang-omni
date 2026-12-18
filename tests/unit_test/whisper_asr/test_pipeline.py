@@ -18,10 +18,10 @@ from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 from sglang.srt.server_args import ServerArgs
 from transformers import WhisperConfig
 
-import sglang_omni.model_runner.base as model_runner_base
 import sglang_omni.models.whisper_asr.config as whisper_asr_config
 import sglang_omni.models.whisper_asr.stages as whisper_asr_stages
 import sglang_omni.scheduling.bootstrap as bootstrap
+import sglang_omni.scheduling.engine_factory as engine_factory
 import sglang_omni.scheduling.omni_scheduler as omni_scheduler
 import sglang_omni.scheduling.sglang_backend as sglang_backend
 import sglang_omni.utils.cuda_graph_batch_validator as cuda_graph_batch_validator
@@ -528,6 +528,11 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
         tokenizer=object(),
         feature_extractor=SimpleNamespace(nb_max_frames=3000),
     )
+    fake_generation_config = SimpleNamespace(
+        from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+            no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
+        )
+    )
     monkeypatch.setitem(
         sys.modules,
         "transformers",
@@ -540,20 +545,17 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
             AutoProcessor=SimpleNamespace(
                 from_pretrained=lambda *args, **kwargs: fake_processor
             ),
-            GenerationConfig=SimpleNamespace(
-                from_pretrained=lambda *args, **kwargs: SimpleNamespace(
-                    no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
-                )
-            ),
+            GenerationConfig=fake_generation_config,
         ),
     )
+    monkeypatch.setattr(whisper_asr_builder, "GenerationConfig", fake_generation_config)
     monkeypatch.setattr(
         whisper_request_builders,
         "make_whisper_scheduler_adapters",
         lambda **kwargs: (object(), object()),
     )
     monkeypatch.setattr(
-        model_runner_base,
+        engine_factory,
         "ModelRunner",
         lambda *args, **kwargs: object(),
     )
