@@ -271,8 +271,6 @@ class Zonos3EngineBuilder(
             self.speculative_worker_class = draft_worker_class(
                 self.draft_checkpoint.name
             )
-            # note (wilsonzheng0327): with the backbone's draft features replayed from the breakable prefill graph, answers broke down after a few tokens (0 of 100 chat answers matched), so a drafted engine prefills eagerly.
-            overrides["cuda_graph_backend_prefill"] = CudaGraphBackend.DISABLED
             # note (wilsonzheng0327): with Triton gated delta rule kernels the captured verify graph raised an illegal instruction from 3 requests on (H200, TP=2), and FlashInfer's ran clean at 2, 3, 4 and 8; SGLang runs FlashInfer verify only beside FlashInfer decode or prefill.
             overrides.setdefault("linear_attn_decode_backend", "flashinfer")
             overrides.setdefault("linear_attn_verify_backend", "flashinfer")
