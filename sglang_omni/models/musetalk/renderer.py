@@ -9,7 +9,6 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 import torch
@@ -27,6 +26,7 @@ from sglang_omni.models.musetalk.node import (
     DEFAULT_VIDEO_SIZE,
     FPS,
     LOOKAHEAD_FRAMES,
+    IdleMode,
     render_lead_or_chunk_ms,
 )
 from sglang_omni.models.speech_video_common.session import (
@@ -51,7 +51,7 @@ WARMUP_CHUNKS = 4
 class MuseTalkState(RendererState):
     # note (ratish): The avatar frame a Session's next chunk starts at.
     first_frame: int
-    was_idle: bool = False
+    should_fade_in: bool = False
 
 
 class MuseTalkRenderer(ChunkRenderer):
@@ -61,7 +61,7 @@ class MuseTalkRenderer(ChunkRenderer):
         avatar: PreparedAvatar,
         geometry: ChunkGeometry,
         *,
-        idle_mode: Literal["hold", "loop"] = "hold",
+        idle_mode: IdleMode,
     ) -> None:
         self.model = model
         self.avatar = avatar
@@ -73,7 +73,7 @@ class MuseTalkRenderer(ChunkRenderer):
         self.pool = ThreadPoolExecutor(max_workers=geometry.chunk_frames)
         # Note (Junnan Li): A thread's first chunk on the GPU pays hundreds of ms of setup, so every chunk runs on the one thread the warm-up primed.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
-        # Preparation appends the reverse sequence, so a portrait can have two identical frames.
+        # note (ratish): Preparation appends the reverse sequence, so a portrait can have two identical frames.
         if (
             idle_mode == "loop"
             and len(avatar) > 1
@@ -132,7 +132,7 @@ class MuseTalkRenderer(ChunkRenderer):
             assert isinstance(state, MuseTalkState)
             index = state.first_frame % len(self.idle_loop)
             return (
-                MuseTalkState(first_frame=index + 1, was_idle=True),
+                MuseTalkState(first_frame=index + 1, should_fade_in=True),
                 self.idle_loop[index],
             )
 
@@ -142,14 +142,13 @@ class MuseTalkRenderer(ChunkRenderer):
         assert isinstance(state, MuseTalkState)
         first_frame = state.first_frame
         frames = self.frames(first_frame, speech)
-        # Fade from the listening pose, which can be anywhere in the clip.
-        fade = FADE_IN_FRAMES if first_frame == 0 or state.was_idle else 0
-        for k in range(min(fade, len(frames))):
+        fade_frames = FADE_IN_FRAMES if first_frame == 0 or state.should_fade_in else 0
+        for k in range(min(fade_frames, len(frames))):
             if self.idle_loop:
                 background = self.avatar.frames[(first_frame + k) % len(self.avatar)]
             else:
                 background = self.idle_frame
-            frames[k] = Image.blend(background, frames[k], (k + 1) / (fade + 1))
+            frames[k] = Image.blend(background, frames[k], (k + 1) / (fade_frames + 1))
         jpegs = list(self.pool.map(self.encode, frames))
         return (
             MuseTalkState(first_frame=first_frame + self.geometry.chunk_frames),
@@ -170,7 +169,7 @@ def create_scheduler(
     tail_ms: float = 0.0,
     input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
     max_open_sessions: int = 1,
-    idle_mode: Literal["hold", "loop"] = "hold",
+    idle_mode: IdleMode,
 ) -> SessionScheduler:
     chunk_frames = round(chunk_ms * FPS / 1000)
     if chunk_frames < 1 or chunk_frames * 1000 / FPS != chunk_ms:

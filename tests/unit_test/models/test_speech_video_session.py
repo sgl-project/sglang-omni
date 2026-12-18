@@ -170,10 +170,10 @@ def video():
     stop(session.hooks, renderer)
 
 
-def test_idle_frames_and_speech_share_the_session_cursor(video, monkeypatch):
+def test_idle_frames_and_speech_share_the_session_cursor(video, monkeypatch) -> None:
     renderer, session, _ = video
 
-    def advance_idle(state):
+    def advance_idle(state: ScriptedState) -> tuple[ScriptedState, bytes]:
         return (
             ScriptedState(first_frame=state.first_frame + 1),
             f"idle:{state.first_frame}".encode(),

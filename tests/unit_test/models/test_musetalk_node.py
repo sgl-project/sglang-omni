@@ -58,7 +58,7 @@ SPEECH_VIDEO_FACTORY = {
 }
 
 
-def test_idle_motion_is_opt_in():
+def test_idle_motion_is_opt_in() -> None:
     assert SpeechVideoFactoryArgs().idle_mode == "hold"
     assert SpeechVideoFactoryArgs(idle_mode="loop").idle_mode == "loop"
     with pytest.raises(ValueError, match="idle_mode"):

@@ -183,11 +183,13 @@ class StubModel:
 
 
 def test_the_renderer_draws_a_chunk_of_jpegs_and_fades_a_sessions_first_chunk_in(
-    tmp_path,
-):
+    tmp_path: Path,
+) -> None:
     write_avatar(tmp_path)
     model = StubModel()
-    renderer = MuseTalkRenderer(model, PreparedAvatar.load(tmp_path, 64), GEOMETRY)
+    renderer = MuseTalkRenderer(
+        model, PreparedAvatar.load(tmp_path, 64), GEOMETRY, idle_mode="hold"
+    )
     assert model.calls == [(50, 5)]
     assert Image.open(io.BytesIO(renderer.idle_picture)).size == (64, 64)
     loud = np.ones(GEOMETRY.window_samples, dtype=np.float32)
@@ -201,34 +203,71 @@ def test_the_renderer_draws_a_chunk_of_jpegs_and_fades_a_sessions_first_chunk_in
     assert later[1] == first[4]
 
 
-def test_loop_shares_cached_frames_and_keeps_the_pose_across_speech(tmp_path: Path):
+def test_loop_shares_cached_frames_and_keeps_the_pose_across_speech(
+    tmp_path: Path,
+) -> None:
     write_avatar(tmp_path, frames=4)
     model = StubModel()
     avatar = PreparedAvatar.load(tmp_path, 64)
     renderer = MuseTalkRenderer(model, avatar, GEOMETRY, idle_mode="loop")
     try:
+        original_encode = renderer.encode
+        encode_calls: list[Image.Image] = []
+
+        def count_encode(picture: Image.Image) -> bytes:
+            encode_calls.append(picture)
+            return original_encode(picture)
+
+        renderer.encode = count_encode  # type: ignore[method-assign]
         state = renderer.create_state()
-        for index in range(6):
+        idle_indices: list[int] = []
+        for _ in range(6):
+            index = len(idle_indices) % len(avatar)
             state, jpeg = renderer.advance_idle(state)
-            assert jpeg == renderer.encode(avatar.frames[index % 4])
+            idle_indices.append(index)
+            assert jpeg == renderer.idle_loop[index]
         _, other = renderer.advance_idle(renderer.create_state())
         assert other == renderer.idle_picture
         assert not model.calls
+        assert not encode_calls
 
         speech = np.ones(GEOMETRY.window_samples, dtype=np.float32)
+        expected_first_frame = (idle_indices[-1] + 1) % len(avatar)
+        expected_frames = renderer.frames(expected_first_frame, speech)
+        expected_pictures = []
+        for index, picture in enumerate(expected_frames):
+            if index < 3:
+                picture = Image.blend(
+                    avatar.frames[(expected_first_frame + index) % len(avatar)],
+                    picture,
+                    (index + 1) / 4,
+                )
+            expected_pictures.append(original_encode(picture))
+        model.calls.clear()
+
         state, pictures = renderer.render(state, speech)
-        assert state.first_frame == 2 + GEOMETRY.chunk_frames
         assert len(pictures) == GEOMETRY.chunk_frames
         assert len(model.calls) == 1
+        assert len(encode_calls) == GEOMETRY.chunk_frames
+        for picture, expected in zip(pictures[:3], expected_pictures[:3]):
+            with Image.open(io.BytesIO(picture)) as actual_image:
+                with Image.open(io.BytesIO(expected)) as expected_image:
+                    assert np.array_equal(
+                        np.asarray(actual_image), np.asarray(expected_image)
+                    )
+        assert pictures[3:] == expected_pictures[3:]
+
         _, resumed = renderer.advance_idle(state)
-        assert resumed == renderer.encode(avatar.frames[state.first_frame % 4])
+        expected_resumed = (expected_first_frame + GEOMETRY.chunk_frames) % len(avatar)
+        assert resumed == renderer.idle_loop[expected_resumed]
         assert len(model.calls) == 1
+        assert len(encode_calls) == GEOMETRY.chunk_frames
     finally:
         renderer.device_thread.shutdown()
         renderer.pool.shutdown()
 
 
-def test_loop_holds_a_prepared_still_portrait(tmp_path: Path):
+def test_loop_holds_a_prepared_still_portrait(tmp_path: Path) -> None:
     write_avatar(tmp_path)
     avatar = PreparedAvatar.load(tmp_path, 64)
     avatar.frames[1] = avatar.frames[0].copy()
