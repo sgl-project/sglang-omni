@@ -2655,7 +2655,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self, request_data: RequestDataT | SGLangARRequestData
     ) -> tuple[RequestDataT | SGLangARRequestData, ...]:
         """Return the rows that must enter the waiting queue together."""
-        return (request_data,)
+        return (request_data, *getattr(request_data, "companion_rows", ()))
 
     def apply_prompt_cache_epoch(self, req: Req) -> None:
         cache_key = getattr(
@@ -3806,6 +3806,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 rid in skip_rids
                 or rid in self.aborted_request_ids
                 or sched_req.data.req is chunked_request
+                or getattr(sched_req.data, "is_companion_row", False)
             ):
                 continue
             else:
@@ -4102,6 +4103,13 @@ class OmniScheduler(Generic[RequestDataT]):
                     req._omni_terminal_claimed = True  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
                 else:
                     pass
+
+            if not is_aborted and getattr(data, "is_companion_row", False):
+                # The request this row served carries the result.
+                self.close_completed_request(req)
+                continue
+            else:
+                pass
 
             if is_aborted:
                 # note (Gaokai): an abort landing mid-step finishes here via
