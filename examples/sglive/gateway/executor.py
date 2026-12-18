@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,11 +91,13 @@ IGNORED = "ignored"
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
+IMAGE_LAST = os.environ.get("EXECUTOR_IMAGE_LAST", "0") == "1"
 SETTLE_S = 0.4
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
 KEPT_TURNS = 8
+KEPT_HISTORY = 12
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
@@ -272,6 +275,18 @@ def looks_same(a: bytes, b: bytes, limit: float = 0.5) -> bool:
     return ImageStat.Stat(ImageChops.difference(*small)).mean[0] < limit
 
 
+def recent_history(history: list[str], limit: int = KEPT_HISTORY) -> list[str]:
+    """Keep action history append-only across steps, trimming in half-window blocks when full."""
+    if len(history) <= limit:
+        return history
+    elif limit <= 1:
+        return history[-1:] if limit == 1 else []
+    else:
+        block_size = limit // 2
+        start_index = ((len(history) - 1) // block_size - 1) * block_size
+        return history[start_index:]
+
+
 def is_command(line: str) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     return line.strip().strip("`").split(" ", 1)[0] in LINE_COMMANDS
@@ -369,6 +384,7 @@ class StepMetric:
     exec_ms: float
     prompt_tokens: int | None
     action: dict
+    cached_tokens: int | None = None
 
 
 @dataclass
@@ -389,6 +405,29 @@ class Executor:
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
     )
     claude: anthropic.AsyncAnthropic | None = None
+    last_usage: tuple[int | None, int | None] = (None, None)
+    image_last: bool = field(default_factory=lambda: IMAGE_LAST, kw_only=True)
+
+    def record_usage(self, chunk: Mapping[str, object]) -> None:
+        usage = chunk.get("usage")
+        if isinstance(usage, Mapping):
+            prompt_tokens = usage.get("prompt_tokens")
+            details = usage.get("prompt_tokens_details")
+            cached_tokens = (
+                details.get("cached_tokens") if isinstance(details, Mapping) else None
+            )
+            if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool):
+                resolved_cached = (
+                    cached_tokens
+                    if isinstance(cached_tokens, int)
+                    and not isinstance(cached_tokens, bool)
+                    else None
+                )
+                self.last_usage = (prompt_tokens, resolved_cached)
+            else:
+                pass
+        else:
+            pass
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -435,8 +474,6 @@ class Executor:
                 ],
             }
         )
-        # Note (Jiaxin Deng): image requests get no partial prefix-cache hit on this model, so every step prefills the whole
-        # prompt; capping the history keeps the step time flat (it grew from 0.6 s to 0.8 s over 40 steps).
         while sum(isinstance(m["content"], list) for m in self.messages) > KEPT_TURNS:
             next_turn = next(
                 i
@@ -454,6 +491,7 @@ class Executor:
                     if seen > KEPT_SCREENSHOTS:
                         chunk.clear()
                         chunk.update({"type": "text", "text": "[screenshot evicted]"})
+        self.last_usage = (None, None)
         body = {
             "model": self.model,
             "temperature": 0.8 if THINKING else 0,
@@ -463,8 +501,9 @@ class Executor:
             "tool_choice": "auto",
             "messages": self.messages,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
-        content, yielded = "", 0
+        content, yielded, finished = "", 0, False
         pending: dict[int, ToolCall] = {}
         async with client.stream(
             "POST",
@@ -479,8 +518,12 @@ class Executor:
                 elif raw[5:].strip() == "[DONE]":
                     break
                 else:
-                    choices = json.loads(raw[5:]).get("choices", [])
+                    payload = json.loads(raw[5:])
+                    self.record_usage(payload)
+                    choices = payload.get("choices", [])
                 if not choices or choices[0].get("index", 0) != 0:
+                    continue
+                elif finished:
                     continue
                 else:
                     choice = choices[0]
@@ -490,11 +533,12 @@ class Executor:
                         part = ToolCallDelta.model_validate(fragment)
                         part.merge_into(pending)
                     if choice.get("finish_reason") in ("stop", "tool_calls"):
-                        break
+                        finished = True
                     elif choice.get("finish_reason"):
                         raise ValueError("Incomplete tool call stream")
                     else:
-                        continue
+                        pass
+                    continue
                 else:
                     content += delta.get("content") or ""
                 calls = TOOL_CALL.findall(content.split("</think>")[-1])
@@ -505,8 +549,10 @@ class Executor:
                 if yielded == CALLS_PER_STEP:
                     break
             else:
-                if pending:
+                if pending and not finished:
                     raise ValueError("Tool call stream ended without a finish marker")
+                else:
+                    pass
         if pending:
             indices = sorted(pending)[:CALLS_PER_STEP]
             batch = [pending[i] for i in indices]
@@ -541,10 +587,26 @@ class Executor:
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(self.table, 1)
         )
-        text = (
-            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
-            + ("\n".join(history[-12:]) or "none")
-        )
+        tabs_description = await self.tabs.describe()
+        if self.image_last:
+            kept_actions = recent_history(history)
+            actions = "".join(f"{entry}\n" for entry in kept_actions)
+            prefix = f"Request: {task}\nPrevious actions:\n{actions}"
+            screen = "\n".join(
+                part
+                for part in (
+                    tabs_description,
+                    f"Controls:\n{controls}".rstrip("\n") if controls else "",
+                )
+                if part
+            )
+            text = f"{prefix}{screen}" if screen else prefix.rstrip("\n")
+        else:
+            text = (
+                f"Request: {task}\n{tabs_description}\n"
+                f"{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
+                + ("\n".join(history[-KEPT_HISTORY:]) or "none")
+            )
         pending, yielded = "", 0
         async with aclosing(self.deltas(client, image, text)) as deltas:
             async for delta in deltas:
@@ -609,6 +671,12 @@ class Executor:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
+        image_part = {"type": "image_url", "image_url": {"url": image}}
+        text_part = {"type": "text", "text": text}
+        user_content = (
+            [text_part, image_part] if self.image_last else [image_part, text_part]
+        )
+        self.last_usage = (None, None)
         body = {
             "model": self.model,
             "temperature": 0,
@@ -616,15 +684,10 @@ class Executor:
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": image}},
-                        {"type": "text", "text": text},
-                    ],
-                },
+                {"role": "user", "content": user_content},
             ],
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         async with client.stream(
             "POST",
@@ -635,8 +698,12 @@ class Executor:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
                 if raw.startswith("data: {"):
-                    for choice in json.loads(raw[6:]).get("choices", []):
-                        yield choice["delta"].get("content") or ""
+                    payload = json.loads(raw[6:])
+                    self.record_usage(payload)
+                    for choice in payload.get("choices", []):
+                        yield (choice.get("delta") or {}).get("content") or ""
+                else:
+                    pass
 
     def from_pixels(self, action: dict) -> dict:
         if self.model.startswith("claude-") and "x" in action:
@@ -911,7 +978,15 @@ class Executor:
                             )
                             results.append(history[-1])
                         exec_ms = (time.perf_counter() - started) * 1000
-                        metric = StepMetric(step, model_ms, exec_ms, None, action)
+                        prompt_tokens, cached_tokens = self.last_usage
+                        metric = StepMetric(
+                            step,
+                            model_ms,
+                            exec_ms,
+                            prompt_tokens,
+                            action,
+                            cached_tokens,
+                        )
                         self.metrics.append(metric)
                         await self.emit(
                             {
@@ -925,6 +1000,16 @@ class Executor:
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or "FAILED" in history[-1]:
                             break
+                if (
+                    self.metrics
+                    and self.metrics[-1].step == step
+                    and self.metrics[-1].prompt_tokens is None
+                ):
+                    self.metrics[-1].prompt_tokens, self.metrics[-1].cached_tokens = (
+                        self.last_usage
+                    )
+                else:
+                    pass
                 if DUMP_DIR:
                     with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
                         log.write(
@@ -977,6 +1062,12 @@ async def main() -> None:
     )
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--confirm", choices=["ask", "yes", "no"], default="ask")
+    parser.add_argument(
+        "--image-last",
+        action=argparse.BooleanOptionalAction,
+        default=IMAGE_LAST,
+        help="Place the screenshot after the text prefix in line mode.",
+    )
     args = parser.parse_args()
 
     async def emit(event: dict) -> None:
@@ -996,9 +1087,14 @@ async def main() -> None:
         browser = await playwright.chromium.launch(headless=not args.headed)
         page = await browser.new_page(viewport=VIEWPORT)
         await page.goto(args.start_url)
-        await Executor(args.base_url, args.model, Tabs([page]), emit, confirm).run(
-            args.task
-        )
+        await Executor(
+            args.base_url,
+            args.model,
+            Tabs([page]),
+            emit,
+            confirm,
+            image_last=args.image_last,
+        ).run(args.task)
         print(
             "FORM STATE:",
             await page.evaluate(

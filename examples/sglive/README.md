@@ -17,10 +17,18 @@ The cascade is the point: every stage is a separate OpenAI-compatible endpoint, 
 
 ## Run
 
-Model services (one GPU box; ports are loopback only):
+Model services (one GPU box, loopback ports only):
 
 ```bash
+SGLIVE_LLM_VENV=/path/to/work/venv-sglive-llm bash scripts/llm_service.sh install
 WORK_DIR=/path/to/work bash scripts/serve_models.sh   # MiniCPM-o :28900, Qwen3-ASR :28902, Qwen3.8-27B :28903
+```
+
+To start only the `:28903` router and vision server in its isolated SGLang environment:
+
+```bash
+bash scripts/llm_service.sh install
+bash scripts/llm_service.sh serve --model-path Qwen/Qwen3.8-27B --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85
 ```
 
 Gateway and client, from this folder, on the machine whose screen should be operated:
@@ -42,6 +50,7 @@ Environment:
   goes to `EXECUTOR_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 * Set `EXECUTOR_STYLE=tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
+* Set `EXECUTOR_IMAGE_LAST=1` (or pass `--image-last` to `gateway.executor`) in line mode to place the request text and action history before the screenshot. This order keeps the growing text prefix reusable in RadixCache across distinct screenshots, while the default keeps the screenshot first.
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window, `DUMP_DIR` to keep screenshots and the action log.

@@ -124,6 +124,7 @@ class Gateway:
             "route_ms": [],
             "model_ms": [],
             "prompt_tokens": [],
+            "cached_tokens": [],
             "context_characters": [],
         }
 
@@ -176,6 +177,12 @@ class Gateway:
             self.record("model_ms", event["model_ms"])
             if event["prompt_tokens"]:
                 self.record("prompt_tokens", event["prompt_tokens"])
+            else:
+                pass
+            if event.get("cached_tokens") is not None:
+                self.record("cached_tokens", event["cached_tokens"])
+            else:
+                pass
             self.memory.record(
                 EventKind.ACTION,
                 " ".join(str(value) for value in event["action"].values())[:200],
@@ -432,6 +439,7 @@ class Gateway:
                 "model_ms": route_ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
+                "cached_tokens": None,
                 "action": action,
             }
         )
