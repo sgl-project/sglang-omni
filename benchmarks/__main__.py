@@ -4,6 +4,7 @@
 Usage:
 
     python -m benchmarks list
+    python -m benchmarks compare-asr baseline candidate --concurrency 32
     python -m benchmarks prepare seedtts
     python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 \\
         --concurrency 1,2,4,8,16,32,64 --repeats 3
@@ -29,10 +30,12 @@ run measures a running server, or with --serve-config one it starts itself, and 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
 
+from benchmarks.benchmarker.asr_comparison import ComparisonError, compare_asr
 from benchmarks.benchmarker.options import add_run_arguments, run_options_from_arguments
 from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.run import run
@@ -102,6 +105,13 @@ def main() -> None:
         default=None,
         help="Score a directory that holds one saved pass and no results.json.",
     )
+    compare_parser = commands.add_parser(
+        "compare-asr",
+        help="Count paired changes in normalized transcripts and per-sample error rates.",
+    )
+    compare_parser.add_argument("before", type=Path)
+    compare_parser.add_argument("after", type=Path)
+    compare_parser.add_argument("--concurrency", required=True, type=int)
     arguments = parser.parse_args()
 
     logging.basicConfig(
@@ -128,6 +138,16 @@ def main() -> None:
     elif arguments.command == "prepare":
         for dataset_key in arguments.datasets:
             download_dataset(DATASETS[dataset_key], revision=arguments.revision)
+    elif arguments.command == "compare-asr":
+        try:
+            counts = compare_asr(
+                arguments.before, arguments.after, arguments.concurrency
+            )
+        except ComparisonError as error:
+            parser.error(str(error))
+        except (KeyError, OSError, TypeError, ValueError):
+            parser.error("missing or invalid ASR artifacts")
+        print(json.dumps(counts, sort_keys=True))
     elif arguments.command == "score":
         unknown = sorted(set(arguments.metrics) - set(SCORE_METRICS))
         if unknown:
