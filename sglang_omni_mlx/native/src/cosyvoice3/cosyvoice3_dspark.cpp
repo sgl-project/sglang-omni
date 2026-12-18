@@ -24,8 +24,8 @@ namespace cosyvoice3 {
 namespace mx = mlx::core;
 
 struct LoadedDSparkDraft {
-  nlohmann::json config;
-  omni_common::WeightMap weights;
+  // Its embedding and lm_head remapped onto the stage vocabulary.
+  omni_common::DraftCheckpoint checkpoint;
   mx::Dtype draft_dtype = mx::bfloat16;
   mx::array unreachable_logits;
   mx::array markov_w1;
@@ -33,6 +33,8 @@ struct LoadedDSparkDraft {
 };
 
 namespace {
+
+constexpr int kPlainProbeTokenCount = 5;
 
 void CheckContextLimit(const std::vector<omni_common::KVCache> &caches,
                        int token_count, int max_position_embeddings) {
@@ -161,93 +163,58 @@ mx::array RemapRows(const mx::array &src, const mx::array &gather_indices) {
 
 LoadedDSparkDraft CheckedDraft(const std::filesystem::path &directory,
                                const DSparkTargetSpec &target_spec) {
+  omni_common::Qwen3DecoderConfig target;
+  target.hidden_size = target_spec.hidden_size;
+  target.num_hidden_layers = target_spec.num_hidden_layers;
+  omni_common::DraftCheckpoint checkpoint =
+      omni_common::ReadDraftCheckpoint(directory, target);
+  const nlohmann::json &config = checkpoint.config;
   const std::string draft = "the draft at " + directory.string();
-  nlohmann::json config = omni_common::ReadJson(directory / "config.json");
+  const int hidden_size = target_spec.hidden_size;
+  const int mask_token_id = config.at("mask_token_id").get<int>();
+  const int draft_vocab_size = config.at("draft_vocab_size").get<int>();
+  const int markov_rank = config.at("markov_rank").get<int>();
+  const int unified_vocab_size =
+      config.at("transformer_layer_config").at("vocab_size").get<int>();
+  const int total_vocab_size = target_spec.total_vocab_size;
+  const int offset = target_spec.unified_speech_offset;
   if (config.value("speculators_model_type", std::string()) != "dspark") {
     throw std::runtime_error(draft + " is not a speculators dspark checkpoint");
   } else if (config.value("markov_head_type", std::string()) != "vanilla") {
     throw std::runtime_error(
         draft + " must use the vanilla Markov head for Fun-CosyVoice3");
-  } else {
-  }
-
-  const omni_common::SpeculatorsDraftConfig validated =
-      omni_common::ValidateSpeculatorsDraftConfig(
-          config, draft, target_spec.hidden_size,
-          target_spec.num_hidden_layers);
-  const int markov_rank = config.at("markov_rank").get<int>();
-  const int expected_unified_mask_id =
-      target_spec.unified_speech_offset + target_spec.total_vocab_size;
-  if (validated.mask_token_id != expected_unified_mask_id) {
-    throw std::runtime_error(
-        draft + " masks with token " + std::to_string(validated.mask_token_id) +
-        ", expected " + std::to_string(expected_unified_mask_id));
+  } else if (mask_token_id != offset + total_vocab_size) {
+    throw std::runtime_error(draft + " masks with token " +
+                             std::to_string(mask_token_id) + ", expected " +
+                             std::to_string(offset + total_vocab_size));
+  } else if (unified_vocab_size <= mask_token_id) {
+    throw std::runtime_error(draft + " has a vocabulary of " +
+                             std::to_string(unified_vocab_size) +
+                             ", without its mask token");
   } else if (markov_rank <= 0) {
     throw std::runtime_error(draft + " has non-positive markov_rank");
   } else {
   }
+  checkpoint.RequireShape("embed_tokens.weight",
+                          {unified_vocab_size, hidden_size});
+  checkpoint.RequireShape("markov_head.markov_w1.weight",
+                          {unified_vocab_size, markov_rank});
+  checkpoint.RequireShape("markov_head.markov_w2.weight",
+                          {draft_vocab_size, markov_rank});
 
-  omni_common::WeightMap raw_weights = omni_common::LoadSafetensors(directory);
-  omni_common::WeightMap weights;
-  for (auto &[raw_name, tensor] : raw_weights) {
-    std::string name = raw_name;
-    if (name.starts_with("model.")) {
-      name.erase(0, 6);
+  omni_common::WeightMap &weights = checkpoint.weights;
+  // The confidence head and the target-to-draft map are unused.
+  for (auto it = weights.begin(); it != weights.end();) {
+    if (it->first == "t2d" || it->first.starts_with("confidence_head.")) {
+      it = weights.erase(it);
     } else {
+      ++it;
     }
-    if (name == "t2d" || name.starts_with("confidence_head.")) {
-      continue;
-    } else {
-    }
-    weights.insert_or_assign(std::move(name), std::move(tensor));
   }
-
-  omni_common::ExpectDraftWeightShape(
-      weights, draft, "fc.weight",
-      {validated.hidden_size,
-       static_cast<int>(validated.aux_layers.size()) * validated.hidden_size});
-  omni_common::ExpectDraftWeightShape(weights, draft, "hidden_norm.weight",
-                                      {validated.hidden_size});
-  omni_common::ExpectDraftWeightShape(weights, draft, "norm.weight",
-                                      {validated.hidden_size});
-  omni_common::ExpectDraftWeightShape(
-      weights, draft, "lm_head.weight",
-      {validated.draft_vocab_size, validated.hidden_size});
-  omni_common::ExpectDraftWeightShape(weights, draft, "d2t",
-                                      {validated.draft_vocab_size});
-  omni_common::ExpectDraftWeightShape(
-      weights, draft, "markov_head.markov_w2.weight",
-      {validated.draft_vocab_size, markov_rank});
-
-  const auto require_weight =
-      [&](const std::string &name) -> const mx::array & {
-    const auto found = weights.find(name);
-    if (found == weights.end()) {
-      throw std::runtime_error(draft + " lacks " + name);
-    } else {
-      return found->second;
-    }
-  };
-  const mx::array &raw_embed = require_weight("embed_tokens.weight");
-  const mx::array &raw_markov_w1 =
-      require_weight("markov_head.markov_w1.weight");
-  if (raw_embed.ndim() != 2 || raw_embed.shape(1) != validated.hidden_size ||
-      raw_embed.shape(0) <= validated.mask_token_id) {
-    throw std::runtime_error(draft + " has incompatible embed_tokens.weight " +
-                             omni_common::ShapeText(raw_embed.shape()));
-  } else if (raw_markov_w1.ndim() != 2 ||
-             raw_markov_w1.shape(1) != markov_rank ||
-             raw_markov_w1.shape(0) < expected_unified_mask_id) {
-    throw std::runtime_error(draft +
-                             " has incompatible markov_head.markov_w1.weight " +
-                             omni_common::ShapeText(raw_markov_w1.shape()));
-  } else {
-  }
-
+  const mx::array raw_embed = weights.at("embed_tokens.weight");
+  const mx::array raw_markov_w1 = weights.at("markov_head.markov_w1.weight");
   const mx::Dtype draft_dtype = weights.at("fc.weight").dtype();
-  const int total_vocab_size = target_spec.total_vocab_size;
   const int stage_mask_id = total_vocab_size - 1;
-  const int offset = target_spec.unified_speech_offset;
 
   const mx::array d2t = mx::astype(weights.at("d2t"), mx::int64);
   mx::eval(d2t);
@@ -257,7 +224,7 @@ LoadedDSparkDraft CheckedDraft(const std::filesystem::path &directory,
       static_cast<size_t>(total_vocab_size),
       -std::numeric_limits<float>::infinity());
   int reachable_count = 0;
-  for (int i = 0; i < validated.draft_vocab_size; ++i) {
+  for (int i = 0; i < draft_vocab_size; ++i) {
     const int64_t unified_id = d2t_values[i] + static_cast<int64_t>(i);
     const int64_t stage_id = unified_id - static_cast<int64_t>(offset);
     // note (wilsonzheng0327): stage_mask_id is reserved for the draft mask
@@ -278,15 +245,13 @@ LoadedDSparkDraft CheckedDraft(const std::filesystem::path &directory,
 
   const mx::array gather_array(gather_indices.data(), {total_vocab_size},
                                mx::int32);
-  const mx::array stage_embed_base =
-      mx::slice(raw_embed, {offset, 0},
-                {offset + total_vocab_size, validated.hidden_size});
-  const mx::array mask_embed_row =
-      mx::slice(raw_embed, {validated.mask_token_id, 0},
-                {validated.mask_token_id + 1, validated.hidden_size});
+  const mx::array stage_embed_base = mx::slice(
+      raw_embed, {offset, 0}, {offset + total_vocab_size, hidden_size});
+  const mx::array mask_embed_row = mx::slice(raw_embed, {mask_token_id, 0},
+                                             {mask_token_id + 1, hidden_size});
   const mx::array remapped_embed =
       mx::slice_update(stage_embed_base, mask_embed_row, {stage_mask_id, 0},
-                       {stage_mask_id + 1, validated.hidden_size});
+                       {stage_mask_id + 1, hidden_size});
   const mx::array remapped_lm_head =
       RemapRows(weights.at("lm_head.weight"), gather_array);
   // Note (XXXXRT666): a slice shares its source's buffer, and astype to the
@@ -310,8 +275,8 @@ LoadedDSparkDraft CheckedDraft(const std::filesystem::path &directory,
   weights.erase("markov_head.markov_w1.weight");
   weights.erase("markov_head.markov_w2.weight");
 
-  return {std::move(config),  std::move(weights), draft_dtype,
-          unreachable_logits, remapped_markov_w1, remapped_markov_w2_t};
+  return {std::move(checkpoint), draft_dtype, unreachable_logits,
+          remapped_markov_w1, remapped_markov_w2_t};
 }
 
 } // namespace
@@ -573,19 +538,11 @@ CosyVoice3DSparkDraft::CosyVoice3DSparkDraft(
 CosyVoice3DSparkDraft::CosyVoice3DSparkDraft(
     LoadedDSparkDraft draft, int quantization_bits,
     omni_common::DraftPolicy policy, const DSparkTargetSpec &target_spec)
-    : checkpoint_(omni_common::QuantizedCheckpoint(
-          std::move(draft.weights), nlohmann::json::object(),
-          omni_common::kDraftQuantizationGroupSize,
-          [quantization_bits](const std::string &name) {
-            return name == "embed_tokens.weight" ? 0 : quantization_bits;
-          })),
-      decoder_(checkpoint_, "",
-               omni_common::Qwen3DecoderConfig::FromJson(
-                   draft.config.at("transformer_layer_config"))),
+    : network_(std::move(draft.checkpoint),
+               [quantization_bits](const std::string &name) {
+                 return name == "embed_tokens.weight" ? 0 : quantization_bits;
+               }),
       target_spec_(target_spec),
-      aux_layers_(draft.config.at("aux_hidden_state_layer_ids")
-                      .get<std::vector<int>>()),
-      block_size_(draft.config.at("block_size").get<int>()),
       stage_mask_token_id_(target_spec.total_vocab_size - 1),
       draft_dtype_(draft.draft_dtype),
       unreachable_logits_(std::move(draft.unreachable_logits)),
@@ -593,24 +550,39 @@ CosyVoice3DSparkDraft::CosyVoice3DSparkDraft(
       markov_w2_transposed_(std::move(draft.markov_w2_transposed)),
       policy_(policy) {}
 
+// The target's hidden states are cast to the draft's dtype, as it was
+// trained on them.
+void CosyVoice3DSparkDraft::AppendContext(
+    const std::vector<mx::array> &aux_hidden_states, int token_count,
+    std::vector<omni_common::KVCache> &draft_caches) const {
+  std::vector<mx::array> cast_hidden_states;
+  for (const mx::array &hidden_states : aux_hidden_states) {
+    cast_hidden_states.push_back(mx::astype(hidden_states, draft_dtype_));
+  }
+  network_.AppendContext(cast_hidden_states, token_count, draft_caches);
+}
+
 std::pair<mx::array, mx::array> CosyVoice3DSparkDraft::ProposeBlock(
     int anchor_id, int proposal_count, const std::vector<uint8_t> &seen,
     int committed_token_count, const DSparkSamplingConfig &sampling,
     mx::array &draft_random_key,
     std::vector<omni_common::KVCache> &draft_caches) const {
   const int total_vocab_size = target_spec_.total_vocab_size;
-  std::vector<int> block_ids(static_cast<size_t>(block_size_),
+  const int block_size = network_.block_size();
+  std::vector<int> block_ids(static_cast<size_t>(block_size),
                              stage_mask_token_id_);
   block_ids[0] = anchor_id;
-  const mx::array block_embeddings = checkpoint_.Embed(
-      mx::array(block_ids.data(), {1, block_size_}, mx::int32), "embed_tokens");
-  const mx::array block_logits = omni_common::DraftBlockLogits(
-      checkpoint_, decoder_, block_embeddings, block_size_, proposal_count,
+  const mx::array block_logits = network_.BlockLogits(
+      network_.checkpoint().Embed(
+          mx::array(block_ids.data(), {1, block_size}, mx::int32),
+          "embed_tokens"),
       {&draft_caches});
-  const mx::array base_logits =
-      mx::add(mx::reshape(mx::astype(block_logits, mx::float32),
-                          {proposal_count, total_vocab_size}),
-              unreachable_logits_);
+  const mx::array base_logits = mx::add(
+      mx::astype(mx::reshape(mx::slice(block_logits, {0, 0, 0},
+                                       {1, proposal_count, total_vocab_size}),
+                             {proposal_count, total_vocab_size}),
+                 mx::float32),
+      unreachable_logits_);
 
   const bool greedy = sampling.temperature < target_spec_.greedy_temperature ||
                       sampling.top_k == 1;
@@ -697,7 +669,7 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
   }
 
   std::vector<omni_common::KVCache> caches = target_decoder.NewCaches();
-  std::vector<omni_common::KVCache> draft_caches = decoder_.NewCaches();
+  std::vector<omni_common::KVCache> draft_caches = network_.NewCaches();
   const int prompt_length = prompt_embeddings.shape(1);
   CheckContextLimit(caches, prompt_length, max_position_embeddings);
 
@@ -735,10 +707,10 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
 
   // Prefill prompt and capture aux hidden states for the draft context.
   std::vector<mx::array> aux_hidden_states;
-  const mx::array prompt_hidden = target_decoder.Forward(
-      prompt_embeddings, caches, aux_layers_, &aux_hidden_states, &cancel);
-  omni_common::AppendDraftContext(checkpoint_, decoder_, aux_hidden_states,
-                                  prompt_length, draft_caches, draft_dtype_);
+  const mx::array prompt_hidden =
+      target_decoder.Forward(prompt_embeddings, caches, network_.aux_layers(),
+                             &aux_hidden_states, &cancel);
+  AppendContext(aux_hidden_states, prompt_length, draft_caches);
   const mx::array first_logits =
       target_logits_of(mx::slice(prompt_hidden, {0, prompt_length - 1, 0},
                                  {1, prompt_length, prompt_hidden.shape(2)}));
@@ -771,8 +743,8 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
 
   commit_token(anchor_id);
   if (!finished) {
-    omni_common::CheckDraftCacheAlignment(
-        caches, draft_caches, prompt_length + committed_token_count - 1);
+    omni_common::CheckDraftAlignment(caches, draft_caches,
+                                     prompt_length + committed_token_count - 1);
   } else {
   }
 
@@ -790,7 +762,7 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
     const int context_room = max_position_embeddings - caches.front().offset();
     const int remaining_budget = sampling.max_tokens - committed_token_count;
     const int verify_count =
-        std::min({block_size_, remaining_budget, context_room});
+        std::min({network_.block_size(), remaining_budget, context_room});
     const int proposal_count = verify_count - 1;
 
     mx::array verify_ids = mx::array(&anchor_id, {1}, mx::int32);
@@ -811,7 +783,7 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
     const mx::array verify_hidden = target_decoder.Forward(
         target_checkpoint.Embed(mx::reshape(verify_ids, {1, verify_count}),
                                 "speech_embedding"),
-        caches, aux_layers_, &aux_hidden_states, &cancel);
+        caches, network_.aux_layers(), &aux_hidden_states, &cancel);
     const mx::array target_logits = target_logits_of(verify_hidden);
     if (proposal_count > 0) {
       mx::eval({*proposed_ids, *shaped_draft_logits, target_logits});
@@ -852,11 +824,9 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
       }
     } else {
     }
-    omni_common::AppendDraftContext(checkpoint_, decoder_, aux_hidden_states,
-                                    verified.accepted_count + 1, draft_caches,
-                                    draft_dtype_);
+    AppendContext(aux_hidden_states, verified.accepted_count + 1, draft_caches);
     if (!finished) {
-      omni_common::CheckDraftCacheAlignment(
+      omni_common::CheckDraftAlignment(
           caches, draft_caches, prompt_length + committed_token_count - 1);
     } else {
     }
@@ -871,10 +841,9 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
                             std::chrono::steady_clock::now() - round_started)
                             .count());
     if (!backoff.ShouldMeasurePlain() ||
-        sampling.max_tokens - committed_token_count <=
-            omni_common::kDraftPlainProbeTokenCount ||
+        sampling.max_tokens - committed_token_count <= kPlainProbeTokenCount ||
         max_position_embeddings - caches.front().offset() <=
-            omni_common::kDraftPlainProbeTokenCount) {
+            kPlainProbeTokenCount) {
       continue;
     } else {
     }
@@ -888,14 +857,14 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
       const mx::array h = target_decoder.Forward(
           target_checkpoint.Embed(mx::array(&token_id, {1, 1}, mx::int32),
                                   "speech_embedding"),
-          caches, aux_layers_, &captured, &cancel);
+          caches, network_.aux_layers(), &captured, &cancel);
       const mx::array logits = target_logits_of(h);
       mx::eval(logits);
       probe_hidden_states.push_back(std::move(captured));
       return sample_single_row(logits.data<float>(), committed_token_count);
     };
 
-    // Warm one token, then time kDraftPlainProbeTokenCount - 1 tokens.
+    // Warm one token, then time kPlainProbeTokenCount - 1 tokens.
     anchor_id = probe_step(anchor_id);
     commit_token(anchor_id);
     if (finished) {
@@ -904,8 +873,7 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
     }
     const auto probe_started = std::chrono::steady_clock::now();
     int measured_count = 0;
-    while (!finished &&
-           measured_count < omni_common::kDraftPlainProbeTokenCount - 1) {
+    while (!finished && measured_count < kPlainProbeTokenCount - 1) {
       if (cancel.load()) {
         throw omni_common::GenerationCancelled();
       } else {
@@ -950,10 +918,9 @@ DSparkDecodeResult CosyVoice3DSparkDraft::Decode(
       break;
     } else {
       for (const auto &captured : probe_hidden_states) {
-        omni_common::AppendDraftContext(checkpoint_, decoder_, captured, 1,
-                                        draft_caches, draft_dtype_);
+        AppendContext(captured, 1, draft_caches);
       }
-      omni_common::CheckDraftCacheAlignment(
+      omni_common::CheckDraftAlignment(
           caches, draft_caches, prompt_length + committed_token_count - 1);
     }
   }

@@ -94,13 +94,13 @@ public:
   CosyVoice3DSparkDraft(const CosyVoice3DSparkDraft &) = delete;
   CosyVoice3DSparkDraft &operator=(const CosyVoice3DSparkDraft &) = delete;
 
-  int block_size() const { return block_size_; }
   int stage_mask_token_id() const { return stage_mask_token_id_; }
-  const std::vector<int> &aux_layers() const { return aux_layers_; }
   const mlx::core::array &unreachable_logits() const {
     return unreachable_logits_;
   }
-  const omni_common::Checkpoint &checkpoint() const { return checkpoint_; }
+  const omni_common::Checkpoint &checkpoint() const {
+    return network_.checkpoint();
+  }
 
   // Speculatively decodes speech tokens from prompt_embeddings using target's
   // decoder, model.norm, speech_embedding and llm_decoder. Caches are left at
@@ -119,6 +119,12 @@ private:
                         omni_common::DraftPolicy policy,
                         const DSparkTargetSpec &target_spec);
 
+  // Appends the first token_count positions of the target hidden states
+  // entering each aux layer as context, cast to the draft's dtype.
+  void AppendContext(const std::vector<mlx::core::array> &aux_hidden_states,
+                     int token_count,
+                     std::vector<omni_common::KVCache> &draft_caches) const;
+
   // Runs the draft transformer + VanillaMarkov loop for one block starting at
   // anchor_id, returning {proposed_ids [proposal_count] int32,
   // shaped_draft_logits [proposal_count, total_vocab_size] float32}.
@@ -129,11 +135,8 @@ private:
                mlx::core::array &draft_random_key,
                std::vector<omni_common::KVCache> &draft_caches) const;
 
-  omni_common::Checkpoint checkpoint_;
-  omni_common::Qwen3Decoder decoder_;
+  omni_common::DraftNetwork network_;
   DSparkTargetSpec target_spec_;
-  std::vector<int> aux_layers_;
-  int block_size_ = 0;
   int stage_mask_token_id_ = 0;
   mlx::core::Dtype draft_dtype_ = mlx::core::bfloat16;
   mlx::core::array unreachable_logits_;
