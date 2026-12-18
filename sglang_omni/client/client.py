@@ -614,12 +614,14 @@ class Client:
         *,
         stages: list[str] | None = None,
         timeout_s: float = 60.0,
+        include_api_process_caches: bool = False,
     ) -> AdminResponse:
         return await self.coordinator.admin(
             action,
             payload,
             stages=stages,
             timeout_s=timeout_s,
+            include_api_process_caches=include_api_process_caches,
         )
 
     async def model_info(
@@ -837,7 +839,7 @@ class Client:
             audio_result = None
             image_result = None
             if "decode" in result:
-                for audio_stage in ("code2wav", "talker", "talker_stream"):
+                for audio_stage in ("code2wav", "talker", "talker_stream", "vocoder"):
                     if audio_stage in result:
                         audio_result = result[audio_stage] or {}
                         break

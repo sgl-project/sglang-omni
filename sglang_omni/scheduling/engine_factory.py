@@ -606,8 +606,6 @@ class AsrEngineBuilder(SGLangGenerationEngineBuilder[RequestDataT]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> ModelRunner[RequestDataT]:
-        from sglang_omni.model_runner.base import ModelRunner
-
         return ModelRunner(model_worker, output_proc)
 
 

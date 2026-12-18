@@ -29,6 +29,7 @@ SERVED_KINDS = {
     "music3_server": ("minimax_music3",),
     "ming3_audio_server": ("ming3_audio",),
     "ming_tts_server": ("ming_tts",),
+    "gpt_sovits_server": ("gpt_sovits",),
     "haru_server": ("haru",),
 }
 SYSTEM_LIBRARY_PREFIXES = ("/usr/lib/", "/System/Library/")
@@ -158,6 +159,10 @@ def test_a_load_without_a_checkpoint_reports_failed(
         ("ming3_audio_server", ("--speculative-algorithm", "EAGLE3"), "--speculative-algorithm must be NEXTN"),
         ("fish_s2_pro_server", ("--max-queued-requests", "-1"), "--max-queued-requests must not be negative"),
         ("fish_s2_pro_server", ("--request-timeout-s", "0"), "--request-timeout-s must be above 0"),
+        ("gpt_sovits_server", ("--max-semantic-batch", "0"), "--max-semantic-batch must be at least 1"),
+        ("gpt_sovits_server", ("--max-decode-batch", "-1"), "--max-decode-batch must be at least 1"),
+        ("gpt_sovits_server", ("--semantic-bits", "8"), "--semantic-bits must be 6 or 16"),
+        ("gpt_sovits_server", ("--allowed-local-media-path", "does-not-exist"), "--allowed-local-media-path must be a directory"),
         ("whisper_server", ("--draft-steps", "0"), "--draft-steps must be at least 1"),
         ("whisper_server", ("--draft-steps", "3"), "--draft-steps needs --draft-model-path"),
         ("haru_server", ("--warmup-frames", "-1"), "--warmup-frames must be >= 0"),
@@ -218,7 +223,7 @@ def test_the_runtime_links_only_the_system_and_itself(runtime_bin: Path) -> None
     """A build-tree path left in a binary works on the build machine and nowhere else."""
     assert (runtime_bin / "mlx.metallib").is_file()
     for path in sorted(runtime_bin.iterdir()):
-        if path.suffix == ".metallib":
+        if path.suffix == ".metallib" or path.name == "gpt_sovits_text_data":
             continue
         else:
             pass
