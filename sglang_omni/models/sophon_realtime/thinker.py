@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """DuplexJev thinker of Sophon-Realtime: speech in, reply text out.
 
-The audio tower is the Qwen3-ASR encoder read after ln_post, the projector stacks two encoder frames before RMSNorm, linear, SwiGLU, RMSNorm and linear (Ultravox layout and weight names), and the language model is Qwen3.
+The audio tower is the Qwen3-ASR encoder read after ln_post, the projector stacks two encoder frames before RMSNorm, linear, SwiGLU, RMSNorm and linear (Ultravox layout and weight names), and the language model is Qwen3, or the hybrid Qwen3.5 of Sophon-Realtime v2.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
 from sglang.srt.layers.layernorm import RMSNorm
 from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import (
@@ -30,7 +31,9 @@ from sglang.srt.managers.schedule_batch import (
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
+from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM
 from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
 from torch import nn
 
@@ -138,6 +141,59 @@ class DuplexJevProjector(nn.Module):
         return self.ln_post(hidden_states)
 
 
+class HybridLanguageModel(nn.Module):
+    """The Qwen3.5 backbone of Sophon-Realtime v2 with its output head: SGLang's Qwen3_5ForCausalLM is the decoder alone."""
+
+    def __init__(
+        self,
+        config: Qwen3_5TextConfig,
+        quant_config: QuantizationConfig | None = None,
+        prefix: str = "",
+    ) -> None:
+        super().__init__()
+        self.config = config
+        self.model = Qwen3_5ForCausalLM(
+            config, quant_config=quant_config, prefix=add_prefix("model", prefix)
+        )
+        self.lm_head = ParallelLMHead(
+            config.vocab_size,
+            config.hidden_size,
+            quant_config=quant_config,
+            prefix=add_prefix("lm_head", prefix),
+        )
+        self.logits_processor = LogitsProcessor(config)
+
+    def get_input_embeddings(self) -> VocabParallelEmbedding:
+        return self.model.get_input_embeddings()
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor | None = None,
+        **kwargs: object,
+    ) -> LogitsProcessorOutput:
+        hidden_states = self.model(
+            input_ids, positions, forward_batch, input_embeds=input_embeds
+        )
+        return self.logits_processor(
+            input_ids, hidden_states, self.lm_head, forward_batch
+        )
+
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        decoder_weights: list[tuple[str, torch.Tensor]] = []
+        for name, weight in weights:
+            if name.startswith("lm_head."):
+                parameter = self.lm_head.weight
+                getattr(parameter, "weight_loader", default_weight_loader)(
+                    parameter, weight
+                )
+            else:
+                decoder_weights.append((name.removeprefix("model."), weight))
+        self.model.load_weights(decoder_weights)
+
+
 class DuplexJevForConditionalGeneration(nn.Module):
     def __init__(
         self,
@@ -153,7 +209,13 @@ class DuplexJevForConditionalGeneration(nn.Module):
         self.multi_modal_projector = DuplexJevProjector(
             config, quant_config, prefix=add_prefix("multi_modal_projector", prefix)
         )
-        self.language_model = Qwen3ForCausalLM(
+        if isinstance(config.text_config, Qwen3_5TextConfig):
+            backbone: type[Qwen3ForCausalLM] | type[HybridLanguageModel] = (
+                HybridLanguageModel
+            )
+        else:
+            backbone = Qwen3ForCausalLM
+        self.language_model = backbone(
             config.text_config,
             quant_config,
             prefix=add_prefix("language_model", prefix),
@@ -263,4 +325,8 @@ class DuplexJevForConditionalGeneration(nn.Module):
         getattr(parameter, "weight_loader", default_weight_loader)(parameter, weight)
 
 
-EntryClass = DuplexJevForConditionalGeneration
+class DuplexJevHybridForConditionalGeneration(DuplexJevForConditionalGeneration):
+    """The architecture name the Sophon-Realtime v2 (Qwen3.5 backbone) checkpoint declares; the same model."""
+
+
+EntryClass = [DuplexJevForConditionalGeneration, DuplexJevHybridForConditionalGeneration]

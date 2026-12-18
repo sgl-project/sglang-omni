@@ -9,10 +9,16 @@ import torch
 from sglang.srt.hf_transformers import attach_additional_stop_token_ids
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
-from transformers import AutoConfig, AutoTokenizer, WhisperFeatureExtractor
+from transformers import (
+    AutoConfig,
+    AutoTokenizer,
+    PreTrainedTokenizerBase,
+    WhisperFeatureExtractor,
+)
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.sophon_realtime.hf_config import (
+    HYBRID_TEXT_MODEL_TYPE,
     register_sophon_realtime_hf_config,
 )
 from sglang_omni.models.sophon_realtime.model_runner import SophonThinkerModelRunner
@@ -33,10 +39,15 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 
-IM_END = 151645
+IM_END_TOKEN = "<|im_end|>"
 MAX_PREFILL_TOKENS = 8192
 # Requests built at once off the scheduler thread: decoding, resampling and mel features of every clip.
 REQUEST_BUILD_WORKERS = 4
+
+
+def im_end_id(tokenizer: PreTrainedTokenizerBase) -> int:
+    """The id that ends a turn: 151645 in the Qwen3 vocabulary, another in the Qwen3.5 one of Sophon-Realtime v2."""
+    return int(tokenizer.convert_tokens_to_ids(IM_END_TOKEN))
 
 
 class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
@@ -63,6 +74,7 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         self.tp_rank = tp_rank
         self.nccl_port = nccl_port
         self.context_length = context_length
+        self.hybrid = False
 
     def infra_kwargs(self) -> InfrastructureOptions:
         return {"tp_rank": self.tp_rank, "nccl_port": self.nccl_port}
@@ -73,6 +85,7 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         # The request carries the tokenizer for stop strings, and SGLang's finish check reads this attribute.
         attach_additional_stop_token_ids(tokenizer)
         config = AutoConfig.from_pretrained(checkpoint_dir)
+        self.hybrid = config.text_config.model_type == HYBRID_TEXT_MODEL_TYPE
         self.request_builder = SophonThinkerRequestBuilder(
             tokenizer=tokenizer,
             audio_processor=DuplexJevAudioProcessor(
@@ -83,7 +96,7 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             audio_token_id=config.audio_token_index,
             max_new_tokens=self.max_new_tokens,
             context_length=self.context_length,
-            stop_token_ids=[IM_END],
+            stop_token_ids=[im_end_id(tokenizer)],
         )
         self.result_adapter = SophonThinkerResultAdapter(
             tokenizer=tokenizer, speech_pipeline=self.speech_pipeline
@@ -100,6 +113,8 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             "chunked_prefill_size": MAX_PREFILL_TOKENS,
             "sampling_backend": "pytorch",
             "dtype": dtype,
+            # note (BKtensor): the radix cache keeps attention KV but not the Gated DeltaNet state of the v2 backbone.
+            "disable_radix_cache": self.hybrid,
         }
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
@@ -164,7 +179,7 @@ def create_sophon_decode_executor(model_path: str) -> StreamingDetokenizeSchedul
     tokenizer = AutoTokenizer.from_pretrained(model_path)
     return StreamingDetokenizeScheduler(
         tokenizer,
-        IM_END,
+        im_end_id(tokenizer),
         stage_name="decode",
         build_result=build_decode_result,
     )
