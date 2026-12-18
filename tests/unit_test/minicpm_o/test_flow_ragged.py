@@ -365,6 +365,56 @@ def check_npu_chunk_graph(n_timesteps: int) -> None:
             n_timesteps,
         )
         assert replay.call_count == 2
+
+        # note (GitWJW): Replaying three rows after a full batch must ignore the previous fourth row.
+        wide_flow = tiny_flow().to(device)
+        wide_flow.decoder.capture_chunk_graphs(
+            stream_counts=(1, 2, 4),
+            frame_counts=(UP_RATE * CODEC_CHUNK_SIZE, UP_RATE * (WINDOW_TOKENS - 1)),
+            history_capacity=PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES,
+            convolution_cache=caches[0]["estimator_convolution_cache"],
+            attention_cache=caches[0]["estimator_attention_cache"],
+        )
+        wide_graphs = wide_flow.decoder.chunk_graphs
+        assert len(wide_graphs) == 6
+        attention_window_storage_addresses = {
+            graph.attention_window.untyped_storage().data_ptr() for graph in wide_graphs
+        }
+        assert len(attention_window_storage_addresses) == 1
+        assert wide_flow.decoder.chunk_graph(5, 20, 16) is None
+        wide_replay = Mock(wraps=wide_flow.decoder.replay_chunk)
+        wide_flow.decoder.replay_chunk = wide_replay
+        for replay_number, stream_count in enumerate((3, 4, 2, 1, 3), start=1):
+            stream_token_counts = (WINDOW_TOKENS, 9, 15, 27)[:stream_count]
+            codec_token_ids = [
+                random_token_ids(token_count, 100 * replay_number + stream_index).to(
+                    device
+                )
+                for stream_index, token_count in enumerate(stream_token_counts)
+            ]
+            speaker_embeddings = torch.cat((speakers * 2)[:stream_count])
+            is_last_chunks = [False, True, False, True][:stream_count]
+            expected_outputs = eager.inference_chunks(
+                codec_token_ids,
+                speaker_embeddings,
+                [clone(cache) for cache in (caches * 2)[:stream_count]],
+                is_last_chunks,
+                n_timesteps,
+            )
+            actual_outputs = wide_flow.inference_chunks(
+                codec_token_ids,
+                speaker_embeddings,
+                [clone(cache) for cache in (caches * 2)[:stream_count]],
+                is_last_chunks,
+                n_timesteps,
+            )
+            assert wide_replay.call_count == replay_number
+            assert wide_replay.call_args.args[0].stream_count == (
+                4 if stream_count == 3 else stream_count
+            )
+            torch.testing.assert_close(
+                actual_outputs, expected_outputs, atol=1e-4, rtol=1e-4
+            )
     torch.npu.synchronize()
 
 
