@@ -407,6 +407,9 @@ class VocoderScheduler(SimpleScheduler[StagePayload, StagePayload]):
         return batch
 
 
+AudioPayload = dict[str, bytes | memoryview | list[int] | str | int]
+
+
 @dataclass(kw_only=True)
 class VocoderSentence:
     semantic_ids: torch.Tensor
@@ -432,6 +435,83 @@ def leading_silence_samples(samples: np.ndarray, sample_rate: int) -> int:
     threshold = min(power.max() * 0.001, full_scale**2 * 1e-5)
     active = (power > threshold) | (np.abs(frames).max(axis=1) > full_scale * 0.01)
     return max(0, int(active.argmax()) - 5) * frame_samples
+
+
+def pcm16_samples(waveform: torch.Tensor) -> torch.Tensor:
+    # note (XXXXRT666): the client will only add a container. Match its float32 clipping and truncation before host transfer.
+    return waveform.float().clamp(-1, 1).mul_(32767).to(torch.int16)
+
+
+class HostAudioCopy:
+    """Bring a vocoder batch's audio to the host with one non-blocking copy per sample format and one wait.
+
+    A pageable copy per request holds the CUDA driver until its decode finishes, which stalls event creation in the other stage threads of the process. The returned arrays are views that the next call overwrites.
+    """
+
+    def __init__(self) -> None:
+        self.buffers: dict[torch.dtype, torch.Tensor] = {}
+        self.copied = torch.cuda.Event()
+
+    def __call__(self, samples: list[torch.Tensor]) -> list[np.ndarray]:
+        hosts = []
+        for group in samples:
+            buffer = self.buffers.get(group.dtype)
+            if buffer is None or buffer.numel() < group.numel():
+                buffer = torch.empty(
+                    1 << (group.numel() - 1).bit_length(),
+                    dtype=group.dtype,
+                    pin_memory=True,
+                )
+                self.buffers[group.dtype] = buffer
+            else:
+                pass
+            host = buffer[: group.numel()]
+            host.copy_(group, non_blocking=True)
+            hosts.append(host.numpy())
+        self.copied.record()
+        self.copied.synchronize()
+        return hosts
+
+
+def waveform_payloads(
+    requests: list[VocoderRequest],
+    waveforms: list[list[torch.Tensor] | None],
+    sample_rate: int,
+    host_copy: HostAudioCopy | None = None,
+) -> list[AudioPayload]:
+    """Encode each request's audio; with host_copy, one cast and one host copy serve every request of a sample format."""
+    payloads: dict[int, AudioPayload] = {}
+    formats: dict[bool, list[int]] = {}
+    for index, (request, sentences) in enumerate(zip(requests, waveforms, strict=True)):
+        if sentences is None:
+            payloads[index] = {"sample_rate": sample_rate, "modality": "audio"}
+        elif host_copy is None or not sentences:
+            payloads[index] = request.waveform_payload(sentences, sample_rate)
+        else:
+            formats.setdefault(request.accepts_pcm16(sentences[0]), []).append(index)
+    batches = []
+    for use_pcm16, indexes in formats.items():
+        flat = torch.cat(
+            [sentence.reshape(-1) for index in indexes for sentence in waveforms[index]]
+        )
+        batches.append(pcm16_samples(flat) if use_pcm16 else flat.detach().float())
+    hosts = host_copy(batches) if host_copy is not None and batches else []
+    for (use_pcm16, indexes), host in zip(formats.items(), hosts, strict=True):
+        offset = 0
+        for index in indexes:
+            sentences = waveforms[index]
+            assert sentences is not None
+            count = sum(sentence.numel() for sentence in sentences)
+            samples = host[offset : offset + count]
+            offset += count
+            payloads[index] = requests[index].samples_payload(
+                # note (XXXXRT666): PCM payloads keep a view of their samples, and the next batch overwrites the pinned buffer.
+                samples.copy() if use_pcm16 else samples,
+                sentences[0].numel(),
+                sample_rate,
+                use_pcm16=use_pcm16,
+            )
+    return [payloads[index] for index in range(len(requests))]
 
 
 class VocoderRequest:
@@ -504,11 +584,10 @@ class VocoderRequest:
         else:
             pass
 
-    def audio(
-        self, sample_rate: int
-    ) -> dict[str, bytes | memoryview | list[int] | str | int]:
+    def take_waveforms(self) -> list[torch.Tensor] | None:
+        """This request's decoded sentences in text order; None when the stream already sent them."""
         if self.state.stream is not None and self.state.stream.emit_chunks:
-            return {"sample_rate": sample_rate, "modality": "audio"}
+            return None
         else:
             pass
         waveforms = (
@@ -521,31 +600,47 @@ class VocoderRequest:
         for row in self.rows:
             assert row.waveform is not None
             waveforms.append(row.waveform)
-        return self.waveform_payload(waveforms, sample_rate)
+        return waveforms
+
+    def accepts_pcm16(self, waveform: torch.Tensor) -> bool:
+        return (
+            waveform.is_cuda
+            and current_platform.is_cuda()
+            and bool(self.payload.request.metadata.get("accept_pcm16"))
+        )
 
     def waveform_payload(
         self, waveforms: list[torch.Tensor], sample_rate: int
-    ) -> dict[str, bytes | memoryview | list[int] | str | int]:
+    ) -> AudioPayload:
         if not waveforms:
             waveform = torch.zeros(0)
         elif len(waveforms) == 1:
             waveform = waveforms[0]
         else:
             waveform = torch.cat(waveforms)
-        use_pcm16 = (
-            waveform.is_cuda
-            and current_platform.is_cuda()
-            and self.payload.request.metadata.get("accept_pcm16")
-        )
+        use_pcm16 = self.accepts_pcm16(waveform)
         if use_pcm16:
-            # note (XXXXRT666): the client will only add a container. Match its float32 clipping and truncation before host transfer.
-            waveform = waveform.float().clamp(-1, 1).mul_(32767).to(torch.int16)
+            waveform = pcm16_samples(waveform)
         else:
             waveform = waveform.detach().float()
-        samples = waveform.cpu().numpy().reshape(-1)
+        return self.samples_payload(
+            waveform.cpu().numpy().reshape(-1),
+            waveforms[0].numel() if waveforms else 0,
+            sample_rate,
+            use_pcm16=use_pcm16,
+        )
+
+    def samples_payload(
+        self,
+        samples: np.ndarray,
+        first_sentence_samples: int,
+        sample_rate: int,
+        *,
+        use_pcm16: bool,
+    ) -> AudioPayload:
         stream = self.state.stream
         if samples.size and (stream is None or not stream.has_emitted_audio):
-            first_sentence = samples[: waveforms[0].numel()]
+            first_sentence = samples[:first_sentence_samples]
             samples = samples[leading_silence_samples(first_sentence, sample_rate) :]
             if stream is not None:
                 stream.has_emitted_audio = True
@@ -564,12 +659,18 @@ class VocoderRequest:
                 samples, sample_rate=sample_rate, modality="audio"
             )
 
-    def result(self, sample_rate: int) -> StagePayload:
+    def result(
+        self, sample_rate: int, audio: AudioPayload | None = None
+    ) -> StagePayload:
+        if audio is None:
+            audio = waveform_payloads([self], [self.take_waveforms()], sample_rate)[0]
+        else:
+            pass
         return StagePayload(
             request_id=self.payload.request_id,
             request=self.payload.request,
             data={
-                **self.audio(sample_rate),
+                **audio,
                 "usage": {
                     "prompt_tokens": self.prompt_tokens,
                     "completion_tokens": self.completion_tokens,
@@ -668,6 +769,7 @@ def create_vocoder_executor(
         vocoder_stream.wait_stream(torch.cuda.current_stream(resolved_device))
     else:
         vocoder_stream = None
+    host_copy = HostAudioCopy() if use_cuda_batches else None
 
     def vocode_batches(
         payloads: list[StagePayload], *, prefix: bool = False
@@ -771,9 +873,12 @@ def create_vocoder_executor(
                         OutgoingMessage(
                             request_id=payloads[0].request_id,
                             type="stream",
-                            data=requests[0].waveform_payload(
-                                decoded, synthesizer.sample_rate
-                            ),
+                            data=waveform_payloads(
+                                requests[:1],
+                                [decoded],
+                                synthesizer.sample_rate,
+                                host_copy,
+                            )[0],
                             metadata={"modality": "audio"},
                             on_sent=on_sent,
                         )
@@ -792,8 +897,15 @@ def create_vocoder_executor(
                 else nullcontext()
             )
             with result_context:
+                audios = waveform_payloads(
+                    requests,
+                    [request.take_waveforms() for request in requests],
+                    synthesizer.sample_rate,
+                    host_copy,
+                )
                 results = [
-                    request.result(synthesizer.sample_rate) for request in requests
+                    request.result(synthesizer.sample_rate, audio)
+                    for request, audio in zip(requests, audios, strict=True)
                 ]
             yield results
 
