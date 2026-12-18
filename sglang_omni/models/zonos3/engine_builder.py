@@ -182,7 +182,7 @@ class Zonos3EngineBuilder(
                 "nccl_port": self.nccl_port,
                 "supports_speculative_decoding": True,
                 "speculative_worker_class": self.speculative_worker_class,
-                "enable_async_decode": False,
+                "enable_async_decode": self.async_decode,
             }
 
     def pre_infra_setup(self, checkpoint_directory: str) -> None:
@@ -406,7 +406,9 @@ class Zonos3EngineBuilder(
                     steady_chunk_frames=self.vocoder_steady_chunk_frames,
                     vocabulary=chat_vocabulary(self.model_directory),
                 ),
-                "enable_async_decode": False,
+                # The draft worker decodes a drafted engine's requests and leaves the runner only their prefill.
+                "enable_async_decode": self.speculative_worker_class is not None
+                and self.async_decode,
                 "async_prefill": False,
                 "should_run_top_priority_stream": current_platform.is_cuda(),
             }

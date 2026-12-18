@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 class Zonos3ChatModelRunner(ModelRunner[Zonos3ChatRequestData]):
     """Samples on the device and advances each request's row state on the host every step."""
 
+    # A drafted request's verify embeds the text ids the previous round left on the device, so the next round can launch before the host records them.
+    supports_speculative_async_decode: bool = True
+
     def __init__(
         self,
         model_worker: ModelWorker,
