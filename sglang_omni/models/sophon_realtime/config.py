@@ -186,4 +186,6 @@ EntryClass = SophonRealtimeSpeechPipelineConfig
 Variants = {
     "speech": SophonRealtimeSpeechPipelineConfig,
     "text": SophonRealtimeThinkerPipelineConfig,
+    # note (BKtensor): imported only when a profile names it, so the Sophon Session kinds add nothing to other models' imports.
+    "cascade": "sglang_omni.models.sophon_realtime.cascade:SophonRealtimeCascadePipelineConfig",
 }
