@@ -6,9 +6,11 @@
 //   cosyvoice3_server --model-path DIR [--model-name NAME] [--host H]
 //       [--port P] [--max-queued-requests N] [--request-timeout-s S]
 //       [--allowed-local-media-path DIR]
+//       [--draft-model-path DIR [--draft-bits 4|6|8] [--draft-policy P]]
 //   cosyvoice3_server --supervised --model-kind cosyvoice3
 //       --model-directory DIR [--max-queued-requests N]
 //       [--request-timeout-s S] [--allowed-local-media-path DIR]
+//       [--draft-model-path DIR [--draft-bits 4|6|8] [--draft-policy P]]
 //
 // Request fields: input, model (the served name, when given), voice (or
 // speaker; only "default"), instructions, language (accepted, unused, as on
@@ -39,6 +41,7 @@
 #include <vector>
 
 #include "common/asr_service.h"
+#include "common/dflash_draft.h"
 #include "common/generation.h"
 #include "common/reference_audio.h"
 #include "common/reference_cache.h"
@@ -264,10 +267,11 @@ class CosyVoice3Service : public speech_service::SpeechServedModel {
 public:
   CosyVoice3Service(const std::filesystem::path &model_directory,
                     int max_queued_requests, double request_timeout_seconds,
-                    std::optional<std::filesystem::path> allowed_directory)
+                    std::optional<std::filesystem::path> allowed_directory,
+                    const omni_common::DraftOptions &draft)
       : SpeechServedModel(kMaxRequestBodyBytes, max_queued_requests,
                           request_timeout_seconds),
-        model_(model_directory),
+        model_(model_directory, draft),
         allowed_directory_(std::move(allowed_directory)) {}
 
 private:
@@ -370,16 +374,28 @@ private:
 
 int main(int argc, char **argv) {
   std::optional<std::filesystem::path> allowed_directory;
+  omni_common::DraftOptions draft;
   asr_service::ServedKind kind;
   kind.model_kind = "cosyvoice3";
   speech_service::AddSpeechFlags(
-      kind, [&allowed_directory](const std::filesystem::path &model_directory,
-                                 int max_queued_requests,
-                                 double request_timeout_seconds) {
+      kind, [&allowed_directory,
+             &draft](const std::filesystem::path &model_directory,
+                     int max_queued_requests, double request_timeout_seconds) {
         return std::make_unique<CosyVoice3Service>(
             model_directory, max_queued_requests, request_timeout_seconds,
-            allowed_directory);
+            allowed_directory, draft);
       });
+  for (auto &[flag, handler] : draft.Flags()) {
+    kind.flags[flag] = std::move(handler);
+  }
+  const auto check_speech_flags = std::move(kind.check_flags);
+  kind.check_flags = [check_speech_flags, &draft]() {
+    if (check_speech_flags) {
+      check_speech_flags();
+    } else {
+    }
+    draft.Check();
+  };
   speech_service::AddLocalMediaFlag(kind, allowed_directory);
   return asr_service::Serve(argc, argv, kind);
 }

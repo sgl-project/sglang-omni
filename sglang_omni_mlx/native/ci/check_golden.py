@@ -6,7 +6,8 @@ exact outputs per chip; other chips are gated on error rates within tolerance.
 Silero VAD and Sortformer golden files are checked within kernel tolerances.
 Voxtral TTS and Fish S2-Pro golden files hold seeded speech requests' codes,
 exact per chip.
-A request with draft_model_path ({"model": repo}) decodes with that DFlash draft.
+A request with draft_model_path ({"model": repo}) decodes with that draft:
+DFlash for the ASR models, DSpark for Fun-CosyVoice3.
 """
 
 from __future__ import annotations

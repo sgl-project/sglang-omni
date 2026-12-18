@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The DFlash draft for a target on the Qwen3 decoder (Qwen3-ASR, MOSS-TD,
 // ARK-ASR): a short Qwen3 decoder whose context is the target's hidden states,
-// proposing a block of tokens per round.
+// proposing a block of tokens per round. Its network and checkpoint checks are
+// shared with DSpark drafts.
 #pragma once
 
 #include <atomic>
@@ -42,7 +43,73 @@ struct DraftOptions {
   void Check() const;
 };
 
-struct LoadedDraft;
+// A Speculators draft checkpoint (DFlash or DSpark) as read from directory.
+struct DraftCheckpoint {
+  std::filesystem::path directory;
+  nlohmann::json config;
+  omni_common::WeightMap weights;
+
+  // Throws std::runtime_error unless the checkpoint stores name with shape.
+  void RequireShape(const std::string &name,
+                    const mlx::core::Shape &shape) const;
+};
+
+// Reads the Speculators draft in directory, refusing one whose network does
+// not fit the target: its hidden size, the target layers it reads (in
+// order), a causal block of at least two tokens, and the fc, hidden_norm,
+// norm, lm_head and d2t shapes.
+DraftCheckpoint ReadDraftCheckpoint(const std::filesystem::path &directory,
+                                    const Qwen3DecoderConfig &target);
+
+// The network DFlash and DSpark drafts share: a short Qwen3 decoder whose
+// context is the target's hidden states entering some of its layers, through
+// fc and hidden_norm, and whose block positions after the anchor are read
+// through norm and lm_head.
+class DraftNetwork {
+public:
+  DraftNetwork(DraftCheckpoint draft, const QuantizationBits &bits_for);
+
+  // Appends the first token_count positions of the target hidden states
+  // entering each aux layer, each [1, length, hidden], as context.
+  void AppendContext(const std::vector<mlx::core::array> &aux_hidden_states,
+                     int token_count,
+                     std::vector<omni_common::KVCache> &caches) const;
+  // AppendContext for several rows: each row's context is the token_counts
+  // positions from its row_starts in hidden states laid out as ForwardRows
+  // lays them out.
+  void AppendContext(
+      const std::vector<mlx::core::array> &aux_hidden_states,
+      const std::vector<int> &row_starts, const std::vector<int> &token_counts,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  // lm_head logits [rows, block_size - 1, draft vocabulary] after each row's
+  // anchor, from block_embeddings [1, rows * block_size, hidden]: each row's
+  // anchor, then mask tokens, at the positions after that row's context. The
+  // blocks' own keys and values leave the caches.
+  mlx::core::array BlockLogits(
+      const mlx::core::array &block_embeddings,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  std::vector<omni_common::KVCache> NewCaches() const {
+    return decoder_.NewCaches();
+  }
+  const omni_common::Checkpoint &checkpoint() const { return checkpoint_; }
+  // Target layers (0-indexed) whose entering hidden states form the context.
+  const std::vector<int> &aux_layers() const { return aux_layers_; }
+  // Tokens per block: the anchor and block_size - 1 proposals.
+  int block_size() const { return block_size_; }
+
+private:
+  omni_common::Checkpoint checkpoint_;
+  Qwen3Decoder decoder_;
+  std::vector<int> aux_layers_;
+  int block_size_;
+};
+
+// Throws std::runtime_error unless the target's and the draft's caches both
+// hold expected_offset positions: the prompt and every committed token but
+// the last.
+void CheckDraftAlignment(const std::vector<omni_common::KVCache> &caches,
+                         const std::vector<omni_common::KVCache> &draft_caches,
+                         int expected_offset);
 
 // A sequence prefilled alone, with the draft's context over its prompt, to
 // decode in a batch with others.
@@ -110,24 +177,12 @@ public:
           std::vector<omni_common::KVCache> &draft_caches) const;
   // Empty caches for the draft's context.
   std::vector<omni_common::KVCache> NewCaches() const {
-    return decoder_.NewCaches();
+    return network_.NewCaches();
   }
 
 private:
-  DFlashDraft(LoadedDraft draft, int quantization_bits, DraftPolicy policy);
+  DFlashDraft(DraftCheckpoint draft, int quantization_bits, DraftPolicy policy);
 
-  // Appends the first token_count positions of the target hidden states
-  // entering each aux layer, each [1, length, hidden], as context.
-  void AppendContext(const std::vector<mlx::core::array> &aux_hidden_states,
-                     int token_count,
-                     std::vector<omni_common::KVCache> &caches) const;
-  // AppendContext for several rows: each row's context is the token_counts
-  // positions from its row_starts in hidden states laid out as ForwardRows
-  // lays them out.
-  void AppendContext(
-      const std::vector<mlx::core::array> &aux_hidden_states,
-      const std::vector<int> &row_starts, const std::vector<int> &token_counts,
-      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
   // Proposes each row's target token ids after its anchor, int32 [rows,
   // block_size - 1], in one draft pass: each row's block is its anchor, then
   // mask tokens, at the positions after that row's context.
@@ -135,13 +190,9 @@ private:
       const Qwen3Decoder &target, const std::vector<int> &anchor_ids,
       const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
 
-  omni_common::Checkpoint checkpoint_;
-  Qwen3Decoder decoder_;
-  // Target layers (0-indexed) whose entering hidden states form the context.
-  std::vector<int> aux_layers_;
-  // Tokens per block: the anchor and block_size - 1 proposals.
-  int block_size_;
+  // Read from the checkpoint before network_ takes it.
   int mask_token_id_;
+  DraftNetwork network_;
   DraftPolicy policy_;
   // Note (XXXXRT666): the plain decoding speed the last probe measured, kept
   // for the next requests so that each does not pay for a probe of its own
