@@ -42,6 +42,8 @@ EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
 EXECUTOR_MODEL = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
 VISION_MODEL = os.environ.get("VISION_MODEL", EXECUTOR_MODEL)
+VISION_URL = os.environ.get("VISION_BASE_URL", EXECUTOR_URL)
+VISION_REASONING = os.environ.get("VISION_REASONING") or None
 ASR_URL = os.environ.get("ASR_BASE_URL", "http://127.0.0.1:28902/v1")
 ASR_MODEL = os.environ.get("ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")
 FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
@@ -294,12 +296,15 @@ class Gateway:
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.speech_end, self.last_action_t = since, None
+        separate = vision and VISION_URL != EXECUTOR_URL
         self.executor = Executor(
-            EXECUTOR_URL,
+            VISION_URL if vision else EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
             self.tabs,
             self.on_executor_event,
             self.ask_confirm,
+            key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            reasoning=VISION_REASONING if vision else None,
         )
         self.executor.may_act.set()
 

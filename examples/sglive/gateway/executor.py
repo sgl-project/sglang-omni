@@ -91,6 +91,7 @@ IGNORED = "ignored"
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
+REASONING_TOKENS = int(os.environ.get("REASONING_TOKENS", "2000"))
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -145,9 +146,9 @@ XY = {
 }
 
 
-def executor_headers() -> dict[str, str]:
+def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
-    key = os.environ.get("EXECUTOR_API_KEY", "").strip()
+    key = os.environ.get(key_variable, "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
@@ -389,10 +390,22 @@ class Executor:
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
     )
     claude: anthropic.AsyncAnthropic | None = None
+    key_variable: str = "EXECUTOR_API_KEY"
+    # A reasoning model's effort level; its thinking comes out of the same max_tokens budget.
+    reasoning: str | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
             self.claude = anthropic.AsyncAnthropic()
+
+    def request(self, body: dict) -> dict:
+        if self.reasoning:
+            body.pop("chat_template_kwargs", None)
+            body.update(
+                reasoning_effort=self.reasoning,
+                max_tokens=body["max_tokens"] + REASONING_TOKENS,
+            )
+        return body
 
     @property
     def page(self) -> Page:
@@ -469,8 +482,8 @@ class Executor:
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=body,
-            headers=executor_headers(),
+            json=self.request(body),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -629,8 +642,8 @@ class Executor:
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=body,
-            headers=executor_headers(),
+            json=self.request(body),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
