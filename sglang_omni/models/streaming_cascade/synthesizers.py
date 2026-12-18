@@ -35,6 +35,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_SYNTHESIZED,
     REPLY_TRUNCATED,
     RESUME_OUTPUT,
     SPEECH_ERROR,
@@ -190,6 +191,7 @@ class TurnSpeaker(Replier):
                 fields[REPLY_TRUNCATED] = True
             else:
                 pass
+            emit(control_chunk(REPLY_SYNTHESIZED, turn=turn))
             emit(control_chunk(TURN_DONE, turn=turn, **fields))
 
         async def speak_then_end(turn: int) -> None:
