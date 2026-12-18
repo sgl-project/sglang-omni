@@ -71,6 +71,9 @@ func (item *taskItem) record(snap harness.Snapshot) {
 	}
 	if !snap.Started.Equal(old.Started) {
 		item.noDiff = false
+		item.followedSteps = 0
+	} else if len(snap.Words) > len(old.Words) {
+		item.followedSteps = len(old.Steps)
 	}
 	item.snap = snap
 	item.know(snap)

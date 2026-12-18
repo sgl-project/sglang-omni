@@ -81,7 +81,8 @@ func (a *app) parkTaskSpeech(slot **waitingTaskDraft, text, selection string, ta
 func (a *app) editTaskDraft(to string) {
 	a.clearEmptyTaskDraft()
 	if to != "" && a.panel.open && !a.panel.draft && a.panel.current == to && a.panelVisible() {
-		a.tasks.to, a.panel.draft = to, true
+		// Typing in an auto-opened card selects it just like a manual open.
+		a.tasks.to, a.panel.draft, a.panel.selected = to, true, true
 		a.syncHotkeys()
 	}
 }

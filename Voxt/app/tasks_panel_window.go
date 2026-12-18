@@ -52,6 +52,7 @@ func (a *app) syncTaskPanel() {
 		}
 		return
 	}
+	a.syncCapsule()
 	if !a.overlayNative() {
 		return // tests: the state is enough
 	}

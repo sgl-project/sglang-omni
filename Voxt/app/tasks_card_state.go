@@ -42,6 +42,7 @@ type taskViewState struct {
 	// of its plan done, Now the item of the plan it is on, Step its last
 	// step in words with that step's own StepTime, and Progress what it
 	// said last.
+	denied    bool    // the current status is a refusal
 	planIndex int     // One-based, zero when the task has no current plan item.
 	StepOf    string  `json:"step_of"`
 	Fraction  float32 `json:"fraction"`
@@ -96,6 +97,7 @@ type taskStateInput struct {
 	ID, Title, Dir, Home string
 	Turns                []taskTurn
 	Snapshot             harness.Snapshot
+	FollowedSteps        int
 	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
 	Reports              bool // the answer only says what it did to files
@@ -252,8 +254,8 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 		task.Progress = translator.N(s.Background, "%d command still runs.", "%d commands still run.", s.Background)
 	}
 	var previous harness.Step
-	retry := 0
-	for _, step := range s.Steps {
+	retry, last := 0, 0
+	for i, step := range s.Steps {
 		file := step.Tool == "write" || step.Tool == "edit"
 		if file && (previous.Failed || previous.Denied) && previous.Tool == step.Tool &&
 			previous.Detail == step.Detail && previous.Input == step.Input && previous.ID != "" && step.ID != "" {
@@ -269,7 +271,7 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 		} else {
 			retry = 0
 		}
-		previous = step
+		previous, last = step, i+1
 		var text string
 		if step.Tool == "bash" {
 			if d := oneLine(stepArgs(step).Description); d != "" {
@@ -296,9 +298,13 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 		task.Details = append(task.Details, plainText(text))
 	}
 	if s.State == harness.Working && previous.Denied {
-		task.Status = translator.T("Denied")
-		if previous.Tool == "write" || previous.Tool == "edit" {
-			task.Status = translator.T("Denied · file not written")
+		// A follow-up leaves the refused call in Details, not in the headline.
+		if last > in.FollowedSteps {
+			task.denied = true
+			task.Status = translator.T("Denied")
+			if previous.Tool == "write" || previous.Tool == "edit" {
+				task.Status = translator.T("Denied · file not written")
+			}
 		}
 		task.StepOf, task.Now, task.Step, task.StepTime, task.Progress = "", "", "", "", ""
 		task.planIndex, task.Fraction = 0, 0

@@ -49,6 +49,8 @@ type taskPanelInput struct {
 	Tasks                   []taskViewState // the panel's, in tab order
 	Question                int
 	Shortcut                string // the task shortcut, as it reads
+	KeptDraft               bool
+	UnreadResults           int
 }
 
 func buildTaskPanelViewState(translator *i18n.Translator, in taskPanelInput) taskPanelViewState {
@@ -78,33 +80,64 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 	if len(in.Tasks) == 0 {
 		return taskPanelCapsule{}
 	}
-	first, n, same := in.Tasks[0], len(in.Tasks), 0
+	first := in.Tasks[0]
 	for _, task := range in.Tasks {
 		if task.ID == in.Current {
 			first = task
 			break
 		}
 	}
-	for _, task := range in.Tasks {
-		if task.Tone == first.Tone {
-			same++
+	title := cutTitle(oneLine(plainText(first.Title)), 18)
+	if in.KeptDraft {
+		label := translator.T("Draft")
+		if in.Current != "" && title != "" {
+			label = title + " · " + label
 		}
+		return taskPanelCapsule{Text: label, Tone: toneWait}
 	}
-	capsule := taskPanelCapsule{Text: first.Status, Tone: first.Tone}
-	switch {
-	case first.Tone == toneNeed:
-		capsule.Hint = in.Shortcut
-		if n > 1 {
-			capsule.Text = translator.N(same, "%d tasks · %d needs you", "%d tasks · %d need you", n, same)
+	capsule := taskPanelCapsule{Text: first.Status, Tone: first.Tone, Fraction: first.Fraction}
+	if first.denied {
+		capsule.Text = translator.T("Denied")
+		if title != "" {
+			capsule.Text = title + " · " + capsule.Text
 		}
-	case first.Tone == toneFail && n > 1:
-		capsule.Text = translator.T("%d tasks · %d failed", n, same)
-	case first.Running:
-		capsule.Fraction = first.Fraction
-		if n > 1 {
-			capsule.Text = translator.T("%d tasks", n)
-			capsule.Fraction = 0
-		} else if first.Tone == toneWork {
+		return capsule
+	}
+	if first.Tone == toneNeed {
+		capsule.Hint = in.Shortcut
+	}
+	if n := len(in.Tasks); n > 1 {
+		// Keep the count for tasks without a title.
+		if title == "" {
+			same := 0
+			for _, task := range in.Tasks {
+				if task.Tone == first.Tone {
+					same++
+				}
+			}
+			switch first.Tone {
+			case toneNeed:
+				capsule.Text = translator.N(same, "%d tasks · %d needs you", "%d tasks · %d need you", n, same)
+			case toneFail:
+				capsule.Text = translator.T("%d tasks · %d failed", n, same)
+			default:
+				capsule.Text = translator.T("%d tasks", n)
+			}
+			return capsule
+		}
+		if first.Tone == toneWait {
+			capsule.Text = translator.T("Done")
+			if in.UnreadResults > 1 {
+				capsule.Hint = "+" + itoa(in.UnreadResults-1)
+			}
+		} else if first.Tone == toneWork && first.planIndex > 0 {
+			capsule.Text = itoa(first.planIndex) + "/" + itoa(len(first.Todos))
+		}
+		capsule.Text = title + " · " + capsule.Text
+		return capsule
+	}
+	if first.Running && first.Tone != toneNeed {
+		if first.Tone == toneWork {
 			// Leave room for the count and time even with a long action.
 			switch {
 			case first.planIndex > 0:
@@ -116,8 +149,6 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 			}
 		}
 		capsule.Text += " · " + first.Time
-	case n > 1:
-		capsule.Text = translator.T("%d tasks", n)
 	}
 	return capsule
 }
@@ -128,6 +159,7 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 	in := taskPanelInput{
 		Open: a.panel.open, Drafting: a.panel.draft, Focused: a.panel.keyed, Current: a.panel.current,
 		Draft: a.tasksPageModel(now).taskDraftViewState, Question: a.panel.question,
+		KeptDraft: !a.panel.open && a.tasksUI.draft != "",
 	}
 	if keys := a.prefs.Features.Task.Keys; keys != "" {
 		in.Shortcut = uitext.HotkeyTextFor(translator, keys)
@@ -148,7 +180,11 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 		}
 	}
 	for _, item := range a.panelTasks() {
-		in.Tasks = append(in.Tasks, buildTaskViewState(translator, a.taskInput(item, now)))
+		task := buildTaskViewState(translator, a.taskInput(item, now))
+		in.Tasks = append(in.Tasks, task)
+		if item.unseen && task.Tone == toneWait {
+			in.UnreadResults++
+		}
 	}
 	state := buildTaskPanelViewState(translator, in)
 	if in.Open {

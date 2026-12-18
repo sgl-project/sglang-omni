@@ -65,10 +65,10 @@ type taskItem struct {
 	turns   []taskTurn
 	snap    harness.Snapshot
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
-	sessions []string
-	private  bool // never save this conversation, even if history is turned back on
-	// context went along with the words that began the last turn.
-	context string
+	sessions      []string
+	private       bool   // never save this conversation, even if history is turned back on
+	context       string // sent with the first words of the last turn
+	followedSteps int    // steps already present when a follow-up was sent
 	// Insert needs both the app and the helper’s original field and selection.
 	// Neither is saved with the task.
 	target        proto.App
@@ -78,6 +78,7 @@ type taskItem struct {
 	sendStopped   bool      // Stop took precedence before the words reached the runtime.
 	resumeStarted time.Time // first words of this turn are a generated resume request
 	waitingDraft  *waitingTaskDraft
+	unseen        bool            // a result or failure the panel hasn't shown yet
 	sleeping      <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something; asks tells whether it runs with Ask me first, and gone
@@ -537,7 +538,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {

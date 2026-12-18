@@ -110,7 +110,11 @@ func (a *app) taskFolderChanged(item *taskItem) {
 			item.files, item.undo = files, undo
 			// A snapshot compares metadata inside this folder only. Never
 			// infer a successful or failed write from the answer or tool name.
-			item.noDiff = len(files) == 0 && taskGives(item.snap) && len(item.snap.Steps) > 0
+			item.noDiff = len(files) == 0 && taskGives(item.snap) &&
+				slices.ContainsFunc(item.snap.Steps, func(step harness.Step) bool {
+					// A refused write already has its own explicit outcome.
+					return !step.Denied || (step.Tool != "write" && step.Tool != "edit")
+				})
 			a.saveTasks()
 		})
 	})

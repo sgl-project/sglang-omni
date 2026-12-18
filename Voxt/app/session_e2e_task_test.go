@@ -111,8 +111,8 @@ func TestTaskInsertAfterSwitch(t *testing.T) {
 	}
 }
 
-// Drive the actual card controls and session manager, with fake audio and ASR.
-func TestTaskCardVoice(t *testing.T) {
+func newVoiceTaskCard(t *testing.T) (*sessionApp, *ui.Tester, *[]*fakeTask) {
+	t.Helper()
 	_, keys, _ := fileSetup(t, "more detail", &fakeChat{text: "More detail."})
 	a := newSessionApp(t, helpertest.Opt("selection", "unrelated text"), func(s *settings.Settings) {
 		s.Audio.Sounds = false
@@ -123,12 +123,18 @@ func TestTaskCardVoice(t *testing.T) {
 	a.taskSpoken("write a plan", "", panelNotes, "original", "")
 	a.sendTask()
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 && !a.tasks.sending })
-	item := a.tasks.items[0]
 	tt := hudTester(func(c *ui.Context) {
 		state := a.taskPanelModel(time.Now())
 		taskPanelView(c, &state, a.app, &a.tasksUI, a.taskPanelLook())
 	}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
 	tt.SetFocused(true)
+	return a, tt, runs
+}
+
+// Drive the actual card controls and session manager, with fake audio and ASR.
+func TestTaskCardVoice(t *testing.T) {
+	a, tt, runs := newVoiceTaskCard(t)
+	item := a.tasks.items[0]
 	checkCard := func() {
 		t.Helper()
 		if !a.panelVisible() || !a.panel.draft || a.panel.current != item.id || a.overlayModeNow() != ovHidden || a.pillModeNow(ovHidden) != ovHidden {
@@ -182,5 +188,53 @@ func TestTaskCardVoice(t *testing.T) {
 	}
 	if len(*runs) != 1 || len((*runs)[0].said) != 2 || item.target != panelNotes || item.field != "original" {
 		t.Fatal("wrong conversation or insertion target")
+	}
+}
+
+// An approval can open a card without selecting it. Speaking on that card
+// should keep it open just like typing a follow-up.
+func TestTaskCardVoiceAfterRefusal(t *testing.T) {
+	a, tt, runs := newVoiceTaskCard(t)
+	item, run := a.tasks.items[0], (*runs)[0]
+	for i, id := range []string{"first", "second", "third"} {
+		if i > 0 {
+			click(t, tt, "Close")
+		}
+		step := harness.Step{ID: id, Tool: "write", Detail: "report.txt", Input: `{"file_path":"/tmp/report.txt"}`}
+		change(a.app, item, func(s *harness.Snapshot) {
+			s.State, s.Asks = harness.Asking, []harness.Ask{{ID: id, Step: step}}
+			s.Steps = append(s.Steps, step)
+		})
+		if !a.panel.open || a.panel.keyed || a.panel.current != item.id {
+			t.Fatal("approval should open on the original task without taking focus")
+		}
+		a.panelFocused(true)
+		click(t, tt, "Don't allow")
+		if run.did[len(run.did)-1] != "refuse "+id {
+			t.Fatal(run.did)
+		}
+		change(a.app, item, func(s *harness.Snapshot) {
+			s.State, s.Asks = harness.Working, nil
+			s.Steps[len(s.Steps)-1].Denied = true
+		})
+		a.panelFocused(true)
+		click(t, tt, "Record")
+		a.pump("recording", func() bool { return a.sess.State == session.Recording })
+		a.speak()
+		click(t, tt, "Stop recording")
+		a.pump("review", func() bool { return a.sess.State.Ended() })
+		if a.tasks.to != item.id || a.tasksUI.draft != "More detail." || len(run.said) != i+1 {
+			t.Fatalf("unexpected voice draft %q for %q", a.tasksUI.draft, a.tasks.to)
+		}
+		click(t, tt, "Send")
+		a.pump("follow-up", func() bool { return !a.tasks.sending })
+		frames(tt)
+		t.Logf("%s: sent=%d open=%v stop=%v", id, len(run.said), a.panel.open, hasExact(tt, "Stop"))
+		if !a.panel.open || !a.panelVisible() || a.panel.current != item.id || !hasExact(tt, "Stop") {
+			t.Fatal("voice follow-up lost the original card or Stop")
+		}
+		if len(*runs) != 1 || len(run.said) != i+2 || run.said[i+1].words != "More detail." || item.target != panelNotes || item.field != "original" {
+			t.Fatal("wrong conversation, words or insertion target")
+		}
 	}
 }

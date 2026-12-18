@@ -135,7 +135,51 @@ func (a *app) panelDraft() {
 	a.syncTaskPanel()
 }
 
-// Keep the selected task in the capsule until the user reopens it.
+// The folded panel has one target for its label, click and voice shortcut.
+// Keep the tab order intact and never switch an open card here.
+func (a *app) syncCapsule() {
+	p := &a.panel
+	if p.open {
+		if item := a.task(p.current); item != nil {
+			item.unseen = false
+		}
+		return
+	}
+	if a.tasksUI.draft != "" {
+		p.current = a.tasks.to
+		return
+	}
+	// Don't retarget under the pointer or before a new send's first snapshot.
+	if current := a.task(p.current); current != nil && (p.hover || current.snap.State == "") {
+		return
+	}
+	var best *taskItem
+	priority := 0
+	for _, item := range a.panelTasks() {
+		rank := 0
+		switch {
+		case item.snap.State == harness.Asking:
+			rank = 4
+		case item.unseen && item.snap.State == harness.Failed:
+			rank = 3
+		case item.unseen:
+			rank = 2
+		case item.snap.State.Busy():
+			rank = 1
+		}
+		prefer := item.id == p.current
+		if item.unseen && best != nil {
+			prefer = item.snap.Ended.After(best.snap.Ended)
+		}
+		if best == nil || rank > priority || rank == priority && prefer {
+			best, priority = item, rank
+		}
+	}
+	if best != nil {
+		p.current = best.id
+	}
+}
+
 func (a *app) panelFold() {
 	if a.taskVoiceOnCard() {
 		a.cancelSession()
@@ -151,7 +195,7 @@ func (a *app) panelFold() {
 		}
 	}
 	p.fromList = false
-	p.selected, p.open, p.keyed = false, false, false
+	p.selected, p.open, p.keyed, p.hover = false, false, false, false
 	if p.draft {
 		p.draft = false
 		a.clearEmptyTaskDraft()
@@ -206,6 +250,9 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	p, snap := &a.panel, item.snap
 	if !slices.Contains(p.ids, item.id) {
 		return
+	}
+	if old.State != snap.State || !old.Started.Equal(snap.Started) {
+		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
 	}
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
@@ -267,7 +314,7 @@ func (a *app) panelFocused(on bool) {
 	a.syncTaskPanel()
 }
 
-// Hover only enables the insert and copy shortcuts.
+// Keep the capsule target and its shortcuts together until the pointer leaves.
 func (a *app) panelHovered(on bool) {
 	if pw := &a.panel.win; !on && pw.w != nil && pw.shown {
 		// note (Xinhao Tan): the UI marks hover only when the pointer moves, so a face that changed or a window that resized under a still pointer reads as left.
@@ -278,6 +325,9 @@ func (a *app) panelHovered(on bool) {
 		return
 	}
 	a.panel.hover = on
+	if !on && !a.panel.open {
+		a.post(a.syncTaskPanel)
+	}
 	a.post(a.syncHotkeys) // r and c bind while the pointer is on an ended task's card
 }
 
@@ -344,6 +394,7 @@ func (a *app) taskMicrophone() {
 	// No target: clicking the microphone shouldn't read another app's selection.
 	a.tasks.heardFor = a.tasks.to
 	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
+		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
 		a.panel.micSession = id
 	}
 }

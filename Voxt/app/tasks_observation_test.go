@@ -125,3 +125,25 @@ func TestTasksFileObservationLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestTasksRefusedWriteObservation(t *testing.T) {
+	for _, tool := range []string{"write", "edit", "mixed"} {
+		t.Run(tool, func(t *testing.T) {
+			a, tt, _ := newTasksApp(t)
+			folderOf(t, a, map[string]string{"a.txt": "before"})
+			item := send(t, a, tt, "Update a.txt")
+			change(a, item, func(s *harness.Snapshot) {
+				s.Steps = []harness.Step{{Tool: tool, Detail: "a.txt", Denied: true}}
+				if tool == "mixed" {
+					s.Steps[0].Tool = "write"
+					s.Steps = append(s.Steps, harness.Step{Tool: "bash", Done: true})
+				}
+			})
+			answer(a, item, "Cancelled.")
+			tt = openListedTask(t, a, tt, item)
+			if !hasExact(tt, "Cancelled.") || hasExact(tt, noDiffNote) != (tool == "mixed") {
+				t.Fatal(tt.Texts())
+			}
+		})
+	}
+}

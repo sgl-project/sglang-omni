@@ -308,14 +308,28 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 			return // Review the transcript before sending it.
 		}
 		ui.Spacer(c)
+		stop := draft.CanStop && c.Shortcut(ui.Cmd, ui.KeyPeriod)
 		if draft.CanStop && strings.TrimSpace(local.draft) == "" {
-			if cardPrimary(c.Key("stop"), i18n.T("Stop"), i18n.T("Stop"), true) || c.Shortcut(ui.Cmd, ui.KeyPeriod) {
-				actions.stopTask(draft.To)
-			}
-		} else if taskSendButton(c, draft, ready) {
+			stop = taskStopButton(c.Key("stop")) || stop
+		} else if taskSendButton(c, draft, ready) && !stop {
 			actions.sendTask()
 		}
+		if stop {
+			actions.stopTask(draft.To)
+		}
 	})
+}
+
+func taskStopButton(c *ui.Context) bool {
+	button := ui.ButtonBase(c).Size(layout.CardBtn, layout.CardBtn).Radius(layout.CardBtn / 2).Center().Shrink(0).
+		Label(i18n.T("Stop")).Tooltip(i18n.T("Stop task") + " (⌘.)")
+	fill := c.Theme().Accent
+	if button.Hovered() {
+		fill = c.Theme().AccentHover
+	}
+	return button.Background(fill).Children(func() {
+		ui.Box(c).Size(10, 10).Radius(2).Background(c.Theme().AccentText)
+	}).Clicked()
 }
 
 func taskSendButton(c *ui.Context, draft *taskDraftViewState, ready bool) bool {

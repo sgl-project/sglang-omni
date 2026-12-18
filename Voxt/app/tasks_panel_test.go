@@ -451,7 +451,7 @@ func TestTaskPanelInlineFollowUp(t *testing.T) {
 	}
 }
 
-func TestTaskPanelKeepsSelection(t *testing.T) {
+func TestTaskPanelPrioritizesUnreadResult(t *testing.T) {
 	r := newPanelRig(t)
 	first, second := r.begin("first"), r.begin("second")
 	answer(r.a, second, "done")
@@ -463,8 +463,8 @@ func TestTaskPanelKeepsSelection(t *testing.T) {
 		t.Fatal("hover or an older result reopened the panel")
 	}
 	r.a.reopenTaskPanel()
-	if !r.a.panel.open || r.a.panel.current != second.id {
-		t.Fatal("the wrong task reopened")
+	if !r.a.panel.open || r.a.panel.current != first.id {
+		t.Fatal("the newest unread result did not reopen")
 	}
 	frames(r.tt)
 	click(t, r.tt, "New task")
@@ -489,7 +489,7 @@ func TestTaskPanelSeveral(t *testing.T) {
 		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "1", Questions: []harness.Question{{ID: "who", Text: "Who is it for?"}}}}
 	})
 	view := r.view()
-	if view.Capsule.Text != "2 tasks · 1 needs you" || len(view.Tabs) != 2 || view.Tabs[0].ID != first.id || view.Card.ID != second.id {
+	if view.Capsule.Text != "write the notice · Needs your answer" || len(view.Tabs) != 2 || view.Tabs[0].ID != first.id || view.Card.ID != second.id {
 		t.Fatalf("two tasks: %+v, tabs %+v", view.Capsule, view.Tabs)
 	}
 	a.panelTaskKey()
