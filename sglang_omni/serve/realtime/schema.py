@@ -63,6 +63,9 @@ class ImageFormat(TypedDict):
     max_bytes: int
     max_frames_per_unit: int
     max_slice_nums: int
+    default_max_slice_nums: int
+    max_stack_frames: int
+    max_stack_slice_nums: int
 
 
 class TurnDetectionConfig(TypedDict, total=False):
@@ -235,6 +238,7 @@ class SessionExtension(TypedDict, total=False):
     max_slice_nums: Annotated[int, Field(ge=1)]
     # Options of the Session's nodes by node name, for a graph whose nodes take options (a cascade).
     nodes: dict[str, dict[str, object]]
+    stack_frames: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
 
 

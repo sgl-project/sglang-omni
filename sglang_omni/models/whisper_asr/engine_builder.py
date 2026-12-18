@@ -10,9 +10,11 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
 
 import torch
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 
+from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.model_runner.whisper_prefill_cuda_graph_runner import (
@@ -26,6 +28,13 @@ from sglang_omni.models.whisper_asr.encoder_service import (
 from sglang_omni.models.whisper_asr.request_builders import (
     MAX_PREV_CONTEXT_TOKENS,
     WhisperASRRequestData,
+)
+from sglang_omni.models.whisper_asr.shared_cross_attention import (
+    WhisperSharedCrossAttentionController,
+    WhisperSharedCrossAttentionModelRunner,
+)
+from sglang_omni.models.whisper_asr.shared_cross_attention_descriptors import (
+    unsupported_shared_cross_attention_reason,
 )
 from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
 from sglang_omni.models.whisper_asr.text_streaming import (
@@ -43,6 +52,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     build_default_prefill_cuda_graph_bs,
 )
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.cpu import effective_cpu_count
 
 if TYPE_CHECKING:
@@ -206,6 +216,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         mem_fraction_static: float,
         enable_encoder_cuda_graph: bool = False,
         enable_dense_prefill_cuda_graph: bool = False,
+        enable_shared_beam_cross_attention: bool = False,
         cpu_intra_op_threads: int | None = None,
         encoder_graph_batch_buckets: list[int] | None = None,
         request_build_max_workers: int = 8,
@@ -249,6 +260,9 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         self.mem_fraction_static = mem_fraction_static
         self.enable_encoder_cuda_graph = bool(enable_encoder_cuda_graph)
         self.enable_dense_prefill_cuda_graph = bool(enable_dense_prefill_cuda_graph)
+        self.enable_shared_beam_cross_attention = bool(
+            enable_shared_beam_cross_attention
+        )
         self.cpu_intra_op_threads: int | None = cpu_intra_op_threads
         if cpu_intra_op_threads is not None and cpu_intra_op_threads < 1:
             raise ValueError("cpu_intra_op_threads must be positive")
@@ -290,11 +304,12 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         self.audio_encoder_service: WhisperPreLMEncoderService | None = None
         self.sglang_runner: SGLModelRunner | None = None
         self.start_of_transcript: WhisperStartOfTranscript | None = None
+        self.shared_cross_attention: WhisperSharedCrossAttentionController | None = None
         self.draft_checkpoint: TemporaryDirectory[str] | None = None
         self.speculative_num_steps = 0
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
-        from transformers import AutoConfig, AutoProcessor, GenerationConfig
+        from transformers import AutoConfig, AutoProcessor
 
         self.processor = AutoProcessor.from_pretrained(checkpoint_dir)
         self.tokenizer = self.processor.tokenizer
@@ -332,6 +347,87 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             device=model.model.decoder.embed_tokens.weight.device,
         )
         model.start_of_transcript = self.start_of_transcript
+        if self.enable_shared_beam_cross_attention:
+            sglang_runner = model_worker.model_runner
+            num_heads = int(model.config.decoder_attention_heads)
+            head_dim = int(model.config.d_model) // num_heads
+            cross_attention_layers = [
+                layer.encoder_attn.attn for layer in model.model.decoder.layers
+            ]
+            reason = unsupported_shared_cross_attention_reason(
+                sglang_runner,
+                num_heads=num_heads,
+                head_dim=head_dim,
+                cross_attention_layers=cross_attention_layers,
+                has_draft_model=self.draft_checkpoint is not None,
+                enable_torch_compile=bool(server_args.enable_torch_compile),
+            )
+            if reason is not None:
+                logger.warning(
+                    f"enable_shared_beam_cross_attention is set but unsupported "
+                    f"({reason}); falling back to standard cross-attention."
+                )
+            else:
+                resolved_server_args = resolved_view(server_args)
+                decode_max_batch_size = (
+                    resolved_server_args.cuda_graph_config.decode.max_bs or 0
+                )
+                resolved_max_running_requests = (
+                    resolved_server_args.max_running_requests or 0
+                )
+                max_groups = max(
+                    self.max_running_requests,
+                    int(resolved_max_running_requests),
+                    int(sglang_runner.req_to_token_pool.size),
+                    int(decode_max_batch_size),
+                )
+                controller = WhisperSharedCrossAttentionController(
+                    req_to_token=sglang_runner.req_to_token_pool.req_to_token,
+                    token_to_kv_pool=sglang_runner.token_to_kv_pool,
+                    num_heads=num_heads,
+                    head_dim=head_dim,
+                    max_groups=max_groups,
+                    device=model.model.decoder.embed_tokens.weight.device,
+                )
+                controller.install_flashinfer_hooks(
+                    sglang_runner, sglang_runner.attn_backend
+                )
+                model.set_shared_cross_attention(controller)
+                self.shared_cross_attention = controller
+                logger.info(
+                    f"Installed Whisper shared beam cross-attention "
+                    f"(num_heads={num_heads}, head_dim={head_dim}, "
+                    f"max_groups={max_groups})."
+                )
+        else:
+            pass
+
+    def post_cuda_graph_setup(
+        self,
+        model: torch.nn.Module,
+        server_args: ServerArgs,
+    ) -> None:
+        del model, server_args
+        if self.shared_cross_attention is not None:
+            assert self.sglang_runner is not None
+            self.shared_cross_attention.finish_capture()
+            self.shared_cross_attention.install_decode_graph_gate(self.sglang_runner)
+        else:
+            pass
+
+    def make_model_runner(
+        self,
+        model_worker: ModelWorker,
+        output_proc: SGLangOutputProcessor,
+    ) -> ModelRunner[WhisperASRRequestData]:
+        if self.shared_cross_attention is not None:
+            return WhisperSharedCrossAttentionModelRunner(
+                model_worker,
+                output_proc,
+                shared_cross_attention=self.shared_cross_attention,
+            )
+        else:
+            return super().make_model_runner(model_worker, output_proc)
 
     def setup_model_resources(
         self,

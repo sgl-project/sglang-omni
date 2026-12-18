@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal, Mapping, TypedDict, TypeVar, overload
 
 import numpy as np
 import torch
+from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
 
 from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH
 from sglang_omni.models.qwen3_tts.codec_state_arena import (
@@ -1455,20 +1456,28 @@ class Qwen3TTSStreamingVocoderScheduler(
         self.initial_decode_graphs.capture()
         for holder in self.followup_graph_holders:
             holder.capture()
-        for holder in self.followup_incremental_graph_holders:
-            holder.capture()
-        if self.initial_incremental_decode_graphs is not None:
-            self.initial_incremental_decode_graphs.capture()
-        else:
-            pass
-        if self.initial_window_decode_graphs is not None:
-            self.initial_window_decode_graphs.capture()
-        else:
-            pass
-        if self.initial_tail_decode_graphs is not None:
-            self.initial_tail_decode_graphs.capture()
-        else:
-            pass
+        runners = (
+            *self.followup_incremental_graph_holders,
+            self.initial_incremental_decode_graphs,
+            self.initial_window_decode_graphs,
+            self.initial_tail_decode_graphs,
+        )
+        # note (swsqy): GC can unload a Triton kernel's CUDA module during capture and invalidate the graph. Freeze once to avoid full collections between runners.
+        freeze_once = current_platform.is_cuda() and any(
+            runner is not None and runner.configured and not runner.capture_complete
+            for runner in runners
+        )
+        collection_guard = (
+            freeze_gc(enable_cudagraph_gc=False)
+            if freeze_once
+            else contextlib.nullcontext()
+        )
+        with collection_guard:
+            for runner in runners:
+                if runner is not None:
+                    runner.capture(gc_frozen=freeze_once)
+                else:
+                    pass
         # note (ratish): whole requests step through the window graphs and batch on the initial
         # worker; a server whose windows failed to capture decodes them whole, as before.
         self.decodes_whole_requests = bool(

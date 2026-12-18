@@ -10,6 +10,7 @@
 //
 //   cosyvoice3_synthesize --model-path DIR --text TEXT [--instructions I]
 //       [--reference-audio ref.wav [--reference-text T]]
+//       [--draft-model-path DIR [--draft-bits 4|6|8] [--draft-policy P]]
 //       [--seed N] [--temperature T] [--top-p P] [--top-k K]
 //       [--repetition-penalty R] [--max-new-tokens N] [--output out.wav]
 //       [--tokens-output tokens.json] [--tokens-input tokens.json]
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include "common/audio.h"
+#include "common/dflash_draft.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
@@ -48,6 +50,8 @@ double SecondsSince(std::chrono::steady_clock::time_point start) {
 int main(int argc, char **argv) {
   namespace mx = mlx::core;
   std::string model_path;
+  omni_common::DraftOptions draft;
+  const auto draft_flags = draft.Flags();
   cosyvoice3::SpeechText text;
   cosyvoice3::SamplingOptions options;
   std::string output_path;
@@ -70,6 +74,13 @@ int main(int argc, char **argv) {
     const std::string value = argv[++i];
     if (argument == "--model-path") {
       model_path = value;
+    } else if (draft_flags.count(argument) != 0) {
+      try {
+        draft_flags.at(argument)(value);
+      } catch (const std::invalid_argument &error) {
+        std::cerr << argv[0] << ": " << error.what() << "\n";
+        return 2;
+      }
     } else if (argument == "--text") {
       text.text = value;
     } else if (argument == "--instructions") {
@@ -117,8 +128,14 @@ int main(int argc, char **argv) {
     text.reference_text.reset();
   } else {
   }
+  try {
+    draft.Check();
+  } catch (const std::invalid_argument &error) {
+    std::cerr << argv[0] << ": " << error.what() << "\n";
+    return 2;
+  }
   const auto load_started = std::chrono::steady_clock::now();
-  const cosyvoice3::CosyVoice3Model model(model_path);
+  const cosyvoice3::CosyVoice3Model model(model_path, draft);
   const double load_seconds = SecondsSince(load_started);
 
   std::optional<cosyvoice3::Reference> reference;
@@ -230,6 +247,11 @@ int main(int argc, char **argv) {
       {"text_token_count", prompt_text_ids.size()},
       {"speech_token_count", generated.speech_tokens.size()},
       {"finish_reason", omni_common::FinishReasonName(generated.finish_reason)},
+      {"verify_rounds", generated.draft_statistics.verify_round_count},
+      {"proposed_draft_token_count",
+       generated.draft_statistics.proposed_token_count},
+      {"accepted_draft_token_count",
+       generated.draft_statistics.accepted_token_count},
       {"load_seconds", load_seconds},
       {"reference_seconds", reference_seconds},
       {"token_seconds", tokens_seconds},
