@@ -1097,7 +1097,7 @@ The three model services of [SGLive](../cookbook/sglive.md) run on XPU without X
 
 The services need six 24 GB cards. Qwen3.8-27B takes 55.6 GB in BF16, so it runs tensor parallel over four cards, as `examples/sglive/scripts/serve_models.sh` does on 24 GB GPUs. That script places the services with `CUDA_VISIBLE_DEVICES`, which XPU ignores, so the commands below use each launcher's placement flags. The MiniCPM-o front takes a fifth card for its thinker and shares the sixth with Qwen3-ASR. Keep the front's speech stage off the first card: its decode stream has high priority, and on `torch==2.14.0+xpu` a convolution on a high-priority stream of the first card segfaults, so the server stops with `Process speech died during startup (exit code -11)`.
 
-Qwen3-ASR takes 0.25 of its card, as in that script. The cookbook's 0.06 is a share of an H200, and on a 23.91 GiB Arc Pro B60 it refuses to start with `Raise --mem-fraction-static above 0.161`.
+Qwen3-ASR takes 0.25 of its card, as in that script, with plain decoding. A Hub ID or a Hugging Face cache snapshot turns its DFlash draft on by default on XPU, so `--asr.engine.disable_speculative_decoding true` keeps the configuration measured here. The cookbook's 0.06 is a share of an H200, and on a 23.91 GiB Arc Pro B60 it refuses to start with `Raise --mem-fraction-static above 0.161`.
 
 Decode graphs are opt-in on XPU, so the 27B command turns them on. In interleaved A/B runs on fresh servers over four Arc Pro B60s, they cut decode from 87-127 ms to 48 ms per token and one screenshot step of the executor from 8.0-10.2 s to 5.2-5.3 s, with identical greedy output, 12 s of capture at startup and 0.07 GB more per card.
 
@@ -1121,7 +1121,8 @@ sgl-omni serve --model-path /path/to/MiniCPM-o-4_5 \
 # Qwen3-ASR on card 5
 sgl-omni serve \
   --model-path /path/to/Qwen3-ASR-1.7B --model-name Qwen/Qwen3-ASR-1.7B \
-  --asr.gpu 5 --mem-fraction-static 0.25 --host 127.0.0.1 --port 28902
+  --asr.gpu 5 --mem-fraction-static 0.25 --asr.engine.disable_speculative_decoding true \
+  --host 127.0.0.1 --port 28902
 ```
 
 Started together, the services were ready after 53 s for the 27B with a warm kernel cache (about 2.5 min cold), 88 s for Qwen3-ASR and 139 s for the front. The first 27B card then had 0.01 GiB free and the other three 1.55 GiB each; the thinker's card held 18.1 GiB and the shared card 15.5 GiB.
@@ -1134,6 +1135,8 @@ Install the gateway packages as the [cookbook](../cookbook/sglive.md#start-the-g
 cd examples/sglive
 FRONT_WS=ws://127.0.0.1:28900/v1/realtime python -m uvicorn gateway.server:app --port 8900
 ```
+
+When the XPU host is remote, add `-L 28900:127.0.0.1:28900` to the cookbook's `ssh` tunnel. The tunnel forwards only 28902 and 28903, so without it the gateway reports `front: ConnectionRefusedError` every second.
 
 Only the default browser mode was validated, on the Linux XPU host, because `DESKTOP=1` needs macOS or Windows.
 
