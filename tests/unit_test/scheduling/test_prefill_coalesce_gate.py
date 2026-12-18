@@ -41,7 +41,9 @@ class StubScheduler:
 
     enable_plain_fallback = False
     mixed_prefill_decode = False
+    session_bridge = None
     get_coalesced_batch_prefill = OmniScheduler.get_coalesced_batch_prefill
+    get_native_batch_prefill = OmniScheduler.get_native_batch_prefill
     align_mixed_prefill_plan = OmniScheduler.align_mixed_prefill_plan
 
     def __init__(
