@@ -338,6 +338,29 @@ Decode graphs capture on XPU for this model and stay on by default, as on CUDA. 
 
 **Expected result:** The JSON response contains the translated text in `text`.
 
+### Index-Echo S2TT (bilingual subtitles, single XPU)
+
+`Index-Echo-S2TT-2B` serves on the [cookbook](../cookbook/index_translate.md#bilingual-subtitles) defaults and holds about 9.6 GiB of a 24 GB card with the default 131,072-token KV pool, measured on Arc Pro B60. The translation engine captures its breakable prefill graphs (up to 2048 tokens) and decode graphs (1 to 16 requests) as on CUDA, while the gated delta network layers run eagerly between prefill graph segments. The audio tower attends over each recording with PyTorch SDPA, because the packed attention and audio layer graphs are CUDA-only. Silero VAD needs `silero-vad>=6.2.3`, which the XPU install requires.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path IndexTeam/Index-Echo-S2TT-2B \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s http://localhost:8000/v1/audio/translations \
+  -F file=@Voxt/testdata/eval/zh-plain-1.wav -F language=zh -F response_format=srt
+```
+
+**Expected result:** Two SRT cues. The Chinese lines read `今天的天气很好，我们下午去公园散步，` and `晚上一起吃饭吧。`, and the English lines translate them as a walk in the park this afternoon and dinner together tonight.
+
+`Index-Echo-S2TT-9B` loads 16.7 GB of weights, which leaves no KV pool under the automatic memory fraction on a 24 GB card. Add `--translate.engine.mem_fraction_static 0.85` to serve it on one card with a 50,371-token KV pool.
+
 ### Nemotron Transcribe (speech-to-text, multi-XPU tensor parallel)
 
 The 62.9 GiB bf16 checkpoint does not fit one 24 GB card, so the single-GPU configuration in the [cookbook](../cookbook/nemotron_transcribe.md) needs tensor parallelism here. Four cards are the minimum: each rank then holds 16.11 GiB of weights, which includes its own copy of the audio perception encoder, and `--mem-fraction-static 0.75` leaves room for the 0.74 GiB mamba cache and a 1.08 GiB KV cache (378101 tokens), measured on Arc Pro B60. Without that fraction the stage refuses to start with "Loaded weights leave no GPU memory for the KV cache".
@@ -1553,9 +1576,9 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
 > Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
