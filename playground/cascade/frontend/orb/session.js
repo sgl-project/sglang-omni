@@ -204,6 +204,7 @@ export class DuplexSession {
   played(responseId, playedMs, cut) {
     const reply = this.reply(responseId);
     if (!reply || reply.stopped) return;
+    if (playedMs > reply.playedMs) reply.playedAtMs = this.now();
     reply.playedMs = Math.max(reply.playedMs, playedMs);
     if (cut) {
       reply.stopped = true;
@@ -374,6 +375,8 @@ export class DuplexSession {
       }
       case "session.updated": {
         this.granted = event.session.sglang.granted;
+        this.controlledPlayback = this.extension?.priority_output_control === true
+          && event.session.sglang.priority_output_control === true && this.granted.supports_priority_output_control === true;
         for (const rejection of this.granted.rejections || []) {
           this.emit("warning", `setting ${rejection.field} not applied: ${rejection.reason}`);
         }
@@ -409,7 +412,10 @@ export class DuplexSession {
       case "response.created":
         this.responseOpen = true;
         this.responseId = (event.response && event.response.id) || null;
-        this.replies.set(this.responseId, { text: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null, keptEnd: null });
+        this.replies.set(this.responseId, {
+          text: "", itemId: null, progress: [], status: null, keptEnd: null,
+          playedMs: 0, playedAtMs: this.now(), queuedMs: 0, queuedSamples: 0, paused: false, stopped: false,
+        });
         this.lastReplyId = this.responseId;
         if (this.replies.size > MAX_REPLIES_KEPT) this.replies.delete(this.replies.keys().next().value);
         this.emit("response", { open: true, id: this.responseId });
@@ -439,6 +445,16 @@ export class DuplexSession {
         const reply = this.reply(event.response_id);
         if (reply) reply.keptEnd = event.text_end;
         this.emit("progress", event.response_id);
+        break;
+      }
+      case "sglang.output.pause":
+      case "sglang.output.resume":
+      case "sglang.output.stop": {
+        const reply = this.reply(event.response_id);
+        if (!this.controlledPlayback || !reply || reply.stopped) break;
+        const command = event.type.slice("sglang.output.".length);
+        reply.paused = command === "pause";
+        this.emit("playbackControl", { command, responseId: event.response_id });
         break;
       }
       case "response.done": {

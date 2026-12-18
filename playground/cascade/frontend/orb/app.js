@@ -55,17 +55,29 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
+let hasReplyVideo = false;
+const avatarPlayback = [];
 const mediaGate = new ReplyMediaGate({
   post: (message, transfer) => {
-    // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
-    if (message.type === "push") videoView.voiceStarted(message.responseId);
-    if (message.type === "push") motionView.voiceStarted(message.responseId);
+    if (message.type === "push") {
+      if (hasReplyVideo) message.avatar = true;
+      else videoView.voiceStarted(message.responseId);
+      motionView.voiceStarted(message.responseId);
+    }
     playbackNode.port.postMessage(message, transfer);
   },
   record: (event) => session.record("local", event),
   isPageHidden: () => document.hidden,
 });
-const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+const videoView = new VideoFrameView(ui.avatarView, {
+  now: () => performance.now(),
+  reply: (id) => hasReplyVideo && id ? session?.reply(id) : null,
+  onReplyShown: (id) => {
+    discardOlderPictures(id);
+    mediaGate.shown(id);
+  },
+  record: (event) => session?.record("local", event),
+});
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 const motionView = new MotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(motionView));
@@ -187,6 +199,7 @@ function turnMood(micLevel, modelLevel, now) {
 }
 
 function render(now) {
+  advanceAvatarPlayback();
   const micLevel = muted ? 0 : levelOf(micAnalyser);
   const modelLevel = levelOf(playbackAnalyser);
   if (modelLevel > MODEL_TALK_LEVEL) lastModelLoudAt = now;
@@ -278,14 +291,14 @@ function renderTranscript() {
   renderHeard();
 }
 
-// The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
+// Keep the playing avatar's caption when the next reply arrives before its voice has finished.
 // The screen shows the blocks a played progress point has passed, so it follows playback too. An earlier reply's blocks stay for follow-up questions, dimmed so that a newer reply without blocks never seems to own them.
 function renderHeard() {
   const screen = session ? session.screen : { text: "", earlier: false };
   ui.screen.hidden = !screen.text;
   ui.screen.dataset.earlier = String(screen.earlier);
   if (ui.screenText.textContent !== screen.text) ui.screenText.textContent = screen.text;
-  const id = session && session.lastReplyId;
+  const id = videoView.playingId ?? session?.lastReplyId;
   const reply = id && session.reply(id);
   if (!reply || !reply.text) return;
   const parts = session.captionParts(id);
@@ -340,6 +353,37 @@ function setSheet(open) {
   ui.transcriptBtn.setAttribute("aria-expanded", String(open));
 }
 
+function discardOlderPictures(currentId) {
+  if (!session || !hasReplyVideo || (currentId && !session.reply(currentId))) return;
+  for (const id of session.replies.keys()) {
+    if (id === currentId) break;
+    if (!videoView.dropped.has(id)) videoView.drop(id);
+  }
+}
+
+function advanceAvatarPlayback() {
+  if (!avatarPlayback.length || !session || playbackContext.state === "suspended") return;
+  const clock = playbackContext.getOutputTimestamp?.();
+  // note (wenyao): The worklet reports audio ahead of the speaker's output clock.
+  const outputTime = clock?.performanceTime > 0
+    ? clock.contextTime + (performance.now() - clock.performanceTime) / 1000
+    : playbackContext.currentTime - (playbackContext.outputLatency || 0);
+  while (avatarPlayback.length) {
+    if (avatarPlayback[0].contextTime > outputTime) break;
+    const { responseId, samples, contextTime, cut } = avatarPlayback.shift();
+    const reply = session.reply(responseId);
+    if (!reply || reply.stopped) continue;
+    const playedMs = samples * 1000 / playbackContext.sampleRate;
+    if (!cut && playedMs <= reply.playedMs) continue;
+    if (!cut && !reply.playedMs) {
+      discardOlderPictures(responseId);
+      videoView.voiceStarted(responseId);
+    }
+    session.played(responseId, playedMs, cut);
+    session.record("local", { type: "avatar.playback", response_id: responseId, played_ms: playedMs, context_time_s: contextTime, cut });
+  }
+}
+
 async function ensurePlayback(rate) {
   if (playbackContext && playbackRate === rate) {
     await playbackContext.resume();
@@ -354,7 +398,11 @@ async function ensurePlayback(rate) {
     processorOptions: { initialSamples: Math.max(1, Math.round(playbackContext.sampleRate * JITTER_MS / 1000)) },
   });
   playbackNode.port.onmessage = ({ data }) => {
-    if (data.type === "played" && session) session.played(data.responseId, (data.samples * 1000) / playbackContext.sampleRate, data.cut);
+    if (data.type !== "played" || !session) return;
+    if (hasReplyVideo) {
+      avatarPlayback.push(data);
+      advanceAvatarPlayback();
+    } else session.played(data.responseId, data.samples * 1000 / playbackContext.sampleRate, data.cut);
   };
   playbackNode.connect(playbackContext.destination);
   // A side tap for the orb; it measures exactly what reaches the speaker.
@@ -387,6 +435,10 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
   return target;
 }
 
+function offersReplyVideo(caps) {
+  return caps?.interaction === "turn_based" && caps.plugin_output_ports?.some((port) => port.format === JPEG_FRAME);
+}
+
 function sessionListeners() {
   return {
     state: (state) => {
@@ -396,6 +448,7 @@ function sessionListeners() {
     },
     granted: async () => {
       sessionStart = performance.now();
+      hasReplyVideo = offersReplyVideo(session.granted) && session.outputModalities.includes("audio");
       // Note (Junnan Li): Follow before the await, as a reply's audio may arrive while the playback starts.
       mediaGate.follow(session.pluginOutputPorts, drawsPluginFormat);
       await ensurePlayback(session.outputRate);
@@ -405,6 +458,7 @@ function sessionListeners() {
     },
     audio: ({ bytes, responseId }) => {
       if (!playbackNode) return;
+      if (hasReplyVideo && videoView.dropped.has(responseId)) return;
       awaitingAudio = false;
       const samples = pcm16ToFloat(bytes, session.outputRate, playbackContext.sampleRate);
       // After a local interrupt, drop what the model is still saying. Models that
@@ -416,7 +470,19 @@ function sessionListeners() {
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
+      const reply = session.reply(responseId);
+      if (hasReplyVideo && reply) {
+        reply.queuedSamples += samples.length;
+        reply.queuedMs = reply.queuedSamples * 1000 / playbackContext.sampleRate;
+      }
       mediaGate.audio(samples, responseId);
+    },
+    playbackControl: ({ command, responseId }) => {
+      if (!hasReplyVideo) return;
+      if (command === "stop") {
+        videoView.drop(responseId);
+        mediaGate.end(responseId, "cancelled");
+      } else if (!videoView.dropped.has(responseId)) playbackNode.port.postMessage({ type: command, responseId });
     },
     response: ({ open, id, status }) => {
       if (open) mutedResponse = false;
@@ -448,6 +514,8 @@ async function connect() {
   sessionStart = null;
   muted = false;
   session = null;
+  hasReplyVideo = false;
+  avatarPlayback.length = 0;
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
@@ -465,6 +533,11 @@ async function connect() {
     activeSocket = new WebSocket(wsUrl());
     socket = activeSocket;
     const options = settings.sessionOptions();
+    const caps = settings.capabilities;
+    if (offersReplyVideo(caps) && caps.supports_priority_output_control && options.outputModalities.includes("audio")) {
+      options.extension.priority_output_control = true;
+      if (caps.supports_tentative_barge_in) options.extension.tentative_barge_in = true;
+    }
     const activeSession = new DuplexSession({
       transport: (event) => activeSocket.send(JSON.stringify(event)),
       now: () => performance.now(),
@@ -504,6 +577,7 @@ async function connect() {
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
       mediaGate.clear();
+      discardOlderPictures();
       setButtons();
       pollStatus();
     });
@@ -586,6 +660,7 @@ async function closeNow() {
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
   mediaGate.clear();
+  discardOlderPictures();
   if (session && isOpen()) session.close();
   else if (socket) socket.close();
   setButtons();
@@ -595,6 +670,7 @@ function interrupt() {
   mutedResponse = true;
   mutedQuietMs = 0;
   if (session) session.cancelReply();
+  discardOlderPictures();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
   mediaGate.clear();
   setButtons();

@@ -332,27 +332,65 @@ test("a held reply plays when the page becomes hidden, and a reply that opens on
   assert.deepEqual(pushes(), ["resp_1", "resp_2"]);
 });
 
-test("with a jpeg_frame port, a reply's audio waits for the reply's first frame, and an interrupt drops the reply's frames", async () => {
+test("a JPEG reply waits for paint, follows samples through buffering, and cannot paint after cancellation", async () => {
   const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, reply_media_wait_ms: 1000, width: 512, height: 512 } };
-  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
-  const { socket } = await firstSessionUpdate(app);
-  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [video] } } } });
+  const granted = { interaction: "turn_based", input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [video], supports_priority_output_control: true };
+  const app = createApp({ outputModalities: ["audio"], extension: {} }, granted);
+  const { socket, session } = await firstSessionUpdate(app);
+  app.run(`
+    const painted = [];
+    ui.avatarView.getContext = () => ({ drawImage: (image) => painted.push(image) });
+    let finishDecode;
+    videoView.decode = () => new Promise((resolve) => { finishDecode = () => resolve({}); });
+  `);
+  socket.receive({ type: "session.updated", session: { sglang: { granted, priority_output_control: true } } });
   socket.receive({ type: "response.created", response: { id: "resp_1" } });
-  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(24000).toString("base64") });
   const jpeg = Buffer.from("jpeg").toString("base64");
   socket.receive({ type: "sglang.output_chunk", response_id: null, modality: "video", format: "jpeg_frame", t_start_ms: 0, duration_ms: 40, payload_b64: jpeg });
   await app.settled();
   const pushes = () => app.posted.filter((message) => message.type === "push" && message.responseId === "resp_1");
   app.clock.ms += 100;
-  app.run("videoView.due()");
+  app.run("videoView.draw(); finishDecode()");
+  await new Promise(setImmediate);
   assert.equal(pushes().length, 0);
   socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "video", format: "jpeg_frame", t_start_ms: 300, duration_ms: 40, payload_b64: jpeg });
   socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "video", format: "jpeg_frame", t_start_ms: 340, duration_ms: 40, payload_b64: jpeg });
   await app.settled();
-  app.run("videoView.due()");
-  assert.equal(pushes().length, 1);
-  socket.receive({ type: "response.done", response: { id: "resp_1", status: "cancelled" } });
+  app.run("videoView.draw()");
+  assert.equal(pushes().length, 0);
+  assert.equal(session.sglang.priority_output_control, true);
+  socket.receive({ type: "sglang.output.pause", response_id: "resp_1" });
   await app.settled();
+  app.run("finishDecode()");
+  await new Promise(setImmediate);
+  assert.equal(app.run("painted.length"), 1);
+  socket.receive({ type: "sglang.output.resume", response_id: "resp_1" });
+  await app.settled();
+  app.run("videoView.draw(); finishDecode()");
+  await new Promise(setImmediate);
+  assert.equal(pushes().length, 1);
+  app.clock.ms += 500;
+  app.run("finishDecode = null; videoView.draw()");
+  assert.equal(app.run("finishDecode"), null);
+  app.run(`
+    let outputTime = 1;
+    playbackContext.getOutputTimestamp = () => ({ contextTime: outputTime, performanceTime: performance.now() });
+    const played = (samples) => playbackNode.port.onmessage({ data: { type: "played", responseId: "resp_1", samples, contextTime: 1 + samples / 24000 } });
+    played(960); videoView.draw();
+  `);
+  assert.equal(app.run("finishDecode"), null);
+  app.run("outputTime = 1.04; played(1120); videoView.draw()");
+  socket.receive({ type: "response.done", response: { id: "resp_1", status: "completed" } });
+  socket.receive({ type: "response.created", response: { id: "resp_2" } });
+  await app.settled();
+  assert.equal(app.run("videoView.playingId"), "resp_1");
+  socket.receive({ type: "sglang.output.stop", response_id: "resp_1" });
+  await app.settled();
+  app.run("finishDecode()");
+  await new Promise(setImmediate);
+  assert.equal(app.run("painted.length"), 2);
+  assert.equal(app.run("videoView.playingId"), null);
   assert.equal(app.run('videoView.queue.filter((entry) => entry.responseId === "resp_1").length'), 0);
 });
 
@@ -360,18 +398,51 @@ test("with a jpeg_frame port, frames that arrive after a reply's voice started s
   const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, reply_media_wait_ms: 1000 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
-  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [video] } } } });
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { interaction: "turn_based", input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [video] } } } });
   await app.settled();
   app.hide();
   socket.receive({ type: "response.created", response: { id: "resp_1" } });
-  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
+  socket.receive({ type: "sglang.output.pause", response_id: "resp_1" });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(4800).toString("base64") });
+  socket.receive({ type: "response.done", response: { id: "resp_1", status: "completed" } });
   await app.settled();
-  app.clock.ms += 100;
+  app.clock.ms += 300;
+  app.run('playbackNode.port.onmessage({ data: { type: "played", responseId: "resp_1", samples: 2400 } })');
   for (const [name, tStartMs] of [["talk0", 300], ["talk1", 340], ["talk2", 380], ["talk3", 420]]) {
     socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "video", format: "jpeg_frame", t_start_ms: tStartMs, duration_ms: 40, payload_b64: Buffer.from(name).toString("base64") });
   }
   await app.settled();
-  assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "talk2");
+  assert.equal(Buffer.from(app.run("videoView.due().bytes")).toString(), "talk2");
+  app.clock.ms += 20;
+  assert.equal(Buffer.from(app.run("videoView.due().bytes")).toString(), "talk3");
+});
+
+test("pausing a partly played avatar clip preserves the remaining samples until that reply resumes", () => {
+  const context = vm.createContext({
+    sampleRate: 24000, currentFrame: 0, registerProcessor() {},
+    AudioWorkletProcessor: class { port = { postMessage() {} }; },
+  });
+  vm.runInContext(readFileSync(new URL("./worklet.js", import.meta.url), "utf8"), context);
+  const player = vm.runInContext("new PlaybackProcessor({})", context);
+  const send = (type, responseId = "a", samples) => player.port.onmessage({ data: { type, responseId, samples, avatar: true } });
+  const play = () => {
+    const output = new Float32Array(2);
+    player.process([], [[output]]);
+    context.currentFrame += output.length;
+    return [...output];
+  };
+  send("push", "a", Float32Array.of(1, 0.5, 0.25, 0.5, 0.25, 0));
+  send("flush");
+  assert.deepEqual(play(), [1, 0.5]);
+  send("pause");
+  send("resume", "other");
+  assert.deepEqual(play(), [0, 0]);
+  send("resume");
+  assert.deepEqual(play(), [0.25, 0.5]);
+  send("pause");
+  assert.deepEqual(play(), [0, 0]);
+  send("cancel");
+  assert.deepEqual(play(), [0, 0]);
 });
 
 test("the status counts a call up when the deployment sets no cap, and down to an ended call when it sets one", async () => {

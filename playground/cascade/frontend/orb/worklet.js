@@ -57,13 +57,15 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.lastSample = 0;
     this.fadeRemaining = 0;
     this.fadeLength = Math.max(1, Math.round(sampleRate * 0.01));
-    // Samples played of the response now playing, reported about ten times a second.
+    // Samples played of the current response.
     this.playingId = null;
     this.playingSamples = 0;
     this.reportEvery = Math.round(sampleRate / 10);
     this.sinceReport = 0;
+    this.pausedId = null;
     this.port.onmessage = ({ data }) => {
       if (data.type === "push" && data.samples) {
+        this.avatar = data.avatar;
         // Each chunk remembers its response so a cancel drops only that reply.
         data.samples.responseId = data.responseId;
         this.queue.push(data.samples);
@@ -71,7 +73,13 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       } else if (data.type === "flush") {
         // The reply has ended: play what is left even if it is shorter than the buffer target.
         if (this.queuedSamples > 0) this.started = true;
+      } else if (data.type === "pause") {
+        this.pausedId = data.responseId;
+        if (data.responseId === this.playingId) this.report(false);
+      } else if (data.type === "resume") {
+        if (data.responseId === this.pausedId) this.pausedId = null;
       } else if (data.type === "cancel") {
+        if (data.responseId === this.pausedId) this.pausedId = null;
         this.cancel(data.responseId);
       } else if (data.type === "clear") {
         if (this.queuedSamples > 0) this.report(true);
@@ -84,6 +92,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
   }
 
   drop() {
+    this.pausedId = null;
     this.queue = [];
     this.headOffset = 0;
     this.queuedSamples = 0;
@@ -91,15 +100,15 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.fadeRemaining = this.fadeLength;
   }
 
-  report(cut) {
-    if (this.playingId !== null) this.port.postMessage({ type: "played", responseId: this.playingId, samples: this.playingSamples, cut });
+  report(cut, index = 0) {
+    if (this.playingId !== null) this.port.postMessage({ type: "played", responseId: this.playingId, samples: this.playingSamples, cut, contextTime: (currentFrame + index) / sampleRate });
     this.sinceReport = 0;
   }
 
   // Drops every queued sample of one response; audio of a later response keeps its place.
   cancel(responseId) {
     const samples = this.playingId === responseId ? this.playingSamples : 0;
-    this.port.postMessage({ type: "played", responseId, samples, cut: true });
+    this.port.postMessage({ type: "played", responseId, samples, cut: true, contextTime: currentFrame / sampleRate });
     if (this.queue.length && this.queue[0].responseId === responseId) {
       this.headOffset = 0;
       this.fadeRemaining = this.fadeLength;
@@ -109,14 +118,16 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     if (this.queuedSamples === 0) this.started = false;
   }
 
-  takeSample() {
+  takeSample(index) {
     if (this.queuedSamples === 0) return null;
     const chunk = this.queue[0];
     if (chunk.responseId !== this.playingId) {
+      if (this.avatar) this.report(false, index);
       this.playingId = chunk.responseId;
       this.playingSamples = 0;
     }
     this.playingSamples += 1;
+    if (this.avatar && this.playingSamples === 1) this.report(false, index);
     const value = chunk[this.headOffset];
     this.headOffset += 1;
     this.queuedSamples -= 1;
@@ -136,17 +147,23 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         value = this.lastSample * (this.fadeRemaining / this.fadeLength);
         this.fadeRemaining -= 1;
       } else if (this.started) {
-        const next = this.takeSample();
+        if (this.pausedId && this.queue[0]?.responseId === this.pausedId) {
+          this.lastSample = 0;
+          break;
+        }
+        const next = this.takeSample(index);
         if (next === null) {
           this.started = false;
-          this.report(false);
+          this.report(false, index);
         } else value = next;
       }
       output[index] = value;
       this.lastSample = value;
     }
     this.sinceReport += output.length;
-    if (this.started && this.sinceReport >= this.reportEvery) this.report(false);
+    // note (wenyao): A 25 fps avatar needs a playback update within each 40 ms frame.
+    const reportEvery = this.avatar ? sampleRate / 50 : this.reportEvery;
+    if (this.started && this.playingId !== this.pausedId && this.sinceReport >= reportEvery) this.report(false, output.length);
     return true;
   }
 }
