@@ -1,0 +1,2 @@
+config_cls: IrodoriTTSPipelineConfig
+model_path: Aratako/Irodori-TTS-v4.1-Small@2b28324dc263ed5e6638b3cf3dd94c82ead07b4b

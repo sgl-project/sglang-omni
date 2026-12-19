@@ -148,6 +148,7 @@ class SpeechRequestValidator:
         speech_reference_text_excludes_instructions: bool = False,
         additional_speech_languages: frozenset[str] = frozenset(),
         max_speech_input_chars: int | None = MAX_SPEECH_INPUT_CHARS,
+        max_speech_generation_steps: int | None = None,
         allowed_local_media_path: str | Path | None = None,
         allowed_media_domains: list[str] | None = None,
         voice_store: "SpeakerSampleStore | None" = None,
@@ -208,6 +209,7 @@ class SpeechRequestValidator:
         self.speaker_embedding_size = speaker_embedding_size
         self.speech_reference_text_required = speech_reference_text_required
         self.max_speech_input_chars = max_speech_input_chars
+        self.max_speech_generation_steps = max_speech_generation_steps
         self.speech_reference_text_excludes_instructions = (
             speech_reference_text_excludes_instructions
         )
