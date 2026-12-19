@@ -29,6 +29,7 @@ def create_sglang_arkasr_executor(
     prefill_coalesce_wait_ms: float | None = None,
     prefill_coalesce_when_idle: bool = True,
     prefill_coalesce_requires_pending_builds: bool = True,
+    prefill_coalesce_after_builds_during_decode: bool = True,
     early_request_builds: bool | None = None,
     enable_pre_lm_encoder: bool = True,
     pre_lm_cache_max_entries: int = 4096,
@@ -57,6 +58,9 @@ def create_sglang_arkasr_executor(
         prefill_coalesce_when_idle=prefill_coalesce_when_idle,
         prefill_coalesce_requires_pending_builds=(
             prefill_coalesce_requires_pending_builds
+        ),
+        prefill_coalesce_after_builds_during_decode=(
+            prefill_coalesce_after_builds_during_decode
         ),
         early_request_builds=early_request_builds,
         enable_pre_lm_encoder=enable_pre_lm_encoder,

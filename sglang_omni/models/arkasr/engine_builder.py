@@ -95,6 +95,7 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         prefill_coalesce_wait_ms: float | None,
         prefill_coalesce_when_idle: bool,
         prefill_coalesce_requires_pending_builds: bool,
+        prefill_coalesce_after_builds_during_decode: bool = True,
         early_request_builds: bool | None = None,
         enable_pre_lm_encoder: bool = True,
         pre_lm_cache_max_entries: int = 4096,
@@ -140,6 +141,9 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         self.prefill_coalesce_when_idle = prefill_coalesce_when_idle
         self.prefill_coalesce_requires_pending_builds = (
             prefill_coalesce_requires_pending_builds
+        )
+        self.prefill_coalesce_after_builds_during_decode = (
+            prefill_coalesce_after_builds_during_decode
         )
         self.enable_pre_lm_encoder = enable_pre_lm_encoder
         self.pre_lm_cache_max_entries = pre_lm_cache_max_entries
@@ -413,6 +417,9 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             "prefill_coalesce_when_idle": self.prefill_coalesce_when_idle,
             "prefill_coalesce_requires_pending_builds": (
                 self.prefill_coalesce_requires_pending_builds
+            ),
+            "prefill_coalesce_after_builds_during_decode": (
+                self.prefill_coalesce_after_builds_during_decode
             ),
             # note (wilsonzheng0327): only with the draft by default, where a request would otherwise wait for the rest of a verify round before its build starts.
             "early_request_builds": (
