@@ -17,6 +17,12 @@ class TokenUsageDict(TypedDict):
     total_tokens: int | None
 
 
+class ResponseUsageDict(TypedDict):
+    input_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+
+
 class UsageInfoDict(TokenUsageDict, total=False):
     engine_time_s: float
     speech_input_tokens: int
@@ -116,6 +122,29 @@ class UsageInfo:
         else:
             pass
         return d
+
+    def to_response_usage(self) -> ResponseUsageDict:
+        """Usage in the input/output shape of the Realtime and speech streaming APIs; speech counts win over the chat counters when set."""
+        input_tokens = (
+            self.speech_input_tokens
+            if self.speech_input_tokens is not None
+            else self.prompt_tokens
+        )
+        output_tokens = (
+            self.speech_output_tokens
+            if self.speech_output_tokens is not None
+            else self.completion_tokens
+        )
+        total_tokens = (
+            input_tokens + output_tokens
+            if input_tokens is not None and output_tokens is not None
+            else self.total_tokens
+        )
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+        }
 
 
 @dataclass
