@@ -426,43 +426,93 @@ def test_a_non_reclaiming_capture_replays_and_leaves_later_captures_working() ->
     assert float(streamless) == pytest.approx(float(eager), abs=1e-4)
 
 
-def test_freeze_gc_for_capture_reuses_sglang_and_preserves_outer_freeze() -> None:
-    """Nested capture scopes must preserve the outer GC freeze until exit."""
+def test_freeze_gc_for_capture_preserves_gc_state() -> None:
+    """Nested capture scopes must leave GC restoration to the outer scope."""
     script = dedent(
         """
         import gc
-        from contextlib import contextmanager
-
-        import sglang.srt.model_executor.runner.base_cuda_graph_runner as runner_mod
+        import weakref
 
         from sglang_omni.platforms.device_graph import freeze_gc_for_capture
 
-        gc.unfreeze()
+        class Cycle:
+            pass
+
+        gc.enable()
         gc.collect()
-        assert gc.get_freeze_count() == 0
-        sglang_calls = []
-
-        @contextmanager
-        def fake_sglang_freeze_gc(*, enable_cudagraph_gc: bool):
-            sglang_calls.append(enable_cudagraph_gc)
-            gc.collect()
-            gc.freeze()
-            try:
-                yield
-            finally:
-                gc.unfreeze()
-                gc.collect()
-
-        runner_mod.freeze_gc = fake_sglang_freeze_gc
         with freeze_gc_for_capture():
-            frozen_inside_outer = gc.get_freeze_count()
-            assert frozen_inside_outer > 0
+            assert not gc.isenabled()
+            cycle = Cycle()
+            cycle.ref = cycle
+            reference = weakref.ref(cycle)
+            del cycle
             with freeze_gc_for_capture():
-                assert gc.get_freeze_count() == frozen_inside_outer
-            assert gc.get_freeze_count() == frozen_inside_outer
+                assert not gc.isenabled()
+                assert reference() is not None
+            assert not gc.isenabled()
+            assert reference() is not None
+        assert gc.isenabled()
+        assert reference() is None
 
-        assert sglang_calls == [False]
-        assert gc.get_freeze_count() == 0
+        try:
+            with freeze_gc_for_capture():
+                assert not gc.isenabled()
+                raise RuntimeError("capture failed")
+        except RuntimeError as error:
+            assert str(error) == "capture failed"
+        else:
+            raise AssertionError("capture exception did not propagate")
+        assert gc.isenabled()
+
+        gc.disable()
+        with freeze_gc_for_capture():
+            assert not gc.isenabled()
+            cycle = Cycle()
+            cycle.ref = cycle
+            reference = weakref.ref(cycle)
+            del cycle
+        assert not gc.isenabled()
+        assert reference() is not None
+        gc.collect()
+        assert reference() is None
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_freeze_gc_for_capture_preserves_permanent_generation() -> None:
+    """Capture must leave previously frozen objects in the permanent generation."""
+    script = dedent(
+        """
+        import gc
+        import weakref
+
+        from sglang_omni.platforms.device_graph import freeze_gc_for_capture
+
+        class Cycle:
+            pass
+
+        gc.enable()
+        gc.collect()
+        existing = Cycle()
+        existing.ref = existing
+        existing_reference = weakref.ref(existing)
+        gc.freeze()
+        del existing
+        with freeze_gc_for_capture():
+            assert not gc.isenabled()
+            assert existing_reference() is not None
+            temporary = Cycle()
+            temporary.ref = temporary
+            temporary_reference = weakref.ref(temporary)
+            del temporary
+        assert gc.isenabled()
+        gc.collect()
+        assert existing_reference() is not None
+        assert temporary_reference() is None
         """
     )
     result = subprocess.run(
