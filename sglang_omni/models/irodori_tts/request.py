@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import secrets
@@ -22,6 +23,7 @@ from sglang_omni.models.irodori_tts.codec import (
     FRAMES_PER_SECOND,
     normalize_reference_loudness,
 )
+from sglang_omni.models.irodori_tts.config import DEFAULT_MAX_ONE_PASS_SECONDS
 from sglang_omni.models.irodori_tts.text import (
     STYLE_CAPTION_PREFIX,
     VOICE_CAPTION_PREFIX,
@@ -91,6 +93,7 @@ class IrodoriRequest:
 
     reference_latents, when set, is the voice as codec latents (frames, latent_dim) on the generation device and stands in for reference clips.
     A continuation conditions on its transcript followed by the new text (text_ids), lets the Duration Predictor read the new text alone (duration_ids), and carries the end of its preceding audio at the codec rate (continuation_waveform).
+    one_pass_max_frames is set on the whole text of a request that also has chunks: the most frames the Duration Predictor's estimate (times duration_scale) may reach for it to be generated in one pass.
     """
 
     text_ids: list[int]
@@ -106,13 +109,18 @@ class IrodoriRequest:
     duration_ids: list[int] | None = None
     continuation_waveform: torch.Tensor | None = None
     continuation_fingerprint: str | None = None
+    one_pass_max_frames: int | None = None
 
 
 @dataclass(kw_only=True)
 class IrodoriUtterance:
-    """A speech request as one generation per text chunk, in text order; the decoder joins their audio."""
+    """A speech request as one generation per text chunk, in text order; the decoder joins their audio.
+
+    whole, when set, is the text as one generation, tried before the chunks: the generation stage keeps it when its estimated length fits one_pass_max_frames and runs the chunks otherwise.
+    """
 
     chunks: list[IrodoriRequest]
+    whole: IrodoriRequest | None = None
 
     @property
     def anchored(self) -> bool:
@@ -175,17 +183,24 @@ def encode_limited(
 
 
 class IrodoriPreprocessor:
-    """Validates a speech request and splits text longer than max_chunk_characters spoken characters into chunks generated separately; 0 never splits."""
+    """Validates a speech request and splits text longer than max_chunk_characters spoken characters into chunks generated separately; 0 never splits.
+
+    A split text also keeps its whole form, which the generation stage runs instead when the Duration Predictor places it within max_one_pass_seconds; 0 always runs the chunks.
+    """
 
     def __init__(
         self,
         tokenizer: IrodoriTokenizer,
         config: IrodoriConfig,
         max_chunk_characters: int,
+        max_one_pass_seconds: float = DEFAULT_MAX_ONE_PASS_SECONDS,
     ) -> None:
         self.tokenizer = tokenizer
         self.config = config
         self.max_chunk_characters = max_chunk_characters
+        self.one_pass_max_frames = min(
+            config.max_clip_frames, int(max_one_pass_seconds * FRAMES_PER_SECOND)
+        )
         self.reference_cache: OrderedDict[
             tuple[object, ...], tuple[torch.Tensor, str, int]
         ] = OrderedDict()
@@ -280,62 +295,72 @@ class IrodoriPreprocessor:
             else None
         )
         if continuation_source is not None:
-            # note (XXXXRT666): a continuation stays whole, as in the original; its length is capped by the clip the preceding audio shares
-            texts = [text]
+            texts = []
             continuation_waveform, continuation_fingerprint = self.load_continuation(
                 continuation_source
             )
         else:
             texts = self.chunk_texts(text, parameters)
             continuation_waveform, continuation_fingerprint = None, None
-        chunks = []
-        for index, chunk_text in enumerate(texts):
-            # note (XXXXRT666): as in the original, the two normalized texts are joined before stripping, so a space at their seam stays
-            conditioning_text = (
-                f"{original_text}{normalized_input}".strip()
-                if continuation_source is not None
-                else chunk_text
-            )
+        num_steps = parameters.num_steps or (
+            DEFAULT_MEANFLOW_STEPS if config.is_meanflow else DEFAULT_RF_STEPS
+        )
+
+        def generation(
+            conditioning_text: str, seed_offset: int, duration_text: str | None
+        ) -> IrodoriRequest:
             untagged = untagged_text(conditioning_text)
-            chunks.append(
-                IrodoriRequest(
-                    text_ids=encode_limited(
-                        self.tokenizer,
-                        conditioning_text,
-                        config.max_text_tokens,
-                        "original_text and text",
-                    ),
-                    untagged_ids=(
-                        encode_limited(
-                            self.tokenizer, untagged, config.max_text_tokens, "text"
-                        )
-                        if untagged is not None and not config.is_meanflow
-                        else None
-                    ),
-                    voice_ids=voice_ids,
-                    style_ids=style_ids,
-                    reference_waveforms=waveforms,
-                    reference_fingerprints=fingerprints,
-                    parameters=parameters,
-                    num_steps=parameters.num_steps
-                    or (
-                        DEFAULT_MEANFLOW_STEPS
-                        if config.is_meanflow
-                        else DEFAULT_RF_STEPS
-                    ),
-                    seed=(seed + index) % (1 << SEED_BITS),
-                    duration_ids=(
-                        encode_limited(
-                            self.tokenizer, chunk_text, config.max_text_tokens, "text"
-                        )
-                        if continuation_source is not None
-                        else None
-                    ),
-                    continuation_waveform=continuation_waveform,
-                    continuation_fingerprint=continuation_fingerprint,
-                )
+            return IrodoriRequest(
+                text_ids=encode_limited(
+                    self.tokenizer,
+                    conditioning_text,
+                    config.max_text_tokens,
+                    "original_text and text",
+                ),
+                untagged_ids=(
+                    encode_limited(
+                        self.tokenizer, untagged, config.max_text_tokens, "text"
+                    )
+                    if untagged is not None and not config.is_meanflow
+                    else None
+                ),
+                voice_ids=voice_ids,
+                style_ids=style_ids,
+                reference_waveforms=waveforms,
+                reference_fingerprints=fingerprints,
+                parameters=parameters,
+                num_steps=num_steps,
+                seed=(seed + seed_offset) % (1 << SEED_BITS),
+                duration_ids=(
+                    encode_limited(
+                        self.tokenizer, duration_text, config.max_text_tokens, "text"
+                    )
+                    if duration_text is not None
+                    else None
+                ),
+                continuation_waveform=continuation_waveform,
+                continuation_fingerprint=continuation_fingerprint,
             )
-        payload.data = IrodoriUtterance(chunks=chunks)
+
+        if continuation_source is not None:
+            # note (XXXXRT666): a continuation stays whole, as in the original, its length capped by the clip the preceding audio shares; the two normalized texts are joined before stripping, so a space at their seam stays
+            chunks = [generation(f"{original_text}{normalized_input}".strip(), 0, text)]
+        else:
+            chunks = [
+                generation(chunk_text, index, None)
+                for index, chunk_text in enumerate(texts)
+            ]
+        if (
+            len(chunks) > 1
+            and self.one_pass_max_frames > 0
+            and len(self.tokenizer.encode(text)) <= config.max_text_tokens
+        ):
+            whole = dataclasses.replace(
+                generation(text, 0, None), one_pass_max_frames=self.one_pass_max_frames
+            )
+        else:
+            whole = None
+        payload.data = IrodoriUtterance(chunks=chunks, whole=whole)
         return payload
 
     def chunk_texts(self, text: str, parameters: GenerationParameters) -> list[str]:

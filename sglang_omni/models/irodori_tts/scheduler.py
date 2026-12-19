@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Generation stage loop: admit waiting chunks between Euler steps, step every running chunk, emit a request once all its chunks finished."""
+"""Generation stage loop: admit waiting chunks between Euler steps, step every running chunk, emit a request once all its chunks finished; a split text first tries its whole form."""
 
 from __future__ import annotations
 
@@ -46,14 +46,19 @@ class ChunkJob:
 
 @dataclass(kw_only=True)
 class UtteranceState:
+    """A request's generations in text order: its whole text, or its chunks once the whole text is over one pass."""
+
     payload: StagePayload
     utterance: IrodoriUtterance
+    chunks: list[IrodoriRequest]
+    anchored: bool
     clips: list[GeneratedLatents | None]
 
 
 class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
     """Continuous batching at Euler-step granularity over the chunks of all requests; admission encodes all waiting chunks that fit in one pass.
 
+    A split text is admitted first as its whole text; when the Duration Predictor places that within one pass it runs alone, and otherwise the chunks run instead.
     The chunks of a request run side by side. When the request names no reference audio, its first chunk runs alone and the others then take the first chunk's latents as their voice reference, so a long text keeps one voice.
     """
 
@@ -96,20 +101,35 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             payload = message.data
             utterance = payload.data
             assert isinstance(utterance, IrodoriUtterance)
-            self.utterances[payload.request_id] = UtteranceState(
+            whole = utterance.whole
+            state = UtteranceState(
                 payload=payload,
                 utterance=utterance,
-                clips=[None] * len(utterance.chunks),
+                chunks=utterance.chunks if whole is None else [whole],
+                anchored=utterance.anchored if whole is None else False,
+                clips=[],
             )
-            first_chunks = (
-                utterance.chunks[:1] if utterance.anchored else utterance.chunks
-            )
-            self.waiting.extend(
-                ChunkJob(request_id=payload.request_id, index=index, request=chunk)
-                for index, chunk in enumerate(first_chunks)
-            )
+            self.utterances[payload.request_id] = state
+            self.waiting.extend(self.first_jobs(payload.request_id, state))
         else:
             pass
+
+    def first_jobs(self, request_id: str, state: UtteranceState) -> list[ChunkJob]:
+        """Reset the state's clips and return the jobs that start it: its first chunk when anchored, else all its chunks."""
+        state.clips = [None] * len(state.chunks)
+        return [
+            ChunkJob(request_id=request_id, index=index, request=chunk)
+            for index, chunk in enumerate(
+                state.chunks[:1] if state.anchored else state.chunks
+            )
+        ]
+
+    def run_chunks(self, request_id: str) -> None:
+        """Switch a request whose whole text is over one pass to its chunks, queued ahead of other requests."""
+        state = self.utterances[request_id]
+        state.chunks = state.utterance.chunks
+        state.anchored = state.utterance.anchored
+        self.waiting.extendleft(reversed(self.first_jobs(request_id, state)))
 
     def forget(self, request_ids: set[str]) -> None:
         """Drop the requests' running and waiting chunks and their state."""
@@ -160,10 +180,13 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 self.emit_error(request_id, error, self.outbox)
             self.forget(failed)
             return
-        self.batcher.admit([item.flow for item in prepared])
+        self.batcher.admit([item.flow for item in prepared if item is not None])
         for job, item in zip(jobs, prepared, strict=True):
-            job.prepared = item
-            self.running[job.flow_id] = job
+            if item is None:
+                self.run_chunks(job.request_id)
+            else:
+                job.prepared = item
+                self.running[job.flow_id] = job
 
     def step(self) -> None:
         for finished in self.batcher.step():
@@ -177,7 +200,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 context=job.prepared.decode_context,
                 ready=self.record_ready(),
             )
-            if state.utterance.anchored and job.index == 0:
+            if state.anchored and job.index == 0:
                 self.release_anchored_chunks(job.request_id, state, finished.latents)
             else:
                 pass
@@ -209,7 +232,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                     reference_latents=voice,
                 ),
             )
-            for index, chunk in enumerate(state.utterance.chunks)
+            for index, chunk in enumerate(state.chunks)
             if index > 0
         ]
         self.waiting.extendleft(reversed(jobs))

@@ -67,6 +67,7 @@ def create_preprocessing_executor(
     gpu_id: int | None = None,
     max_concurrency: int,
     max_chunk_characters: int,
+    max_one_pass_seconds: float,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     checkpoint_directory = Path(resolve_checkpoint(model_path))
     config, _ = read_header(checkpoint_directory / IRODORI_MODEL_FILE)
@@ -76,7 +77,9 @@ def create_preprocessing_executor(
         config.text_vocab_size + len(config.text_special_tokens),
     )
     return SimpleScheduler(
-        IrodoriPreprocessor(tokenizer, config, max_chunk_characters),
+        IrodoriPreprocessor(
+            tokenizer, config, max_chunk_characters, max_one_pass_seconds
+        ),
         max_concurrency=max_concurrency,
     )
 

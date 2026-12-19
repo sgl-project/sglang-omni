@@ -440,19 +440,30 @@ class LatentGenerator:
             duration_mask=duration_mask,
         )
 
-    def target_lengths(
+    def predicted_frames(
         self, requests: list[IrodoriRequest], encoded: EncodedBatch
+    ) -> list[float]:
+        """The Duration Predictor's frame estimate per request, before duration_scale; zeros when every request sets seconds."""
+        if any(request.parameters.seconds is None for request in requests):
+            return self.model.predict_frames(
+                encoded.duration_conditions, encoded.duration_ids, encoded.duration_mask
+            ).tolist()
+        else:
+            return [0.0] * len(requests)
+
+    def target_lengths(
+        self,
+        requests: list[IrodoriRequest],
+        encoded: EncodedBatch,
+        predicted: list[float] | None = None,
     ) -> tuple[list[int], list[int]]:
         """Frames to generate and samples to keep per request: the requested seconds, else the Duration Predictor's estimate; a continuation leaves min_frames of the clip to its preceding audio."""
         hop_length = self.codec.hop_length
         min_samples = int(MIN_SECONDS * CODEC_SAMPLE_RATE)
-        predicted = (
-            self.model.predict_frames(
-                encoded.duration_conditions, encoded.duration_ids, encoded.duration_mask
-            ).tolist()
-            if any(request.parameters.seconds is None for request in requests)
-            else [0.0] * len(requests)
-        )
+        if predicted is None:
+            predicted = self.predicted_frames(requests, encoded)
+        else:
+            pass
         frames = []
         samples = []
         for request, predicted_frames in zip(requests, predicted, strict=True):
@@ -546,11 +557,12 @@ class LatentGenerator:
     @torch.inference_mode()
     def prepare(
         self, requests: list[IrodoriRequest], request_ids: list[str]
-    ) -> list[PreparedFlow]:
-        """Encode a group of newly admitted requests together and split the result per request."""
+    ) -> list[PreparedFlow | None]:
+        """Encode a group of newly admitted requests together and split the result per request; None for a whole text whose estimated length is over its one_pass_max_frames."""
         with sdpa_kernel(ENCODER_ATTENTION_BACKENDS):
             encoded = self.conditions(requests)
-            frames, samples = self.target_lengths(requests, encoded)
+            predicted = self.predicted_frames(requests, encoded)
+            frames, samples = self.target_lengths(requests, encoded, predicted)
             histories = self.histories(requests, frames)
             conditions, prefix_lengths = self.encode_histories(
                 encoded.conditions, histories
@@ -583,8 +595,17 @@ class LatentGenerator:
             untagged.get("text") if untagged is not None else None
         )
         projected_parts["latent"] = context.get("latent")
-        prepared = []
+        prepared: list[PreparedFlow | None] = []
         for row, request in enumerate(requests):
+            if (
+                request.one_pass_max_frames is not None
+                and predicted[row] * request.parameters.duration_scale
+                > request.one_pass_max_frames
+            ):
+                prepared.append(None)
+                continue
+            else:
+                pass
             keys = []
             values = []
             segments = []

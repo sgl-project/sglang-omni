@@ -14,6 +14,8 @@ from sglang_omni.utils.hf import IRODORI_TTS_V5_ARCHITECTURE
 PACKAGE = "sglang_omni.models.irodori_tts"
 ALLOCATOR_ENV = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
 ModelDtype = Literal["float32", "float16", "bfloat16"]
+# note (XXXXRT666): the model was trained on clips of up to 60 s, so a text the Duration Predictor places within one clip is generated in one pass, which keeps its rhythm and expression across sentences; only a longer text runs as its chunks
+DEFAULT_MAX_ONE_PASS_SECONDS = 60.0
 
 
 class IrodoriPreprocessingFactoryArgs(FactoryArgs):
@@ -22,6 +24,8 @@ class IrodoriPreprocessingFactoryArgs(FactoryArgs):
     max_concurrency: int = Field(default=4, ge=1)
     # note (XXXXRT666): one generation is at most 60 s; a longer text is cut at sentence ends into chunks of at most this many spoken characters (fewer for slower speech), generated side by side and joined. On H200, 100-character chunks of a 1000-character text kept the Whisper error rate of a clone at 4.4%. 0 never splits
     max_chunk_characters: int = Field(default=100, ge=0)
+    # note (XXXXRT666): a text that would be split is generated whole when the Duration Predictor places it within this many seconds (at most one 60 s clip); 0 always splits
+    max_one_pass_seconds: float = Field(default=DEFAULT_MAX_ONE_PASS_SECONDS, ge=0)
 
 
 class IrodoriPreprocessingStageConfig(StageConfig):

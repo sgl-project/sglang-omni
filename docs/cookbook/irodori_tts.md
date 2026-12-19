@@ -72,11 +72,13 @@ On an H200, 8 Common Voice clips (6.7 to 9.8 s) were each continued with a new J
 
 ### Long text
 
-One generation covers at most 60 s, so a text with more than `--preprocessing.factory.max_chunk_characters` spoken characters (default 100; punctuation, whitespace and tags do not count) is split before generation. It is cut at sentence ends outside quotes and brackets first, then at any sentence end, then at commas, and only as a last resort at the limit itself; a tag stays with the text it marks and a `<whisper>...</whisper>` span is never cut. A slower `speed` lowers the limit in proportion, and a request with `seconds` is never split. `0` turns splitting off.
+One generation covers at most 60 s. A text with more than `--preprocessing.factory.max_chunk_characters` spoken characters (default 100; punctuation, whitespace and tags do not count) is still generated whole, as the original does, when the Duration Predictor places it within `--preprocessing.factory.max_one_pass_seconds` (default 60 s), which keeps its rhythm and delivery across sentences; otherwise it is split before generation. It is cut at sentence ends outside quotes and brackets first, then at any sentence end, then at commas, and only as a last resort at the limit itself; a tag stays with the text it marks and a `<whisper>...</whisper>` span is never cut. A slower `speed` lowers the limit in proportion, and a request with `seconds` is never split. `0` turns splitting off; a `max_one_pass_seconds` of `0` always splits.
 
 The chunks are generated side by side and returned as one waveform, each chunk's trailing silence trimmed and 0.3 s of silence put between chunks. Every chunk keeps the request's reference audio and captions. Without reference audio (a free voice or a Voice caption), the first chunk is generated first and the others take its voice as their reference, so the voice does not change partway through; the request then takes about one chunk's time longer.
 
 On an H200, a 998-character Japanese story sent as one request came back in 0.86 to 0.92 s as 211 to 230 s of audio, in 12 chunks (0.94 to 1.08 s the first time, when the CUDA graphs for its sizes were captured). Its Whisper character error rate, chunk by chunk, was 4.4% when cloned, 4.2% with a Voice caption and 4.5% with a free voice. The original implementation, given the whole story, stops at 60 s (75% to 89% character error rate against the full text). Given the same 12 chunks, it took 7.1 to 13.3 s one after another and 3.1 to 3.5 s as one batch, with 4.4%, 3.7% and 4.3%.
+
+The first 121 and 221 characters of the story (24 to 51 s of audio) were generated in one pass. Over the three voice modes, their Whisper character error rate was 5.2% on average, against 6.1% when the same texts were split. Without reference audio the request no longer waits for a first chunk, so it took 0.13 to 0.22 s against 0.16 to 0.26 s; cloned, it took 0.14 and 0.22 s against 0.13 and 0.21 s. At concurrency 8 on 200-character texts, throughput was the same either way (6.1 requests per second). Texts whose predicted length exceeds 60 s, such as the first 340 or 407 characters or the whole story, are split as before; the whole text is encoded once to get its estimate, which added about 0.01 to 0.02 s to the story.
 
 ## Batching
 
@@ -89,6 +91,7 @@ Requests join and leave the running batch between any two Euler steps, so a new 
 | `--generation.factory.cuda_graph_max_row_frames` | 4096 | Largest step, in rows times frames, replayed from a CUDA graph; `0` turns graphs off |
 | `--generation.factory.dtype` | `bfloat16` | Precision of the diffusion transformer and the condition encoders |
 | `--preprocessing.factory.max_chunk_characters` | 100 | Spoken characters per chunk of a long text; `0` never splits |
+| `--preprocessing.factory.max_one_pass_seconds` | 60 | A long text the Duration Predictor places within this many seconds is generated whole; `0` always splits |
 | `--decoder.factory.dtype` | `bfloat16` | Precision of the codec decoder; `float32` is about 1.7 times slower per clip, with the same Whisper error rate |
 | `--decoder.factory.max_batch_frames` | 1500 | Latent frames per decoder batch (60 s of audio); its clips are decoded one after another and returned together |
 

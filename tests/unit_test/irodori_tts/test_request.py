@@ -30,7 +30,10 @@ class CharacterTokenizer:
 
 
 def preprocess(
-    inputs: object, max_chunk_characters: int = 100, **params: object
+    inputs: object,
+    max_chunk_characters: int = 100,
+    max_one_pass_seconds: float = 60.0,
+    **params: object,
 ) -> IrodoriUtterance:
     metadata = {"tts_params": params.pop("tts_params", {})}
     payload = StagePayload(
@@ -39,7 +42,10 @@ def preprocess(
         data=None,
     )
     preprocessor = IrodoriPreprocessor(
-        CharacterTokenizer(), tiny_parsed_config(), max_chunk_characters
+        CharacterTokenizer(),
+        tiny_parsed_config(),
+        max_chunk_characters,
+        max_one_pass_seconds,
     )
     utterance = preprocessor(payload).data
     assert isinstance(utterance, IrodoriUtterance)
@@ -113,6 +119,21 @@ def test_long_text_splits_into_chunks_that_share_the_captions() -> None:
     first, second = utterance.chunks
     assert first.style_ids == second.style_ids and first.voice_ids == second.voice_ids
     assert utterance.anchored
+
+
+def test_a_split_text_keeps_its_whole_form_for_one_pass() -> None:
+    text = "今日は晴れ。明日は雨。あさっては雪。"
+    utterance = preprocess(text, max_chunk_characters=9, seed=5)
+    whole = utterance.whole
+    assert len(utterance.chunks) == 2 and whole is not None
+    assert whole.text_ids == CharacterTokenizer().encode(text)
+    assert whole.seed == 5 and whole.duration_ids is None
+    assert whole.one_pass_max_frames == min(tiny_parsed_config().max_clip_frames, 1500)
+    assert all(chunk.one_pass_max_frames is None for chunk in utterance.chunks)
+    assert preprocess(text).whole is None
+    assert (
+        preprocess(text, max_chunk_characters=9, max_one_pass_seconds=0).whole is None
+    )
 
 
 def test_slower_speech_and_fixed_seconds_change_the_chunking() -> None:
