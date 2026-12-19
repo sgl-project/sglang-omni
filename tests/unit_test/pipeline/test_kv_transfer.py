@@ -325,7 +325,7 @@ def test_kv_transfer_requires_cuda_ipc_topology() -> None:
         source.register_kv_pool(make_pool("source_pool"))
         lease = Mock()
 
-        with pytest.raises(NotImplementedError, match="only cuda_ipc"):
+        with pytest.raises(NotImplementedError, match="cuda_ipc and mooncake"):
             await source.send_kv_pages(
                 request_id="request",
                 source_pool_id="source_pool",
@@ -335,6 +335,67 @@ def test_kv_transfer_requires_cuda_ipc_topology() -> None:
                 lease=lease,
             )
         lease.release.assert_called_once_with()
+
+    asyncio.run(run())
+
+
+def test_kv_transfer_supports_mooncake_remote_topology() -> None:
+    async def run() -> None:
+        endpoints = kv_endpoints(1)
+        source_relay = PagedRelay(tp_rank=0)
+        destination_relay = PagedRelay(tp_rank=0)
+        source = CommEngine(
+            CommRouter(
+                stage_name="source",
+                gpu_id=0,
+                same_process_targets=set(),
+                gpu_stage_names={"source"},
+                remote_stage_names={"destination"},
+                injected_relay=source_relay,
+            ),
+            tp_rank=0,
+            tp_size=1,
+            rank_endpoints=endpoints,
+        )
+        destination = CommEngine(
+            CommRouter(
+                stage_name="destination",
+                gpu_id=0,
+                same_process_targets=set(),
+                gpu_stage_names={"destination"},
+                remote_stage_names={"source"},
+                injected_relay=destination_relay,
+            ),
+            tp_rank=0,
+            tp_size=1,
+            rank_endpoints=endpoints,
+        )
+        await source.start()
+        await destination.start()
+        try:
+            source.register_kv_pool(make_pool("source_pool"))
+            destination.register_kv_pool(make_pool("destination_pool"))
+            receiver = Receiver((2, 3))
+            destination.register_kv_receiver("destination_pool", receiver)
+            lease = Mock()
+
+            data_ref = await source.send_kv_pages(
+                request_id="req-mooncake",
+                transfer_id="xfer-mooncake",
+                source_pool_id="source_pool",
+                source_page_indices=(0, 1),
+                target_pool_id="destination_pool",
+                to_stage="destination",
+                lease=lease,
+            )
+
+            assert data_ref.transport.value == "mooncake"
+            assert receiver.committed == ["req-mooncake"]
+            assert destination_relay.get_calls == [("destination_pool", (0, 1), (2, 3))]
+            lease.release.assert_called_once_with()
+        finally:
+            await source.close()
+            await destination.close()
 
     asyncio.run(run())
 
@@ -874,7 +935,7 @@ def test_kv_transfer_traces_a_transport_rejection_as_a_failure(
                 )
             )
             source.register_kv_pool(make_pool("source_pool"))
-            with pytest.raises(NotImplementedError, match="only cuda_ipc"):
+            with pytest.raises(NotImplementedError, match="cuda_ipc and mooncake"):
                 await source.send_kv_pages(
                     request_id="request",
                     source_pool_id="source_pool",
@@ -889,7 +950,7 @@ def test_kv_transfer_traces_a_transport_rejection_as_a_failure(
     assert kv_events(events) == ["comm_kv_send_start", "comm_kv_transfer_failed"]
     failed = first(events, "comm_kv_transfer_failed")
     assert failed["error"] == "NotImplementedError"
-    assert "only cuda_ipc" in failed["detail"]
+    assert "cuda_ipc and mooncake" in failed["detail"]
 
 
 def test_kv_transfer_traces_a_receiver_rejection_on_both_sides(
