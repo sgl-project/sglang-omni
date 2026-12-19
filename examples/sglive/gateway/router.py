@@ -60,12 +60,12 @@ if DESKTOP:
         0,
         tool(
             "open_app",
-            "Open an application",
+            "Open an application or a game, only when opening it is the whole request; when something must also be done in it (search, type, click, go to a page), use look. A game named with its launcher (在 Steam 打开 X) is opened by its own name",
             {
                 "name": {
                     "type": "string",
                     "description": (
-                        "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari"
+                        "Mac application name in English, as installed, for example TextEdit, Notes, Calculator, Finder, Safari, Slay the Spire 2 for 杀戮尖塔2"
                         if MACOS
                         else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome"
                     ),
