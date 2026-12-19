@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import runpy
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +33,22 @@ from sglang_omni.serve.openai_errors import generation_error_status_code
 SOT_PREV = 50361
 PREFIX = [50258, 50259, 50359, 50363]
 ENCODER_TOKEN_COUNT = 4
+
+
+def test_partial_whisper_install_disables_only_alignment(monkeypatch) -> None:
+    alignment = "sglang_omni.models.whisper_asr.word_timestamps"
+    monkeypatch.delitem(sys.modules, alignment, raising=False)
+    monkeypatch.setitem(sys.modules, "whisper.timing", None)
+    isolated = runpy.run_path(engine_builder.__file__)
+    assert isolated["prepare_beam_alignment"] is None
+
+
+def test_broken_omni_alignment_import_remains_visible(monkeypatch) -> None:
+    alignment = "sglang_omni.models.whisper_asr.word_timestamps"
+    monkeypatch.setitem(sys.modules, alignment, None)
+    with pytest.raises(ModuleNotFoundError) as error:
+        runpy.run_path(engine_builder.__file__)
+    assert error.value.name == alignment
 
 
 def generation_config() -> SimpleNamespace:

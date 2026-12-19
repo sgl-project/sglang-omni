@@ -12,16 +12,14 @@ from transformers import WhisperConfig
 from transformers import WhisperForConditionalGeneration as ReferenceWhisper
 
 from sglang_omni.models.whisper_asr import sglang_model
+from sglang_omni.models.whisper_asr.request_builders import WordAlignmentUnavailable
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import BeamHypothesis, TranscriptWord
 
 try:
     from sglang_omni.models.whisper_asr import word_timestamps
-except ModuleNotFoundError as failure:
-    if failure.name == "whisper":
-        pytest.skip("Word alignment requires openai-whisper", allow_module_level=True)
-    else:
-        raise
+except WordAlignmentUnavailable as error:
+    pytest.skip(str(error), allow_module_level=True)
 
 
 def unfinished_result(count: int) -> StagePayload:

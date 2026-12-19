@@ -219,6 +219,10 @@ def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
         )
 
 
+class WordAlignmentUnavailable(ImportError):
+    """The optional packages for word timestamps could not be imported."""
+
+
 WordAligner = Callable[[WhisperASRRequestData, StagePayload], PreparedResult]
 
 
@@ -390,7 +394,7 @@ def make_whisper_scheduler_adapters(
                 )
             elif word_aligner is None:
                 raise ValueError(
-                    "return_word_timestamps requires the openai-whisper package"
+                    "return_word_timestamps requires openai-whisper and its dependencies"
                 )
             else:
                 pass
@@ -663,5 +667,6 @@ def make_whisper_scheduler_adapters(
 __all__ = [
     "MAX_PREV_CONTEXT_TOKENS",
     "WhisperASRRequestData",
+    "WordAlignmentUnavailable",
     "make_whisper_scheduler_adapters",
 ]
