@@ -80,10 +80,9 @@ function showMetrics(summary) {
   $("metrics").innerHTML = Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
 }
 
-// The gateway takes one page at a time and refuses the others before they open.
-let opened = false;
-ws.onclose = () => { $("status").textContent = opened ? "连接已关闭" : "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉"; };
-ws.onopen = () => { opened = true; $("status").textContent = "已连接"; };
+// In desktop mode the gateway takes one page at a time and closes the others with code 4001.
+ws.onclose = (e) => { $("status").textContent = e.code === 4001 ? "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉" : "连接已关闭"; };
+ws.onopen = () => { $("status").textContent = "已连接"; };
 ws.onmessage = (message) => {
   const e = JSON.parse(message.data);
   if (e.type === "frame") {

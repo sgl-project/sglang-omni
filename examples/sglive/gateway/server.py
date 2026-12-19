@@ -63,11 +63,19 @@ VAD_TRACE = os.environ.get("VAD_TRACE")
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
 STOP_WORDS = re.compile(
-    r"^\W*(?:(?:停|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now"
-    # Note (Jiaxin Deng): "stop playing for me" reached the router, which let the game run on.
-    r"|\bstop (?:playing|doing|that|everything|the game)|别玩了|不要玩了|不玩了|停止玩|别弄了|不要弄了|停一下",
+    r"^\W*(?:(?:停|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
     re.IGNORECASE,
 )
+# Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as a whole
+# sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
+STOP_SENTENCE = re.compile(
+    r"(?:(?:ok(?:ay)?|please|hey|so|now|好|嗯|啊|那|你)\W*)*"
+    r"(?:stop (?:playing|doing (?:that|it)|that|everything|the game)(?: for me)?(?: please)?"
+    r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下))",
+    re.IGNORECASE,
+)
+# An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
+MAX_CARRIED_BYTES = 12 * 16000 * 2
 YES_WORDS = re.compile(
     r"\s*(?:确认|确定|是的|yes|confirm|go ahead)[\s。.!！]*", re.IGNORECASE
 )
@@ -95,14 +103,35 @@ BAR_MODULE = "gateway.bar_macos" if MACOS else "gateway.bar_windows"
 
 
 def only_vocabulary(text: str) -> bool:
-    """True for a transcript that is the vocabulary prompt read back, which the ASR model emits for short noise."""
+    """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
     terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}
     parts = [
         part.strip().casefold()
         for part in re.split(r"[,，、。.]+", text)
         if part.strip()
     ]
-    return len(parts) >= 3 and sum(part in terms for part in parts) >= len(parts) - 1
+    return len(parts) >= 2 and all(part in terms for part in parts)
+
+
+def is_stop(text: str) -> bool:
+    """A stop command, also as the last sentence of speech carried together with what came before it."""
+    sentences = [
+        part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
+    ]
+    return any(
+        STOP_WORDS.search(sentence)
+        or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
+        for sentence in [text, *sentences]
+    )
+
+
+def trace(line: str) -> None:
+    """VAD_TRACE is a debugging aid: a write that fails must not stop speech handling."""
+    try:
+        with open(VAD_TRACE, "a", encoding="utf-8") as file:
+            file.write(f"{time.time():.3f} {line}\n")
+    except OSError:
+        pass
 
 
 class Gateway:
@@ -285,7 +314,10 @@ class Gateway:
         if self.pending:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
-            self.carried = self.pending_audio
+            # Speech meant for one window must not be typed into another.
+            moved = DESKTOP and self.tabs.page.foreground() != self.input_target
+            keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
+            self.carried = self.pending_audio if keep else b""
             self.pending.cancel()
             self.pending = None
         if DESKTOP:
@@ -339,9 +371,6 @@ class Gateway:
                 if isinstance(utterance, bytes)
                 else utterance
             )
-            if VAD_TRACE:
-                with open(VAD_TRACE, "a") as trace:
-                    trace.write(f"{time.time():.3f} asr {text!r}\n")
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(text, since, final)
         except asyncio.CancelledError:
@@ -361,7 +390,7 @@ class Gateway:
         await self.broadcast(
             {"type": "user_text", "text": text, "partial": not final.is_set()}
         )
-        if STOP_WORDS.search(text):
+        if is_stop(text):
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
@@ -484,10 +513,12 @@ class Gateway:
             wav.writeframes(pcm)
         if VAD_TRACE:
             # Each utterance as sent, so a transcript that lost words can be replayed.
-            Path(VAD_TRACE).with_name("utterances").mkdir(exist_ok=True)
-            Path(VAD_TRACE).with_name("utterances").joinpath(
-                f"{time.time():.3f}.wav"
-            ).write_bytes(buffer.getvalue())
+            try:
+                folder = Path(VAD_TRACE).with_name("utterances")
+                folder.mkdir(exist_ok=True)
+                folder.joinpath(f"{time.time():.3f}.wav").write_bytes(buffer.getvalue())
+            except OSError:
+                pass
         started = time.perf_counter()
         reply = await self.http.post(
             f"{ASR_URL}/audio/transcriptions",
@@ -497,6 +528,8 @@ class Gateway:
         )
         text = reply.raise_for_status().json().get("text", "").strip()
         self.record("asr_ms", (time.perf_counter() - started) * 1000)
+        if VAD_TRACE:
+            trace(f"asr {text!r}")
         return "" if only_vocabulary(text) else text
 
     async def on_mic(self, pcm: bytes) -> None:
@@ -514,8 +547,7 @@ class Gateway:
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
         if VAD_TRACE:
-            with open(VAD_TRACE, "a") as trace:
-                trace.write(f"{time.time():.3f} rms {rms:.0f}\n")
+            trace(f"rms {rms:.0f}")
         if rms >= VAD_RMS:
             starting = not self.speech
             if starting:
@@ -777,10 +809,18 @@ def local_client(socket: WebSocket) -> bool:
     return origin is None or origin == f"http://{socket.headers.get('host')}"
 
 
+DUPLICATE_PAGE = 4001
+
+
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    if DESKTOP and (not local_client(socket) or gateway.desktop_connected):
+    if DESKTOP and not local_client(socket):
         await socket.close(code=1008)
+        return
+    if DESKTOP and gateway.desktop_connected:
+        # The page tells this code apart from a failure, and says another page is in use.
+        await socket.accept()
+        await socket.close(code=DUPLICATE_PAGE)
         return
     gateway.desktop_connected = DESKTOP
     try:
@@ -822,3 +862,6 @@ async def client_socket(socket: WebSocket) -> None:
         elif not gateway.clients:
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
+            # Nor may its speech still being transcribed be carried into the next client's first utterance.
+            gateway.carried = gateway.pending_audio = b""
+            gateway.speech.clear()
