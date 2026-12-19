@@ -104,6 +104,17 @@ def run_command(argv: list[str] | None) -> int:
     freeze_parser.add_argument(
         "--version", required=True, help="Dataset version name, such as v1."
     )
+    freeze_parser.add_argument(
+        "--annotation-protocol",
+        help="Version of the labeling criteria the labels follow.",
+    )
+    freeze_parser.add_argument(
+        "--scoring-protocol", help="Version of the matching and scoring rules."
+    )
+    freeze_parser.add_argument(
+        "--previous-revision",
+        help="Git revision where the version being replaced can still be checked out.",
+    )
     rescore_parser = subcommands.add_parser("rescore")
     rescore_parser.add_argument("--cases", required=True, type=Path)
     rescore_parser.add_argument(
@@ -179,7 +190,14 @@ def run_command(argv: list[str] | None) -> int:
     elif parsed.command == "compare":
         return run_compare_command(parsed)
     elif parsed.command == "freeze":
-        manifest = freeze_dataset(parsed.cases, parsed.version, SystemClock().now())
+        manifest = freeze_dataset(
+            parsed.cases,
+            parsed.version,
+            SystemClock().now(),
+            annotation_protocol=parsed.annotation_protocol,
+            scoring_protocol=parsed.scoring_protocol,
+            previous_revision=parsed.previous_revision,
+        )
         print(
             f"{manifest['version']}: {manifest['case_count']} cases from "
             f"{manifest['pull_request_count']} pull requests, "

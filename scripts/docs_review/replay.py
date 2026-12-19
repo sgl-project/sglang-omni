@@ -401,20 +401,47 @@ def dataset_fingerprint(cases: list[ReplayCase]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def labels_fingerprint(cases: list[ReplayCase]) -> str:
+    """A hash of the labels alone, so a run can tell a label change from a new case."""
+    canonical = json.dumps(
+        {
+            c.sample_id: sorted(
+                (d.model_dump(mode="json") for d in c.labeled_defects),
+                key=lambda label: str(label["defect_id"]),
+            )
+            for c in cases
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def manifest_path(cases_path: Path) -> Path:
     """replay_cases/ is described by replay_cases.manifest.json next to it."""
     return cases_path.with_name(cases_path.stem + ".manifest.json")
 
 
 def freeze_dataset(
-    cases_path: Path, version: str, frozen_at: datetime
+    cases_path: Path,
+    version: str,
+    frozen_at: datetime,
+    annotation_protocol: str | None = None,
+    scoring_protocol: str | None = None,
+    previous_revision: str | None = None,
 ) -> dict[str, object]:
-    """Record a version of the dataset: its fingerprint and the cases per split."""
+    """Record a version of the dataset: its fingerprint and the cases per split.
+
+    The annotation and scoring protocol versions are recorded next to the
+    dataset version, and a manifest being replaced is kept as previous
+    with the git revision where it can still be checked out.
+    """
     cases = load_cases(cases_path)
     manifest: dict[str, object] = {
         "version": version,
         "frozen_at": frozen_at.isoformat(),
         "cases_sha256": dataset_fingerprint(cases),
+        "labels_sha256": labels_fingerprint(cases),
         "case_count": len(cases),
         "pull_request_count": len({c.pull_request_number for c in cases}),
         "splits": {
@@ -422,6 +449,28 @@ def freeze_dataset(
             for split in SPLITS
         },
     }
+    if annotation_protocol is not None:
+        manifest["annotation_protocol"] = annotation_protocol
+    else:
+        pass
+    if scoring_protocol is not None:
+        manifest["scoring_protocol"] = scoring_protocol
+    else:
+        pass
+    existing = manifest_path(cases_path)
+    if existing.exists():
+        earlier: object = json.loads(existing.read_text(encoding="utf-8"))
+        if isinstance(earlier, dict) and earlier.get("version") != version:
+            manifest["previous"] = {
+                "version": earlier.get("version"),
+                "cases_sha256": earlier.get("cases_sha256"),
+                "frozen_at": earlier.get("frozen_at"),
+                "git_revision": previous_revision,
+            }
+        else:
+            pass
+    else:
+        pass
     manifest_path(cases_path).write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )

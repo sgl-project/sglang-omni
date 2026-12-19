@@ -48,6 +48,7 @@ from scripts.docs_review.replay import (
     dataset_fingerprint,
     ensure_commits,
     freeze_dataset,
+    labels_fingerprint,
     load_cases,
     load_run,
     manifest_path,
@@ -1664,6 +1665,15 @@ def test_a_frozen_dataset_is_recorded_in_every_run_and_edits_show(
     assert run("edited")["dataset"]["version"] == "v1+modified"
 
 
+def test_the_labels_fingerprint_follows_labels_and_not_other_fields() -> None:
+    case = make_case("a" * 40, "b" * 40)
+    before = labels_fingerprint([case])
+    case.title = "another title"
+    assert labels_fingerprint([case]) == before
+    case.labeled_defects[0].kind = "nit"
+    assert labels_fingerprint([case]) != before
+
+
 def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
     manifest_file = manifest_path(CASES_PATH)
     if not manifest_file.exists():
@@ -1675,6 +1685,11 @@ def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
 
     # A frozen version is never edited in place; changes go to a new version.
     assert dataset_fingerprint(cases) == manifest["cases_sha256"], manifest["version"]
+    # v1 was frozen before the manifest recorded a fingerprint of the labels.
+    if manifest["version"] != "v1":
+        assert labels_fingerprint(cases) == manifest["labels_sha256"]
+    else:
+        assert "labels_sha256" not in manifest
     for split, ids in manifest["splits"].items():
         assert sorted(c.sample_id for c in cases if c.split == split) == ids
 
@@ -1875,3 +1890,30 @@ def test_apply_labels_duplicate_turns_the_comment_into_an_anchor() -> None:
     assert [(a.line_start, a.line_end, a.source) for a in label.additional_anchors] == [
         (20, 21, "url2")
     ]
+
+
+def test_freeze_records_protocol_versions_and_the_version_it_replaces(
+    tmp_path: Path,
+) -> None:
+    cases_dir = tmp_path / "cases"
+    write_cases(cases_dir, [make_case(BASE_SHA, HEAD_SHA)])
+    freeze_dataset(cases_dir, "v1", datetime(2026, 12, 19, tzinfo=timezone.utc))
+    first = json.loads(manifest_path(cases_dir).read_text(encoding="utf-8"))
+    manifest = freeze_dataset(
+        cases_dir,
+        "v1.1",
+        datetime(2026, 12, 20, tzinfo=timezone.utc),
+        annotation_protocol="a-1",
+        scoring_protocol="s-1",
+        previous_revision="abc1234",
+    )
+    assert (
+        manifest["annotation_protocol"] == "a-1"
+        and manifest["scoring_protocol"] == "s-1"
+    )
+    assert manifest["previous"] == {
+        "version": "v1",
+        "cases_sha256": first["cases_sha256"],
+        "frozen_at": first["frozen_at"],
+        "git_revision": "abc1234",
+    }
