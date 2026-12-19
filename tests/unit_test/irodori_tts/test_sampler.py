@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import weakref
 from types import SimpleNamespace
@@ -306,3 +307,104 @@ def test_recapturing_after_pool_growth_and_gc_matches_eager() -> None:
     torch.testing.assert_close(
         replayed["second"], eager["second"], atol=1e-4, rtol=1e-4
     )
+
+
+class FrameCodec:
+    """Codec stand-in whose latents of a waveform are fixed random frames, one per hop."""
+
+    hop_length = 1920
+    sample_rate = 48000
+
+    def __init__(self, latent_dim: int) -> None:
+        self.latents = torch.randn(
+            512, latent_dim, generator=torch.Generator().manual_seed(3)
+        )
+
+    def encode(self, waveforms: torch.Tensor) -> torch.Tensor:
+        frames = waveforms.shape[-1] // self.hop_length
+        return self.latents[None, :frames]
+
+
+def continuation(
+    original_ids: list[int],
+    new_ids: list[int],
+    *,
+    frames: int,
+    seconds: float | None,
+    seed: int,
+) -> IrodoriRequest:
+    return dataclasses.replace(
+        request(original_ids + new_ids[1:], seconds=1.0, seed=seed),
+        parameters=GenerationParameters(seconds=seconds),
+        duration_ids=new_ids,
+        continuation_waveform=torch.zeros(frames * FrameCodec.hop_length),
+        continuation_fingerprint=f"continuation-{frames}",
+    )
+
+
+def test_a_continuation_attends_to_its_cropped_history_and_starts_after_it() -> None:
+    model = tiny_model()
+    config = model.config
+    codec = FrameCodec(config.latent_dim)
+    generator = LatentGenerator(model, codec, config, pad_id=3, device=CPU)
+    item = continuation([1, 10, 11], [1, 12, 13, 14], frames=50, seconds=1.0, seed=7)
+    prepared = generator.prepare([item], ["continued"])[0]
+    history_frames = config.max_clip_frames - 25
+    assert prepared.flow.frames == 25 and prepared.flow.target_start == history_frames
+    patches = -(-history_frames // config.prefix_patch_size)
+    assert (prepared.flow.segments == sampler.SEGMENT_IDS["latent"]).sum() == patches
+    assert prepared.decode_context is not None
+    torch.testing.assert_close(prepared.decode_context, codec.latents[25:50])
+
+    def sampled(
+        flow: FlowRequest, others: dict[int, list[FlowRequest]]
+    ) -> torch.Tensor:
+        batcher = FlowBatcher(
+            model=model, max_requests=4, device=CPU, graph_max_row_frames=0
+        )
+        admissions = {**others, 0: [*others.get(0, []), flow]}
+        return run(batcher, admissions)[flow.request_id]
+
+    alone = sampled(prepared.flow, {})
+    plain = generator.prepare(
+        [request([1, 20, 21, 22], seconds=2.0, seed=8)], ["plain"]
+    )[0].flow
+    joined = sampled(generator.prepare([item], ["continued"])[0].flow, {0: [plain]})
+    torch.testing.assert_close(joined, alone, atol=1e-4, rtol=1e-4)
+    batcher = FlowBatcher(
+        model=model, max_requests=4, device=CPU, graph_max_row_frames=0
+    )
+    batcher.admit(
+        [
+            generator.prepare([item], ["continued"])[0].flow,
+            generator.prepare(
+                [request([1, 20, 21, 22], seconds=2.0, seed=8)], ["plain"]
+            )[0].flow,
+        ]
+    )
+    layout = batcher.prepare_layout(
+        [batcher.request_branches(flow) for flow in batcher.active]
+    )
+    # note (XXXXRT666): the conditioned rows come first, in admission order
+    assert layout.context.token_positions[:75].tolist() == [
+        *range(history_frames, history_frames + 25),
+        *range(50),
+    ]
+    assert layout.context.token_frames[:75].tolist() == [*range(25), *range(50)]
+
+
+def test_the_duration_predictor_reads_only_the_new_text_of_a_continuation() -> None:
+    model = tiny_model()
+    config = model.config
+    generator = LatentGenerator(
+        model, FrameCodec(config.latent_dim), config, pad_id=3, device=CPU
+    )
+    new_ids = [1, 12, 13, 14, 15, 16]
+    plain = request(new_ids, seconds=1.0, seed=7)
+    plain = dataclasses.replace(plain, parameters=GenerationParameters())
+    continued = continuation(
+        [1, 30, 31, 32, 33, 34, 35, 36], new_ids, frames=10, seconds=None, seed=7
+    )
+    batch = [plain, continued]
+    frames, _ = generator.target_lengths(batch, generator.conditions(batch))
+    assert frames[1] == min(frames[0], config.max_clip_frames - config.min_frames)

@@ -188,6 +188,16 @@ def create_decoder_executor(
             pass
         return waveform[:kept]
 
+    def clip_waveform(clip: GeneratedLatents) -> torch.Tensor:
+        """The clip's decoded audio; a continuation decodes after its context latents and drops their audio, as the original does."""
+        if clip.context is None:
+            return codec.decode_clip(clip.latents)
+        else:
+            context_samples = clip.context.shape[0] * hop_length
+            return codec.decode_clip(torch.cat((clip.context, clip.latents)))[
+                context_samples:
+            ]
+
     @torch.inference_mode()
     def decode_batch(payloads: list[StagePayload]) -> list[StagePayload]:
         speeches = [payload.data for payload in payloads]
@@ -206,6 +216,10 @@ def create_decoder_executor(
                     else:
                         pass
                     clip.latents.record_stream(stream)
+                    if clip.context is not None:
+                        clip.context.record_stream(stream)
+                    else:
+                        pass
                 else:
                     pass
             lengths = [clip.latents.shape[0] for clip in clips]
@@ -221,7 +235,7 @@ def create_decoder_executor(
             )
             end_frames = speech_end_frames(latents, frame_counts)
             # note (XXXXRT666): the decoder is convolutional and gains nothing from batching on H200, while padding a batch to its longest clip nearly doubled its GPU time on mixed lengths, so each clip decodes alone
-            waveforms = [codec.decode_clip(clip.latents) for clip in clips]
+            waveforms = [clip_waveform(clip) for clip in clips]
             joined = torch.cat(waveforms)
             if stream is not None:
                 host_joined = torch.empty_like(joined, device="cpu", pin_memory=True)
@@ -259,7 +273,11 @@ def create_decoder_executor(
 
     def latent_frames(payload: StagePayload) -> int:
         assert isinstance(payload.data, GeneratedSpeech)
-        return sum(clip.latents.shape[0] for clip in payload.data.clips)
+        return sum(
+            clip.latents.shape[0]
+            + (0 if clip.context is None else clip.context.shape[0])
+            for clip in payload.data.clips
+        )
 
     return SimpleScheduler(
         decode_one,

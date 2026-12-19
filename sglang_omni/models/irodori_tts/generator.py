@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from sglang_omni.models.irodori_tts.attention import device_tensor
 from sglang_omni.models.irodori_tts.checkpoint import IrodoriConfig
-from sglang_omni.models.irodori_tts.codec import DACVAECodec
+from sglang_omni.models.irodori_tts.codec import FRAMES_PER_SECOND, DACVAECodec
 from sglang_omni.models.irodori_tts.model import (
     Conditions,
     IrodoriModel,
@@ -43,11 +44,15 @@ ENCODER_ATTENTION_BACKENDS = [
 
 @dataclass(kw_only=True)
 class GeneratedLatents:
-    """One request's latents (frames, latent_dim) in float32 on the generation device and the samples to keep; ready marks the end of their device work."""
+    """One request's latents (frames, latent_dim) in float32 on the generation device and the samples to keep; ready marks the end of their device work.
+
+    context, for a continuation, is the end of the preceding audio's latents: the decoder decodes it before the clip and drops its audio, so the seam has its left context.
+    """
 
     latents: torch.Tensor
     target_samples: int
     trim_tail: bool
+    context: torch.Tensor | None = None
     ready: torch.cuda.Event | None = None
 
 
@@ -63,6 +68,22 @@ class PreparedFlow:
     flow: FlowRequest
     target_samples: int
     trim_tail: bool
+    decode_context: torch.Tensor | None = None
+
+
+@dataclass(kw_only=True)
+class EncodedBatch:
+    """A batch's encoded conditions and per-context host lengths; untagged is the transcript without tags as (states, mask) when some row has a tag branch.
+
+    The Duration Predictor reads duration_conditions with its padded token ids and mask on the host: the new text of a continuation in place of its full transcript.
+    """
+
+    conditions: Conditions
+    untagged: tuple[torch.Tensor, torch.Tensor] | None
+    context_lengths: dict[str, list[int]]
+    duration_conditions: Conditions
+    duration_ids: torch.Tensor
+    duration_mask: torch.Tensor
 
 
 def host_token_rows(
@@ -125,6 +146,20 @@ class LatentGenerator:
         self.reference_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
         self.speaker_cache: OrderedDict[tuple[str, ...], torch.Tensor] = OrderedDict()
 
+    def encode_audio(self, waveform: torch.Tensor, fingerprint: str) -> torch.Tensor:
+        """Codec latents (frames, latent_dim) of a waveform at the codec rate, cached by its fingerprint."""
+        cached = self.reference_cache.get(fingerprint)
+        if cached is None:
+            cached = self.codec.encode(waveform[None].to(self.device))[0]
+            self.reference_cache[fingerprint] = cached
+            if len(self.reference_cache) > REFERENCE_CACHE_ENTRIES:
+                self.reference_cache.popitem(last=False)
+            else:
+                pass
+        else:
+            self.reference_cache.move_to_end(fingerprint)
+        return cached
+
     def reference_latents(self, request: IrodoriRequest) -> torch.Tensor | None:
         pieces = (
             [] if request.reference_latents is None else [request.reference_latents]
@@ -132,17 +167,7 @@ class LatentGenerator:
         for waveform, fingerprint in zip(
             request.reference_waveforms, request.reference_fingerprints, strict=True
         ):
-            cached = self.reference_cache.get(fingerprint)
-            if cached is None:
-                cached = self.codec.encode(waveform[None].to(self.device))[0]
-                self.reference_cache[fingerprint] = cached
-                if len(self.reference_cache) > REFERENCE_CACHE_ENTRIES:
-                    self.reference_cache.popitem(last=False)
-                else:
-                    pass
-            else:
-                self.reference_cache.move_to_end(fingerprint)
-            pieces.append(cached)
+            pieces.append(self.encode_audio(waveform, fingerprint))
         if not pieces:
             return None
         else:
@@ -296,31 +321,26 @@ class LatentGenerator:
             )
             return full_states, full_mask, lengths
 
-    def conditions(self, requests: list[IrodoriRequest]) -> tuple[
-        Conditions,
-        torch.Tensor | None,
-        torch.Tensor | None,
-        dict[str, list[int]],
-        torch.Tensor,
-        torch.Tensor,
-    ]:
-        """The encoded conditions, optional untagged text states, per-context host lengths, and padded transcript ids/mask on the host."""
+    def conditions(self, requests: list[IrodoriRequest]) -> EncodedBatch:
+        """Encode a batch's conditions; transcripts, untagged transcripts and the new text of continuations share one text-backbone pass."""
         batch_size = len(requests)
-        host_ids, host_mask, text_lengths = host_token_rows(
-            [request.text_ids for request in requests], self.pad_id
-        )
+        text_rows = [request.text_ids for request in requests]
+        host_ids, host_mask, text_lengths = host_token_rows(text_rows, self.pad_id)
         untagged_rows = (
             [index for index, request in enumerate(requests) if has_tag_branch(request)]
             if not self.config.is_meanflow
             else []
         )
-        untagged_lengths = [0] * batch_size
-        if untagged_rows:
-            combined_rows = [request.text_ids for request in requests] + [
-                requests[index].untagged_ids or [] for index in untagged_rows
-            ]
+        duration_rows = [
+            index
+            for index, request in enumerate(requests)
+            if request.duration_ids is not None and request.parameters.seconds is None
+        ]
+        extra_rows = [requests[index].untagged_ids or [] for index in untagged_rows]
+        extra_rows.extend(requests[index].duration_ids or [] for index in duration_rows)
+        if extra_rows:
             combined_ids, combined_mask, combined_lengths = pad_token_rows(
-                combined_rows, self.pad_id, self.device
+                text_rows + extra_rows, self.pad_id, self.device
             )
             combined_states = self.model.encode_text(
                 combined_ids, combined_mask, combined_lengths
@@ -328,20 +348,29 @@ class LatentGenerator:
             text_width = host_ids.shape[1]
             text_states = combined_states[:batch_size, :text_width]
             text_mask = combined_mask[:batch_size, :text_width]
-            untagged_width = max(combined_lengths[batch_size:])
-            for position, index in enumerate(untagged_rows):
-                untagged_lengths[index] = combined_lengths[batch_size + position]
-            untagged_states, untagged_mask = scatter_rows(
-                combined_states[batch_size:, :untagged_width],
-                combined_mask[batch_size:, :untagged_width],
-                untagged_rows,
-                batch_size,
-            )
+            extra_states = combined_states[batch_size:]
+            extra_mask = combined_mask[batch_size:]
+            extra_lengths = combined_lengths[batch_size:]
         else:
             text_ids = device_tensor(host_ids, torch.long, self.device)
             text_mask = device_tensor(host_mask, torch.bool, self.device)
             text_states = self.model.encode_text(text_ids, text_mask, text_lengths)
-            untagged_states, untagged_mask = None, None
+            extra_states, extra_mask, extra_lengths = None, None, []
+        untagged_lengths = [0] * batch_size
+        if untagged_rows:
+            assert extra_states is not None and extra_mask is not None
+            count = len(untagged_rows)
+            untagged_width = max(extra_lengths[:count])
+            for position, index in enumerate(untagged_rows):
+                untagged_lengths[index] = extra_lengths[position]
+            untagged = scatter_rows(
+                extra_states[:count, :untagged_width],
+                extra_mask[:count, :untagged_width],
+                untagged_rows,
+                batch_size,
+            )
+        else:
+            untagged = None
         speaker, speaker_mask, speaker_lengths = self.encode_speakers(requests)
         voice, voice_mask, voice_lengths, style, style_mask, style_lengths = (
             self.encode_captions(requests)
@@ -366,34 +395,73 @@ class LatentGenerator:
             "style": style_lengths,
             "untagged": untagged_lengths,
         }
-        return (
-            conditions,
-            untagged_states,
-            untagged_mask,
-            context_lengths,
-            host_ids,
-            host_mask,
+        if duration_rows:
+            assert extra_states is not None
+            duration_positions = {
+                index: len(untagged_rows) + position
+                for position, index in enumerate(duration_rows)
+            }
+            duration_ids, duration_mask, duration_lengths = host_token_rows(
+                [
+                    (
+                        request.duration_ids
+                        if index in duration_positions
+                        and request.duration_ids is not None
+                        else request.text_ids
+                    )
+                    for index, request in enumerate(requests)
+                ],
+                self.pad_id,
+            )
+            duration_states = text_states.new_zeros(
+                batch_size, duration_ids.shape[1], text_states.shape[-1]
+            )
+            for index, length in enumerate(duration_lengths):
+                position = duration_positions.get(index)
+                duration_states[index, :length] = (
+                    extra_states[position, :length]
+                    if position is not None
+                    else text_states[index, :length]
+                )
+            duration_conditions = dataclasses.replace(
+                conditions,
+                text=duration_states,
+                text_mask=device_tensor(duration_mask, torch.bool, self.device),
+            )
+        else:
+            duration_conditions = conditions
+            duration_ids, duration_mask = host_ids, host_mask
+        return EncodedBatch(
+            conditions=conditions,
+            untagged=untagged,
+            context_lengths=context_lengths,
+            duration_conditions=duration_conditions,
+            duration_ids=duration_ids,
+            duration_mask=duration_mask,
         )
 
     def target_lengths(
-        self,
-        requests: list[IrodoriRequest],
-        conditions: Conditions,
-        host_ids: torch.Tensor,
-        host_mask: torch.Tensor,
+        self, requests: list[IrodoriRequest], encoded: EncodedBatch
     ) -> tuple[list[int], list[int]]:
-        """Frames to generate and samples to keep per request: the requested seconds, else the Duration Predictor's estimate."""
+        """Frames to generate and samples to keep per request: the requested seconds, else the Duration Predictor's estimate; a continuation leaves min_frames of the clip to its preceding audio."""
         hop_length = self.codec.hop_length
         min_samples = int(MIN_SECONDS * CODEC_SAMPLE_RATE)
-        max_samples = self.config.max_clip_frames * hop_length
         predicted = (
-            self.model.predict_frames(conditions, host_ids, host_mask).tolist()
+            self.model.predict_frames(
+                encoded.duration_conditions, encoded.duration_ids, encoded.duration_mask
+            ).tolist()
             if any(request.parameters.seconds is None for request in requests)
             else [0.0] * len(requests)
         )
         frames = []
         samples = []
         for request, predicted_frames in zip(requests, predicted, strict=True):
+            max_frames = self.config.max_clip_frames - (
+                self.config.min_frames
+                if request.continuation_waveform is not None
+                else 0
+            )
+            max_samples = max_frames * hop_length
             if request.parameters.seconds is not None:
                 kept = min(
                     max_samples,
@@ -405,13 +473,76 @@ class LatentGenerator:
                 samples.append(kept)
             else:
                 count = round(predicted_frames * request.parameters.duration_scale)
-                count = min(
-                    self.config.max_clip_frames,
-                    max(math.ceil(min_samples / hop_length), count),
-                )
+                count = min(max_frames, max(math.ceil(min_samples / hop_length), count))
                 frames.append(count)
                 samples.append(count * hop_length)
         return frames, samples
+
+    def histories(
+        self, requests: list[IrodoriRequest], frames: list[int]
+    ) -> list[torch.Tensor | None]:
+        """Each continuation's most recent preceding latents, cropped so that they and the target fit in one training clip."""
+        histories: list[torch.Tensor | None] = []
+        for request, count in zip(requests, frames, strict=True):
+            if (
+                request.continuation_waveform is None
+                or request.continuation_fingerprint is None
+            ):
+                histories.append(None)
+            else:
+                latents = self.encode_audio(
+                    request.continuation_waveform, request.continuation_fingerprint
+                )
+                room = min(
+                    self.config.max_prefix_frames, self.config.max_clip_frames - count
+                )
+                histories.append(latents[max(0, latents.shape[0] - room) :])
+        return histories
+
+    def encode_histories(
+        self, conditions: Conditions, histories: list[torch.Tensor | None]
+    ) -> tuple[Conditions, list[int]]:
+        """Conditions with the preceding audio of every continuation encoded as prefix patches, and each row's patch count."""
+        batch_size = len(histories)
+        rows = [index for index, history in enumerate(histories) if history is not None]
+        lengths = [0] * batch_size
+        if not rows:
+            return conditions, lengths
+        else:
+            frame_counts = [
+                history.shape[0] for history in histories if history is not None
+            ]
+            width = max(frame_counts)
+        history_batch = torch.zeros(
+            len(rows),
+            width,
+            self.config.latent_dim,
+            device=self.device,
+            dtype=self.model.in_proj.weight.dtype,
+        )
+        for position, index in enumerate(rows):
+            history = histories[index]
+            assert history is not None
+            history_batch[position, : history.shape[0]] = history
+        host_mask = torch.arange(width)[None] < torch.tensor(frame_counts)[:, None]
+        states, patch_mask, positions = self.model.encode_prefix(
+            history_batch,
+            device_tensor(host_mask, torch.bool, self.device),
+            frame_counts,
+        )
+        patch_size = self.config.prefix_patch_size
+        for index, count in zip(rows, frame_counts, strict=True):
+            lengths[index] = -(-count // patch_size)
+        prefix, prefix_mask = scatter_rows(states, patch_mask, rows, batch_size)
+        return (
+            dataclasses.replace(
+                conditions,
+                prefix=prefix,
+                prefix_mask=prefix_mask,
+                prefix_positions=positions[:1].expand(batch_size, -1),
+            ),
+            lengths,
+        )
 
     @torch.inference_mode()
     def prepare(
@@ -419,19 +550,16 @@ class LatentGenerator:
     ) -> list[PreparedFlow]:
         """Encode a group of newly admitted requests together and split the result per request."""
         with sdpa_kernel(ENCODER_ATTENTION_BACKENDS):
-            (
-                conditions,
-                untagged_states,
-                untagged_mask,
-                context_lengths,
-                host_ids,
-                host_mask,
-            ) = self.conditions(requests)
-            frames, samples = self.target_lengths(
-                requests, conditions, host_ids, host_mask
+            encoded = self.conditions(requests)
+            frames, samples = self.target_lengths(requests, encoded)
+            histories = self.histories(requests, frames)
+            conditions, prefix_lengths = self.encode_histories(
+                encoded.conditions, histories
             )
+            context_lengths = {**encoded.context_lengths, "latent": prefix_lengths}
             context = self.model.project_context(conditions)
-            if untagged_states is not None and untagged_mask is not None:
+            if encoded.untagged is not None:
+                untagged_states, untagged_mask = encoded.untagged
                 untagged = self.model.project_context(
                     Conditions(
                         text=untagged_states,
@@ -455,6 +583,7 @@ class LatentGenerator:
         projected_parts["untagged"] = (
             untagged.get("text") if untagged is not None else None
         )
+        projected_parts["latent"] = context.get("latent")
         prepared = []
         for row, request in enumerate(requests):
             keys = []
@@ -472,12 +601,14 @@ class LatentGenerator:
                 values.append(part.values[:, row, :length])
                 segments.append(np.full(length, SEGMENT_IDS[name], dtype=np.int64))
             generator = torch.Generator(device=self.device).manual_seed(request.seed)
+            history = histories[row]
             prepared.append(
                 PreparedFlow(
                     flow=FlowRequest(
                         request_id=request_ids[row],
                         frames=frames[row],
                         num_steps=request.num_steps,
+                        target_start=0 if history is None else history.shape[0],
                         guidance=(
                             None
                             if self.config.is_meanflow
@@ -495,6 +626,11 @@ class LatentGenerator:
                     ),
                     target_samples=samples[row],
                     trim_tail=request.parameters.trim_tail,
+                    decode_context=(
+                        None
+                        if history is None
+                        else history[-FRAMES_PER_SECOND:].clone()
+                    ),
                 )
             )
         return prepared
@@ -552,6 +688,7 @@ def run_to_completion(
             latents=latents[request_id],
             target_samples=item.target_samples,
             trim_tail=item.trim_tail,
+            context=item.decode_context,
         )
         for request_id, item in zip(request_ids, prepared, strict=True)
     ]

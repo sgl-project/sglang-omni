@@ -133,7 +133,7 @@ class JointAttention(nn.Module):
             cos,
             sin,
             self.q_norm.eps,
-            context.token_frames,
+            context.token_positions,
             key_out=context.key_pool[frame_pages].view(head_shape),
             value_out=context.value_pool[frame_pages].view(head_shape),
         )
@@ -457,6 +457,11 @@ class IrodoriModel(nn.Module):
             token_mask,
             [size],
         )
+        self.encode_prefix(
+            torch.zeros(1, size, self.config.latent_dim, device=device, dtype=dtype),
+            token_mask,
+            [size],
+        )
         heads = self.config.num_heads
         head_dim = self.config.model_dim // heads
         pool = torch.zeros(size, 1, heads, head_dim, device=device, dtype=dtype)
@@ -468,6 +473,7 @@ class IrodoriModel(nn.Module):
             query_starts=torch.tensor([0, size], dtype=torch.int32, device=device),
             token_rows=torch.zeros(size, dtype=torch.int32, device=device),
             token_frames=torch.arange(size, dtype=torch.int32, device=device),
+            token_positions=torch.arange(size, dtype=torch.int32, device=device),
             max_query_length=size,
             frames_start=0,
             kernels=flash_kernels(device, dtype),
@@ -520,7 +526,7 @@ class IrodoriModel(nn.Module):
         return torch.stack([block.modulation(condition) for block in self.blocks])
 
     def rotary(self, frame_count: int) -> tuple[torch.Tensor, torch.Tensor]:
-        """Rotary tables (frames, heads, head_dim) of the target frames, which start at position 0."""
+        """Rotary tables (frames, heads, head_dim) of frame positions from 0; a continuation's target frames start after its preceding audio."""
         if self.rotary_cache is None or self.rotary_cache[0].shape[0] < frame_count:
             self.rotary_cache = rotary_tables(
                 max(frame_count, self.config.max_clip_frames),

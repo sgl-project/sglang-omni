@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from sglang_omni.models.irodori_tts.request import (
+    CONTINUATION_MARGIN_FRAMES,
     STYLE_CAPTION_PREFIX,
     IrodoriPreprocessor,
     IrodoriUtterance,
@@ -132,3 +133,47 @@ def test_reference_audio_cache_hits_and_invalidates_on_change(
     audio_file.write_bytes(b"second-longer")
     _, third_fp = preprocessor.load_references([str(audio_file)])
     assert calls == 2 and third_fp != first_fp
+
+
+def test_a_continuation_conditions_on_both_texts_and_keeps_the_end_of_its_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hop_length = 1920
+    config = tiny_parsed_config()
+    total_frames = config.max_prefix_frames + 100
+    monkeypatch.setattr(
+        "sglang_omni.models.irodori_tts.request.load_audio",
+        lambda source, **kwargs: np.full(
+            total_frames * hop_length + 7, 0.1, dtype=np.float32
+        ),
+    )
+    text = "今日は晴れ。明日は雨。あさっては雪。"
+    utterance = preprocess(
+        text,
+        max_chunk_characters=9,
+        stage_params={
+            "generation": {
+                "original_text": "昨日は曇り。",
+                "continuation_audio": "/before.wav",
+            }
+        },
+    )
+    tokenizer = CharacterTokenizer()
+    assert len(utterance.chunks) == 1 and not utterance.anchored
+    chunk = utterance.chunks[0]
+    assert chunk.text_ids == tokenizer.encode("昨日は曇り。" + text)
+    assert chunk.duration_ids == tokenizer.encode(text)
+    assert chunk.continuation_waveform is not None
+    kept_frames = config.max_prefix_frames + CONTINUATION_MARGIN_FRAMES
+    assert chunk.continuation_waveform.shape == (kept_frames * hop_length + 7,)
+
+
+@pytest.mark.parametrize(
+    "generation",
+    [{"original_text": "昨日は曇り。"}, {"continuation_audio": "/before.wav"}],
+)
+def test_a_continuation_needs_its_audio_and_transcript(
+    generation: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="Irodori-TTS request:.*continuation"):
+        preprocess("テスト", stage_params={"generation": generation})

@@ -122,7 +122,7 @@ def device_tensor(
 class PagedContext:
     """The keys and values each row attends to, as one-token pages of a pool over packed target tokens.
 
-    The pool holds every block's condition tokens in persistent spans, then a scratch region of packed target-frame pages starting at frames_start that each block overwrites before attending. page_tables (layers, R, pages) lists a row's valid target frames and the condition tokens its branch keeps; page_counts (R,) is how many entries of a row are used; query_starts (R + 1,) holds the packed query offsets; token_rows and token_frames (N,) map each packed token to its row and frame position.
+    The pool holds every block's condition tokens in persistent spans, then a scratch region of packed target-frame pages starting at frames_start that each block overwrites before attending. page_tables (layers, R, pages) lists a row's valid target frames and the condition tokens its branch keeps; page_counts (R,) is how many entries of a row are used; query_starts (R + 1,) holds the packed query offsets; token_rows and token_frames (N,) map each packed token to its row and its frame within the row; token_positions (N,) is its rotary position, the frame plus the length of a continuation's preceding audio.
     """
 
     key_pool: torch.Tensor
@@ -132,6 +132,7 @@ class PagedContext:
     query_starts: torch.Tensor
     token_rows: torch.Tensor
     token_frames: torch.Tensor
+    token_positions: torch.Tensor
     max_query_length: int
     frames_start: int
     kernels: FlashKernels | None

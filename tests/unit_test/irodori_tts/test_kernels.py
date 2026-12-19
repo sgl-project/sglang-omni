@@ -219,6 +219,9 @@ def test_paged_flash_attention_matches_the_gathered_reference() -> None:
             query_starts=torch.tensor(starts, dtype=torch.int32, device="cuda"),
             token_rows=torch.tensor(token_rows, dtype=torch.int32, device="cuda"),
             token_frames=torch.tensor(token_frames, dtype=torch.int32, device="cuda"),
+            token_positions=torch.tensor(
+                token_frames, dtype=torch.int32, device="cuda"
+            ),
             max_query_length=max_frames,
             frames_start=frames_start,
             kernels=paged_kernels,

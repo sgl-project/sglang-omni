@@ -174,6 +174,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 latents=finished.latents,
                 target_samples=job.prepared.target_samples,
                 trim_tail=job.prepared.trim_tail,
+                context=job.prepared.decode_context,
                 ready=self.record_ready(),
             )
             if state.utterance.anchored and job.index == 0:

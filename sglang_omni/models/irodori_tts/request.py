@@ -49,14 +49,21 @@ MIN_SECONDS = 0.5
 MAX_TEXT_CHUNKS = 512
 # note (XXXXRT666): loudness normalization (BS.1770) costs ~11 ms on CPU per 8 s clone clip; cache decoded and normalized references keyed by file stat or data-URI digest
 REFERENCE_AUDIO_CACHE_ENTRIES = 64
+# note (XXXXRT666): the original encodes all the preceding audio and keeps its last max_prefix_frames frames; encoding only the end plus this margin gives the kept frames their left context without encoding minutes of audio
+CONTINUATION_MARGIN_FRAMES = FRAMES_PER_SECOND
 
 
 class GenerationParameters(BaseModel):
-    """stage_params.generation of a speech request; guidance fields apply to rectified-flow checkpoints only."""
+    """stage_params.generation of a speech request; guidance fields apply to rectified-flow checkpoints only.
+
+    original_text and continuation_audio together make a continuation: the input text is spoken after the audio, whose transcript is original_text, and only the new speech is returned.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     voice_caption: str | None = None
+    original_text: str | None = None
+    continuation_audio: str | None = None
     seconds: float | None = Field(default=None, gt=0)
     duration_scale: float = Field(default=1.0, gt=0)
     num_steps: int | None = Field(default=None, ge=1, le=MAX_STEPS)
@@ -78,6 +85,7 @@ class IrodoriRequest:
     """One generation: token ids, decoded reference clips at the codec rate, and its sampling settings.
 
     reference_latents, when set, is the voice as codec latents (frames, latent_dim) on the generation device and stands in for reference clips.
+    A continuation conditions on its transcript followed by the new text (text_ids), lets the Duration Predictor read the new text alone (duration_ids), and carries the end of its preceding audio at the codec rate (continuation_waveform).
     """
 
     text_ids: list[int]
@@ -90,6 +98,9 @@ class IrodoriRequest:
     num_steps: int
     seed: int
     reference_latents: torch.Tensor | None = None
+    duration_ids: list[int] | None = None
+    continuation_waveform: torch.Tensor | None = None
+    continuation_fingerprint: str | None = None
 
 
 @dataclass(kw_only=True)
@@ -211,6 +222,14 @@ class IrodoriPreprocessor:
             raise ValueError(f"{REQUEST_ERROR_PREFIX} instructions must be a string")
         else:
             pass
+        original_text = normalize_text(parameters.original_text or "").strip()
+        continuation_source = parameters.continuation_audio or None
+        if bool(original_text) != bool(continuation_source):
+            raise ValueError(
+                f"{REQUEST_ERROR_PREFIX} a continuation needs both original_text and continuation_audio"
+            )
+        else:
+            pass
         sources = reference_sources(inputs)
         voice_caption = (parameters.voice_caption or "").strip()
         if voice_caption and sources:
@@ -254,14 +273,30 @@ class IrodoriPreprocessor:
             if style_caption and style_caption.strip()
             else None
         )
-        texts = self.chunk_texts(text, parameters)
+        if continuation_source is not None:
+            # note (XXXXRT666): a continuation stays whole, as in the original; its length is capped by the clip the preceding audio shares
+            texts = [text]
+            continuation_waveform, continuation_fingerprint = self.load_continuation(
+                continuation_source
+            )
+        else:
+            texts = self.chunk_texts(text, parameters)
+            continuation_waveform, continuation_fingerprint = None, None
         chunks = []
         for index, chunk_text in enumerate(texts):
-            untagged = untagged_text(chunk_text)
+            conditioning_text = (
+                f"{original_text}{chunk_text}".strip()
+                if continuation_source is not None
+                else chunk_text
+            )
+            untagged = untagged_text(conditioning_text)
             chunks.append(
                 IrodoriRequest(
                     text_ids=encode_limited(
-                        self.tokenizer, chunk_text, config.max_text_tokens, "text"
+                        self.tokenizer,
+                        conditioning_text,
+                        config.max_text_tokens,
+                        "original_text and text",
                     ),
                     untagged_ids=(
                         encode_limited(
@@ -282,6 +317,15 @@ class IrodoriPreprocessor:
                         else DEFAULT_RF_STEPS
                     ),
                     seed=(seed + index) % (1 << SEED_BITS),
+                    duration_ids=(
+                        encode_limited(
+                            self.tokenizer, chunk_text, config.max_text_tokens, "text"
+                        )
+                        if continuation_source is not None
+                        else None
+                    ),
+                    continuation_waveform=continuation_waveform,
+                    continuation_fingerprint=continuation_fingerprint,
                 )
             )
         payload.data = IrodoriUtterance(chunks=chunks)
@@ -317,6 +361,31 @@ class IrodoriPreprocessor:
             except OSError:
                 return None
             return ("file", path, file_stat.st_mtime_ns, file_stat.st_size)
+
+    def load_continuation(self, source: str) -> tuple[torch.Tensor, str]:
+        """The end of a continuation's preceding audio at the codec rate, loudness-normalized, cut on the codec frame grid, and its fingerprint."""
+        audio = load_audio(
+            source,
+            source_name="continuation audio",
+            target_sample_rate=CODEC_SAMPLE_RATE,
+        )
+        hop_length = CODEC_SAMPLE_RATE // FRAMES_PER_SECOND
+        if audio.size < hop_length:
+            raise ValueError(
+                f"{REQUEST_ERROR_PREFIX} the continuation audio is shorter than one frame"
+            )
+        elif not np.isfinite(audio).all():
+            raise ValueError(
+                f"{REQUEST_ERROR_PREFIX} the continuation audio has non-finite samples"
+            )
+        else:
+            kept_frames = self.config.max_prefix_frames + CONTINUATION_MARGIN_FRAMES
+            start = max(0, audio.size // hop_length - kept_frames) * hop_length
+            audio = np.ascontiguousarray(audio[start:])
+        normalized = normalize_reference_loudness(
+            torch.from_numpy(audio), CODEC_SAMPLE_RATE
+        )
+        return normalized, audio_fingerprint(audio)
 
     def load_references(
         self, sources: list[str]

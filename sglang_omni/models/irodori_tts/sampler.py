@@ -24,9 +24,9 @@ from sglang_omni.models.irodori_tts.model import IrodoriModel
 # note (XXXXRT666): rectified flow sampling starts just below t = 1, as in training; MeanFlow starts at 1
 RECTIFIED_FLOW_START = 0.999
 GUIDED_CONDITIONS = ("text", "speaker", "voice", "style")
-SEGMENT_NAMES = ("text", "speaker", "voice", "style", "untagged")
+SEGMENT_NAMES = ("text", "speaker", "voice", "style", "untagged", "latent")
 SEGMENT_IDS = {name: index for index, name in enumerate(SEGMENT_NAMES)}
-CONDITIONED_SEGMENTS = (True, True, True, True, False)
+CONDITIONED_SEGMENTS = (True, True, True, True, False, True)
 # note (XXXXRT666): a capture costs about two eager steps and a replay saves most of one, so a layout captures only when it keeps its membership for this many more steps
 GRAPH_MIN_STEPS = 4
 # note (XXXXRT666): launch-bound steps round their packed tokens, row count, max query length and page width to these buckets so requests share a small set of CUDA graphs without thrashing
@@ -61,13 +61,13 @@ INITIAL_CONDITION_TOKENS_PER_REQUEST = 256
 INITIAL_FRAME_TOKENS_PER_REQUEST = 512
 MIN_CONDITION_CAPACITY = 16
 MIN_FRAME_CAPACITY = 64
-# note (XXXXRT666): the tag branch reads the transcript without its tags in place of the full transcript
+# note (XXXXRT666): the tag branch reads the transcript without its tags in place of the full transcript; every branch keeps a continuation's preceding audio, as in the original
 BRANCH_SEGMENTS = {
-    "text": (False, True, True, True, False),
-    "speaker": (True, False, True, True, False),
-    "voice": (True, True, False, True, False),
-    "style": (True, True, True, False, False),
-    "tag": (False, True, True, True, True),
+    "text": (False, True, True, True, False, True),
+    "speaker": (True, False, True, True, False, True),
+    "voice": (True, True, False, True, False, True),
+    "style": (True, True, True, False, False, True),
+    "tag": (False, True, True, True, True, True),
 }
 
 GraphKey = tuple[int, int, int, int]
@@ -115,7 +115,7 @@ class GuidanceSettings:
 
 @dataclass(kw_only=True)
 class FlowRequest:
-    """One request's sampling state. keys and values (layers, tokens, heads, head_dim) hold its condition tokens; segments names each token's condition."""
+    """One request's sampling state. keys and values (layers, tokens, heads, head_dim) hold its condition tokens; segments names each token's condition; target_start is the rotary position of the first target frame, the length of a continuation's preceding audio."""
 
     request_id: str
     frames: int
@@ -125,6 +125,7 @@ class FlowRequest:
     values: torch.Tensor
     segments: np.ndarray
     noise: torch.Tensor
+    target_start: int = 0
     step: int = 0
     slot: int = -1
     condition_start: int = 0
@@ -472,6 +473,9 @@ class FlowBatcher:
             token_frames=torch.empty(
                 (token_count,), dtype=torch.int32, device=self.device
             ),
+            token_positions=torch.empty(
+                (token_count,), dtype=torch.int32, device=self.device
+            ),
             max_query_length=max_query_length,
             frames_start=frames_start,
             kernels=flash_kernels(self.device, self.key_pool.dtype),
@@ -565,12 +569,14 @@ class FlowBatcher:
 
         # note (XXXXRT666): pack every int32 layout array into one pinned host buffer so the batch uploads in a single async copy
         base_table_size = row_slots * width
-        total_ints = token_count * 3 + (row_slots + 1) + row_slots * 3 + base_table_size
+        total_ints = token_count * 4 + (row_slots + 1) + row_slots * 3 + base_table_size
         packed_host = np.zeros(total_ints, dtype=np.int32)
         cursor = 0
         token_rows_host = packed_host[cursor : cursor + token_count]
         cursor += token_count
         token_frames_host = packed_host[cursor : cursor + token_count]
+        cursor += token_count
+        token_positions_host = packed_host[cursor : cursor + token_count]
         cursor += token_count
         token_slot_host = packed_host[cursor : cursor + token_count]
         cursor += token_count
@@ -596,8 +602,14 @@ class FlowBatcher:
             [requests[index].slot * max_clip_frames for index, _, _ in rows],
             dtype=np.int32,
         )
+        row_starts = np.array(
+            [requests[index].target_start for index, _, _ in rows], dtype=np.int32
+        )
         token_rows_host[:valid_tokens] = real_rows
         token_frames_host[:valid_tokens] = real_frames
+        token_positions_host[:valid_tokens] = real_frames + np.repeat(
+            row_starts, row_frames
+        )
         token_slot_host[:valid_tokens] = (
             np.repeat(row_slot_bases, row_frames) + real_frames
         )
@@ -651,6 +663,10 @@ class FlowBatcher:
         layout.context.token_rows.copy_(packed_device[cursor : cursor + token_count])
         cursor += token_count
         layout.context.token_frames.copy_(packed_device[cursor : cursor + token_count])
+        cursor += token_count
+        layout.context.token_positions.copy_(
+            packed_device[cursor : cursor + token_count]
+        )
         cursor += token_count
         layout.token_slot.copy_(packed_device[cursor : cursor + token_count])
         cursor += token_count
