@@ -200,6 +200,7 @@ jobs:
     name: ${{ matrix.model }} (NPU)
     needs: preflight
     if: >-
+      (success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_npu == 'true'
@@ -323,6 +324,10 @@ jobs:
           fi
           if ${{ contains(needs.*.result, 'cancelled') }}; then
             echo 'A required NPU CI job was cancelled.'
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request_target" && "$MODELS" == "skipped" ]]; then
+            echo 'NPU model tests were unexpectedly skipped.'
             exit 1
           fi
           echo 'NPU CI passed (ran, or skipped as not selected).'

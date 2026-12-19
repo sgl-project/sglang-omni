@@ -1,0 +1,41 @@
+# Repo-side PR review guard for workflow files and reviewed triggers
+# (pull_request_target, workflow_run, merge_group). Confirm new entries against
+# the organization Actions policy before merging; this list does not query live
+# GitHub organization policy settings.
+_secbot-gate.yml: []
+cancel-pr-workflow-on-merge.yaml: [pull_request_target]
+cleanup-pr-ci-home-on-close.yaml: [pull_request_target]  # pending org Actions policy or workflow removal (startup_failure since 2026-11-23)
+docs-check.yaml: []
+docs-preview.yaml: [pull_request_target, workflow_run]  # pending org Actions policy approval (startup_failure; see #5253 fallback)
+lint.yaml: [merge_group]
+mac-ci.yaml: [pull_request_target]
+mac-metal-ci.yaml: [pull_request_target]
+omni-ci.yaml: [pull_request_target]
+omni-cpu-ci.yaml: [pull_request_target]
+omni-npu-ci.yaml: [pull_request_target]  # pending org Actions policy approval (startup_failure since #2180)
+omni-xpu-ci.yaml: [pull_request_target]
+omni-xpu-docker-release.yaml: []
+playground-test.yaml: []
+pr-ci-stage-suggestion.yml: [pull_request_target]
+pr-description.yml: []
+pr-documentation-labeler.yml: [pull_request_target]
+publish-docs.yaml: []
+release-docker-npu-nightly.yml: []
+release-docker-npu.yml: []
+rust-router.yml: []
+slash-command-handler.yml: []
+test-asr-ci.yaml: []
+test-duplex-ci.yaml: []
+test-layout.yaml: []
+test-mps-ci.yaml: []
+test-qwen3-omni-ci.yaml: []
+test-tts-ci.yaml: []
+test.yaml: []
+voxt-appcast.yaml: []
+voxt-beta.yaml: []
+voxt-nightly.yaml: []
+voxt-release.yaml: []
+voxt-update-feed-check.yaml: []
+voxt-upgrade-test.yaml: []
+voxt-windows-release.yaml: []
+voxtnew-ci.yaml: []

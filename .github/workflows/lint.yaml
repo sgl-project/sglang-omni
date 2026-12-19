@@ -37,8 +37,8 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
-      - name: Install pre-commit
-        run: python -m pip install pre-commit
+      - name: Install lint and CI test dependencies
+        run: python -m pip install pre-commit pytest pytest-xdist PyYAML packaging pydantic emoji==2.15.0
 
       # note (chenyang): no-commit-to-branch fails on main by design, so a
       # push only builds the hook environments for the cache.
@@ -49,3 +49,10 @@ jobs:
       - name: Linting
         if: ${{ github.event_name != 'push' }}
         run: pre-commit run --all-files --show-diff-on-failure
+
+      - name: Test CI workflows and scripts
+        if: ${{ github.event_name != 'push' }}
+        run: |
+          python -m pytest -q tests/unit_test/ci tests/unit_test/scripts \
+            tests/test_ci/test_omni_missing_dependencies.py \
+            tests/test_ci/test_check_omni_installed_requirements.py
