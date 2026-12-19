@@ -28,7 +28,9 @@ from sglang_omni.models.irodori_tts.encoders import (
     TextBackbone,
 )
 from sglang_omni.models.irodori_tts.kernels import (
+    Fp8Weight,
     GatedResidual,
+    project,
     query_key_norm_rotary,
     sigmoid_gate_,
 )
@@ -92,6 +94,8 @@ class JointAttention(nn.Module):
         self.q_norm = RMSNorm((self.heads, self.head_dim), eps=config.norm_eps)
         self.k_norm = RMSNorm((self.heads, self.head_dim), eps=config.norm_eps)
         self.fused_weight: torch.Tensor | None = None
+        self.fp8_weights: tuple[Fp8Weight, Fp8Weight] | None = None
+        self.fp8_min_rows = 0
         context_dims = {
             "text": config.text_dim,
             "speaker": config.speaker_dim,
@@ -114,6 +118,15 @@ class JointAttention(nn.Module):
                 self.fused_weight[index * dim : (index + 1) * dim], requires_grad=False
             )
 
+    def use_fp8(self, min_rows: int) -> None:
+        """Keep FP8 copies of the fused and output weights for steps of at least min_rows packed frames; call after fuse."""
+        assert self.fused_weight is not None
+        self.fp8_weights = (
+            Fp8Weight.quantize(self.fused_weight),
+            Fp8Weight.quantize(self.wo.weight),
+        )
+        self.fp8_min_rows = min_rows
+
     def forward(
         self,
         hidden_states: torch.Tensor,
@@ -124,7 +137,8 @@ class JointAttention(nn.Module):
         token_count, dim = hidden_states.shape
         head_shape = (token_count, self.heads, self.head_dim)
         frame_pages = slice(context.frames_start, context.frames_start + token_count)
-        projection = F.linear(hidden_states, self.fused_weight)
+        fused, output = (None, None) if self.fp8_weights is None else self.fp8_weights
+        projection = project(hidden_states, self.fused_weight, fused, self.fp8_min_rows)
         cos, sin = rotary
         queries, _ = query_key_norm_rotary(
             projection,
@@ -139,7 +153,7 @@ class JointAttention(nn.Module):
         )
         attended = paged_attention(queries, context, layer)
         sigmoid_gate_(attended, projection, 3 * dim)
-        return self.wo(attended)
+        return project(attended, self.wo.weight, output, self.fp8_min_rows)
 
 
 class DiffusionBlock(nn.Module):
@@ -479,6 +493,12 @@ class IrodoriModel(nn.Module):
             kernels=flash_kernels(device, dtype),
         )
         paged_attention(pool.view(size, heads, head_dim), context, 0)
+
+    def use_fp8(self, min_rows: int) -> None:
+        """Run the diffusion transformer's projections in FP8 for steps of at least min_rows packed frames; call after fuse."""
+        for block in self.blocks:
+            block.attention.use_fp8(min_rows)
+            block.mlp.use_fp8(min_rows)
 
     def fuse(self) -> None:
         """Fuse projections that share an input; call after the weights are loaded."""

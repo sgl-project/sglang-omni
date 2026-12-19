@@ -8,8 +8,10 @@ import torch.nn.functional as F
 from torch import nn
 
 from sglang_omni.models.irodori_tts.kernels import (
+    Fp8Weight,
     GatedResidual,
     modulated_rms_norm,
+    project,
     silu_and_mul,
 )
 
@@ -46,6 +48,8 @@ class SwiGLU(nn.Module):
         self.w2 = nn.Linear(hidden_dim, dim, bias=False)
         self.w3 = nn.Linear(dim, hidden_dim, bias=False)
         self.fused_weight: torch.Tensor | None = None
+        self.fp8_weights: tuple[Fp8Weight, Fp8Weight] | None = None
+        self.fp8_min_rows = 0
 
     def fuse(self) -> None:
         """Run w1 and w3 as one GEMM; their weights become views of the fused weight."""
@@ -57,11 +61,26 @@ class SwiGLU(nn.Module):
             self.fused_weight[self.hidden_dim :], requires_grad=False
         )
 
+    def use_fp8(self, min_rows: int) -> None:
+        """Keep FP8 copies of the fused and output weights for inputs of at least min_rows rows (M, dim); call after fuse."""
+        assert self.fused_weight is not None
+        self.fp8_weights = (
+            Fp8Weight.quantize(self.fused_weight),
+            Fp8Weight.quantize(self.w2.weight),
+        )
+        self.fp8_min_rows = min_rows
+
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         if self.fused_weight is None:
             return self.w2(F.silu(self.w1(hidden_states)) * self.w3(hidden_states))
-        else:
+        elif self.fp8_weights is None:
             return self.w2(silu_and_mul(F.linear(hidden_states, self.fused_weight)))
+        else:
+            fused, output = self.fp8_weights
+            gated = silu_and_mul(
+                project(hidden_states, self.fused_weight, fused, self.fp8_min_rows)
+            )
+            return project(gated, self.w2.weight, output, self.fp8_min_rows)
 
 
 class LowRankAdaLN(nn.Module):

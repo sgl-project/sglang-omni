@@ -170,6 +170,30 @@ def test_half_rotary_matches_its_fallback_on_a_projection_view() -> None:
         )
 
 
+@pytest.mark.skipif(
+    (
+        not kernels.fp8_supported(torch.device("cuda"))
+        if torch.cuda.is_available()
+        else True
+    ),
+    reason="needs FP8 tensor cores and sgl_kernel",
+)
+def test_fp8_projection_only_from_its_row_threshold() -> None:
+    torch.manual_seed(0)
+    weight = torch.randn(1280, 3680, device="cuda", dtype=torch.bfloat16) * 0.02
+    fp8_weight = kernels.Fp8Weight.quantize(weight)
+    for rows in (64, 1024):
+        states = torch.randn(rows, 3680, device="cuda", dtype=torch.bfloat16)
+        expected = F.linear(states, weight)
+        projected = kernels.project(states, weight, fp8_weight, 1024)
+        if rows < 1024:
+            assert torch.equal(projected, expected)
+        else:
+            error = (projected - expected).float().norm() / expected.float().norm()
+            assert error < 0.06
+            assert projected.dtype == torch.bfloat16
+
+
 def test_snake() -> None:
     hidden = torch.randn(2, 96, 5000, device="cuda")
     alpha = torch.rand(1, 96, 1, device="cuda") + 0.5

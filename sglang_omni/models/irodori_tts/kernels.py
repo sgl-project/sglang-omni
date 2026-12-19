@@ -23,10 +23,14 @@ except ImportError:
     HAS_TRITON = False
 
 try:
+    from sgl_kernel import fp8_scaled_mm
     from sgl_kernel import gelu_and_mul as sgl_gelu_and_mul
+    from sgl_kernel import sgl_per_token_quant_fp8
     from sgl_kernel import silu_and_mul as sgl_silu_and_mul
 except ImportError:
+    fp8_scaled_mm = None
     sgl_gelu_and_mul = None
+    sgl_per_token_quant_fp8 = None
     sgl_silu_and_mul = None
 
 SNAKE_BLOCK = 1024
@@ -34,6 +38,11 @@ ELEMENTWISE_BLOCK = 1024
 # note (XXXXRT666): sgl_kernel silu_and_mul and gelu_and_mul load 16-byte vectors per half, so each half must hold a multiple of 8 bf16 values; the speaker encoder's 1996 does not
 GATED_ACTIVATION_ALIGNMENT = 16
 TWO_PI = 6.283185307179586
+FP8_DTYPE = torch.float8_e4m3fn
+FP8_MAX = torch.finfo(FP8_DTYPE).max
+# note (XXXXRT666): Ada and later have FP8 tensor cores
+FP8_MIN_CAPABILITY = (8, 9)
+FP8_SCALE_FLOOR = 1e-12
 SNAKE_EPSILON = 1e-9
 
 
@@ -473,6 +482,51 @@ def silu_and_mul(gate_and_up: torch.Tensor) -> torch.Tensor:
     else:
         gate, up = gate_and_up.chunk(2, dim=-1)
         return F.silu(gate) * up
+
+
+@dataclass(frozen=True)
+class Fp8Weight:
+    """A linear weight (N, K) in FP8 with one float32 scale per output channel; weight is the column-major (K, N) view the FP8 GEMM reads, scale is (N, 1)."""
+
+    weight: torch.Tensor
+    scale: torch.Tensor
+
+    @classmethod
+    def quantize(cls, weight: torch.Tensor) -> Fp8Weight:
+        scale = (
+            weight.abs().amax(dim=1, keepdim=True).float().clamp_min(FP8_SCALE_FLOOR)
+            / FP8_MAX
+        )
+        quantized = (weight.float() / scale).clamp(-FP8_MAX, FP8_MAX).to(FP8_DTYPE)
+        return cls(quantized.t(), scale)
+
+
+def fp8_supported(device: torch.device) -> bool:
+    return (
+        fp8_scaled_mm is not None
+        and device.type == "cuda"
+        and torch.cuda.get_device_capability(device) >= FP8_MIN_CAPABILITY
+    )
+
+
+def project(
+    states: torch.Tensor,
+    weight: torch.Tensor,
+    fp8_weight: Fp8Weight | None,
+    fp8_min_rows: int,
+) -> torch.Tensor:
+    """states (M, K) times weight (N, K) transposed; with an FP8 copy of the weight and at least fp8_min_rows rows, in FP8 with the states quantized per row."""
+    if fp8_weight is None or states.shape[0] < fp8_min_rows:
+        return F.linear(states, weight)
+    else:
+        quantized = torch.empty_like(states, dtype=FP8_DTYPE)
+        scales = torch.empty(
+            states.shape[0], 1, device=states.device, dtype=torch.float32
+        )
+        sgl_per_token_quant_fp8(states, quantized, scales)
+        return fp8_scaled_mm(
+            quantized, fp8_weight.weight, scales, fp8_weight.scale, states.dtype
+        )
 
 
 def gelu_and_mul(input_and_gate: torch.Tensor) -> torch.Tensor:

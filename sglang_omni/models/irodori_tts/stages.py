@@ -28,6 +28,7 @@ from sglang_omni.models.irodori_tts.generator import (
     GeneratedSpeech,
     LatentGenerator,
 )
+from sglang_omni.models.irodori_tts.kernels import fp8_supported
 from sglang_omni.models.irodori_tts.model import IrodoriModel
 from sglang_omni.models.irodori_tts.request import (
     CODEC_SAMPLE_RATE,
@@ -159,12 +160,26 @@ def create_generation_executor(
     max_running_requests: int,
     max_admit_requests: int,
     cuda_graph_max_row_frames: int,
+    fp8_min_rows: int,
 ) -> IrodoriGenerationScheduler:
     resolved_device = resolve_concrete_device(device, gpu_id)
     with device_guard(resolved_device):
         model, pad_id = load_generation_model(
             model_path, resolved_device, TORCH_DTYPES[dtype]
         )
+        if fp8_min_rows > 0 and fp8_supported(resolved_device):
+            model.use_fp8(fp8_min_rows)
+            logger.info(
+                "Irodori-TTS FP8 projections for steps of %d frames or more",
+                fp8_min_rows,
+            )
+        elif fp8_min_rows > 0:
+            logger.warning(
+                "Irodori-TTS FP8 needs sgl_kernel and a GPU with FP8 tensor cores; running in %s",
+                dtype,
+            )
+        else:
+            pass
         kernels = flash_kernels(resolved_device, TORCH_DTYPES[dtype])
         logger.info(
             "Irodori-TTS attention: %s",
