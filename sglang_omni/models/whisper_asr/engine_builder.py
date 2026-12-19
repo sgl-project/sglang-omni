@@ -68,11 +68,8 @@ else:
 # note (zhumengzhiren): CPU and NPU installations may omit openai-whisper.
 try:
     from sglang_omni.models.whisper_asr.word_timestamps import prepare_beam_alignment
-except ModuleNotFoundError as failure:
-    if failure.name != "whisper":
-        raise
-    else:
-        prepare_beam_alignment = None
+except request_builders.WordAlignmentUnavailable:
+    prepare_beam_alignment = None
 
 logger = logging.getLogger(__name__)
 

@@ -6,7 +6,6 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-import numba
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -17,12 +16,21 @@ from transformers.models.whisper.tokenization_whisper import (
     _split_tokens_on_spaces,
     _split_tokens_on_unicode,
 )
-from whisper.audio import HOP_LENGTH, SAMPLE_RATE, TOKENS_PER_SECOND
-from whisper.timing import WordTiming, dtw_cpu, merge_punctuations
 
+from sglang_omni.models.whisper_asr.request_builders import WordAlignmentUnavailable
 from sglang_omni.models.whisper_asr.sglang_model import WhisperDecoder
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.types import BeamHypothesis, TranscriptWord
+
+# note (zhumengzhiren): Catch only optional third-party imports. Errors in the alignment implementation must surface.
+try:
+    import numba
+    from whisper.audio import HOP_LENGTH, SAMPLE_RATE, TOKENS_PER_SECOND
+    from whisper.timing import WordTiming, dtw_cpu, merge_punctuations
+except (ImportError, OSError) as error:
+    raise WordAlignmentUnavailable(
+        "Word timestamps require openai-whisper and its dependencies"
+    ) from error
 
 
 @numba.njit(nogil=True)
