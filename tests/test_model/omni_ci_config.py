@@ -64,8 +64,8 @@ QWEN3_OMNI_MMMU_MIN_ACCURACY = 0.58
 
 QWEN3_OMNI_MMMU_TALKER_P95 = {
     16: {
-        "throughput_qps": 1.53,
-        "output_tok_per_req_s": 27.3,
+        "throughput_qps": 1.863,
+        "output_tok_per_req_s": 27.6,
         "latency_mean_s": 5.357,
         "rtf_mean": 0.1161,
     }
