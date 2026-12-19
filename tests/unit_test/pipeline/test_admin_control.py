@@ -303,12 +303,19 @@ def test_omni_scheduler_update_weights_rejects_active_requests_by_default() -> N
     assert update_calls == []
 
 
+@pytest.mark.parametrize("retracted", [False, True])
 @pytest.mark.parametrize("entry", [True, False])
-def test_weight_update_waits_for_entry_rank_alignment(entry: bool) -> None:
+def test_weight_update_waits_for_entry_rank_alignment(
+    entry: bool, retracted: bool
+) -> None:
     scheduler = build_bare_omni_cache_scheduler(tp_size=2, is_entry_rank=entry)
     scheduler.admin_lock = threading.Lock()
     scheduler.pause_state = PauseState()
-    scheduler.last_pause_mode = None
+    if retracted:
+        scheduler.pause_state.pause()
+        scheduler.last_pause_mode = "retract"
+    else:
+        scheduler.last_pause_mode = None
     scheduler.model_worker = mock.Mock()
     scheduler.model_worker.update_weights_from_disk.return_value = (True, "swapped")
     scheduler.prompt_cache_epoch = 0
@@ -330,8 +337,15 @@ def test_weight_update_waits_for_entry_rank_alignment(entry: bool) -> None:
     scheduler.tp_all_gather_objects.assert_called_once_with(local)
     assert not result["success"]
     assert result["data"]["active_request_ids"] == ["alignment"]
-    assert not scheduler.pause_state.paused
+    assert scheduler.pause_state.paused is retracted
     scheduler.model_worker.update_weights_from_disk.assert_not_called()
+    if entry and retracted:
+        scheduler.pending_results["alignment"].cancel()
+        scheduler.tp_all_gather_objects.return_value = [[], []]
+        assert scheduler.weight_update_blockers(True) == []
+        scheduler.tp_all_gather_objects.assert_called_with([])
+    else:
+        pass
 
 
 def test_omni_scheduler_weights_checker_compare_change_is_success() -> None:
