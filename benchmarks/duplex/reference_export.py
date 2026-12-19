@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from pydantic import JsonValue
 
+from benchmarks.duplex.client import SAMPLE_RATE
 from benchmarks.duplex.profiles import PROFILES
 from benchmarks.duplex.reference_audio import (
     FILES,
@@ -24,7 +25,12 @@ from benchmarks.duplex.reference_audio import (
 from benchmarks.duplex.reference_capture import TraceFormat, resolve_trace_format
 from benchmarks.duplex.reference_core import read_json, utc_now
 from benchmarks.duplex.run_artifacts import file_sha256
-from benchmarks.duplex.v15_audio import normalize_audio, write_json
+from benchmarks.duplex.v15_audio import (
+    G711_SUBTYPES,
+    apply_audio_channel,
+    normalize_audio,
+    write_json,
+)
 from benchmarks.duplex.v15_dataset import SUBSETS, list_sample_dirs
 
 
@@ -129,12 +135,29 @@ def export_runs(
                 pass
             if dataset_root is not None and pcm is not None:
                 source = dataset_root / state["source"]["file"]
+                input_channel = (source_manifest.get("config") or {}).get(
+                    "input_channel", "native"
+                )
                 if file_sha256(source) != state["source"]["sha256"]:
                     reasons.append("dataset source sha256 differs from run.json")
-                elif sha_bytes(normalize_audio(source)[0]) != sha_bytes(pcm):
-                    reasons.append("renormalized dataset source differs from input.pcm")
+                elif input_channel not in ("native", *G711_SUBTYPES):
+                    reasons.append(
+                        f"unsupported recorded input channel: {input_channel!r}"
+                    )
                 else:
-                    pass
+                    expected_pcm, _ = normalize_audio(source)
+                    expected_pcm = apply_audio_channel(
+                        expected_pcm,
+                        SAMPLE_RATE,
+                        input_channel,
+                        output_sample_rate_hz=SAMPLE_RATE,
+                    )
+                    if sha_bytes(expected_pcm) != sha_bytes(pcm):
+                        reasons.append(
+                            "renormalized dataset source differs from input.pcm"
+                        )
+                    else:
+                        pass
             else:
                 pass
             record["window"]["valid"] = not reasons

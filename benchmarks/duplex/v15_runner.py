@@ -40,7 +40,10 @@ from benchmarks.duplex.v10_dataset import Sample as V10Sample
 from benchmarks.duplex.v15_audio import (
     LEGACY_BARGE_IN_CUT,
     PACING_TOLERANCE_S,
+    PHONE_SAMPLE_RATE_HZ,
     TURN_BASED_BARGE_IN_CUT,
+    AudioChannel,
+    apply_audio_channel,
     normalize_audio,
     reconstruct_output,
     write_json,
@@ -259,6 +262,8 @@ async def run_samples(
     turn_detection: TurnDetection | None = None,
     legacy_tail_s: float = LEGACY_TAIL_S,
     postprocess: Executor | None = None,
+    input_channel: AudioChannel = "native",
+    output_channel: AudioChannel = "native",
 ) -> dict[str, JsonValue]:
     """Run selected sample variants, retaining failures in the selected denominator.
 
@@ -280,6 +285,11 @@ async def run_samples(
     else:
         pass
     protocol = profile_protocol(profile, turn_detection)
+    audio_channels = (
+        {"input_channel": input_channel, "output_channel": output_channel}
+        if input_channel != "native" or output_channel != "native"
+        else {}
+    )
     legacy = protocol == "legacy"
     legacy_config = (
         {
@@ -372,6 +382,7 @@ async def run_samples(
                 "protocol": PROFILES[profile].protocol,
                 "legacy": legacy_config,
                 "turn_based": turn_based_config,
+                **audio_channels,
             },
             "samples": [
                 {
@@ -430,6 +441,9 @@ async def run_samples(
                 pcm, normalization = normalize_audio(
                     dataset_root / sample.paths[source_key]
                 )
+                pcm = apply_audio_channel(
+                    pcm, SAMPLE_RATE, input_channel, output_sample_rate_hz=SAMPLE_RATE
+                )
                 duration_s = len(pcm) / (SAMPLE_RATE * 2)
                 variant_state["normalization"] = normalization
                 variant_state["input"] = {
@@ -472,6 +486,7 @@ async def run_samples(
                             "protocol": PROFILES[profile].protocol,
                             "legacy": legacy_config,
                             "turn_based": turn_based_config,
+                            **audio_channels,
                         },
                         "input": {
                             "file": "input.pcm",
@@ -639,6 +654,49 @@ async def run_samples(
             gc.unfreeze()
         if checkpoint_task is not None:
             await checkpoint_task
+        else:
+            pass
+
+        # note (Cole): File conversion after recording cannot compete with paced sends.
+        if output_channel != "native":
+            for _, _, variant_state in pending:
+                files = variant_state["files"]
+                if (
+                    variant_state["status"] != "pass"
+                    or "output-playout.wav" not in files
+                ):
+                    continue
+                else:
+                    playout_path = output / files["output-playout.wav"]
+                phone_path = playout_path.with_name("output-phone-8k.wav")
+                partial_path = phone_path.with_name(f".{phone_path.name}.partial")
+                try:
+                    playout_samples, sample_rate_hz = soundfile.read(
+                        playout_path, dtype="int16"
+                    )
+                    phone_pcm16 = apply_audio_channel(
+                        playout_samples.astype("<i2", copy=False).tobytes(),
+                        sample_rate_hz,
+                        output_channel,
+                        output_sample_rate_hz=PHONE_SAMPLE_RATE_HZ,
+                    )
+                    soundfile.write(
+                        partial_path,
+                        np.frombuffer(phone_pcm16, dtype="<i2"),
+                        PHONE_SAMPLE_RATE_HZ,
+                        format="WAV",
+                        subtype="PCM_16",
+                    )
+                    partial_path.replace(phone_path)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    with contextlib.suppress(OSError):
+                        partial_path.unlink(missing_ok=True)
+                    variant_state["phone_audio_export_error"] = str(exc)
+                    logger.warning(
+                        "Could not export phone audio %s: %s", phone_path, exc
+                    )
+                else:
+                    files[phone_path.name] = str(phone_path.relative_to(output))
         else:
             pass
         return save("complete")
