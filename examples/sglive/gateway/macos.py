@@ -69,7 +69,22 @@ def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) 
     return max(displays, key=area)
 
 
-def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -> bytes:
+def screenshot(
+    target: Target, quality: int, *, hidden_process_id: int | None, timeout: float = 0
+) -> bytes:
+    deadline_seconds = time.monotonic() + timeout / 1000 if timeout > 0 else None
+
+    def wait(result: Future) -> tuple:
+        remaining_seconds = (
+            2
+            if deadline_seconds is None
+            else max(0, deadline_seconds - time.monotonic())
+        )
+        try:
+            return result.result(timeout=remaining_seconds)
+        except TimeoutError as exc:
+            raise PlaywrightError("Screen capture timed out") from exc
+
     with objc.autorelease_pool():
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
@@ -77,7 +92,7 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
             True,
             lambda content, error: content_result.set_result((content, error)),
         )
-        content, error = content_result.result(timeout=2)
+        content, error = wait(content_result)
         if error:
             raise PlaywrightError(str(error))
         display = next(
@@ -106,7 +121,7 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
             config,
             lambda image, error: image_result.set_result((image, error)),
         )
-        image, error = image_result.result(timeout=2)
+        image, error = wait(image_result)
         if error or image is None:
             raise PlaywrightError(f"Screen capture failed: {error}")
         output = AppKit.NSMutableData.data()
@@ -220,6 +235,7 @@ class DesktopPage:
             target or self.foreground(),
             quality,
             hidden_process_id=self.hidden_process_id,
+            timeout=timeout,
         )
 
     async def elements(self, target: Target) -> list[ax.Control]:
