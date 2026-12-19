@@ -716,7 +716,7 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
         None if enable_plain_fallback else sys.maxsize
     )
     assert scheduler_kwargs["async_prefill"] is False
-    assert scheduler_kwargs["model_runner"].speculative_ignores_request_seed is True
+    assert scheduler_kwargs["model_runner"].speculative_ignores_request_seed is False
     assert (
         scheduler_kwargs["model_runner"].speculative_repetition_penalty_owner
         == "verify_logits"

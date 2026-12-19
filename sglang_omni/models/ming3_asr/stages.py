@@ -39,6 +39,7 @@ from sglang_omni.modules.ming_audio.thinker import (
     Ming3AudioThinker,
 )
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.sampling.seed import resolve_request_seed
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -248,7 +249,7 @@ def create_thinker_executor(
                 top_p=parameters.get("top_p", 1.0),
                 top_k=parameters.get("top_k", -1),
                 repetition_penalty=parameters.get("repetition_penalty", 1.0),
-                sampling_seed=parameters.get("seed"),
+                sampling_seed=resolve_request_seed(parameters),
             )
             sampling.normalize(tokenizer)
             try:

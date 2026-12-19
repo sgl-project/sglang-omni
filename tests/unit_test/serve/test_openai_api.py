@@ -776,6 +776,20 @@ class AdminClient:
         return {"success": True, "message": "ok", "results": []}
 
 
+def test_invalid_stage_seed_is_a_bad_request() -> None:
+    """A non-integer stage seed used to surface as a server failure."""
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "hello"}],
+            "stage_sampling": {"thinker": {"seed": False}},
+        },
+    )
+    assert response.status_code == 400
+    assert "seed must be an integer" in response.json()["detail"]
+
+
 def test_non_streaming_http_faults_return_500() -> None:
     client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
 

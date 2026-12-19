@@ -52,6 +52,7 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import RESUME_OUTPUT, YIELD_OUTPUT, control_type
+from sglang_omni.sampling.seed import validate_request_seed
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
 
@@ -1244,8 +1245,8 @@ def build_params(request: GenerateRequest) -> dict[str, object]:
         params["stage_params"] = request.stage_params
     else:
         pass
-    if request.extra_params:
-        params.update(request.extra_params)
-    else:
-        pass
+    for name, value in request.extra_params.items():
+        params[name] = (
+            validate_request_seed(value) if name in ("seed", "sampling_seed") else value
+        )
     return params

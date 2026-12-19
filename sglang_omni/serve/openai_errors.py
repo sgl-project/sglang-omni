@@ -97,6 +97,8 @@ _BAD_REQUEST_PATTERNS = (
     re.compile(r"Request requires more tokens than the \S+ KV cache can hold"),
     re.compile(r"^Request\s+\S+\s+requires too many SWA KV tokens for"),
     re.compile(r"^Request .+ already exists$", re.DOTALL),
+    re.compile(r"^seed must be an integer, got \w+$"),
+    re.compile(r"^seed must be within 64-bit integer range, got -?\d+$"),
     re.compile(r"^stop_regex is \d+ bytes, over the \d+-byte limit"),
     re.compile(r"^Media URL returned HTTP 404: "),
     re.compile(r"^S2-Pro top_k must be -1 or between 1 and \d+; got -?\d+$"),
