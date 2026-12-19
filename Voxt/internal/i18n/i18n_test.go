@@ -187,8 +187,135 @@ func checkDuplicateKeys(dec *json.Decoder, dup func(string)) error {
 }
 
 func TestNames(t *testing.T) {
-	if Name("en") != "English" || Name("zh-Hans") != "简体中文" || Name("xx") != "xx" {
-		t.Error(Name("en"), Name("zh-Hans"))
+	for tag, want := range map[string]string{
+		"en":      "English",
+		"zh-Hans": "简体中文",
+		"zh-Hant": "繁體中文",
+		"ja":      "日本語",
+		"ko":      "한국어",
+		"es":      "Español",
+		"fr":      "Français",
+		"hi":      "हिन्दी",
+		"ru":      "Русский",
+		"xx":      "xx",
+	} {
+		if got := Name(tag); got != want {
+			t.Errorf("Name(%q) = %q, want %q", tag, got, want)
+		}
+	}
+}
+
+func TestLocaleAgnosticDiscoveryAndMatching(t *testing.T) {
+	multi := []string{"en", "zh-Hans", "zh-Hant", "ja", "ko", "es", "fr", "hi", "ru"}
+	for in, want := range map[string]string{
+		"":           "en",
+		"en-GB":      "en",
+		"zh":         "zh-Hans",
+		"zh-CN":      "zh-Hans",
+		"zh-SG":      "zh-Hans",
+		"zh-TW":      "zh-Hant",
+		"zh_Hant_HK": "zh-Hant",
+		"zh-MO":      "zh-Hant",
+		"ja-JP":      "ja",
+		"ko_KR":      "ko",
+		"es-419":     "es",
+		"fr-CA":      "fr",
+		"hi-IN":      "hi",
+		"ru-RU":      "ru",
+		"de-DE":      "en",
+	} {
+		if got := matchTag(in, multi); got != want {
+			t.Errorf("matchTag(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	if got := matchPreferred([]string{"de-DE", "ja-JP", "en-US"}, multi); got != "ja" {
+		t.Errorf("matchPreferred(de, ja, en) = %q, want ja", got)
+	}
+	if got := matchPreferred([]string{"de-DE", "it-IT"}, multi); got != "en" {
+		t.Errorf("matchPreferred(de, it) = %q, want en", got)
+	}
+
+	fake := fstest.MapFS{
+		"locales/en.json":      {Data: []byte(`{}`)},
+		"locales/ja/app.json":  {Data: []byte(`{}`)},
+		"locales/zh-Hans.json": {Data: []byte(`{}`)},
+		"locales/ru/core.json": {Data: []byte(`{}`)},
+	}
+	got := discoverLocales(fake)
+	if len(got) != 4 || got[0] != "en" {
+		t.Fatalf("discoverLocales = %v, want 4 locales starting with en", got)
+	}
+	for _, want := range []string{"en", "ja", "ru", "zh-Hans"} {
+		found := false
+		for _, g := range got {
+			if g == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("discoverLocales missing %q (got %v)", want, got)
+		}
+	}
+}
+
+func TestPluralRules(t *testing.T) {
+	if !useSingular("en", 1) || useSingular("en", 0) || useSingular("en", 2) {
+		t.Error("en plural rule mismatch")
+	}
+	for _, tag := range []string{"zh-Hans", "zh-Hant", "ja", "ko"} {
+		if useSingular(tag, 0) || useSingular(tag, 1) || useSingular(tag, 2) {
+			t.Errorf("%s should not use singular form", tag)
+		}
+	}
+	for _, tag := range []string{"fr", "hi"} {
+		if !useSingular(tag, 0) || !useSingular(tag, 1) || useSingular(tag, 2) {
+			t.Errorf("%s should treat 0 and 1 as singular", tag)
+		}
+	}
+	if !useSingular("es", 1) || useSingular("es", 0) || useSingular("es", 2) {
+		t.Error("es plural rule mismatch")
+	}
+	if !useSingular("ru", 1) || !useSingular("ru", 21) || useSingular("ru", 11) || useSingular("ru", 2) || useSingular("ru", 0) {
+		t.Error("ru plural rule mismatch")
+	}
+}
+
+func TestLocaleAwareCalendarFormatting(t *testing.T) {
+	day := time.Date(2024, 11, 22, 9, 5, 0, 0, time.UTC)
+	if got := NewTranslator("zh-Hans").Date(day); got != "2024年11月22日" {
+		t.Errorf("zh-Hans Date = %q", got)
+	}
+	if got := NewTranslator("en").Date(day); got != "Nov 22, 2024" {
+		t.Errorf("en Date = %q", got)
+	}
+	if got := NewTranslator("zh-Hans").ShortMonth(time.November); got != "11月" {
+		t.Errorf("zh-Hans ShortMonth = %q", got)
+	}
+	if got := NewTranslator("en").ShortMonth(time.November); got != "Nov" {
+		t.Errorf("en ShortMonth = %q", got)
+	}
+	if got := NewTranslator("zh-Hans").WeekdayInitials(); got != [7]string{"日", "一", "二", "三", "四", "五", "六"} {
+		t.Errorf("zh-Hans WeekdayInitials = %v", got)
+	}
+	if got := NewTranslator("en").WeekdayInitials(); got != [7]string{"S", "M", "T", "W", "T", "F", "S"} {
+		t.Errorf("en WeekdayInitials = %v", got)
+	}
+	if got := formatDateForLocale("ja", day); got != "2024年11月22日" {
+		t.Errorf("ja Date = %q", got)
+	}
+	if got := formatDateForLocale("ko", day); got != "2024년 11월 22일" {
+		t.Errorf("ko Date = %q", got)
+	}
+	if got := shortMonthForLocale("ko", time.November); got != "11월" {
+		t.Errorf("ko ShortMonth = %q", got)
+	}
+	if got := weekdayInitialsForLocale("ja"); got != [7]string{"日", "月", "火", "水", "木", "金", "土"} {
+		t.Errorf("ja WeekdayInitials = %v", got)
+	}
+	if got := weekdayInitialsForLocale("ko"); got != [7]string{"일", "월", "화", "수", "목", "금", "토"} {
+		t.Errorf("ko WeekdayInitials = %v", got)
 	}
 }
 

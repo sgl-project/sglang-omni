@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
@@ -54,13 +53,7 @@ type homeActivityViewState struct {
 // the log's calendar.
 func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, page int, now time.Time, usage homeUsage) homeActivityViewState {
 	state := homeActivityViewState{CanForward: page > 0, Levels: activity.Levels, Stats: homeActivityStats(translator, log.Stats(now), usage)}
-	names := []rune("SMTWTFS")
-	if translator.Locale() == "zh-Hans" {
-		names = []rune("日一二三四五六")
-	}
-	for weekday, name := range names {
-		state.Weekdays[weekday] = string(name)
-	}
+	state.Weekdays = translator.WeekdayInitials()
 	today := activity.DayKey(now)
 	end := now.AddDate(0, 0, -7*homeActivityWeeks*page)
 	weeks := activity.Weeks(end, homeActivityWeeks)
@@ -94,10 +87,7 @@ func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, p
 
 // homeActivityDate is a square's day, as its tooltip's first line says it.
 func homeActivityDate(translator *i18n.Translator, day time.Time) string {
-	if translator.Locale() == "zh-Hans" {
-		return fmt.Sprintf("%d年%d月%d日", day.Year(), day.Month(), day.Day())
-	}
-	return day.Format("Jan 2, 2006")
+	return translator.Date(day)
 }
 
 // homeActivityCount is a square's results, its tooltip's second line.
@@ -116,10 +106,7 @@ func (day homeActivityDayViewState) summary() string {
 }
 
 func homeActivityMonth(translator *i18n.Translator, month time.Month) string {
-	if translator.Locale() == "zh-Hans" {
-		return fmt.Sprintf("%d月", month)
-	}
-	return month.String()[:3]
+	return translator.ShortMonth(month)
 }
 
 // homeActivityStats are Home's four usage numbers. Speed and latency are

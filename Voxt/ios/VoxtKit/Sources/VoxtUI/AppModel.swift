@@ -199,7 +199,9 @@ public final class AppModel: ObservableObject {
     var speechPreset: SpeechPreset? { speechPresets.first { $0.id == settings.speech.preset } }
 
     /// Locale for SwiftUI's environment, matching settings.general.language.
-    var uiLocale: Locale { AppLocalization.locale(for: settings.general.language) }
+    var uiLocale: Locale {
+        AppLocalization.locale(for: settings.general.language, supported: AppLocalization.supportedLocales(in: Bundle.module))
+    }
 
     func languageName(_ code: String) -> String {
         languages.first { $0.code == code }?.displayName(chinese: showsChinese) ?? code
