@@ -15,6 +15,9 @@ import torch
 from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
     UpsampleConformerEncoderV2,
 )
+from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
+    ConformerState,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
 from sglang_omni.models.minicpm_o.components.token2wav.flow import (
     CausalConditionalCFM,
@@ -25,6 +28,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     MEL_CACHE_FRAMES,
     SAMPLES_PER_MEL_FRAME,
     SpeakerPrompt,
+    StreamChunk,
     Token2Wav,
 )
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
@@ -444,6 +448,158 @@ def tiny_token2wav() -> Token2Wav:
         np.hamming(2 * token2wav.source_cache_len)
     )
     return token2wav
+
+
+def unpack_conformer_state(cache: dict[str, torch.Tensor]) -> ConformerState:
+    return ConformerState.from_packed(
+        cache["conformer_convolution_cache"],
+        cache["conformer_attention_cache"],
+        1,
+        UP_RATE,
+    )
+
+
+def record_pre_trim_flow_caches(
+    vocoder: Token2Wav,
+) -> list[tuple[torch.Tensor, ConformerState]]:
+    """Wrap flow.inference_chunks to record pre-trim caches before stream_batch trims them."""
+    recorded: list[tuple[torch.Tensor, ConformerState]] = []
+    real_inference_chunks = vocoder.flow.inference_chunks
+
+    def wrapped(
+        *args: object, **kwargs: object
+    ) -> list[tuple[torch.Tensor, dict[str, torch.Tensor]]]:
+        outputs = real_inference_chunks(*args, **kwargs)
+        for _, flow_cache in outputs:
+            recorded.append(
+                (
+                    flow_cache["estimator_attention_cache"],
+                    unpack_conformer_state(flow_cache),
+                )
+            )
+        return outputs
+
+    vocoder.flow.inference_chunks = wrapped
+    return recorded
+
+
+@torch.inference_mode()
+def test_long_stream_retains_prompt_and_newest_attention_rows() -> None:
+    """Trimming a long stream keeps prompt rows, newest generated rows, and partial-window suffixes across estimator and conformer caches."""
+    vocoder = tiny_token2wav()
+    pre_trim_records = record_pre_trim_flow_caches(vocoder)
+    prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(75, 1),
+        prompt_token_lengths=torch.tensor([75]),
+        speaker_embedding=speaker_embedding(1),
+        prompt_mel=torch.zeros(1, 150, MEL_CHANNELS),
+    )
+    caches = vocoder.open_stream(prompt)
+    prompt_rows = caches[0]["estimator_attention_cache"]
+
+    for step, tokens in enumerate((25, 25, 19, 25)):
+        ids = random_token_ids(tokens + vocoder.flow.pre_lookahead_len, step)
+        chunk = StreamChunk(
+            token_ids=ids[0].tolist(), prompt=prompt, caches=caches, is_last_chunk=False
+        )
+        previous = caches[0]["estimator_attention_cache"]
+        before = unpack_conformer_state(caches[0])
+        ((_, caches),) = vocoder.stream_batch([chunk])
+        pre_trim_estimator, pre_trim_conformer = pre_trim_records[-1]
+        estimator = caches[0]["estimator_attention_cache"]
+        frames = tokens * UP_RATE
+        assert torch.equal(estimator[..., -150:, :], prompt_rows)
+        assert torch.equal(
+            estimator[..., :frames, :], pre_trim_estimator[..., :frames, :]
+        )
+        if step < 2:
+            assert torch.equal(estimator[..., frames:, :], previous)
+        else:
+            # note (goldenfox2025): only the oldest window loses its first 38 frames.
+            newer = 50 if step == 2 else 38
+            expected = torch.cat(
+                (previous[..., :newer, :], previous[..., newer + 38 : newer + 50, :]),
+                dim=4,
+            )
+            assert torch.equal(estimator[..., frames:-150, :], expected)
+            after = unpack_conformer_state(caches[0])
+            for old, pre_trim, new, prefix, added in (
+                (
+                    before.attention,
+                    pre_trim_conformer.attention,
+                    after.attention,
+                    75,
+                    tokens,
+                ),
+                (
+                    before.up_attention,
+                    pre_trim_conformer.up_attention,
+                    after.up_attention,
+                    150,
+                    frames,
+                ),
+            ):
+                history = old[0].history
+                retained = torch.cat(
+                    (history[:, :, :prefix], history[:, :, prefix + added :]), dim=2
+                )
+                assert torch.equal(new[0].history[:, :, :-added], retained)
+                assert torch.equal(
+                    new[0].history[:, :, -added:], pre_trim[0].history[:, :, -added:]
+                )
+
+
+@torch.inference_mode()
+def test_single_chunk_wider_than_tail_keeps_newest_suffix_and_prompt() -> None:
+    """A single chunk wider than FLOW_CACHE_TAIL_FRAMES trims its own oldest prefix while keeping prompt and newest suffix."""
+    vocoder = tiny_token2wav()
+    pre_trim_records = record_pre_trim_flow_caches(vocoder)
+    prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(75, 1),
+        prompt_token_lengths=torch.tensor([75]),
+        speaker_embedding=speaker_embedding(1),
+        prompt_mel=torch.zeros(1, 150, MEL_CHANNELS),
+    )
+    caches = vocoder.open_stream(prompt)
+    prompt_rows = caches[0]["estimator_attention_cache"]
+    tokens = FLOW_CACHE_TAIL_FRAMES // UP_RATE + 5
+    frames = tokens * UP_RATE
+    ids = random_token_ids(tokens + vocoder.flow.pre_lookahead_len, 9)
+    chunk = StreamChunk(
+        token_ids=ids[0].tolist(), prompt=prompt, caches=caches, is_last_chunk=False
+    )
+
+    ((_, caches),) = vocoder.stream_batch([chunk])
+    pre_trim_estimator, pre_trim_conformer = pre_trim_records[-1]
+    estimator = caches[0]["estimator_attention_cache"]
+    skipped_frames = frames - FLOW_CACHE_TAIL_FRAMES
+    assert estimator.shape[4] == FLOW_CACHE_TAIL_FRAMES + 150
+    assert torch.equal(estimator[..., -150:, :], prompt_rows)
+    assert torch.equal(
+        estimator[..., :FLOW_CACHE_TAIL_FRAMES, :],
+        pre_trim_estimator[..., skipped_frames:frames, :],
+    )
+
+    after = unpack_conformer_state(caches[0])
+    for pre_trim, new, prefix, tail in (
+        (
+            pre_trim_conformer.attention,
+            after.attention,
+            75,
+            FLOW_CACHE_TAIL_FRAMES // UP_RATE,
+        ),
+        (
+            pre_trim_conformer.up_attention,
+            after.up_attention,
+            150,
+            FLOW_CACHE_TAIL_FRAMES,
+        ),
+    ):
+        expected = torch.cat(
+            (pre_trim[0].history[:, :, :prefix], pre_trim[0].history[:, :, -tail:]),
+            dim=2,
+        )
+        assert torch.equal(new[0].history, expected)
 
 
 class TinyCode2Wav:
