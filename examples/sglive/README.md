@@ -83,7 +83,8 @@ To run checks without model services, install `pytest` and run `python -m pytest
 
 * **Router** (`gateway/router.py`): each utterance goes to ASR, then one text-only call decides: stop, chat, a fast
   action (open an app, a key, dictation), or a screen task. A new or revised task cancels the old one, in-flight model
-  request included, and continues from the current screen.
+  request included, and continues from the current screen. The router call carries a priority, so on a server started
+  with `--enable-priority-scheduling` it does not wait behind queued executor steps.
 * **Executor** (`gateway/executor.py`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
 * **Session memory** (`gateway/memory.py`): what was said and done in the session so far. The newest events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
