@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test that a mixture-of-experts Haru checkpoint loads whole and routes by its bias."""
 
+import json
+import shutil
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,15 +14,38 @@ from haru.config import CodecConfig, HeadConfig
 from haru.models.haru import AudioProjector
 from haru.models.meanflow_head import MeanFlowHead
 from haru.models.vibevoice_codec import VibeVoiceCodec
+from sglang.srt.configs.load_config import LoadConfig
+from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
-from sglang.srt.runtime_context import get_context, get_parallel
+from sglang.srt.layers.linear import LinearBase
+from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
+from sglang.srt.layers.moe.utils import MoeA2ABackend, MoeRunnerBackend
+from sglang.srt.layers.quantization.modelopt_quant import (
+    ModelOptMixedPrecisionConfig,
+    ModelOptNvFp4FusedMoEMethod,
+)
+from sglang.srt.layers.quantization.unquant import (
+    UnquantizedEmbeddingMethod,
+    UnquantizedLinearMethod,
+)
+from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
+from sglang.srt.model_loader.weight_utils import get_quant_config
+from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
+from sglang.srt.runtime_context import (
+    get_context,
+    get_flags,
+    get_parallel,
+    override_platform,
+)
 
+from sglang_omni.models.haru.engine import NVFP4_GROUP_SIZE, HaruEngineBuilder
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 
 HIDDEN = 64
 EXPERTS = 8
 EXPERTS_PER_TOKEN = 2
-EXPERT_WIDTH = 32
+# note (YzXiao101): Keep expert matrices non-square and aligned to 64 rows for TRT-LLM.
+EXPERT_WIDTH = 128
 VOCABULARY = 128
 PAD, EOP = 100, 101
 RUNNING_REQUESTS = 3
@@ -92,6 +118,16 @@ HARU = {
     "lm": LM,
     "codec": CODEC,
     "head": HEAD,
+}
+HARU_NVFP4 = {
+    **HARU,
+    "quantization_config": {
+        "quant_method": "modelopt",
+        "quant_algo": "NVFP4",
+        "group_size": NVFP4_GROUP_SIZE,
+        "kv_cache_quant_algo": None,
+        "quantized_modules": ["lm.layers.*.mlp.experts.*.{gate,up,down}_proj"],
+    },
 }
 
 
@@ -253,3 +289,184 @@ def test_a_tied_model_refuses_a_separate_output_head() -> None:
 
     with pytest.raises(ValueError, match="lm_head.weight"):
         model.load_weights(iter(weights.items()))
+
+
+def nvfp4_checkpoint() -> dict[str, torch.Tensor]:
+    """Build unfused per-expert NVFP4 tensors matching the published Haru layout."""
+    weights = checkpoint()
+    generator = torch.Generator().manual_seed(1)
+
+    def packed(*shape: int) -> torch.Tensor:
+        return torch.randint(0, 256, shape, generator=generator, dtype=torch.uint8)
+
+    def block_scale(*shape: int) -> torch.Tensor:
+        return torch.rand(shape, generator=generator).to(torch.float8_e4m3fn)
+
+    def scalar(value: float) -> torch.Tensor:
+        return torch.tensor(value, dtype=torch.float32)
+
+    for layer_index in range(len(LAYER_TYPES)):
+        prefix = f"lm.layers.{layer_index}.mlp.experts"
+        weights.pop(f"{prefix}.gate_up_proj")
+        weights.pop(f"{prefix}.down_proj")
+        for expert_id in range(EXPERTS):
+            expert = f"{prefix}.{expert_id}"
+            gate_up_input_scale = 0.1 + 0.005 * expert_id
+            weights |= {
+                f"{expert}.gate_proj.weight": packed(EXPERT_WIDTH, HIDDEN // 2),
+                f"{expert}.up_proj.weight": packed(EXPERT_WIDTH, HIDDEN // 2),
+                f"{expert}.down_proj.weight": packed(HIDDEN, EXPERT_WIDTH // 2),
+                f"{expert}.gate_proj.weight_scale": block_scale(
+                    EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE
+                ),
+                f"{expert}.up_proj.weight_scale": block_scale(
+                    EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE
+                ),
+                f"{expert}.down_proj.weight_scale": block_scale(
+                    HIDDEN, EXPERT_WIDTH // NVFP4_GROUP_SIZE
+                ),
+                f"{expert}.gate_proj.weight_scale_2": scalar(0.25 + 0.01 * expert_id),
+                f"{expert}.up_proj.weight_scale_2": scalar(0.35 + 0.01 * expert_id),
+                f"{expert}.down_proj.weight_scale_2": scalar(0.5 + 0.01 * expert_id),
+                f"{expert}.gate_proj.input_scale": scalar(gate_up_input_scale),
+                f"{expert}.up_proj.input_scale": scalar(gate_up_input_scale),
+                f"{expert}.down_proj.input_scale": scalar(0.2 + 0.005 * expert_id),
+            }
+    return weights
+
+
+@pytest.mark.parametrize("device_sm", [100, 120])
+def test_blackwell_rejects_unresolved_nvfp4_auto(device_sm: int) -> None:
+    with (
+        override_platform(device_sm=device_sm),
+        get_flags().moe.override(runner_backend=MoeRunnerBackend.AUTO),
+        pytest.raises(ValueError, match="--haru.engine.moe_runner_backend marlin"),
+    ):
+        HaruSGLangModel(Qwen3_5MoeTextConfig(**LM, haru_config=HARU_NVFP4))
+
+
+@pytest.mark.parametrize(
+    ("device_sm", "backend"),
+    [(100, MoeRunnerBackend.FLASHINFER_TRTLLM), (120, MoeRunnerBackend.MARLIN)],
+)
+def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(
+    tmp_path: Path, device_sm: int, backend: MoeRunnerBackend
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(HARU_NVFP4))
+    (tmp_path / "model.safetensors").write_bytes(b"")
+    (tmp_path / "tokenizer.json").write_text("{}")
+
+    engine_builder = HaruEngineBuilder(max_sessions=1, codec_backend="auto")
+    shim_directory = Path(engine_builder.resolve_checkpoint(str(tmp_path)))
+    try:
+        model_config = ModelConfig(
+            str(shim_directory),
+            trust_remote_code=False,
+            dtype="float32",
+        )
+        assert model_config.quantization == "modelopt_mixed"
+        quant_config = get_quant_config(
+            model_config,
+            LoadConfig(),
+            Qwen3_5MoeForCausalLM.packed_modules_mapping,
+        )
+        assert isinstance(quant_config, ModelOptMixedPrecisionConfig)
+        with (
+            override_platform(device_sm=device_sm, is_blackwell=True),
+            get_flags().moe.override(
+                runner_backend=backend,
+                a2a_backend=MoeA2ABackend.NONE,
+            ),
+        ):
+            model = HaruSGLangModel(
+                model_config.hf_config,
+                quant_config=quant_config,
+            )
+            fused_moe_names: list[str] = []
+            linear_names: list[str] = []
+            embedding_names: list[str] = []
+            for name, module in model.named_modules():
+                if isinstance(module, FusedMoE):
+                    fused_moe_names.append(name)
+                    assert isinstance(
+                        module.quant_method, ModelOptNvFp4FusedMoEMethod
+                    ), name
+                    assert module.runner_backend == backend
+                    assert module.quant_method.enable_flashinfer_trtllm_moe == (
+                        backend == MoeRunnerBackend.FLASHINFER_TRTLLM
+                    )
+                elif isinstance(module, LinearBase):
+                    linear_names.append(name)
+                    assert isinstance(
+                        module.quant_method, UnquantizedLinearMethod
+                    ), name
+                elif isinstance(module, VocabParallelEmbedding):
+                    embedding_names.append(name)
+                    assert isinstance(
+                        module.quant_method, UnquantizedEmbeddingMethod
+                    ), name
+                else:
+                    pass
+            assert fused_moe_names == [
+                f"lm.layers.{index}.mlp.experts" for index in range(len(LAYER_TYPES))
+            ]
+            assert linear_names
+            assert set(embedding_names) == {"lm.embed_tokens", "lm_head"}
+
+            weights = nvfp4_checkpoint()
+            loaded = model.load_weights(iter(weights.items()))
+    finally:
+        shutil.rmtree(shim_directory, ignore_errors=True)
+
+    assert "lm_head.weight" in loaded
+    # note (YzXiao101): TRT-LLM stores weights and block scales up-first. Global scales stay gate-first.
+    gate_rows = slice(None, EXPERT_WIDTH)
+    up_rows = slice(EXPERT_WIDTH, None)
+    if backend == MoeRunnerBackend.FLASHINFER_TRTLLM:
+        gate_rows, up_rows = up_rows, gate_rows
+    else:
+        pass
+    for layer_index, layer in enumerate(model.lm.layers):
+        experts = layer.mlp.experts
+        prefix = f"lm.layers.{layer_index}.mlp.experts"
+        assert experts.w13_weight.dtype == torch.uint8
+        assert experts.w2_weight.dtype == torch.uint8
+        assert experts.w13_weight_scale.dtype == torch.float8_e4m3fn
+        assert experts.w2_weight_scale.dtype == torch.float8_e4m3fn
+        for expert_id in range(EXPERTS):
+            expert = f"{prefix}.{expert_id}"
+            for slot, rows, projection in (
+                (0, gate_rows, "gate_proj"),
+                (1, up_rows, "up_proj"),
+            ):
+                assert torch.equal(
+                    experts.w13_weight[expert_id, rows],
+                    weights[f"{expert}.{projection}.weight"],
+                )
+                assert torch.equal(
+                    experts.w13_weight_scale[expert_id, rows].view(torch.uint8),
+                    weights[f"{expert}.{projection}.weight_scale"].view(torch.uint8),
+                )
+                torch.testing.assert_close(
+                    experts.w13_weight_scale_2[expert_id, slot],
+                    weights[f"{expert}.{projection}.weight_scale_2"],
+                )
+                torch.testing.assert_close(
+                    experts.w13_input_scale[expert_id, slot],
+                    weights[f"{expert}.{projection}.input_scale"],
+                )
+            assert torch.equal(
+                experts.w2_weight[expert_id], weights[f"{expert}.down_proj.weight"]
+            )
+            assert torch.equal(
+                experts.w2_weight_scale[expert_id].view(torch.uint8),
+                weights[f"{expert}.down_proj.weight_scale"].view(torch.uint8),
+            )
+            torch.testing.assert_close(
+                experts.w2_weight_scale_2[expert_id],
+                weights[f"{expert}.down_proj.weight_scale_2"],
+            )
+            torch.testing.assert_close(
+                experts.w2_input_scale[expert_id],
+                weights[f"{expert}.down_proj.input_scale"],
+            )
