@@ -20,6 +20,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
 ### Fixed
+- The meeting card is wide enough for its mode and language buttons: in Live translation they were cut to "Li…" and "…" at the default size.
 - **Translation sessions** keep their switch and delete controls when you turn off the translation card and return to an earlier result.
 - **Library upgrades** (#5302) now include the latest saved changes in the pre-upgrade backup even if another connection has the library open. Full export uses the same backup API. Restore checks the staged file again on restart and keeps local device, privacy and provider preferences.
 - **Continue processing**: Clicking again while Voxt is finishing a meeting no longer starts a second transcription.
