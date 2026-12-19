@@ -402,6 +402,38 @@ def test_batch_speech_items_inherit_the_batch_defaults() -> None:
     assert second_params["condition_values"] == {"fmax": 6000.0}
 
 
+@pytest.mark.parametrize(
+    ("default_field", "item_field"),
+    [("token_count", "duration_tokens"), ("duration_tokens", "token_count")],
+)
+def test_batch_item_duration_overrides_the_other_alias(
+    default_field: str, item_field: str
+) -> None:
+    client_impl = RecordingBatchSpeechClient()
+    client = TestClient(create_app(client_impl, model_name="tts"))
+
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={
+            default_field: 120,
+            "items": [
+                {"input": "short", item_field: 32},
+                {"input": "inherit", item_field: None},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["succeeded"] == 2
+    params = {
+        request.prompt: request.metadata["tts_params"]
+        for request in client_impl.requests
+    }
+    assert params["short"][item_field] == 32
+    assert default_field not in params["short"]
+    assert params["inherit"][default_field] == 120
+
+
 def test_batch_speech_rejects_stringified_default_types() -> None:
     client_impl = RecordingBatchSpeechClient()
     client = TestClient(create_app(client_impl, model_name="tts"))
