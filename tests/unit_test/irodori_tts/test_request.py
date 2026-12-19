@@ -183,6 +183,30 @@ def test_a_continuation_needs_its_audio_and_transcript(
         preprocess("テスト", stage_params={"generation": generation})
 
 
+@pytest.mark.parametrize(
+    ("original_text", "text"), [("Hello ", "world"), ("Hello", " world")]
+)
+def test_a_space_where_the_two_texts_of_a_continuation_meet_is_kept(
+    monkeypatch: pytest.MonkeyPatch, original_text: str, text: str
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.models.irodori_tts.request.load_audio",
+        lambda source, **kwargs: np.full(48000, 0.1, dtype=np.float32),
+    )
+    utterance = preprocess(
+        text,
+        stage_params={
+            "generation": {
+                "original_text": original_text,
+                "continuation_audio": "/before.wav",
+            }
+        },
+    )
+    tokenizer = CharacterTokenizer()
+    assert utterance.chunks[0].text_ids == tokenizer.encode("Hello world")
+    assert utterance.chunks[0].duration_ids == tokenizer.encode("world")
+
+
 def speech_request(continuation_audio: str) -> CreateSpeechRequest:
     return CreateSpeechRequest(
         input="テスト",

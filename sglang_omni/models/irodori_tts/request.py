@@ -198,7 +198,8 @@ class IrodoriPreprocessor:
         if not isinstance(text, str):
             raise ValueError(f"{REQUEST_ERROR_PREFIX} the input text must be a string")
         else:
-            text = normalize_text(text).strip()
+            normalized_input = normalize_text(text)
+            text = normalized_input.strip()
         if not text:
             raise ValueError(
                 f"{REQUEST_ERROR_PREFIX} the text is empty after normalization"
@@ -227,9 +228,9 @@ class IrodoriPreprocessor:
             raise ValueError(f"{REQUEST_ERROR_PREFIX} instructions must be a string")
         else:
             pass
-        original_text = normalize_text(parameters.original_text or "").strip()
+        original_text = normalize_text(parameters.original_text or "")
         continuation_source = parameters.continuation_audio or None
-        if bool(original_text) != bool(continuation_source):
+        if bool(original_text.strip()) != bool(continuation_source):
             raise ValueError(
                 f"{REQUEST_ERROR_PREFIX} a continuation needs both original_text and continuation_audio"
             )
@@ -289,8 +290,9 @@ class IrodoriPreprocessor:
             continuation_waveform, continuation_fingerprint = None, None
         chunks = []
         for index, chunk_text in enumerate(texts):
+            # note (XXXXRT666): as in the original, the two normalized texts are joined before stripping, so a space at their seam stays
             conditioning_text = (
-                f"{original_text}{chunk_text}".strip()
+                f"{original_text}{normalized_input}".strip()
                 if continuation_source is not None
                 else chunk_text
             )
