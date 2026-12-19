@@ -135,6 +135,7 @@ See [Qwen3-TTS parameters](qwen3_tts/reference.md#generation-parameters) for def
 
 - **Base requires a reference voice.** Provide reference audio or a speaker embedding. Include the audio transcript for better cloning quality. For text-only synthesis, use CustomVoice or VoiceDesign.
 - **Speech may repeat or stop before the sentence ends.** Repetition can occur on some inputs. Set `max_new_tokens` to limit generation, but allow enough tokens for the full sentence. Check the `X-Finish-Reason` response header: `length` means generation reached the limit, so the audio may be incomplete. See [finish reasons](qwen3_tts/reference.md#finish-reasons) and [benchmark results](qwen3_tts/benchmarks.md#benchmark-results).
+- **A voice clone may drop its last syllable.** The response still reports `stop`, and the official `qwen-tts` package drops it too. If clones of a reference do this, add 0.5 s of silence to the end of the reference audio and end the input text with punctuation, for example `。`. See [#5076](https://github.com/sgl-project/sglang-omni/issues/5076).
 
 <span id="next-steps"></span>
 
