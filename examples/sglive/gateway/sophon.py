@@ -1,0 +1,749 @@
+"""Sophon-Realtime v2 on SGLive through the front hooks (FRONT_HOOKS=gateway.sophon:SophonFront, gateway/front_hooks.py).
+
+SOPHON_MODE=front  The gateway keeps its ASR, router and executor. Sophon is the voice: it hears the user, sees a screen
+                   frame every few seconds, and is told what the executor did (in the session's instructions) so that
+                   what it says matches what is done.
+SOPHON_MODE=brain  No ASR and no router. Sophon hears the user and decides by calling tools (computer_task, stop_task,
+                   answer_confirmation); the hooks run the executor and speak its outcome.
+
+Protocol: SGLang-Omni /v1/realtime. Calls come as response.function_call_arguments.done and are answered with a
+function_call_output item; sglang.say speaks a text verbatim, and a session.update of the instructions tells the model
+what the executor did without it being spoken. Point FRONT_WS at an sglang-omni server running Sophon-Realtime v2, or at
+the hosted wss://api.adventists.cn/sophon/v1/realtime?model=sophon-realtime-v2 with SOPHON_API_KEY.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import collections
+import json
+import os
+import re
+import time
+
+from gateway.front_hooks import FrontHooks
+from gateway.memory import EventKind
+
+MODE = os.environ.get("SOPHON_MODE", "").strip().lower()
+if MODE not in ("", "front", "brain"):
+    raise ValueError(f"SOPHON_MODE must be front or brain, not {MODE!r}")
+API_KEY = os.environ.get("SOPHON_API_KEY", "").strip()
+VOICE = os.environ.get("SOPHON_VOICE", "").strip()
+# A progress note at most this often while the executor acts, so Sophon can say where the task is.
+NOTE_PERIOD_S = float(os.environ.get("SOPHON_NOTE_PERIOD_S", "2"))
+# brain: after the user speaks during a task, the executor stays paused until Sophon decides (a tool call) or this many seconds pass.
+DECIDE_S = float(os.environ.get("SOPHON_DECIDE_S", "4"))
+# The voice's audio reaches the page at most this far ahead of playback, so an interrupted reply leaves little queued.
+AUDIO_LEAD_S = float(os.environ.get("SOPHON_AUDIO_LEAD_S", "0.3"))
+OUTPUT_RATE = 24000
+
+# The voice of both modes is terse, like JARVIS: a few words to acknowledge, nothing that repeats the user or announces a plan.
+STYLE = (
+    "说话风格像钢铁侠的 JARVIS：沉着、简洁、礼貌。一次只说一句很短的话（一般不超过八个词），"
+    "不复述用户刚说的话，不解释你打算怎么做，不说「如果……我会……」。"
+    "Speak like JARVIS: calm, brief and polite; one short sentence, never repeat the user's words or describe your plan."
+)
+FRONT_INSTRUCTIONS = (
+    "你是一个电脑操作助手的声音。另一个执行器在替用户点击和打字，你能看到屏幕。"
+    "用户提出要求时，用两三个词回应（例如「好的。」「On it.」），然后安静等待。"
+    "系统备注会告诉你执行器实际做了什么：只按备注如实说，不要编造屏幕上没有的内容，"
+    "备注没说完成就不要说完成。执行结果由系统播报，你不要再说一遍。Reply in the user's language."
+) + STYLE
+BRAIN_INSTRUCTIONS = (
+    "你是一个能操作电脑浏览器的语音助手，你能看到屏幕截图。"
+    "用户要你在电脑上做事（点击、填写、搜索、打开页面、阅读网页内容、打字）时，调用 computer_task，"
+    "把要做的事完整写进 instruction，保留用户给的名字、邮箱、选项等原话；开口只用两三个词回应（例如「好的。」「On it.」）。"
+    "执行器的结果由系统播报，你不要再说一遍，也不要预告你会说什么。"
+    "执行过程中用户说的话如果不是新的要求、停下或确认，就不回应，或者只回一两个词。"
+    "用户中途改主意（例如「等等，改成……」），再调用一次 computer_task 写清新的要求，它会替换正在做的任务。"
+    "用户让你停下、别动、算了时，调用 stop_task。"
+    "执行器需要确认时会告诉你：用户同意（确认、可以、好的）就调用 answer_confirmation 并设 approve=true，"
+    "用户拒绝（取消、不可以、不要）就设 approve=false。"
+    "只是闲聊，或者问屏幕上现在是什么，就直接回答，不要调用工具。"
+    "工具结果没说完成，就不要说已经完成；读给用户听的内容只能来自工具结果。"
+    "Always reply in the language the user speaks: if the user speaks English, every sentence is in English."
+) + STYLE
+# Rare names the user may say; the same list SGLive gives its ASR fix-up (VOCABULARY).
+_VOCAB = os.environ.get("VOCABULARY", "SGLang, vLLM").strip()
+if _VOCAB:
+    BRAIN_INSTRUCTIONS += (
+        f"用户可能说到这些专有名词，听到相近的发音就按这个写：{_VOCAB}。"
+    )
+TOOLS = [
+    {
+        "type": "function",
+        "name": "computer_task",
+        "description": "Hand a task to the executor that sees the screen and uses the mouse and keyboard. "
+        "Returns what was done, or the text that was asked for. A new call replaces the running task.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "instruction": {
+                    "type": "string",
+                    "description": "The complete task in the user's words, with every name, value and choice they gave",
+                }
+            },
+            "required": ["instruction"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "stop_task",
+        "description": "Stop the running task at once.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "answer_confirmation",
+        "description": "Give the user's answer to the executor's request for confirmation before a send, submit, delete or payment.",
+        "parameters": {
+            "type": "object",
+            "properties": {"approve": {"type": "boolean"}},
+            "required": ["approve"],
+        },
+    },
+]
+
+
+def headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+
+
+# Tools after whose call Sophon says nothing more: it has already answered while making the call, and the gateway
+# speaks what remains (the result of stop or confirm, the task's outcome) with sglang.say.
+SILENT_TOOLS = ["computer_task", "stop_task", "answer_confirmation"]
+# The newest notes on what the executor did that the model reads with its instructions
+MAX_NOTES = 3
+
+
+def instructions() -> str:
+    return BRAIN_INSTRUCTIONS if MODE == "brain" else FRONT_INSTRUCTIONS
+
+
+def session_update(voice: str = VOICE) -> dict:
+    extension: dict = {}
+    session: dict = {
+        "type": "realtime",
+        "instructions": instructions(),
+        # The gateway sends the microphone as 16 kHz PCM16 and plays 24 kHz PCM16.
+        "audio": {
+            "input": {"format": {"type": "audio/pcm", "rate": 16000}},
+            "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+        },
+        "sglang": extension,
+    }
+    if MODE == "brain":
+        session["tools"] = TOOLS
+        extension["engine"] = {"silent_tools": SILENT_TOOLS}
+    if voice:
+        extension["voice"] = voice
+    return {"type": "session.update", "event_id": "gw-cfg", "session": session}
+
+
+class Notes:
+    """What the executor did, told to the model with the session's instructions (never spoken): the newest MAX_NOTES."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def add(self, text: str) -> dict:
+        """The session.update that gives the model the instructions with this note."""
+        self.items = (self.items + [text[:600]])[-MAX_NOTES:]
+        return {
+            "type": "session.update",
+            "session": {
+                "type": "realtime",
+                "instructions": instructions() + "\n\n" + "\n".join(self.items),
+            },
+        }
+
+
+def say(text: str) -> dict:
+    return {"type": "sglang.say", "text": text[:2000]}
+
+
+def call_of(event: dict) -> dict | None:
+    """The call in a server event: response.function_call_arguments.done."""
+    if event.get("type") == "response.function_call_arguments.done":
+        return event
+    return None
+
+
+def tool_result(call_id: str, output: str) -> dict:
+    """The answer to a call. For the SILENT_TOOLS Sophon says nothing more; what is to be said goes with sglang.say."""
+    return {
+        "type": "conversation.item.create",
+        "item": {
+            "type": "function_call_output",
+            "call_id": call_id,
+            "output": output[:4000],
+        },
+    }
+
+
+def lang_of(text: str) -> str:
+    """zh when the text has any CJK character, else en: the language of spoken prompts the gateway writes itself."""
+    return "zh" if re.search(r"[\u3400-\u9fff]", text or "") else "en"
+
+
+def describe(action: dict, done: bool = True, lang: str = "zh") -> str:
+    """One short line for a note: what the executor just did (done) or is about to do."""
+    kind = action.get("action", "")
+    what = action.get("element") or action.get("label") or action.get("target") or ""
+    if lang == "en":
+        if kind in ("type", "type_text"):
+            return f'{"typed" if done else "type"} "{str(action.get("text", ""))[:60]}"'
+        if kind in ("click", "left_click", "double_click"):
+            return (
+                f'{"clicked" if done else "click"} "{what}"'
+                if what
+                else ("clicked on the screen" if done else "click on the screen")
+            )
+        if kind == "select":
+            return f'{"selected" if done else "select"} "{action.get("option", "")}"'
+        if kind in ("goto", "open_url"):
+            return f'{"opened" if done else "open"} {action.get("url", "")}'
+        if kind in ("press_key", "key", "enter"):
+            return f'{"pressed" if done else "press"} {action.get("key", kind)}'
+        if kind == "scroll":
+            return "scrolled the page" if done else "scroll the page"
+        return kind or "one step"
+    verb = "了" if done else ""
+    if kind in ("type", "type_text"):
+        return f"输入{verb}「{str(action.get('text', ''))[:60]}」"
+    if kind in ("click", "left_click", "double_click"):
+        return f"点击{verb}「{what}」" if what else f"点击{verb}屏幕上的一处"
+    if kind == "select":
+        return f"选择{verb}「{action.get('option', '')}」"
+    if kind in ("goto", "open_url"):
+        return f"打开了 {action.get('url', '')}"
+    if kind in ("press_key", "key", "enter"):
+        return f"按了 {action.get('key', kind)}"
+    if kind == "scroll":
+        return "滚动了页面"
+    return kind or "做了一步操作"
+
+
+def confirm_prompt(action: dict, lang: str) -> str:
+    """Spoken (sglang.say) when the executor stops before a send, submit, delete or payment."""
+    if lang == "en":
+        what = describe(action, done=False, lang="en")
+        return f"{what[:1].upper()}{what[1:]} now? Please confirm or cancel."
+    return f"现在{describe(action, done=False)}吗？请说确认或者取消。"
+
+
+# brain: after "confirm", the tool result waits this long for the task's outcome, so Sophon can say it in one reply.
+CONFIRM_WAIT_S = float(os.environ.get("SOPHON_CONFIRM_WAIT_S", "6"))
+APPROVED_DONE = {
+    "zh": "用户已确认，这一步已经做完。用一两句话把执行器的结果告诉用户。执行器的结果：",
+    "en": "The user confirmed and the step is done. Tell the user the executor's result in one or two sentences. The executor's result: ",
+}
+# Tool results for answer_confirmation, in the task's language. APPROVED is used when the confirmed step is still
+# running after CONFIRM_WAIT_S: it says so, because Sophon otherwise announced "Done! The form has been submitted"
+# before anything was clicked; the outcome is then spoken (sglang.say) when it comes.
+APPROVED = {
+    "zh": "用户已确认。执行器正在做这一步，还没有完成，结果马上由系统播报。现在不要说话。",
+    "en": "The user confirmed. The executor is doing this step now and has not finished; the system will announce the result in a moment. Do not say anything now.",
+}
+REFUSED = {
+    "zh": "已取消这一步，没有执行。用一句很短的话告诉用户已经取消。",
+    "en": "This step was cancelled and not carried out. Tell the user in one short sentence that it was cancelled.",
+}
+# Spoken verbatim (sglang.say) after the call's result.
+SAY_STOPPED = {"zh": "好的，停下了。", "en": "OK, I've stopped."}
+SAY_APPROVED = {
+    "zh": "好的。",
+    "en": "OK.",
+}  # the confirmed step is still running; its outcome is announced when it comes
+NO_CONFIRMATION = "现在没有需要确认的操作。"
+
+# What is said when a task ends. all: the executor's answer, always. smart (default): the answer only when it says
+# something new; an answer that mostly repeats the request or what Sophon already said becomes "Done." quiet: as smart,
+# but a repeat is not announced at all. Unfinished, refused and failed tasks are always announced.
+ANNOUNCE = os.environ.get("SOPHON_ANNOUNCE", "smart").strip().lower() or "smart"
+if ANNOUNCE not in ("all", "smart", "quiet"):
+    raise ValueError(f"SOPHON_ANNOUNCE must be all, smart or quiet, not {ANNOUNCE!r}")
+# smart / quiet: the share of the answer's words that must be new (not in the request or Sophon's words) for it to be said.
+REPEAT_THRESHOLD = float(os.environ.get("SOPHON_REPEAT_THRESHOLD", "0.5"))
+_STOP = set(
+    "a an the and or of to in on at for with by from is are was were be been has have had it its this that "
+    "i i'm im you your we our my me now just all done ok okay please will would can could "
+    "successfully successful".split()
+)
+
+
+_STOP_ZH = set(
+    "的了是在把和与就也都已经吗呢吧啊呀哦嗯我你他她它们这那个一要会好请帮给过着"
+)
+
+
+def _terms(text: str) -> set[str]:
+    """Content words (English, lightly stemmed) and character pairs (Chinese) of a text."""
+    t = (text or "").lower()
+    words = set()
+    for w in re.findall(r"[a-z0-9]+(?:'[a-z]+)?", t):
+        w = w.split("'")[0]
+        for suffix in ("ing", "ed", "es", "s"):
+            if len(w) > 4 and w.endswith(suffix):
+                w = w[: -len(suffix)]
+                if suffix in ("ing", "ed") and len(w) > 3 and w[-1] == w[-2]:
+                    w = w[:-1]  # submitted -> submit
+                break
+        if w not in _STOP:
+            words.add(w)
+    for run in re.findall(r"[\u3400-\u9fff]+", t):
+        pairs = (run[i : i + 2] for i in range(len(run) - 1))
+        words.update(p for p in pairs if not (set(p) & _STOP_ZH))
+    return words
+
+
+def novelty(answer: str, *context: str) -> float:
+    """The share of the answer's content terms that the context (the request, Sophon's words) does not have."""
+    terms = _terms(answer)
+    if not terms:
+        return 0.0
+    known = set().union(*(_terms(c) for c in context))
+    return len(terms - known) / len(terms)
+
+
+def announcement(
+    answer: str, finished: bool, lang: str, *context: str, mode: str | None = None
+) -> str | None:
+    """What to say for a task's outcome (None: nothing)."""
+    mode = mode or ANNOUNCE
+    if not finished or mode == "all" or novelty(answer, *context) >= REPEAT_THRESHOLD:
+        return answer
+    return None if mode == "quiet" else SAY_DONE[lang]
+
+
+# The confirmed step ended without finishing (refused in the page, the step limit, an error): said as it is, never as done.
+APPROVED_NOT_DONE = {
+    "zh": "用户已确认，但这一步没有完成。用一两句话如实告诉用户。执行器的结果：",
+    "en": "The user confirmed, but the step did not complete. Tell the user so in one or two sentences. The executor's result: ",
+}
+# Spoken by the gateway when a task ends without an answer of the executor's own, in the task's language.
+SAY_DONE = {"zh": "做完了。", "en": "Done."}
+SAY_DECLINED = {
+    "zh": "好的，没有提交。",
+    "en": "OK, I didn't submit it.",
+}  # cancelled in the page
+SAY_UNFINISHED = {
+    "zh": "这个任务没有做完，我先停在这里。",
+    "en": "I couldn't finish this task, so I stopped here.",
+}  # the step limit
+SAY_FAILED = {
+    "zh": "执行出错了，任务没有做完。",
+    "en": "Something went wrong, and the task did not finish.",
+}
+SAY_STOPPED_OFFLINE = {
+    "zh": "刚才连接断了一下，没听清你说的话，我先把任务停下了。",
+    "en": "The connection dropped for a moment and I may have missed what you said, so I stopped the task.",
+}
+
+
+class Throttle:
+    """Lets a progress note through at most once per period."""
+
+    def __init__(self, period: float) -> None:
+        self.period, self.last = period, 0.0
+
+    def ready(self) -> bool:
+        now = time.monotonic()
+        if now - self.last >= self.period:
+            self.last = now
+            return True
+        return False
+
+
+class AudioPacer:
+    """Passes the voice's audio to the page no more than AUDIO_LEAD_S ahead of playback. The engine sends a reply faster
+    than real time; when the user talks over it, only what was passed on is still heard.
+    """
+
+    def __init__(self, send) -> None:
+        self.send = send
+        self.queue: asyncio.Queue[str] = asyncio.Queue()
+        self.played_until = (
+            0.0  # monotonic time at which the audio passed on so far ends
+        )
+        self.cleared = 0  # counts clear(): a chunk taken before a clear is dropped
+        self.task: asyncio.Task | None = None
+
+    def put(self, pcm_b64: str) -> None:
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self.run())
+        self.queue.put_nowait(pcm_b64)
+
+    def clear(self) -> None:
+        self.cleared += 1
+        while not self.queue.empty():
+            self.queue.get_nowait()
+
+    async def run(self) -> None:
+        while True:
+            chunk = await self.queue.get()
+            cleared = self.cleared
+            ahead = self.played_until - time.monotonic()
+            if ahead > AUDIO_LEAD_S:
+                await asyncio.sleep(ahead - AUDIO_LEAD_S)
+            if cleared != self.cleared:
+                continue
+            seconds = len(base64.b64decode(chunk)) / 2 / OUTPUT_RATE
+            self.played_until = max(self.played_until, time.monotonic()) + seconds
+            await self.send({"type": "front_audio", "pcm": chunk})
+
+
+class SophonFront(FrontHooks):
+    """FRONT_HOOKS=gateway.sophon:SophonFront: Sophon as the voice (SOPHON_MODE=front) or the voice and the brain (brain)."""
+
+    def __init__(self, gateway) -> None:
+        super().__init__(gateway)
+        self.notes = Notes()  # what the executor did, told to the voice session
+        self.note_throttle = Throttle(NOTE_PERIOD_S)
+        self.audio = AudioPacer(lambda event: self.gateway.broadcast(event))
+        self.ready_for = None  # the front session on_front_ready ran for
+        self.last_speech_end: float | None = (
+            None  # end of the user's last words (brain)
+        )
+        self.utterance_ended = False  # last_speech_end is that of the current utterance
+        self.last_answer: str | None = None  # the executor's answer to the running task
+        # How the executor ended the task: "done" or "declined" (its last event), None for neither.
+        self.task_end: str | None = None
+        self.task_refused = False  # the user said no to the running task's confirmation
+        self.outcome_waiter: asyncio.Future | None = (
+            None  # set while a confirmation's tool result waits for the outcome
+        )
+        self.task_lang = "zh"  # language of the running task's instruction, for the prompts the gateway speaks itself
+        self.task_instruction = ""
+        self.task_said_from = 0.0
+        self.decide_timer: asyncio.TimerHandle | None = None
+        # brain: Sophon called a tool since the user last started to speak.
+        self.decided = False
+        # brain: the user spoke during a task and the executor waits for Sophon's decision.
+        self.deciding = False
+        # brain: the user spoke while the voice was disconnected.
+        self.heard_offline = False
+        # What Sophon said, as (time, text) pieces: an outcome that only repeats it (or the request) is not said again.
+        self.voice_log: collections.deque[tuple[float, str]] = collections.deque(
+            maxlen=400
+        )
+
+    @property
+    def brain(self) -> bool:
+        return MODE == "brain"
+
+    @property
+    def hears_user(self) -> bool:
+        return self.brain
+
+    @property
+    def cancel_on_stop(self) -> bool:
+        # brain: Sophon itself decided to stop and is saying so; cancelling would cut that off.
+        return not self.brain
+
+    def running(self) -> bool:
+        task = self.gateway.task
+        return bool(task and not task.done())
+
+    async def send(self, event: dict) -> None:
+        if self.gateway.front:
+            await self.gateway.front_send(event)
+
+    # The front session.
+
+    def connect_options(self) -> dict:
+        return {"additional_headers": headers()}
+
+    def session_update(self) -> dict:
+        self.notes = Notes()
+        return session_update(VOICE)
+
+    async def on_front_event(self, event: dict) -> bool:
+        kind = event.get("type", "")
+        if call_of(event) is not None:
+            asyncio.create_task(self.on_call(event))
+            return True
+        if kind == "response.output_audio.delta":
+            self.audio.put(event["delta"])
+            return True
+        if (
+            kind == "response.done"
+            and (event.get("response") or {}).get("status") == "cancelled"
+        ):
+            # The user spoke over the voice: what is not yet passed to the page is dropped.
+            self.audio.clear()
+        elif kind in (
+            "response.output_audio_transcript.delta",
+            "response.output_text.delta",
+        ):
+            self.voice_log.append((time.perf_counter(), event["delta"]))
+            if kind == "response.output_text.delta":
+                await self.gateway.broadcast(
+                    {"type": "front_text", "text": event["delta"]}
+                )
+                return True
+        return False
+
+    async def on_front_ready(self) -> None:
+        gateway = self.gateway
+        if self.ready_for is gateway.front:
+            return
+        self.ready_for = gateway.front
+        if self.brain and self.running():
+            if self.heard_offline:
+                # The user spoke while nobody listened, perhaps "stop": stopping is the safe side.
+                await gateway.stop("front_lost")
+                await self.send(say(SAY_STOPPED_OFFLINE[self.task_lang]))
+            else:
+                gateway.release()
+        self.heard_offline = False
+
+    def on_front_lost(self) -> None:
+        gateway = self.gateway
+        self.ready_for = None
+        if self.brain and gateway.executor and self.running():
+            # Only the voice hears "stop" in this mode: the task waits until it is back. Words not yet decided on were
+            # heard by the lost session only.
+            gateway.executor.may_act.clear()
+            if self.decide_timer or gateway.speech:
+                self.heard_offline = True
+
+    # The microphone (the gateway's VAD).
+
+    def on_speech_start(self) -> None:
+        self.decided = False
+        self.utterance_ended = False
+        if self.brain and self.gateway.front is None and self.running():
+            self.heard_offline = True
+
+    def on_utterance_end(self, since: float) -> None:
+        if not self.utterance_ended:
+            self.last_speech_end, self.utterance_ended = since, True
+
+    def on_speech_end(self) -> None:
+        if self.brain and self.running() and not self.decided:
+            # Words spoken during a task may be "停" or a change of plan: the executor waits for Sophon's decision.
+            # Sophon often decides before this silence has passed; then the step goes on at once.
+            self.deciding = True
+            if self.decide_timer:
+                self.decide_timer.cancel()
+            self.decide_timer = asyncio.get_running_loop().call_later(
+                DECIDE_S, self.decide_timeout
+            )
+
+    def decide_timeout(self) -> None:
+        self.decide_timer = None
+        self.deciding = False
+        self.gateway.release()
+
+    def may_release(self) -> bool:
+        if not self.brain:
+            return True
+        # Only the voice hears "stop" in this mode: without it the task waits.
+        return self.gateway.front is not None and not self.deciding
+
+    # The executor.
+
+    def on_task(self, text: str, since: float | None) -> None:
+        # The confirmation question is spoken in the request's language.
+        self.task_lang = lang_of(text)
+        self.task_said_from = (since or time.perf_counter()) - 1.0
+
+    async def on_executor_event(self, event: dict) -> None:
+        if event["type"] == "done":
+            self.last_answer = event["answer"]
+            self.task_end = "done"
+        elif event["type"] == "declined":
+            self.task_end = "declined"
+        if not self.gateway.front:
+            return
+        # What the executor really did reaches the voice, so it does not narrate a guess.
+        if event["type"] == "action" and self.note_throttle.ready():
+            # A failed call is reported as tried, not as done.
+            await self.send(
+                self.notes.add(
+                    f"执行器想{describe(event['action'], done=False)}，但没有成功"
+                    if event.get("failed")
+                    else "执行器刚刚" + describe(event["action"])
+                )
+            )
+        elif event["type"] == "done" and not self.brain and event["answer"]:
+            text = announcement(
+                event["answer"],
+                True,
+                self.task_lang,
+                self.gateway.task_text or "",
+                self.said_since(self.task_said_from),
+            )
+            if text:
+                await self.send(say(text))
+
+    async def on_confirm_request(self, action: dict) -> None:
+        await self.send(say(confirm_prompt(action, self.task_lang)))
+
+    # brain: Sophon's tool calls.
+
+    async def on_call(self, event: dict) -> None:
+        """Sophon decided what the user wants; every call gets exactly one result."""
+        gateway = self.gateway
+        call_id, name = event.get("call_id", ""), event.get("name", "")
+        args = event.get("arguments") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {"instruction": args}
+        await gateway.broadcast(
+            {"type": "sophon_call", "name": name, "arguments": args}
+        )
+        # A call made while the user is still talking answers what was said before; one made in the silence after the
+        # words (Sophon often answers before the end of the utterance) is the decision on them.
+        self.decided = gateway.silence_s > 0 or not gateway.speech
+        if self.decided:
+            self.deciding = False
+        if self.decide_timer:
+            self.decide_timer.cancel()
+            self.decide_timer = None
+        if name == "computer_task":
+            try:
+                await self.run_task(call_id, str(args.get("instruction", "")).strip())
+            except asyncio.CancelledError:
+                pass
+            return
+        if name == "stop_task":
+            await gateway.stop("voice", self.last_speech_end)
+            output, spoken = "已经停下了。", SAY_STOPPED[self.task_lang]
+        elif name == "answer_confirmation":
+            output, spoken = await self.answer_confirmation(bool(args.get("approve")))
+            gateway.release()
+        else:
+            output, spoken = f"没有 {name} 这个工具。", None
+        await self.send(tool_result(call_id, output))
+        if spoken:
+            await self.send(say(spoken))
+
+    async def answer_confirmation(self, approve: bool) -> tuple[str, str | None]:
+        gateway = self.gateway
+        if not (gateway.pending_confirm and not gateway.pending_confirm.done()):
+            return NO_CONFIRMATION, NO_CONFIRMATION
+        gateway.pending_confirm.set_result(approve)
+        self.task_refused = not approve
+        output = (APPROVED if approve else REFUSED)[self.task_lang]
+        # "cancel": Sophon already answers it while it makes the call ("Understood, I won't submit it"), so the result
+        # adds nothing spoken (otherwise the user hears "Understood…" and then "OK, I won't do that").
+        if not approve or not self.running():
+            return output, SAY_APPROVED[self.task_lang] if approve else None
+        # The confirmed step is usually the last one and takes about a second: wait for it, so Sophon says the outcome
+        # once, in its own words, instead of "submitting now" racing the announced result.
+        self.outcome_waiter = asyncio.get_running_loop().create_future()
+        gateway.release()
+        try:
+            outcome, finished = await asyncio.wait_for(
+                asyncio.shield(self.outcome_waiter), CONFIRM_WAIT_S
+            )
+        except asyncio.TimeoutError:
+            outcome, finished = (
+                None,
+                False,
+            )  # still running: the outcome is announced when it comes
+        self.outcome_waiter = None
+        if not outcome:
+            return output, SAY_APPROVED[self.task_lang]
+        prefix = APPROVED_DONE if finished else APPROVED_NOT_DONE
+        spoken = announcement(
+            outcome,
+            finished,
+            self.task_lang,
+            self.task_instruction,
+            self.said_since(self.task_said_from),
+        )
+        return prefix[self.task_lang] + outcome, spoken or SAY_DONE[self.task_lang]
+
+    async def run_task(self, call_id: str, instruction: str) -> None:
+        """The call is answered at once (handed off), so Sophon stays free to hear "确认", "停" or a change of plan; the
+        outcome is spoken with sglang.say when the executor finishes."""
+        gateway = self.gateway
+        if not instruction:
+            await self.send(tool_result(call_id, "没有收到要做的事。"))
+            await self.send(say("没有收到要做的事。"))
+            return
+        gateway.pending = asyncio.current_task()
+        self.last_answer = self.task_end = None
+        self.task_instruction = instruction
+        self.task_refused = False
+        outcome, finished = None, False
+        try:
+            # on_task: Sophon's acknowledgement starts after the request's end, before or while the call is made.
+            await gateway.begin_task(instruction, self.last_speech_end, vision=True)
+            if gateway.speech:
+                # The user is talking (it may be "停"): the new task waits for the decision on those words too.
+                gateway.executor.may_act.clear()
+            await self.send(
+                tool_result(
+                    call_id,
+                    # Sophon has already said its opening line while it made the call, so the call is silent
+                    # (SILENT_TOOLS): a reply after the hand-off only repeated it and held the voice for seconds.
+                    "已经交给执行器，正在屏幕上操作；进度和结果会由系统播报，不要自己说结果。",
+                )
+            )
+            session = "\n".join(gateway.session_lines()) or "(nothing yet)"
+            gateway.memory.record(EventKind.INSTRUCTION, instruction)
+            # A screen task like the router's "look": the status bar shows its steps.
+            await gateway.broadcast(
+                {"type": "task", "text": instruction, "route": "look"}
+            )
+            task = f'Session so far:\n{session}\nThe user now asks: "{instruction}"\n(If this revises or continues an earlier request, carry on from the current state of the screen.)'
+            await gateway.executor.run(task)
+            outcome, finished = self.task_outcome()
+        except asyncio.CancelledError:
+            outcome = (
+                None  # stopped or replaced: the stop or the new task speaks for itself
+            )
+            raise
+        except Exception as exc:
+            outcome = SAY_FAILED[self.task_lang]
+            await gateway.broadcast(
+                {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+            )
+        finally:
+            if gateway.pending is asyncio.current_task():
+                gateway.pending = None
+                gateway.release()
+            waiter, self.outcome_waiter = self.outcome_waiter, None
+            if waiter and not waiter.done():
+                # The confirmation's tool result carries it (or, if None, nothing is said).
+                waiter.set_result((outcome, finished))
+            elif outcome:
+                await self.send(
+                    self.notes.add(
+                        f"执行器已完成：{outcome}"
+                        if finished
+                        else f"执行器停下了，任务没有完成：{outcome}"
+                    )
+                )
+                text = announcement(
+                    outcome,
+                    finished,
+                    self.task_lang,
+                    instruction,
+                    self.said_since(self.task_said_from),
+                )
+                if text:
+                    await self.send(say(text))
+
+    def said_since(self, t: float) -> str:
+        """What Sophon said since perf_counter time t."""
+        return "".join(text for at, text in self.voice_log if at >= t)
+
+    def task_outcome(self) -> tuple[str | None, bool]:
+        """What to say when the executor returns, and whether the task finished. run() also returns without a done event,
+        at the step limit and after a confirmation refused in the page; neither is announced as done.
+        """
+        if self.task_refused:
+            return None, False  # refused by voice: Sophon already told the user
+        if self.task_end == "done":
+            return self.last_answer or SAY_DONE[self.task_lang], True
+        if self.task_end == "declined":
+            return SAY_DECLINED[self.task_lang], False
+        return SAY_UNFINISHED[self.task_lang], False

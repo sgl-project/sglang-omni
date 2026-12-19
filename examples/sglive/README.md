@@ -45,10 +45,29 @@ Environment:
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window, `DUMP_DIR` to keep screenshots and the action log.
+* `FRONT_HOOKS` (`module:Class`, off by default): hooks for a front that does more than talk; see `gateway/front_hooks.py` and the Sophon section below.
 * `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server).
+
+## Sophon-Realtime v2 as the voice and the brain
+
+[Sophon-Realtime v2](https://github.com/adventists-ai/sophon-realtime) is a full-duplex speech model that thinks while it speaks. It plugs in through `FRONT_HOOKS` (`gateway/sophon.py`); point `FRONT_WS` at its `/v1/realtime` endpoint and pick `SOPHON_MODE`:
+
+* `front`: the ASR, router and executor stay as they are; Sophon is the voice and is told what the executor did (in its instructions, never spoken), so what it says matches what was done.
+* `brain`: no ASR and no router. Sophon hears the user and decides with three tools: `computer_task(instruction)` (a new call replaces the running task), `stop_task()` and `answer_confirmation(approve)`. Words spoken during a task pause the executor until Sophon decides (`SOPHON_DECIDE_S`, 4 s). The confirmation question and the outcome are spoken verbatim (`sglang.say`), in the language of the request.
+
+```bash
+FRONT_HOOKS=gateway.sophon:SophonFront SOPHON_MODE=brain FRONT_WS=ws://<sophon-host>/v1/realtime \
+  EXECUTOR_BASE_URL=http://<sophon-host>/v1 EXECUTOR_MODEL=sophon-v2-executor \
+  python -m uvicorn gateway.server:app --port 8900
+```
+
+* The executor can be any vision model; Sophon's own thinker serves it as `sophon-v2-executor` on the same server. `SOPHON_API_KEY` is sent to `FRONT_WS` if set, and `SOPHON_VOICE` picks a built-in voice.
+* When a task ends, `SOPHON_ANNOUNCE` decides what is said: `smart` (default) says the executor's answer when at least `SOPHON_REPEAT_THRESHOLD` (0.5) of its words are new, not in the request or what Sophon already said, and otherwise "Done."; `quiet` says nothing for such a repeat; `all` always says the answer. Unfinished, refused and failed tasks are always announced.
+* The voice reaches the page at most `SOPHON_AUDIO_LEAD_S` (0.3 s) ahead of playback, so little is left to hear when the user talks over it.
+* Tests without model services: `python -m pytest tests/test_sophon.py`.
 
 ## Desktop setup
 

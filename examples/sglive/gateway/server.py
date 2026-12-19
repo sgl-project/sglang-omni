@@ -23,6 +23,7 @@ import httpx
 import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+from gateway import front_hooks
 from gateway.bar import BarProcess
 from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
 from gateway.memory import EventKind, SessionMemory
@@ -109,6 +110,7 @@ class Gateway:
         self.front_task = None
         self.front_seq = 0
         self.mic_ms = 0.0
+        self.hooks = front_hooks.load(self)
         self.http = httpx.AsyncClient(timeout=60)
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
@@ -192,12 +194,14 @@ class Gateway:
             event = {**event, "summary": self.summary()}
         elif event["type"] == "done":
             self.memory.record(EventKind.RESULT, event["answer"][:200])
+        await self.hooks.on_executor_event(event)
         if event["type"] != "frame":
             await self.broadcast(event)
 
     async def ask_confirm(self, action: dict) -> bool:
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        await self.hooks.on_confirm_request(action)
         try:
             await self.broadcast(
                 {
@@ -247,7 +251,7 @@ class Gateway:
         if self.dictating and reason != "superseded":
             self.dictating = False
             await self.broadcast({"type": "dictation", "on": False})
-        if self.front:
+        if self.front and self.hooks.cancel_on_stop:
             await self.front_send({"type": "response.cancel"})
         await self.broadcast(
             {
@@ -271,7 +275,12 @@ class Gateway:
             self.executor.may_act.clear()
 
     def release(self) -> None:
-        if self.executor and not self.speech and not self.pending:
+        if (
+            self.executor
+            and not self.speech
+            and not self.pending
+            and self.hooks.may_release()
+        ):
             self.executor.may_act.set()
 
     def start_text(self, text: str, received: float) -> None:
@@ -291,6 +300,7 @@ class Gateway:
             if self.pending is not asyncio.current_task():
                 raise asyncio.CancelledError
         self.task, self.task_text = asyncio.current_task(), text
+        self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.speech_end, self.last_action_t = since, None
@@ -473,13 +483,15 @@ class Gateway:
                 }
             )
             self.front_seq += 1
-        self.mic_ms += seconds * 1000
+            # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
+            self.mic_ms += seconds * 1000
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
         if rms >= VAD_RMS:
             starting = not self.speech
             if starting:
                 self.hold()
+                self.hooks.on_speech_start()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 self.speech = list(self.preroll)
@@ -498,7 +510,11 @@ class Gateway:
             self.silence_s += seconds
             spoken_s = len(self.speech) * seconds - self.silence_s
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
+            if self.hooks.hears_user:
+                # The front heard the words itself: no transcript and no routing.
+                if self.silence_s >= VAD_EARLY_S and spoken_s >= 0.1:
+                    self.hooks.on_utterance_end(time.perf_counter() - self.silence_s)
+            elif self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
                 self.utterance_final = asyncio.Event()
                 # Latencies are measured from the true end of speech, not from the end of the silence.
                 self.pending = asyncio.create_task(
@@ -515,6 +531,7 @@ class Gateway:
                     self.utterance_final.set()
                     if self.pending.done():
                         self.pending = None
+                self.hooks.on_speech_end()
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
 
@@ -525,6 +542,7 @@ class Gateway:
             )
         except Exception as exc:
             self.front = None
+            self.hooks.on_front_lost()
             await self.broadcast({"type": "error", "message": f"front closed: {exc}"})
 
     async def close_front(self) -> None:
@@ -543,10 +561,13 @@ class Gateway:
                 await asyncio.sleep(1)
                 continue
             try:
-                async with websockets.connect(FRONT_WS, max_size=None) as front:
+                async with websockets.connect(
+                    FRONT_WS, max_size=None, **self.hooks.connect_options()
+                ) as front:
                     await front.send(
                         json.dumps(
-                            {
+                            self.hooks.session_update()
+                            or {
                                 "type": "session.update",
                                 "event_id": "gw-cfg",
                                 "session": {
@@ -559,9 +580,12 @@ class Gateway:
                     async for raw in front:
                         event = json.loads(raw)
                         kind = event.get("type", "")
-                        if kind == "session.updated":
+                        if await self.hooks.on_front_event(event):
+                            continue
+                        if kind == "session.updated" and self.front is not front:
                             self.front = front
                             await self.broadcast({"type": "front_ready"})
+                            await self.hooks.on_front_ready()
                         elif kind == "response.output_audio.delta":
                             await self.broadcast(
                                 {"type": "front_audio", "pcm": event["delta"]}
@@ -580,6 +604,7 @@ class Gateway:
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
             self.front = None
+            self.hooks.on_front_lost()
             self.front_seq = 0
             self.mic_ms = 0.0
             await asyncio.sleep(1)
