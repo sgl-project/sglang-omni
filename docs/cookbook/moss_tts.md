@@ -17,7 +17,7 @@ Architecturally, MOSS-TTS-v1.5 is the `delay-pattern` counterpart to [MOSS-TTS-L
 
 ## Prerequisites
 
-Install `sglang-omni` using [Installation](../get_started/installation.md) for CUDA or [Installation — NPU](../other_platforms/installation_npu.md) for Ascend. Download the model (public, no token required):
+Install `sglang-omni` using [Installation](../get_started/installation.md) for CUDA, [Installation — NPU](../other_platforms/installation_npu.md) for Ascend, or [Installation — Intel XPU](../other_platforms/installation_xpu.md) for Intel GPUs. Download the model (public, no token required):
 
 ```bash
 hf download OpenMOSS-Team/MOSS-TTS-v1.5
@@ -41,6 +41,10 @@ sgl-omni serve --model-path OpenMOSS-Team/MOSS-TTS-v1.5 --config examples/config
 `PER_STREAM_QUEUE` is an [experimental torch_npu option](https://www.hiascend.com/document/detail/en/Pytorch/2610/devguide/fwfeatures/docs/en/framework_feature_guide_pytorch/stream_taskqueue_parallel_delivery.md).
 
 Incomplete NPU sampling graph capture stops startup. Check the preceding traceback; for out-of-memory or insufficient-headroom errors, free device memory or reduce `stages.tts_engine.engine.max_running_requests` and remove explicit decode graph batch-size overrides so Omni regenerates the buckets for the new request limit.
+
+### Intel XPU
+
+For Intel GPUs, follow the [MOSS-TTS XPU recipe](../other_platforms/installation_xpu.md#moss-tts-text-to-speech-single-xpu). On a 24 GB card it serves the [24 GB configuration](../../examples/configs/moss_tts_24gb.yaml) with `--vocoder.factory.stream_slots 1`.
 
 ## Server Configuration
 
