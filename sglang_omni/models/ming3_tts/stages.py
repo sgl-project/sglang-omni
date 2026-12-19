@@ -81,7 +81,7 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio import decode_audio_data_uri, load_audio
 from sglang_omni.utils.audio_features import cached_fbank
 from sglang_omni.utils.checkpoint import resolve_checkpoint
-from sglang_omni.utils.device import resolve_concrete_device
+from sglang_omni.utils.device import has_device_streams, resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
@@ -728,7 +728,10 @@ def create_tts_engine_executor(
         )
 
     device_module = torch.get_device_module(resolved_device)
-    result_stream = device_module.Stream(device=resolved_device)
+    if has_device_streams(resolved_device):
+        result_stream = device_module.Stream(device=resolved_device)
+    else:
+        result_stream = None
 
     def build_result(request: Ming3TTSRequestData) -> StagePayload:
         payload = request.stage_payload
