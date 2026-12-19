@@ -198,7 +198,25 @@ def add_replay_arguments(replay_parser: argparse.ArgumentParser) -> None:
         help="Judge each unmatched finding with this model and report judged "
         "figures next to the strict ones.",
     )
-    replay_parser.add_argument("--ledger", required=True, type=Path)
+    replay_parser.add_argument(
+        "--ledger",
+        required=True,
+        type=Path,
+        help="Directory for one ledger per case; reuse it to serve unchanged "
+        "reviews from cache.",
+    )
+    replay_parser.add_argument(
+        "--require-rule",
+        action="store_true",
+        help="Match a finding to a label only when it cites the labeled rule or "
+        "an accepted alternative, not just the same file and lines.",
+    )
+    replay_parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Cases reviewed in parallel.",
+    )
     replay_parser.add_argument("--output-directory", required=True, type=Path)
     replay_parser.add_argument("--precision-minimum", required=True, type=float)
     replay_parser.add_argument("--recall-minimum", required=True, type=float)
@@ -384,6 +402,8 @@ def run_replay_command(parsed: argparse.Namespace) -> int:
         clock=SystemClock(),
         remote=parsed.remote,
         judge=judge_model(parsed.judge_model_file),
+        workers=parsed.workers,
+        require_rule=parsed.require_rule,
     )
     print(parsed.output_directory / "replay.md")
     return 0

@@ -28,6 +28,7 @@ import dataclasses
 import json
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -113,17 +114,30 @@ class ReplayDefect(BaseModel):
         else:
             return self
 
-    def accepts(self, finding: Finding) -> bool:
-        if self.rule_id is None:
-            rule_matches = True
-        else:
-            rule_matches = finding.rule_id in {self.rule_id, *self.accepted_rule_ids}
-        return (
+    def accepts(self, finding: Finding, require_rule: bool = False) -> bool:
+        """A finding on this label's file and lines.
+
+        By default the rule is not required: labelers disagree on which rule
+        a defect falls under more often than reviewers miss the defect, so
+        requiring it measures the taxonomy rather than the review. Rule
+        agreement is reported separately; ``require_rule`` restores the
+        stricter match.
+        """
+        on_lines = (
             finding.file_path == self.file_path
-            and rule_matches
             and finding.line_start <= self.line_end
             and finding.line_end >= self.line_start
         )
+        if require_rule and not self.rule_agrees(finding):
+            return False
+        else:
+            return on_lines
+
+    def rule_agrees(self, finding: Finding) -> bool:
+        return self.rule_id is None or finding.rule_id in {
+            self.rule_id,
+            *self.accepted_rule_ids,
+        }
 
     def labeled(self) -> EvaluationDefect:
         return EvaluationDefect(
@@ -149,6 +163,9 @@ class ReplayCase(BaseModel):
     ignored_rule_ids: list[str] = Field(default_factory=list)
     include_paths: list[str] = Field(default_factory=list)
     source: str = ""
+    # Free-form groupings, such as the regression set a case belongs to
+    # ("dev30") or the kind of problem it probes; not used in scoring.
+    tags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_distinct_defects(self) -> ReplayCase:
@@ -192,6 +209,9 @@ class CaseResult:
     ignored: list[Finding] = field(default_factory=list)
     latency_seconds: float = 0.0
     request_count: int | None = None
+    # Caught defects for which a matching finding cited the labeled rule
+    # (or an accepted alternative).
+    rule_agreed: list[str] = field(default_factory=list)
     # Judge verdicts on the extra findings, by finding key: same_defect
     # (with the defect id), real_defect (held for human review) or
     # not_a_defect (a false positive). Empty without a judge.
@@ -254,6 +274,7 @@ class CaseResult:
             "incomplete_reason": self.report.incomplete_reason,
             "labeled": [defect.defect_id for defect in self.case.defects],
             "matched": list(self.matched),
+            "rule_agreed": list(self.rule_agreed),
             "missed": list(self.missed),
             "extra_count": len(self.extra),
             "neutral_count": len(self.neutral),
@@ -370,7 +391,9 @@ def ensure_commits(repository: Path, case: ReplayCase, remote: str) -> None:
         pass
 
 
-def match_findings(case: ReplayCase, findings: list[Finding]) -> tuple[
+def match_findings(
+    case: ReplayCase, findings: list[Finding], require_rule: bool = False
+) -> tuple[
     list[EvaluationDefect],
     list[str],
     list[str],
@@ -396,7 +419,9 @@ def match_findings(case: ReplayCase, findings: list[Finding]) -> tuple[
             continue
         else:
             pass
-        accepting = [defect for defect in case.defects if defect.accepts(finding)]
+        accepting = [
+            defect for defect in case.defects if defect.accepts(finding, require_rule)
+        ]
         if accepting:
             defect = accepting[0]
             if defect.defect_id not in matched:
@@ -404,7 +429,7 @@ def match_findings(case: ReplayCase, findings: list[Finding]) -> tuple[
                 predicted.append(defect.labeled())
             else:
                 pass
-        elif any(nit.accepts(finding) for nit in case.nits):
+        elif any(nit.accepts(finding, require_rule) for nit in case.nits):
             neutral.append(finding)
         else:
             unlabeled_count += 1
@@ -484,6 +509,7 @@ def replay_case(
     budget: BudgetConfig | None,
     reviewer: DocumentationReviewer | None,
     clock: Clock,
+    require_rule: bool = False,
 ) -> CaseResult:
     request = build_request(case, repository, ledger_path, model_settings, budget)
     requests_before = request_count_of(reviewer)
@@ -496,8 +522,17 @@ def replay_case(
     else:
         request_count = requests_after - requests_before
     predicted, matched, missed, extra, neutral, ignored = match_findings(
-        case, report.findings
+        case, report.findings, require_rule
     )
+    rule_agreed = [
+        defect.defect_id
+        for defect in case.defects
+        if defect.defect_id in matched
+        and any(
+            defect.accepts(finding) and defect.rule_agrees(finding)
+            for finding in report.findings
+        )
+    ]
     sample = EvaluationSample(
         sample_id=case.sample_id,
         review_cutoff_time=case.review_cutoff_time,
@@ -519,6 +554,7 @@ def replay_case(
         ignored=ignored,
         latency_seconds=latency,
         request_count=request_count,
+        rule_agreed=rule_agreed,
     )
 
 
@@ -556,13 +592,33 @@ def run_replay(
     clock: Clock,
     remote: str = "origin",
     judge: "TextModel | None" = None,
+    workers: int = 1,
+    require_rule: bool = False,
 ) -> ReplayRun:
+    """Replay every case and score it.
+
+    ``ledger_path`` is a directory with one ledger per case. A shared
+    ledger would refuse the third review round of one pull request and
+    would serialize parallel workers; one per case keeps each case's cache
+    and spend separate. Revisions are fetched first, one case at a time,
+    because concurrent fetches contend for the same git lock; the reviews
+    then run on up to ``workers`` threads, and results keep case order.
+    """
     output_directory.mkdir(parents=True, exist_ok=True)
-    results: list[CaseResult] = []
+    ledger_path.mkdir(parents=True, exist_ok=True)
     for case in cases:
         ensure_commits(repository, case, remote)
+
+    def run_one(case: ReplayCase) -> CaseResult:
         result = replay_case(
-            case, repository, ledger_path, model_settings, budget, reviewer, clock
+            case,
+            repository,
+            ledger_path / f"{case.sample_id}.sqlite",
+            model_settings,
+            budget,
+            reviewer,
+            clock,
+            require_rule,
         )
         if judge is not None and result.complete:
             result.judgements = {
@@ -572,7 +628,13 @@ def run_replay(
         else:
             pass
         write_case_output(output_directory / case.sample_id, result)
-        results.append(result)
+        return result
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(run_one, cases))
+    else:
+        results = [run_one(case) for case in cases]
     complete = [result for result in results if result.complete]
     samples = [result.sample for result in complete]
     evaluation = evaluate_samples(samples, thresholds)
@@ -625,6 +687,7 @@ def run_replay(
         encoding="utf-8",
     )
     baseline = describe_baseline(results, model_settings)
+    baseline["matching"] = "file, lines and rule" if require_rule else "file and lines"
     (output_directory / "baseline.json").write_text(
         json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
     )
@@ -773,6 +836,14 @@ def render_replay(
         f"({evaluation.recall_low:.2f} to {evaluation.recall_high:.2f}), "
         f"{evaluation.false_positives_per_pull_request:.2f} false positives per pull request "
         f"over {evaluation.labeled_defect_count} labeled defects."
+    )
+    lines.append("")
+    caught = sum(len(r.matched) for r in complete)
+    agreed = sum(len(r.rule_agreed) for r in complete)
+    lines.append(
+        f"Matching: {baseline.get('matching', 'file and lines')}. "
+        f"Rule agreement: {agreed} of {caught} caught defects were reported "
+        "under the labeled rule or an accepted alternative."
     )
     lines.append("")
     lines.append(evaluation.limitation)
