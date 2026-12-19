@@ -524,6 +524,7 @@ class OmniScheduler(Generic[RequestDataT]):
     # note (zhumengzhiren): Cancelled jobs still own their host buffers until the worker discards them.
     max_pending_result_bytes = 128 * 1024 * 1024
     pending_results: dict[str, PendingResult] | None = None
+    queued_result_aborts: set[str] | None = None
     previous_pending_decode: PendingDecode | None = None
     async_decode_resolve_before_prefill: bool = False
     early_request_builds: bool = False
@@ -4306,7 +4307,14 @@ class OmniScheduler(Generic[RequestDataT]):
     def reserve_request_result(self, request_id: str, buffer_bytes: int) -> bool:
         """Claim the trace and a bounded share of host memory before replay."""
         with self.request_admission_lock:
-            if not self.running or request_id in self.aborted_request_ids:
+            if (
+                not self.running
+                or request_id in self.aborted_request_ids
+                or (
+                    self.queued_result_aborts
+                    and request_id in self.queued_result_aborts
+                )
+            ):
                 self.emit_model_path_end_once(request_id, status="aborted")
                 return False
             elif self.pending_results is None:
@@ -4676,33 +4684,32 @@ class OmniScheduler(Generic[RequestDataT]):
         batch_to_abort: ScheduleBatch | None = None,
     ) -> None:
         bridge = self.session_bridge
-        # note (zhumengzhiren): Detached work has no rows left to broadcast, and can finish before the next scheduler step.
-        if self.pending_results:
-            with self.request_admission_lock:
-                job = self.pending_results.get(request_id)
-                if job is not None:
-                    job.cancel()
-                    return
+        with self.request_admission_lock:
+            if self.pending_results and request_id in self.pending_results:
+                self.pending_results[request_id].cancel()
+                return
+            elif self.scheduler_thread_id != threading.get_ident() and (
+                self.enable_overlap
+                or (
+                    self.scheduler_thread_id is not None
+                    and (bridge is not None or self.tp_size > 1)
+                )
+            ):
+                if self.is_entry_rank:
+                    # note (zhumengzhiren): Block replay now, but leave decode cleanup to the same broadcast step on every rank.
+                    if self.queued_result_aborts is None:
+                        self.queued_result_aborts = set()
+                    else:
+                        pass
+                    self.queued_result_aborts.add(request_id)
+                    self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
                 else:
                     pass
-        else:
-            pass
-        if self.scheduler_thread_id != threading.get_ident() and (
-            self.enable_overlap
-            or (
-                self.scheduler_thread_id is not None
-                and (bridge is not None or self.tp_size > 1)
-            )
-        ):
-            # note (Richard Wang): every TP rank must drop a request in the same
-            # pass, so the entry rank broadcast carries it and followers skip theirs.
-            if self.is_entry_rank:
-                self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
+                return
+            elif self.queued_result_aborts:
+                self.queued_result_aborts.discard(request_id)
             else:
                 pass
-            return
-        else:
-            pass
         if bridge is not None:
             if (
                 request_id != bridge.cancelling_request_id
@@ -5444,8 +5451,8 @@ class OmniScheduler(Generic[RequestDataT]):
                             "success": False,
                             "message": (
                                 "active requests are present; set "
-                                "abort_all_requests=true or pause_generation with "
-                                "mode=retract before updating weights"
+                                "abort_all_requests=true or wait for pending results "
+                                "and pause_generation with mode=retract before updating weights"
                             ),
                             "error": "active requests present during weight update",
                             "data": {
@@ -5615,17 +5622,17 @@ class OmniScheduler(Generic[RequestDataT]):
             state.pending_chunked_abort_request = None
         return request_ids
 
+    def active_result_ids(self) -> list[str]:
+        """Read pending results while holding the request admission lock."""
+        return [
+            rid
+            for rid, job in (self.pending_results or {}).items()
+            if not job.cancelled
+        ]
+
     def active_request_ids(self) -> list[str]:
-        request_ids: set[str] = set()
         with self.request_admission_lock:
-            if self.pending_results:
-                request_ids.update(
-                    rid
-                    for rid, job in self.pending_results.items()
-                    if not job.cancelled
-                )
-            else:
-                pass
+            request_ids = set(self.active_result_ids())
             if self.pending_request_builds:
                 request_ids.update(self.pending_request_builds.keys())
             else:
@@ -5676,7 +5683,9 @@ class OmniScheduler(Generic[RequestDataT]):
     def weight_update_blockers(self, previously_paused: bool) -> list[str]:
         """All TP ranks must agree before any rank starts updating weights."""
         if self.can_update_active_requests(previously_paused):
-            local: list[str] = []
+            # note (zhumengzhiren): Retracted rows can restart, but pending results still contain the previous model's output.
+            with self.request_admission_lock:
+                local = sorted(self.active_result_ids())
         else:
             local = self.active_request_ids()
         if self.tp_size == 1:
