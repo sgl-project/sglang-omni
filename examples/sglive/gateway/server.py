@@ -755,7 +755,7 @@ async def client_socket(socket: WebSocket) -> None:
                     await gateway.stop("button", received)
                 elif (
                     event["type"] == "confirm"
-                    and (not DESKTOP or event.get("id") == gateway.confirmation_id)
+                    and event.get("id") == gateway.confirmation_id
                     and gateway.pending_confirm
                     and not gateway.pending_confirm.done()
                 ):
