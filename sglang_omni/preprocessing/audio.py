@@ -8,6 +8,8 @@ import base64
 import io
 import struct
 from collections.abc import Mapping
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import av
@@ -29,8 +31,21 @@ class AudioTooLongError(ValueError):
     """Audio longer than the caller's maximum duration."""
 
 
+def max_sample_limit(
+    max_seconds: float | Decimal | Fraction | None, sample_rate: int
+) -> Fraction | None:
+    if max_seconds is None:
+        return None
+    elif isinstance(max_seconds, Fraction):
+        return max_seconds * sample_rate
+    elif isinstance(max_seconds, Decimal):
+        return Fraction(max_seconds) * sample_rate
+    else:
+        return Fraction(str(max_seconds)) * sample_rate
+
+
 def decode_audio_bytes_av(
-    data: bytes, max_seconds: float | None = None
+    data: bytes, max_seconds: float | Decimal | Fraction | None = None
 ) -> tuple[npt.NDArray[np.float32], int]:
     """Decode audio bytes with PyAV to mono float at full scale.
 
@@ -46,7 +61,7 @@ def decode_audio_bytes_av(
             pass
 
         sample_rate = audio_stream.rate
-        max_samples = None if max_seconds is None else max_seconds * sample_rate
+        max_samples = max_sample_limit(max_seconds, sample_rate)
         decoded_samples = 0
         frames = []
         for frame in container.decode(audio_stream):
@@ -67,8 +82,14 @@ def decode_audio_bytes_av(
                 samples = samples.reshape(-1, channels).mean(axis=1)
             frames.append(samples)
             decoded_samples += samples.shape[0]
-            if max_samples is not None and decoded_samples > max_samples:
-                raise AudioTooLongError(f"audio is longer than {max_seconds:.1f}s")
+            if (
+                max_seconds is not None
+                and max_samples is not None
+                and decoded_samples > max_samples
+            ):
+                raise AudioTooLongError(
+                    f"audio is longer than {float(max_seconds):.1f}s"
+                )
             else:
                 pass
     finally:
@@ -83,7 +104,7 @@ def decode_audio_bytes_av(
 
 
 def decode_audio_bytes(
-    data: bytes, max_seconds: float | None = None
+    data: bytes, max_seconds: float | Decimal | Fraction | None = None
 ) -> tuple[npt.NDArray[np.float32], int]:
     """Decode audio bytes to mono float as the reference loader does: libsndfile, then
     PyAV for the containers libsndfile does not read (MP4, WebM, AAC).
@@ -97,11 +118,15 @@ def decode_audio_bytes(
         return decode_audio_bytes_av(data, max_seconds)
     with sound_file:
         if 0 < sound_file.frames < LIBSNDFILE_UNKNOWN_FRAMES:
+            max_samples = max_sample_limit(max_seconds, sound_file.samplerate)
             if (
                 max_seconds is not None
-                and sound_file.frames > max_seconds * sound_file.samplerate
+                and max_samples is not None
+                and sound_file.frames > max_samples
             ):
-                raise AudioTooLongError(f"audio is longer than {max_seconds:.1f}s")
+                raise AudioTooLongError(
+                    f"audio is longer than {float(max_seconds):.1f}s"
+                )
             else:
                 pass
             audio = sound_file.read(dtype="float32", always_2d=True)

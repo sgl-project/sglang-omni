@@ -149,6 +149,8 @@ fishaudio = [
     "descript-audio-codec==1.0.0",
 ]
 
+irodori-tts = ["descript-audiotools==0.7.2"]
+
 # GPT-SoVITS text frontend. The pinyin and segmentation models ship inside
 # jieba_fast and pypinyin, so their versions are pinned. jieba_fast has no wheels
 # and builds with a C compiler.
@@ -243,6 +245,7 @@ version = {attr = "sglang_omni.__version__"}
 # Non-Python data files that must ship with the wheel.
 [tool.setuptools.package-data]
 "sglang_omni.models.auk" = ["LICENSE"]
+"sglang_omni.models.irodori_tts" = ["LICENSE"]
 "sglang_omni.models.ellsa2" = ["normalization.json"]
 "sglang_omni.models.fishaudio_s2_pro" = ["fish_speech/configs/*.yaml"]
 "sglang_omni.models.higgs_tts" = ["configs/*.json"]
