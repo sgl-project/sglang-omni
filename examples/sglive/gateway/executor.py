@@ -26,7 +26,7 @@ from gateway.tool_calls import (
     tool_action,
     tool_parameters,
 )
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -38,6 +38,12 @@ VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
+# Areas blacked out of every screenshot before a model, the client or DUMP_DIR gets it, in thousandths of the image as for clicks.
+SCREEN_MASK = [
+    tuple(int(value) for value in box.split(","))
+    for box in os.environ.get("SCREEN_MASK", "").split(";")
+    if box.strip()
+]
 DUMP_COUNTER = itertools.count(1)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
@@ -272,6 +278,29 @@ def looks_same(a: bytes, b: bytes, limit: float = 0.5) -> bool:
     return ImageStat.Stat(ImageChops.difference(*small)).mean[0] < limit
 
 
+def mask_screen(shot: bytes, quality: int) -> bytes:
+    """Blacks out the SCREEN_MASK areas of a JPEG screenshot."""
+    if not SCREEN_MASK:
+        return shot
+    else:
+        image = Image.open(io.BytesIO(shot)).convert("RGB")
+        width, height = image.size
+        draw = ImageDraw.Draw(image)
+        for left, top, right, bottom in SCREEN_MASK:
+            draw.rectangle(
+                (
+                    left * width / 1000,
+                    top * height / 1000,
+                    right * width / 1000,
+                    bottom * height / 1000,
+                ),
+                fill="black",
+            )
+        output = io.BytesIO()
+        image.save(output, "JPEG", quality=quality)
+        return output.getvalue()
+
+
 def is_command(line: str) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     return line.strip().strip("`").split(" ", 1)[0] in LINE_COMMANDS
@@ -400,15 +429,18 @@ class Executor:
 
     async def screenshot(self) -> bytes:
         if MACOS:
-            return await self.page.screenshot()
+            return mask_screen(await self.page.screenshot(), 70)
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):
             try:
                 await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
-                return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+                return mask_screen(
+                    await self.page.screenshot(type="jpeg", quality=70, timeout=2000),
+                    70,
+                )
             except PlaywrightError:
                 await asyncio.sleep(0.2)
-        return await self.page.screenshot(type="jpeg", quality=70)
+        return mask_screen(await self.page.screenshot(type="jpeg", quality=70), 70)
 
     async def ask_tools_model(
         self, client: httpx.AsyncClient, task: str, outcome: str, image: str
@@ -787,7 +819,7 @@ class Executor:
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
                     self.image_size = fence.image_size
-                    shot = await self.page.screenshot(target=fence)
+                    shot = mask_screen(await self.page.screenshot(target=fence), 70)
                     controls = await self.page.elements(fence)
                     if self.page.foreground() != fence:
                         continue

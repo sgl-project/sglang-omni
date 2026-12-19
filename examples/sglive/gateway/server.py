@@ -24,7 +24,15 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
-from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.executor import (
+    DESKTOP,
+    IGNORED,
+    MACOS,
+    VIEWPORT,
+    Executor,
+    Tabs,
+    mask_screen,
+)
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, route_request
 from playwright.async_api import async_playwright
@@ -591,8 +599,11 @@ class Gateway:
             if not self.clients:
                 continue
             try:
-                shot = await self.tabs.page.screenshot(
-                    type="jpeg", quality=55, timeout=2000
+                shot = mask_screen(
+                    await self.tabs.page.screenshot(
+                        type="jpeg", quality=55, timeout=2000
+                    ),
+                    55,
                 )
                 titles = await self.tabs.titles()
             except Exception:

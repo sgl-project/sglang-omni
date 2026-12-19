@@ -45,6 +45,7 @@ Environment:
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window, `DUMP_DIR` to keep screenshots and the action log.
+* `SCREEN_MASK`: areas to black out of every screenshot before the vision model, the realtime front, the client page or `DUMP_DIR` gets it, as `left,top,right,bottom` in thousandths of the screenshot (the grid clicks use), several separated by `;`. For example `SCREEN_MASK="0,0,1000,40;750,0,1000,1000"` hides the menu bar and the right quarter. The areas are fixed on the screen and do not follow a window. The model cannot read or click what is masked.
 * `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
