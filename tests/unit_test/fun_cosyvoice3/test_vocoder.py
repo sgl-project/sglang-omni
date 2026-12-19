@@ -1700,10 +1700,18 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
     ]
 
 
-@pytest.mark.parametrize("is_step_too_large", [False, True])
+@pytest.mark.parametrize(
+    ("is_step_too_large", "max_new_tokens", "expected_tokens"),
+    [
+        (False, None, stages.FunCosyVoice3EngineBuilder.context_length),
+        (True, 1500, 1500),
+    ],
+)
 def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
     monkeypatch: pytest.MonkeyPatch,
     is_step_too_large: bool,
+    max_new_tokens: int | None,
+    expected_tokens: int,
 ) -> None:
     """With the prefix graphs on, a declared share the vocoder's load filled failed
     startup on the throwaway pool instead of serving without the prefix cache."""
@@ -1759,6 +1767,7 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         row_count: int,
         generated_tokens_per_row: int,
     ) -> int:
+        assert generated_tokens_per_row == expected_tokens
         if is_step_too_large:
             raise torch.OutOfMemoryError("step")
         else:
@@ -1782,6 +1791,7 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         dtype="float16",
         max_batch_size=4,
         flow_prefix_cache_gb=None,
+        **({} if max_new_tokens is None else {"max_new_tokens": max_new_tokens}),
         enable_flow_cuda_graph=False,
         enable_flow_prefix_cuda_graph=True,
         enable_flow_whole_history_cuda_graph=False,
