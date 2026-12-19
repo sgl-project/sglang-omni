@@ -3,6 +3,8 @@
 
 import io
 import struct
+from decimal import Decimal
+from fractions import Fraction
 
 import av
 import numpy as np
@@ -10,6 +12,7 @@ import pytest
 import soundfile as sf
 
 from sglang_omni.preprocessing.audio import (
+    AudioTooLongError,
     decode_audio_bytes,
     decode_audio_bytes_av,
     parse_wav_bytes,
@@ -170,3 +173,19 @@ def test_pyav_float_audio_above_full_scale_keeps_its_amplitude() -> None:
 
     assert sample_rate == 8_000
     np.testing.assert_array_equal(decoded, source)
+
+
+def test_decode_audio_bytes_duration_bounds() -> None:
+    for sr, n, lim in (
+        (24_000, 8_000, 1 / 3),
+        (24_000, 8_000, Fraction(1, 3)),
+        (8_000, 2_400, Decimal("0.3")),
+    ):
+        assert decode_audio_bytes(
+            encode_audio(np.zeros(n, np.float32), "WAV", "PCM_16", sr), max_seconds=lim
+        )[0].shape == (n,)
+        with pytest.raises(AudioTooLongError):
+            decode_audio_bytes(
+                encode_audio(np.zeros(n + 1, np.float32), "WAV", "PCM_16", sr),
+                max_seconds=lim,
+            )
