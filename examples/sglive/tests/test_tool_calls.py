@@ -377,7 +377,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
     async def test_step_cap_ends_the_task(self) -> None:
-        """A task that used up its steps ended without an event, so the client and the status bar kept showing its last step."""
+        """A task that used up its steps ended without an event, so the client and the status bar kept showing its last step; it is not done either."""
         emit = AsyncMock()
         agent = Executor(
             "https://example.org/v1", "test", Tabs([AsyncMock()]), emit, AsyncMock()
@@ -404,6 +404,4 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             patch.object(agent, "ask_model", ask_model),
         ):
             await agent.run("scroll the list")
-        event = emit.await_args.args[0]
-        self.assertEqual(event["type"], "done")
-        self.assertEqual(event["reason"], "step_limit")
+        self.assertEqual(emit.await_args.args[0]["type"], "error")
