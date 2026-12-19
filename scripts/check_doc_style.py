@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check Markdown documentation navigation, sections, filenames, emoji, and fence labels."""
+"""Check Markdown documentation structure, style, and example config references."""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ import argparse
 import fnmatch
 import posixpath
 import re
+import shlex
 import sys
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -44,6 +46,8 @@ CANONICAL_SECTIONS_SUMMARY = ", ".join(
 )
 
 FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+SHELL_LANGUAGES = {"bash", "sh", "shell", "zsh", "console"}
+EXAMPLE_CONFIG_PATTERN = re.compile(r"(?:\./)?examples/[\w./+ -]+\.ya?ml")
 MYST_FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,}|:{3,})(.*)$")
 EXTERNAL_TARGET_PATTERN = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//|www\.)")
 RST_DIRECTIVE_PATTERN = re.compile(r"\.\.\s+([\w-]+)::(?:\s+(.*))?$")
@@ -99,10 +103,13 @@ class ToctreeBlock:
     entries: tuple[ToctreeEntry, ...]
 
 
-def check_source(path: Path, source: str) -> list[Violation]:
-    """Check fence labels and emoji presentation with complete sequence matches."""
+def check_source(
+    path: Path, source: str, *, repository_root: Path = DOCS_ROOT.parent
+) -> list[Violation]:
+    """Check fence labels, shell config paths, and emoji presentation."""
     violations: list[Violation] = []
     fence_marker = ""
+    fence_language = ""
     fence_start_line_number = 0
     for line_number, line in enumerate(source.splitlines(), start=1):
         fence = FENCE_PATTERN.match(line)
@@ -114,12 +121,23 @@ def check_source(path: Path, source: str) -> list[Violation]:
                 and not fence.group(2).strip()
             ):
                 fence_marker = ""
+            elif fence_language in SHELL_LANGUAGES and "--config" in line:
+                for config_path in missing_example_configs(line, repository_root):
+                    violations.append(
+                        Violation(
+                            path=path,
+                            line_number=line_number,
+                            rule="missing-example-config",
+                            detail=f"--config refers to missing file {config_path!r}",
+                        )
+                    )
             else:
                 pass
         elif fence:
             fence_marker = fence.group(1)
+            fence_language = fence.group(2).strip().lower()
             fence_start_line_number = line_number
-            if not fence.group(2).strip():
+            if not fence_language:
                 violations.append(
                     Violation(
                         path=path,
@@ -191,6 +209,36 @@ def check_source(path: Path, source: str) -> list[Violation]:
     else:
         pass
     return violations
+
+
+def shell_words(line: str) -> Iterator[str]:
+    """Yield complete words before an unfinished quote or trailing escape."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    try:
+        yield from lexer
+    except ValueError:
+        return
+
+
+def missing_example_configs(line: str, repository_root: Path) -> Iterator[str]:
+    """Yield missing example YAML paths on the same line as their config flag."""
+    words = list(shell_words(line))
+    for index, word in enumerate(words):
+        if word == "--config" and index + 1 < len(words):
+            config_path = words[index + 1]
+        elif word.startswith("--config="):
+            config_path = word.removeprefix("--config=")
+        else:
+            continue
+        if (
+            EXAMPLE_CONFIG_PATTERN.fullmatch(config_path)
+            and not {"..", "..."}.intersection(Path(config_path).parts)
+            and not (repository_root / config_path).is_file()
+        ):
+            yield config_path
+        else:
+            pass
 
 
 def document_paths(docs_root: Path, pattern: str) -> list[Path]:
@@ -837,7 +885,11 @@ def check_docs(docs_root: Path = DOCS_ROOT) -> list[Violation]:
             )
         else:
             pass
-        violations.extend(check_source(path, path.read_text(encoding="utf-8")))
+        violations.extend(
+            check_source(
+                path, path.read_text(encoding="utf-8"), repository_root=docs_root.parent
+            )
+        )
     if has_developer_reference_tree(docs_root):
         violations.extend(check_developer_reference(docs_root))
     else:
