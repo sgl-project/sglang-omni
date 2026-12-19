@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import torch
 import torch.nn as nn
@@ -569,6 +570,18 @@ class FinalLayer(nn.Module):
         return self.linear(x)
 
 
+class DiTBlockForward(Protocol):
+    def __call__(
+        self,
+        x: torch.Tensor,
+        timestep_embedding: torch.Tensor,
+        attn_mask: torch.Tensor | None,
+        convolution_state: ConvBlockState | None = None,
+        attention_state: AttentionState | None = None,
+        attention_window: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, ConvBlockState | None, AttentionState | None]: ...
+
+
 class DiT(nn.Module):
     def __init__(
         self,
@@ -594,6 +607,7 @@ class DiT(nn.Module):
                 for _ in range(depth)
             ]
         )
+        self.dense_blocks: list[DiTBlockForward] | None = None
         self.final_layer = FinalLayer(hidden_size, self.out_channels)
         self.initialize_weights()
 
@@ -667,7 +681,10 @@ class DiT(nn.Module):
                     x = self.forward_packed(projected, conditioning, sequence_lengths)
         else:
             x = self.in_proj(x)
-            for block in self.blocks:
+            dense_blocks = (
+                self.dense_blocks if self.dense_blocks is not None else self.blocks
+            )
+            for block in dense_blocks:
                 x, _, _ = block(x, t, attn_mask)
             x = self.final_layer(x, t).transpose(1, 2)
         return x

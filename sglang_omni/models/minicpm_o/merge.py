@@ -13,6 +13,10 @@ from sglang_omni.scheduling.streaming_detokenizer import Tokenizer
 
 
 def merge_for_code2wav(payloads: dict[str, StagePayload]) -> StagePayload:
+    if len(payloads) == 1:
+        return next(iter(payloads.values()))
+    else:
+        pass
     payload = payloads["talker"]
     state = MiniCPMOPipelineState.from_dict(payload.data)
     if "reference" in payloads:

@@ -5,14 +5,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import NotRequired, TypedDict
+
+import torch
 
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
-
-if TYPE_CHECKING:
-    import torch
-else:
-    pass
 
 
 class PromptInputs(TypedDict):
@@ -61,9 +58,20 @@ class StreamState(TypedDict):
     text: str
 
 
+class BufferedCodecs(TypedDict):
+    codec_tokens: torch.Tensor
+
+
+class SpeechCommit(TypedDict):
+    codec_count: int
+    speech_input_tokens: int
+    finish_reason: str | None
+    spec_tokens_details: SpecTokensDetailsDict | None
+
+
 class EngineOutputs(TypedDict, total=False):
     thinker: ThinkerOutput
-    talker: dict[str, torch.Tensor]
+    talker: BufferedCodecs | SpeechCommit
 
 
 @dataclass(kw_only=True)
@@ -79,6 +87,12 @@ class MiniCPMOPipelineState:
     engine_outputs: EngineOutputs = field(default_factory=dict)
     stream_state: Mapping[str, object] = field(default_factory=dict)
     reference_features: dict[str, torch.Tensor] | None = None
+
+    @property
+    def buffered_codec_tokens(self) -> torch.Tensor:
+        talker_output = self.engine_outputs["talker"]
+        assert "codec_tokens" in talker_output
+        return talker_output["codec_tokens"]
 
     @classmethod
     def from_dict(cls, data: object) -> "MiniCPMOPipelineState":
