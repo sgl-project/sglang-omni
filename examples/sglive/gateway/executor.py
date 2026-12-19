@@ -49,7 +49,9 @@ already did what was asked: when those cover the request, write done. Keys in a 
 Write up to {calls} lines when the later ones do not need to see the result of the earlier ones (click a field, type
 into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
 screenshot afterwards. X and Y are integers 0-1000 relative to the screenshot. NAME is the control's label in a
-few words."""
+few words. When a search or lookup shows no result, try at most one other wording, then write done and say it is
+not there; never make it up. When a click left the screen unchanged, do not click the same place again: press enter
+in the field, or click the control's label text instead."""
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
@@ -90,6 +92,8 @@ IGNORED = "ignored"
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
+# Note (Jiaxin Deng): DeepSeek-V4.1-Flash reads the screen far better with low reasoning on than with thinking off.
+VISION_REASONING = os.environ.get("VISION_REASONING", "")
 SETTLE_S = 0.4
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
@@ -626,6 +630,10 @@ class Executor:
             ],
             "stream": True,
         }
+        if VISION_REASONING:
+            # Note (Jiaxin Deng): DeepSeek can spend a few thousand tokens reasoning, and a smaller budget leaves no reply.
+            body.update(max_tokens=8000, reasoning_effort=VISION_REASONING)
+            del body["chat_template_kwargs"], body["temperature"]
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",

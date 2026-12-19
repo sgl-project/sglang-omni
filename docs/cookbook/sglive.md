@@ -48,7 +48,8 @@ with an empty profile; it cannot reach your desktop or your existing browser.
 
 To pick the screenshot executor, set `VISION_MODEL` before starting the gateway. A `claude-*` name uses the Anthropic
 API (`ANTHROPIC_API_KEY`); any other name is sent to `EXECUTOR_BASE_URL`, the same endpoint as the router unless you
-point it elsewhere.
+point it elsewhere. The executor asks such a model for no thinking; set `VISION_REASONING=low` to send
+`reasoning_effort` instead, which DeepSeek-V4.1-Flash needs to read the screen well.
 
 For an authenticated Chat Completions endpoint, set `EXECUTOR_BASE_URL` to the URL ending in `/v1`, `EXECUTOR_MODEL` to the model ID, and `EXECUTOR_API_KEY` to the token without the `Bearer` prefix. The router accepts OpenAI `tool_calls`. The screenshot executor uses action lines by default. Set `EXECUTOR_STYLE=tools` for streamed function calls. The key is optional and only applies to Chat Completions requests.
 
