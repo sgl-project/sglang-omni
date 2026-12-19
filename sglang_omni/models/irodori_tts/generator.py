@@ -577,6 +577,8 @@ class LatentGenerator:
         """Encode a group of newly admitted requests together and split the result per request; None for a whole text whose estimated length is over its one_pass_max_frames."""
         with sdpa_kernel(ENCODER_ATTENTION_BACKENDS):
             encoded = self.conditions(requests)
+            # note (XXXXRT666): the condition projections do not depend on the length, so they are queued before the Duration Predictor's result is read back and run while the host waits for it; only a continuation's prefix needs the length
+            context = self.model.project_context(encoded.conditions)
             predicted = self.predicted_frames(requests, encoded)
             frames, samples = self.target_lengths(requests, encoded, predicted)
             histories = self.histories(requests, frames)
@@ -584,7 +586,12 @@ class LatentGenerator:
                 encoded.conditions, histories
             )
             context_lengths = {**encoded.context_lengths, "latent": prefix_lengths}
-            context = self.model.project_context(conditions)
+            if conditions.prefix is not None:
+                context.update(
+                    self.model.project_context(conditions, names=("latent",))
+                )
+            else:
+                pass
             if encoded.untagged is not None:
                 untagged_states, untagged_mask = encoded.untagged
                 untagged = self.model.project_context(

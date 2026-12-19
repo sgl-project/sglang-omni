@@ -431,8 +431,10 @@ class IrodoriModel(nn.Module):
             caption_vectors[1],
         )
 
-    def project_context(self, conditions: Conditions) -> dict[str, ProjectedContext]:
-        """Condition keys and values of the present contexts; they do not depend on the noisy latents, so a sampler computes them once."""
+    def project_context(
+        self, conditions: Conditions, names: tuple[str, ...] = CONTEXT_NAMES
+    ) -> dict[str, ProjectedContext]:
+        """Condition keys and values of the present contexts among names; they do not depend on the noisy latents, so a sampler computes them once."""
         assert self.context_key_norm is not None
         states = {
             "text": (conditions.text, conditions.text_mask),
@@ -443,7 +445,7 @@ class IrodoriModel(nn.Module):
         }
         attention = self.blocks[0].attention
         projected = {}
-        for name in CONTEXT_NAMES:
+        for name in names:
             context, mask = states[name]
             if context is None or mask is None:
                 continue
