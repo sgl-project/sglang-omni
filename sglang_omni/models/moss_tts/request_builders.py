@@ -107,6 +107,7 @@ class MossTTSSGLangRequestData(ARRequestData):
     stream_prefix_scanned: bool = False
     stream_output_row_count: int = 0
     stream_row_count: int = 0
+    stream_initial_rows: list[torch.Tensor] = field(default_factory=list)
     pending_feedback_queue: collections.deque[torch.Tensor] | list[torch.Tensor] = (
         field(default_factory=collections.deque)
     )
@@ -761,14 +762,11 @@ def collect_moss_stream_rows(
     return rows
 
 
-def make_moss_tts_stream_output_builder() -> (
-    Callable[
-        [str, MossTTSSGLangRequestData, RequestOutput | None], list[OutgoingMessage]
-    ]
-):
-    """Build incremental delayed-code chunks for streaming requests."""
+class MossTTSStreamOutputBuilder:
+    """Group the delayed rows needed before the vocoder can produce a frame."""
 
-    def stream_output_builder(
+    def __call__(
+        self,
         request_id: str,
         data: MossTTSSGLangRequestData,
         req_output: RequestOutput | None,
@@ -784,6 +782,36 @@ def make_moss_tts_stream_output_builder() -> (
             return []
         else:
             pass
+        if data.stream_row_count > 0:
+            return [self.build_chunk(request_id, data, rows)]
+        else:
+            pass
+
+        data.stream_initial_rows.extend(rows)
+        codebook_count = rows[0].shape[0]
+        # note (BraveBeter): The first frame spans one delayed row per codebook.
+        if len(data.stream_initial_rows) < codebook_count:
+            return []
+        else:
+            return self.flush(request_id, data)
+
+    def flush(
+        self, request_id: str, data: MossTTSSGLangRequestData
+    ) -> list[OutgoingMessage]:
+        rows = data.stream_initial_rows
+        if not rows:
+            return []
+        else:
+            pass
+        data.stream_initial_rows = []
+        return [self.build_chunk(request_id, data, rows)]
+
+    def build_chunk(
+        self,
+        request_id: str,
+        data: MossTTSSGLangRequestData,
+        rows: list[torch.Tensor],
+    ) -> OutgoingMessage:
         n_vq = int(rows[0].shape[0])
         if n_vq <= 0 or any(int(row.shape[0]) != n_vq for row in rows):
             raise RuntimeError("MOSS-TTS stream rows have inconsistent codebook widths")
@@ -795,17 +823,17 @@ def make_moss_tts_stream_output_builder() -> (
         chunk = rows[0] if len(rows) == 1 else torch.stack(rows, dim=0)
         metadata = moss_stream_metadata(data, n_vq=n_vq)
         metadata["row_index"] = row_index
-        return [
-            OutgoingMessage(
-                request_id=request_id,
-                type="stream",
-                target="vocoder",
-                data=chunk,
-                metadata=metadata,
-            )
-        ]
+        return OutgoingMessage(
+            request_id=request_id,
+            type="stream",
+            target="vocoder",
+            data=chunk,
+            metadata=metadata,
+        )
 
-    return stream_output_builder
+
+def make_moss_tts_stream_output_builder() -> MossTTSStreamOutputBuilder:
+    return MossTTSStreamOutputBuilder()
 
 
 def initialize_generation_state(
