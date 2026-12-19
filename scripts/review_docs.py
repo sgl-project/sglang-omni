@@ -6,10 +6,10 @@ Run from the repository root:
     python -m scripts.review_docs review --repository . --base-commit BASE --head-commit HEAD
 
 The command reads git history, runs a bounded read-only tool loop on the
-head commit, and writes the review input plus a report. The ``replay``
+head commit, and writes the review input plus a report. The replay
 command runs a list of historical cases the same way and scores the
-findings against the defects a human review found; ``mine`` drafts those
-cases from the review history of merged pull requests, and ``compare``
+findings against the defects a human review found; mine drafts those
+cases from the review history of merged pull requests, and compare
 sets the figures of several replay runs side by side. It does not
 approve, merge, or close a pull request, and it does not run scripts
 from the pull request.

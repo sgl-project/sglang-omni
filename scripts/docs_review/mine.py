@@ -2,7 +2,7 @@
 """Build replay cases from the review history of merged pull requests.
 
 A merged pull request whose documentation files (the ones the reviewer
-reads, under ``docs/``) drew inline review comments from a person other
+reads, under docs/) drew inline review comments from a person other
 than its author is a labeled sample: the
 commit those comments were left on is the revision a human reviewed,
 the time of the first comment is the review cutoff, and each top-level
@@ -16,12 +16,12 @@ fixes. Issue comments and earlier review rounds before the cutoff are
 the other materials; the comments of the round being scored are labels,
 never materials.
 
-Every candidate starts ``unadjudicated``. A person reads each comment
-and marks it ``defect``, ``nit`` or ``skip`` and names the rule a finding
+Every candidate starts unadjudicated. A person reads each comment
+and marks it defect, nit or skip and names the rule a finding
 should cite; the replay refuses cases that still carry unadjudicated
 comments. Re-mining a pull request keeps the adjudications already made.
 
-GitHub is read through the ``gh`` command line, which carries the
+GitHub is read through the gh command line, which carries the
 authentication; nothing is written to GitHub.
 """
 
@@ -109,11 +109,11 @@ class GitHubClient(Protocol):
         """Return every page of a REST list endpoint."""
 
     def graphql(self, query: str, variables: dict[str, object]) -> dict[str, object]:
-        """Return the ``data`` object of a GraphQL query."""
+        """Return the data object of a GraphQL query."""
 
 
 class GhClient:
-    """GitHub through the ``gh`` command, which holds the credentials."""
+    """GitHub through the gh command, which holds the credentials."""
 
     def rest(self, path: str) -> list[dict[str, object]]:
         output = self.run("api", "--paginate", "--slurp", path)
@@ -739,7 +739,7 @@ def clean_case(
 
 
 def write_cases(path: Path, cases: list[ReplayCase]) -> None:
-    """Write one JSON list, or one ``pr<number>.json`` per pull request in a directory.
+    """Write one JSON list, or one pr<number>.json per pull request in a directory.
 
     A directory keeps every file small enough for the repository's large-file
     hook and makes a pull request's cases easy to find and review.

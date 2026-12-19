@@ -7,19 +7,19 @@ review found. The reviewer sees only those materials. Its findings are
 matched to the labeled defects by file, rule and line overlap, and the
 result is scored with the evaluation module, in total and per split.
 
-A case belongs to the ``calibration`` or the ``held_out`` split. Figures
+A case belongs to the calibration or the held_out split. Figures
 on the held-out split are the ones to quote; the calibration split is
 the one a reviewer's prompt or skill may have been tuned on.
 
-A human review comment is labeled a ``defect`` (the reviewer should find
-it), a ``nit`` (a finding there counts neither way) or ``skip`` (not a
+A human review comment is labeled a defect (the reviewer should find
+it), a nit (a finding there counts neither way) or skip (not a
 defect; a finding there is a false positive). Cases still marked
-``unadjudicated`` are refused, so the checked-in dataset is always one
+unadjudicated are refused, so the checked-in dataset is always one
 a person has read.
 
 The summary records the model, its settings and the prompt and policy
 versions, so a run is a named baseline that a later run can be compared
-with; ``compare_runs`` sets several such runs side by side.
+with; compare_runs sets several such runs side by side.
 """
 
 from __future__ import annotations
@@ -121,7 +121,7 @@ class ReplayDefect(BaseModel):
         By default the rule is not required: labelers disagree on which rule
         a defect falls under more often than reviewers miss the defect, so
         requiring it measures the taxonomy rather than the review. Rule
-        agreement is reported separately; ``require_rule`` restores the
+        agreement is reported separately; require_rule restores the
         stricter match.
         """
         on_lines = (
@@ -301,7 +301,7 @@ class ReplayRun:
 
 
 def case_files(path: Path) -> list[Path]:
-    """The case file, or every ``*.json`` file of a case directory, in name order."""
+    """The case file, or every *.json file of a case directory, in name order."""
     if path.is_dir():
         return sorted(p for p in path.glob("*.json") if p.is_file())
     else:
@@ -343,7 +343,7 @@ def dataset_fingerprint(cases: list[ReplayCase]) -> str:
 
 
 def manifest_path(cases_path: Path) -> Path:
-    """``replay_cases/`` is described by ``replay_cases.manifest.json`` next to it."""
+    """replay_cases/ is described by replay_cases.manifest.json next to it."""
     return cases_path.with_name(cases_path.stem + ".manifest.json")
 
 
@@ -422,7 +422,7 @@ def ensure_commits(repository: Path, case: ReplayCase, remote: str) -> None:
     """Make the base and head reachable, from the pull request head or by sha.
 
     A revision that a later force-push replaced is not under
-    ``refs/pull/<number>/head`` any more, but GitHub still serves it when
+    refs/pull/<number>/head any more, but GitHub still serves it when
     asked for by its sha.
     """
     commits = (case.base_commit_sha, case.head_commit_sha)
@@ -690,12 +690,12 @@ def run_replay(
 ) -> ReplayRun:
     """Replay every case and score it.
 
-    ``ledger_path`` is a directory with one ledger per case. A shared
+    ledger_path is a directory with one ledger per case. A shared
     ledger would refuse the third review round of one pull request and
     would serialize parallel workers; one per case keeps each case's cache
     and spend separate. Revisions are fetched first, one case at a time,
     because concurrent fetches contend for the same git lock; the reviews
-    then run on up to ``workers`` threads, and results keep case order.
+    then run on up to workers threads, and results keep case order.
     """
     output_directory.mkdir(parents=True, exist_ok=True)
     ledger_path.mkdir(parents=True, exist_ok=True)
@@ -849,9 +849,9 @@ def rescore_run(
     No model is called. Use it after labels change, for example once a
     person has reviewed the run's unmatched findings, so the same reviewer
     output is scored against the corrected ground truth. Latency and
-    request counts come from the run, or from ``latency_from`` for cases
+    request counts come from the run, or from latency_from for cases
     whose review there was not served from a cache. Matching follows the
-    run unless ``require_rule`` is given.
+    run unless require_rule is given.
     """
     from scripts.docs_review.adjudicate import Judgement
 

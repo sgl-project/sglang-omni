@@ -4,16 +4,16 @@
 Three things a benchmark needs beyond mined comments, each as a worksheet
 a person fills in and a step that applies it:
 
-- **Label drafts.** For every comment still ``unadjudicated``, gather the
+- **Label drafts.** For every comment still unadjudicated, gather the
   evidence a labeler needs (the comment, the documentation lines it
   anchors to, the diff the review saw, and the fix the author made
   afterwards) and, when a model is configured, a proposed label under the
   criteria in REPLAY_CASES.md. The person confirms or overrides.
 - **Unmatched findings.** A reviewer finding that matches no label is a
   false positive by default. Export a run's unmatched findings to a
-  worksheet; the person marks each ``defect`` (a real defect no reviewer
-  had commented on; it joins the case as a labeled defect), ``nit``
-  (neither way next time) or ``reject`` (recorded as a skip so it is not
+  worksheet; the person marks each defect (a real defect no reviewer
+  had commented on; it joins the case as a labeled defect), nit
+  (neither way next time) or reject (recorded as a skip so it is not
   asked again). Applying the worksheet also reports how often the judge
   agreed with the person, which is the judge's calibration.
 - **Judge.** With a judge model, each unmatched finding is asked whether
@@ -55,7 +55,7 @@ class TextModel(Protocol):
     """One text answer for one prompt; the reviewer's chat sender fits."""
 
     def send(self, messages: list[ChatMessage], tools: list, forced_tool_name: str | None):  # type: ignore[no-untyped-def]
-        """Return an object with a ``content`` string."""
+        """Return an object with a content string."""
 
 
 def ask(model: TextModel, system: str, user: str) -> str:
