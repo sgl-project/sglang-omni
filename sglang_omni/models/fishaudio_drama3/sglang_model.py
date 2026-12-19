@@ -49,8 +49,8 @@ from sglang_omni.models.fishaudio_drama3.tower_prefill import (
     PagedTowerAttention,
 )
 from sglang_omni.models.fishaudio_drama3.weights import (
+    AudioDecoderWeightLoader,
     checkpoint_part,
-    load_audio_decoder_weights,
 )
 
 BACKBONE_CHECKPOINT_PREFIX = "model.language_model."
@@ -381,39 +381,7 @@ class Drama3ForCausalLM(nn.Module):
         ]
         return hidden_states, logits_output
 
-    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
-        decoder_weights: list[tuple[str, torch.Tensor]] = []
-        lm_head_weights: list[torch.Tensor] = []
-
-        # Streams the backbone tensors so the checkpoint is never held whole.
-        def backbone_weights() -> Iterator[tuple[str, torch.Tensor]]:
-            for checkpoint_name, tensor in weights:
-                if checkpoint_part(checkpoint_name) == "audio_decoder":
-                    decoder_weights.append((checkpoint_name, tensor))
-                elif checkpoint_name == LM_HEAD_CHECKPOINT_NAME:
-                    lm_head_weights.append(tensor)
-                elif checkpoint_name.startswith(BACKBONE_CHECKPOINT_PREFIX):
-                    backbone_name = checkpoint_name.removeprefix(
-                        BACKBONE_CHECKPOINT_PREFIX
-                    )
-                    yield backbone_name, tensor
-                else:
-                    raise ValueError(
-                        f"checkpoint key {checkpoint_name!r} is not a backbone weight"
-                    )
-
-        self.model.load_weights(backbone_weights())
-        if len(lm_head_weights) != 1:
-            raise ValueError(
-                f"the checkpoint holds {len(lm_head_weights)} {LM_HEAD_CHECKPOINT_NAME} "
-                f"tensors; expected one"
-            )
-        else:
-            pass
-        loaded_lm_head = lm_head_weights[0]
-        candidate_ids = self.audio_decoder.main_token_candidate_ids.to(
-            device=loaded_lm_head.device
-        )
+    def load_lm_head_weight(self, loaded_lm_head: torch.Tensor) -> None:
         if loaded_lm_head.ndim != 2 or loaded_lm_head.shape[1] != (
             self.lm_head.weight.shape[1]
         ):
@@ -422,7 +390,12 @@ class Drama3ForCausalLM(nn.Module):
                 f"[text vocab, {self.lm_head.weight.shape[1]}]; "
                 f"got {tuple(loaded_lm_head.shape)}"
             )
-        elif int(candidate_ids.max()) >= loaded_lm_head.shape[0]:
+        else:
+            pass
+        candidate_ids = self.audio_decoder.main_token_candidate_ids.to(
+            device=loaded_lm_head.device
+        )
+        if int(candidate_ids.max()) >= loaded_lm_head.shape[0]:
             raise ValueError(
                 f"{LM_HEAD_CHECKPOINT_NAME} has {loaded_lm_head.shape[0]} rows, "
                 f"fewer than the semantic candidate id {int(candidate_ids.max())}"
@@ -433,4 +406,41 @@ class Drama3ForCausalLM(nn.Module):
             self.lm_head.weight,
             loaded_lm_head.index_select(0, candidate_ids),
         )
-        load_audio_decoder_weights(self.audio_decoder, decoder_weights)
+
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        decoder_loader = AudioDecoderWeightLoader(self.audio_decoder)
+        lm_head_count = 0
+
+        # Streams backbone tensors while loading decoder and candidate lm_head
+        # weights as they arrive so full checkpoint tensors are never retained.
+        def backbone_weights() -> Iterator[tuple[str, torch.Tensor]]:
+            nonlocal lm_head_count
+            for checkpoint_name, tensor in weights:
+                if checkpoint_part(checkpoint_name) == "audio_decoder":
+                    decoder_loader.load_tensor(checkpoint_name, tensor)
+                elif checkpoint_name == LM_HEAD_CHECKPOINT_NAME:
+                    lm_head_count += 1
+                    if lm_head_count == 1:
+                        self.load_lm_head_weight(tensor)
+                    else:
+                        pass
+                elif checkpoint_name.startswith(BACKBONE_CHECKPOINT_PREFIX):
+                    backbone_name = checkpoint_name.removeprefix(
+                        BACKBONE_CHECKPOINT_PREFIX
+                    )
+                    yield backbone_name, tensor
+                else:
+                    raise ValueError(
+                        f"checkpoint key {checkpoint_name!r} is not a backbone weight"
+                    )
+                del tensor
+
+        self.model.load_weights(backbone_weights())
+        if lm_head_count != 1:
+            raise ValueError(
+                f"the checkpoint holds {lm_head_count} {LM_HEAD_CHECKPOINT_NAME} "
+                f"tensors; expected one"
+            )
+        else:
+            pass
+        decoder_loader.validate_complete()

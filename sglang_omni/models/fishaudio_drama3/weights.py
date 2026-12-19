@@ -126,28 +126,29 @@ def interleave_query_and_gate(
     return torch.cat((per_head.reshape(2 * query_width, -1), key_and_value), dim=0)
 
 
-def load_audio_decoder_weights(
-    decoder: AudioDecoder, weights: Iterable[tuple[str, torch.Tensor]]
-) -> None:
-    """Copy this tensor-parallel rank's part of the audio_decoder* tensors into
-    decoder; each shard must arrive once."""
-    tp_rank = decoder.tp_rank
-    tp_size = decoder.tp_size
-    parameters = dict(decoder.named_parameters())
-    expected = expected_parameter_shards(decoder)
-    loaded: set[ParameterShard] = set()
-    for checkpoint_name, tensor in weights:
+class AudioDecoderWeightLoader:
+    """Incrementally copies audio_decoder* checkpoint tensors into AudioDecoder."""
+
+    def __init__(self, decoder: AudioDecoder) -> None:
+        self.decoder = decoder
+        self.tp_rank = decoder.tp_rank
+        self.tp_size = decoder.tp_size
+        self.parameters = dict(decoder.named_parameters())
+        self.expected = expected_parameter_shards(decoder)
+        self.loaded: set[ParameterShard] = set()
+
+    def load_tensor(self, checkpoint_name: str, tensor: torch.Tensor) -> None:
         shard = parameter_shard(checkpoint_name)
-        if shard not in expected:
+        if shard not in self.expected:
             raise ValueError(
                 f"{checkpoint_name!r} maps to {shard.parameter_name}"
                 f"[{shard.shard_name}], which is not a decoder parameter shard"
             )
-        elif shard in loaded:
+        elif shard in self.loaded:
             raise ValueError(f"{checkpoint_name!r} fills {shard} a second time")
         else:
             pass
-        parameter = parameters[shard.parameter_name]
+        parameter = self.parameters[shard.parameter_name]
         half_rows = parameter.shape[0] // 2
         if shard.shard_name == "gate":
             target = parameter[:half_rows]
@@ -156,20 +157,20 @@ def load_audio_decoder_weights(
         else:
             target = parameter
         if shard.parameter_name.endswith(QKV_SUFFIX):
-            attention = decoder.get_submodule(
+            attention = self.decoder.get_submodule(
                 shard.parameter_name.removesuffix(QKV_SUFFIX)
             )
             assert isinstance(attention, DecoderSelfAttention)
-            head_count = attention.head_count * tp_size
+            head_count = attention.head_count * self.tp_size
             key_value_rows = attention.total_kv_head_count * attention.head_dim
             checkpoint_shape = (
                 2 * head_count * attention.head_dim + 2 * key_value_rows,
                 target.shape[1],
             )
         elif shard.parameter_name.endswith(GATE_UP_SUFFIX):
-            checkpoint_shape = (target.shape[0] * tp_size, target.shape[1])
+            checkpoint_shape = (target.shape[0] * self.tp_size, target.shape[1])
         elif shard.parameter_name.endswith(COLUMN_SPLIT_SUFFIXES):
-            checkpoint_shape = (target.shape[0], target.shape[1] * tp_size)
+            checkpoint_shape = (target.shape[0], target.shape[1] * self.tp_size)
         else:
             checkpoint_shape = tuple(target.shape)
         if tensor.shape != checkpoint_shape:
@@ -184,7 +185,10 @@ def load_audio_decoder_weights(
                 [tensor.shape[0] - 2 * key_value_rows, key_value_rows, key_value_rows]
             )
             first_key_value_row = (
-                tp_rank * attention.total_kv_head_count // tp_size * attention.head_dim
+                self.tp_rank
+                * attention.total_kv_head_count
+                // self.tp_size
+                * attention.head_dim
             )
             rank_key_value_rows = slice(
                 first_key_value_row,
@@ -192,28 +196,41 @@ def load_audio_decoder_weights(
             )
             value = torch.cat(
                 (
-                    query_and_gate_rows.chunk(tp_size)[tp_rank],
+                    query_and_gate_rows.chunk(self.tp_size)[self.tp_rank],
                     key_rows[rank_key_value_rows],
                     value_rows[rank_key_value_rows],
                 )
             )
         elif shard.parameter_name.endswith(GATE_UP_SUFFIX):
-            value = tensor.chunk(tp_size, dim=0)[tp_rank]
+            value = tensor.chunk(self.tp_size, dim=0)[self.tp_rank]
         elif shard.parameter_name.endswith(COLUMN_SPLIT_SUFFIXES):
-            value = tensor.chunk(tp_size, dim=1)[tp_rank]
+            value = tensor.chunk(self.tp_size, dim=1)[self.tp_rank]
         else:
             value = tensor
         with torch.no_grad():
             target.copy_(value)
-        loaded.add(shard)
-    missing = expected - loaded
-    if missing:
-        missing_names = sorted(
-            f"{shard.parameter_name}[{shard.shard_name}]" for shard in missing
-        )
-        raise ValueError(
-            f"the checkpoint left {len(missing)} decoder parameter shards unfilled, "
-            f"e.g. {missing_names[:8]}"
-        )
-    else:
-        pass
+        self.loaded.add(shard)
+
+    def validate_complete(self) -> None:
+        missing = self.expected - self.loaded
+        if missing:
+            missing_names = sorted(
+                f"{shard.parameter_name}[{shard.shard_name}]" for shard in missing
+            )
+            raise ValueError(
+                f"the checkpoint left {len(missing)} decoder parameter shards unfilled, "
+                f"e.g. {missing_names[:8]}"
+            )
+        else:
+            pass
+
+
+def load_audio_decoder_weights(
+    decoder: AudioDecoder, weights: Iterable[tuple[str, torch.Tensor]]
+) -> None:
+    """Copy this tensor-parallel rank's part of the audio_decoder* tensors into
+    decoder; each shard must arrive once."""
+    loader = AudioDecoderWeightLoader(decoder)
+    for checkpoint_name, tensor in weights:
+        loader.load_tensor(checkpoint_name, tensor)
+    loader.validate_complete()
