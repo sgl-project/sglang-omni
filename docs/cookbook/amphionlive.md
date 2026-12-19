@@ -31,8 +31,6 @@ python scripts/export_amphionlive.py \
   --thinker AmphionLive/AmphionLive-1.0-9B \
   --output /path/to/exported-amphionlive-9b
 
-# Optional: include the five packaged reference voices from AmphionTeam/AmphionLive
-#   --voices-dir /path/to/AmphionLive/model_serving/voices
 # Optional: re-verify an existing bundle directory
 python scripts/export_amphionlive.py \
   --verify \
@@ -40,6 +38,8 @@ python scripts/export_amphionlive.py \
 ```
 
 Choose an empty or new output directory. By default the exporter uses absolute symlinks to the source assets. Add `--copy-assets` to make the bundle portable.
+
+Without `--voices-dir`, sessions must supply `reference_audio`. Pass `--voices-dir /path/to/AmphionLive/model_serving/voices` (including `serena.wav` for the default voice) for default sessions or the `amphionlive-v1` benchmark.
 
 For prequantized FP8 serving, pass `--thinker AmphionLive/AmphionLive-1.0-9B-FP8` and set `quantization: fp8` in the launch config.
 
@@ -93,7 +93,7 @@ Pipeline settings can be set in YAML or overridden on the `sgl-omni serve` comma
 | `quantization` | `null` | Thinker quantization passed through to SGLang (`fp8`, `awq`, `gptq`, or `w4a16`). Set `quantization: fp8` on Hopper/H20 GPUs to reduce Thinker VRAM. |
 | `default_voice` | `serena` | Default packaged voice when a session omits `voice` and `reference_audio`. |
 | `default_mode` | `qa` | Default session mode: `qa` (voice Q&A) or `delegation` (tool calling and coding-agent delegation). |
-| `default_prompt_language` | `en` | Default system prompt language (`en` or `zh`). |
+| `default_prompt_language` | `en` | Selects `en` or `zh` for built-in prompts. On 9B this applies only to delegation without custom instructions. |
 | `output_sample_rate_hz` | `48000` | Talker output sample rate. |
 | `enable_cuda_graph` | `true` | Enables 1-token hybrid decode CUDA graphs on 9B, dense prefill CUDA graphs on 4B/1.7B, and batched DiT CUDA graphs in the streaming Talker, with fused eager execution for uncaptured shapes. |
 | `stages.<stage>.gpu` | `0` | GPU placement. Keep `talker` and `vocoder` on the same GPU. |
@@ -102,9 +102,9 @@ All three sizes default to one session on a single GPU for the 80 ms realtime SL
 
 ## Known limitations
 
-- **Realtime-only endpoint.** `sgl-omni serve --enable-realtime` exposes `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
+- **Realtime-only endpoint.** AmphionLive supports `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
 - **Exported bundle layout.** The pipeline expects a verified export bundle containing `amphionlive.json`, `duplex_heads.safetensors` and `talker/` produced by `scripts/export_amphionlive.py`.
-- **Session length and KV budget.** The Thinker allocates `max(16384, max_sessions * 4096)` KV positions by default. At `max_sessions=1`, 16,384 tokens hold up to 21.8 minutes of audio alone at 12.5 Hz. Prompts, replayed or inserted tokens, and generated bursts also consume positions. Increase `--thinker.engine.max_total_tokens` for longer full-occupancy calls.
+- **Session length and KV budget.** The Thinker allocates `max(16384, max_sessions * 4096)` KV positions by default. At 12.5 Hz, the default 16,384-position limit holds about 21 minutes of audio. Prompts, replayed or inserted tokens, and generated bursts also consume positions. Set `--thinker.engine.context_length` to increase the token limit per call and `--thinker.engine.max_total_tokens` to size the shared KV pool across concurrent sessions.
 - **Vocoder tail.** At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.
 - **CUDA backend.** The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs.
 
