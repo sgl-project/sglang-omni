@@ -22,6 +22,7 @@ from sglang_omni.models.irodori_tts.model import (
 )
 from sglang_omni.models.irodori_tts.request import (
     CODEC_SAMPLE_RATE,
+    DEFAULT_RF_STEPS,
     MIN_SECONDS,
     IrodoriRequest,
 )
@@ -651,6 +652,17 @@ class LatentGenerator:
                         request_id=request_ids[row],
                         frames=frames[row],
                         num_steps=request.num_steps,
+                        use_nonuniform_steps=(
+                            self.device.type == "cuda"
+                            and torch.version.cuda is not None
+                            and not self.config.is_meanflow
+                            and request.num_steps == DEFAULT_RF_STEPS
+                            and request.parameters.num_steps is None
+                            and not any(
+                                name.startswith("cfg_")
+                                for name in request.parameters.model_fields_set
+                            )
+                        ),
                         target_start=0 if history is None else history.shape[0],
                         guidance=(
                             None

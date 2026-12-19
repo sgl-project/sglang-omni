@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from sglang_omni.models.irodori_tts import sampler
+from sglang_omni.models.irodori_tts.attention import PagedContext
 from sglang_omni.models.irodori_tts.generator import LatentGenerator
 from sglang_omni.models.irodori_tts.model import IrodoriModel
 from sglang_omni.models.irodori_tts.request import (
@@ -122,6 +123,7 @@ def test_a_request_samples_the_same_alone_and_joining_a_running_batch(
     ("flow_parameterization", "num_steps"),
     [
         ("rf_velocity", 12),
+        ("rf_velocity", 40),
         pytest.param(
             "meanflow",
             DEFAULT_MEANFLOW_STEPS,
@@ -186,6 +188,69 @@ def test_a_request_replaying_another_requests_captured_steps_matches_eager(
     torch.testing.assert_close(
         replayed["second"], eager["second"], atol=1e-4, rtol=1e-4
     )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    torch.version.cuda is None or not torch.cuda.is_available(),
+    reason="needs NVIDIA CUDA",
+)
+def test_mixed_rf_schedules_integrate_velocity_per_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late admission and a graph replay must use the right timestep and weight for each row."""
+    device = torch.device("cuda")
+    model = tiny_model().to(device)
+    model.fuse()
+    codec = SimpleNamespace(hop_length=1920, sample_rate=48000)
+    generator = LatentGenerator(model, codec, model.config, pad_id=3, device=device)
+    automatic = request([1, 20, 21, 22], seconds=0.8, seed=7, num_steps=40)
+    explicit = dataclasses.replace(
+        automatic, parameters=GenerationParameters(seconds=0.8, num_steps=40)
+    )
+    custom = dataclasses.replace(
+        automatic, parameters=GenerationParameters(seconds=0.8, cfg_min_t=0.6)
+    )
+    flows = [
+        item.flow
+        for item in generator.prepare(
+            [automatic, explicit, custom], ["automatic", "explicit", "custom"]
+        )
+    ]
+
+    # note (XXXXRT666): a velocity of t squared gives an independent weighted sum for each Euler grid
+    def velocity(
+        noisy_latents: torch.Tensor, modulation: torch.Tensor, context: PagedContext
+    ) -> torch.Tensor:
+        return modulation[0, context.token_rows, None].square().expand_as(noisy_latents)
+
+    monkeypatch.setattr(model, "step_modulations", lambda times, intervals: times[None])
+    monkeypatch.setattr(model, "velocity", velocity)
+    batcher = FlowBatcher(
+        model=model, max_requests=3, device=device, graph_max_row_frames=4096
+    )
+    batcher.admit(flows[:2])
+    finished = {}
+    for update in range(45):
+        if update == 5:
+            batcher.admit(flows[2:])
+        else:
+            pass
+        for result in batcher.step():
+            finished[result.request.request_id] = (update + 1, result.latents)
+    for flow, updates in zip(flows, [24, 40, 45], strict=True):
+        count, latents = finished[flow.request_id]
+        assert count == updates
+        widths = [1] * 14 + [3] * 8 + [1] * 2 if updates == 24 else [1] * 40
+        time = sampler.RECTIFIED_FLOW_START
+        displacement = 0.0
+        for width in widths:
+            interval = width * sampler.RECTIFIED_FLOW_START / 40
+            displacement -= interval * time**2
+            time -= interval
+        torch.testing.assert_close(
+            latents, flow.noise + displacement, atol=1e-5, rtol=1e-5
+        )
 
 
 def test_guidance_branches_follow_the_default_intervals() -> None:

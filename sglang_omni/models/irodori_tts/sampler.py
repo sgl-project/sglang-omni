@@ -125,11 +125,20 @@ class FlowRequest:
     values: torch.Tensor
     segments: np.ndarray
     noise: torch.Tensor
+    use_nonuniform_steps: bool = False
     target_start: int = 0
     step: int = 0
     slot: int = -1
     condition_start: int = 0
     branch_offsets: dict[tuple[bool, ...], np.ndarray] = field(default_factory=dict)
+
+    def step_stride(self, step: int) -> int:
+        """Number of intervals on the original time grid covered by one Euler update."""
+        # note (XXXXRT666): preserve the first 14 and last two intervals of the 40-step grid. The eight triples in between still land on the guidance boundary at 20.
+        if self.use_nonuniform_steps and 14 <= step < 38:
+            return 3
+        else:
+            return 1
 
 
 @dataclass(kw_only=True)
@@ -506,22 +515,22 @@ class FlowBatcher:
         head_dim = config.model_dim // heads
         max_clip_frames = config.max_clip_frames
         rows: list[tuple[int, tuple[bool, ...], float]] = []
-        for index, (request, request_branches) in enumerate(
-            zip(requests, branches, strict=True)
+        strides = [request.step_stride(request.step) for request in requests]
+        step_sizes = [
+            self.flow_time(stride, request.num_steps)
+            - self.flow_time(0, request.num_steps)
+            for request, stride in zip(requests, strides, strict=True)
+        ]
+        for index, (step_size, request_branches) in enumerate(
+            zip(step_sizes, branches, strict=True)
         ):
-            step_size = self.flow_time(1, request.num_steps) - self.flow_time(
-                0, request.num_steps
-            )
             conditioned_scale = 1.0 + sum(
                 coefficient for _, coefficient in request_branches
             )
             rows.append((index, CONDITIONED_SEGMENTS, step_size * conditioned_scale))
-        for index, (request, request_branches) in enumerate(
-            zip(requests, branches, strict=True)
+        for index, (step_size, request_branches) in enumerate(
+            zip(step_sizes, branches, strict=True)
         ):
-            step_size = self.flow_time(1, request.num_steps) - self.flow_time(
-                0, request.num_steps
-            )
             for name, coefficient in request_branches:
                 rows.append((index, BRANCH_SEGMENTS[name], -step_size * coefficient))
         row_count = len(rows)
@@ -639,7 +648,7 @@ class FlowBatcher:
                 pass
             page_counts_host[row] = frames + token_length
             table_index_host[row] = self.table_offsets[request.num_steps] + request.step
-            table_step_host[row] = 1
+            table_step_host[row] = strides[index]
             row_weights_host[row] = weight
 
         steps_left = min(
@@ -722,14 +731,16 @@ class FlowBatcher:
     def steps_in_phase(
         self, request: FlowRequest, branches: tuple[tuple[str, float], ...]
     ) -> int:
-        """Steps before the request finishes or its branches change."""
-        step = request.step + 1
+        """Updates before the request finishes or its branches or step size change."""
+        stride = request.step_stride(request.step)
+        step = request.step + stride
         while (
             step < request.num_steps
+            and request.step_stride(step) == stride
             and self.request_branches_at(request, step) == branches
         ):
-            step += 1
-        return step - request.step
+            step += stride
+        return (step - request.step) // stride
 
     def request_branches_at(
         self, request: FlowRequest, step: int
@@ -741,10 +752,10 @@ class FlowBatcher:
 
     @torch.inference_mode()
     def step(self) -> list[FinishedRequest]:
-        """Advance every active request one Euler step and return the ones that reached flow time 0."""
+        """Advance every active request one Euler update and return the ones that reached flow time 0."""
         branches = [self.request_branches(request) for request in self.active]
         key = tuple(
-            (request.request_id, request_branches)
+            (request.request_id, request_branches, request.step_stride(request.step))
             for request, request_branches in zip(self.active, branches, strict=True)
         )
         if key != self.layout_key or self.layout is None:
@@ -755,7 +766,7 @@ class FlowBatcher:
         self.run_layout(self.layout)
         finished = []
         for request in self.active:
-            request.step += 1
+            request.step += request.step_stride(request.step)
             if request.step == request.num_steps:
                 finished.append(
                     FinishedRequest(
