@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 
 from sglang_omni.models.irodori_tts.duration import build_token_layout
@@ -51,6 +52,31 @@ def test_batched_prediction_matches_each_row_alone() -> None:
             )
             torch.testing.assert_close(batched[row : row + 1], alone)
     assert (batched > 0).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_graphed_prediction_matches_the_eager_one() -> None:
+    model = tiny_model().cuda()
+    # note (XXXXRT666): the fused projection weights are plain tensors, so they are rebuilt on the device
+    model.fuse()
+    token_ids, mask, _ = host_token_rows(ROWS, pad_id=3)
+    text = torch.randn(len(ROWS), token_ids.shape[1], model.config.text_dim).cuda()
+    predictor = model.duration_predictor
+    assert predictor is not None
+    with torch.inference_mode():
+        graphed = model.predict_frames(
+            text_conditions(text, mask.cuda()), token_ids, mask
+        )
+        again = model.predict_frames(
+            text_conditions(text, mask.cuda()), token_ids, mask
+        )
+        predictor.graphed_token_frames = predictor.token_frames
+        eager = model.predict_frames(
+            text_conditions(text, mask.cuda()), token_ids, mask
+        )
+    assert list(predictor.graphs) == [(4, 32)]
+    torch.testing.assert_close(graphed, eager)
+    torch.testing.assert_close(again, eager)
 
 
 def test_plain_text_skips_tag_and_unit_layout_flags() -> None:

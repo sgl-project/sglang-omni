@@ -13,6 +13,12 @@ import torch.nn.functional as F
 from torch import nn
 
 from sglang_omni.models.irodori_tts.attention import device_tensor
+from sglang_omni.models.irodori_tts.encoders import (
+    GRAPH_ROW_BUCKETS,
+    GRAPH_TOKEN_BUCKETS,
+    EncoderGraphMemory,
+    bucket,
+)
 from sglang_omni.models.irodori_tts.layers import RMSNorm, SwiGLU
 
 MAX_LOG_RATE = 3.0
@@ -186,6 +192,18 @@ class DurationBlock(nn.Module):
         return hidden_states + torch.tanh(gate) * self.mlp(normed)
 
 
+@dataclass(frozen=True)
+class TokenFramesGraph:
+    graph: torch.cuda.CUDAGraph
+    text_states: torch.Tensor
+    speaker_vector: torch.Tensor
+    has_speaker: torch.Tensor
+    voice_vector: torch.Tensor
+    style_vector: torch.Tensor
+    hidden_states: torch.Tensor
+    frames: torch.Tensor
+
+
 class DurationPredictor(nn.Module):
     def __init__(
         self,
@@ -216,6 +234,118 @@ class DurationPredictor(nn.Module):
         self.host_bracket_codes: torch.Tensor | None = None
         self.unit_out_norm = RMSNorm(hidden_dim, eps=eps)
         self.unit_out_proj = nn.Linear(hidden_dim, 1)
+        # note (XXXXRT666): the token blocks launched about 170 small kernels per call, so admission waited on the host; they replay a CUDA graph per bucket of rows and padded tokens instead, captured on first use
+        self.graphs: dict[tuple[int, int], TokenFramesGraph] = {}
+        self.graph_memory = EncoderGraphMemory()
+
+    def token_frames(
+        self,
+        text_states: torch.Tensor,
+        speaker_vector: torch.Tensor,
+        has_speaker: torch.Tensor,
+        voice_vector: torch.Tensor,
+        style_vector: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Token states (B, L, hidden) and frames (B, L) in float32 before tag handling, for right-padded text states; every token is computed on its own, so padding changes no real token."""
+        speaker_vector = torch.where(
+            has_speaker[:, None],
+            speaker_vector,
+            self.null_speaker[None].to(speaker_vector),
+        )
+        hidden_states = self.token_input_proj(text_states)
+        for block in self.token_blocks:
+            hidden_states = block(
+                hidden_states, speaker_vector, voice_vector, style_vector
+            )
+        frames = F.softplus(
+            self.token_out_proj(self.token_out_norm(hidden_states)).squeeze(-1).float()
+        )
+        return hidden_states, frames
+
+    def graphed_token_frames(
+        self,
+        text_states: torch.Tensor,
+        speaker_vector: torch.Tensor,
+        has_speaker: torch.Tensor,
+        voice_vector: torch.Tensor,
+        style_vector: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """token_frames from a CUDA graph when the batch fits a bucket; the outputs are overwritten by the next replay."""
+        batch_size, width = text_states.shape[:2]
+        rows = bucket(batch_size, GRAPH_ROW_BUCKETS)
+        tokens = bucket(width, GRAPH_TOKEN_BUCKETS)
+        inputs = (text_states, speaker_vector, has_speaker, voice_vector, style_vector)
+        if (
+            text_states.device.type != "cuda"
+            or rows is None
+            or tokens is None
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return self.token_frames(*inputs)
+        else:
+            pass
+        graph = self.graphs.get((rows, tokens))
+        if graph is None:
+            graph = self.capture(rows, tokens, inputs)
+        else:
+            pass
+        graph.text_states[:batch_size, :width].copy_(text_states)
+        graph.speaker_vector[:batch_size].copy_(speaker_vector)
+        graph.has_speaker[:batch_size].copy_(has_speaker)
+        graph.voice_vector[:batch_size].copy_(voice_vector)
+        graph.style_vector[:batch_size].copy_(style_vector)
+        graph.graph.replay()
+        return (
+            graph.hidden_states[:batch_size, :width],
+            graph.frames[:batch_size, :width],
+        )
+
+    def capture(
+        self,
+        rows: int,
+        tokens: int,
+        examples: tuple[torch.Tensor, ...],
+    ) -> TokenFramesGraph:
+        text_states, speaker_vector, has_speaker, voice_vector, style_vector = (
+            (
+                example.new_zeros((rows, tokens, *example.shape[2:]))
+                if index == 0
+                else example.new_zeros((rows, *example.shape[1:]))
+            )
+            for index, example in enumerate(examples)
+        )
+        inputs = (text_states, speaker_vector, has_speaker, voice_vector, style_vector)
+        device = text_states.device
+        memory = self.graph_memory
+        if memory.stream is None:
+            memory.stream = torch.cuda.Stream(device=device)
+        else:
+            pass
+        if memory.pool is None:
+            memory.pool = torch.cuda.graph_pool_handle()
+        else:
+            pass
+        current = torch.cuda.current_stream(device)
+        memory.stream.wait_stream(current)
+        with torch.cuda.stream(memory.stream):
+            hidden_example, frames_example = self.token_frames(*inputs)
+        hidden_states = torch.empty_like(hidden_example)
+        frames = torch.empty_like(frames_example)
+        memory.stream.wait_stream(current)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.stream(memory.stream):
+            # note (XXXXRT666): thread-local capture as for the encoder graphs, since the decoder stage runs CUDA work on another thread
+            graph.capture_begin(pool=memory.pool, capture_error_mode="thread_local")
+            try:
+                captured_hidden, captured_frames = self.token_frames(*inputs)
+                hidden_states.copy_(captured_hidden)
+                frames.copy_(captured_frames)
+            finally:
+                graph.capture_end()
+        current.wait_stream(memory.stream)
+        captured = TokenFramesGraph(graph, *inputs, hidden_states, frames)
+        self.graphs[(rows, tokens)] = captured
+        return captured
 
     def forward(
         self,
@@ -233,16 +363,9 @@ class DurationPredictor(nn.Module):
         """
         batch_size = text_states.shape[0]
         device = text_states.device
-        speaker_vector = torch.where(
-            has_speaker[:, None],
-            speaker_vector,
-            self.null_speaker[None].to(speaker_vector),
+        hidden_states, token_frames = self.graphed_token_frames(
+            text_states, speaker_vector, has_speaker, voice_vector, style_vector
         )
-        hidden_states = self.token_input_proj(text_states)
-        for block in self.token_blocks:
-            hidden_states = block(
-                hidden_states, speaker_vector, voice_vector, style_vector
-            )
         if self.host_bracket_codes is None:
             self.host_bracket_codes = self.bracket_codes.cpu()
         else:
@@ -252,14 +375,18 @@ class DurationPredictor(nn.Module):
             host_ids, host_mask, self.host_bracket_codes, self.scope_pairs
         )
         valid = host_mask.flatten().nonzero().squeeze(1)
-        rows = device_tensor(valid // host_ids.shape[1], torch.long, device)
-        token_states = hidden_states.flatten(0, 1)[
-            device_tensor(valid, torch.long, device)
-        ]
-        frames = F.softplus(
-            self.token_out_proj(self.token_out_norm(token_states)).squeeze(-1).float()
+        width = host_ids.shape[1]
+        rows = device_tensor(valid // width, torch.long, device)
+        # note (XXXXRT666): a graph's outputs are padded past each row, so a valid token is found by its row and position
+        positions = device_tensor(valid % width, torch.long, device)
+        frames = token_frames[rows, positions]
+        token_states = (
+            hidden_states[rows, positions]
+            if host_layout.has_scope or host_layout.has_unit
+            else None
         )
         if host_layout.has_scope:
+            assert token_states is not None
             scope_source = device_tensor(host_layout.scope_source, torch.long, device)
             rates = (
                 self.scope_rate_out_proj(self.scope_rate_norm(token_states))
@@ -279,6 +406,7 @@ class DurationPredictor(nn.Module):
         else:
             pass
         if host_layout.has_unit:
+            assert token_states is not None
             unit = device_tensor(host_layout.unit, torch.long, device)
             token_count = token_states.shape[0]
             member = unit >= 0

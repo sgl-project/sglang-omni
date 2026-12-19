@@ -299,6 +299,10 @@ class IrodoriModel(nn.Module):
             if config.use_duration_predictor
             else None
         )
+        if self.duration_predictor is not None:
+            self.duration_predictor.graph_memory = graph_memory
+        else:
+            pass
         self.cond_module = timestep_module(config)
         self.delta_cond_module = timestep_module(config) if config.is_meanflow else None
         self.in_proj = nn.Linear(config.latent_dim, config.model_dim)
