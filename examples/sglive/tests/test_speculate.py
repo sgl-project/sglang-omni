@@ -122,6 +122,19 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.page.keyboard.type.assert_awaited_once_with("hello")
         self.assert_no_leak()
 
+    async def test_refused_click_and_done_wait_for_the_route(self) -> None:
+        """A guard that fires before the route returns neither clicks nor reports."""
+        await self.make_gateway(reply="click 1 1")
+        self.utterance("One ticket")
+        async with asyncio.timeout(2):
+            while len(self.calls) < 2:
+                await asyncio.sleep(0.01)
+        self.assertEqual(self.events("done"), [])
+        self.route_gate.set()
+        await self.finish()
+        self.page.mouse.click.assert_not_awaited()
+        self.assertEqual([event["answer"] for event in self.events("done")], ["ok"])
+
     async def test_speculative_run_uses_the_vision_endpoint(self) -> None:
         requests = []
 

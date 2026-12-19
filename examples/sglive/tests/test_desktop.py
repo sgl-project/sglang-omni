@@ -708,7 +708,7 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = monitor
     page.hidden_process_id = None
-    monkeypatch.setattr(page, "check", lambda current_target: None)
+    monkeypatch.setattr(page, "check", lambda current_target, window: None)
     target = macos.Target(7, 9, (0, 0, 1000, 800), 1, (0, 0, 1000, 800), 3)
 
     asyncio.run(

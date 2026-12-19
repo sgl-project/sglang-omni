@@ -21,6 +21,16 @@ def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
     return "data: " + json.dumps({"choices": [choice]}) + "\n\n"
 
 
+def frame(shade: int, mark: int | None = None) -> bytes:
+    """A flat screenshot, with a white box at a position given by mark; each differs from the others."""
+    image = Image.new("L", (320, 200), shade)
+    if mark is not None:
+        image.paste(255, (mark * 20, 0, mark * 20 + 16, 16))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
 def page_showing(label: str) -> AsyncMock:
     """A page whose every point shows one control with this label."""
 
@@ -855,160 +865,129 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(browser_gateway.http.is_closed)
             self.assertTrue(browser_gateway.http.is_closed)
 
-    async def test_third_click_on_the_same_spot_is_refused(self) -> None:
-        """A header that toggles a section was clicked open and shut over and over."""
-        page = page_showing("Sort by")
+    async def run_lines(
+        self, task: str, replies: list[str], frames: list[bytes], label: str = ""
+    ) -> tuple[AsyncMock, str | None, list[str]]:
+        """Runs the line executor in browser mode on scripted replies and screenshots."""
+        page = page_showing(label)
         agent = Executor(
             "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
         )
         agent.may_act.set()
-
-        def call(name: str, arguments: dict) -> list[dict]:
-            return [
-                {
-                    "tool_calls": [
-                        {
-                            "index": 0,
-                            "type": "function",
-                            "id": name,
-                            "function": {
-                                "name": name,
-                                "arguments": json.dumps(arguments),
-                            },
-                        }
-                    ]
-                }
-            ]
-
-        click = call("click", {"x": 500, "y": 500})
-        batches = iter((click, click, click, call("answer", {"content": "ok"})))
-        seen = []
+        answers = iter(replies)
+        seen: list[str] = []
 
         def respond(request: httpx.Request) -> httpx.Response:
             seen.append(request.content.decode())
-            stream = "".join(event(delta) for delta in next(batches))
-            return httpx.Response(200, text=stream + "data: [DONE]\n\n")
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        with (
-            patch.object(executor, "STYLE", "tools"),
-            patch.object(executor, "DESKTOP", False),
-            patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", return_value=b"frame"),
-            patch.object(executor, "looks_same", return_value=False),
-        ):
-            await agent.run("Sort by price")
-        self.assertEqual(page.mouse.click.await_count, 2)
-        self.assertIn("REFUSED", seen[-1])
-
-    async def test_a_control_clicked_over_and_over_ends_the_request(self) -> None:
-        """A scrolling panel moved the header, so only its name showed the loop."""
-        page = page_showing("Sort by")
-        agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
-        )
-        agent.may_act.set()
-        agent.table = [{"role": "button", "name": "Sort by", "rect": (0, 0, 1, 1)}]
-
-        def click(spot: int) -> list[dict]:
-            return [{"content": f"click {spot} {spot} Sort by\n"}]
-
-        batches = iter([click(spot) for spot in (100, 300, 500, 700, 900)])
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            stream = "".join(event(delta) for delta in next(batches))
+            stream = event({"content": next(answers)})
             return httpx.Response(200, text=stream + "data: [DONE]\n\n")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
             patch.object(executor, "STYLE", "line"),
             patch.object(executor, "DESKTOP", False),
+            patch.object(executor, "SETTLE_S", 0),
             patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", return_value=b"frame"),
-            patch.object(executor, "looks_same", return_value=False),
+            patch.object(agent, "screenshot", side_effect=frames),
         ):
-            result = await agent.run("Sort by price from high to low")
-        self.assertEqual(page.mouse.click.await_count, 3)
-        self.assertIn("Sort by", result)
+            result = await agent.run(task)
+        return page, result, seen
+
+    async def test_a_click_that_leads_back_to_the_same_screen_is_refused(
+        self,
+    ) -> None:
+        """A collapsible header was clicked open and shut over and over."""
+        shut, opened = frame(0), frame(255)
+        page, result, seen = await self.run_lines(
+            "Sort by price",
+            ["click 720 800 Sort by\n"] * 4,
+            [shut, opened, shut, opened, shut],
+            "Sort by",
+        )
+        self.assertEqual(page.mouse.click.await_count, 2)
+        self.assertIn("REFUSED", seen[3])
+        self.assertIn("Stopped", result)
+
+    async def test_clicks_that_make_progress_are_not_refused(self) -> None:
+        """A wizard's Next button sits on the same spot on every page."""
+        pages = [frame(shade) for shade in (0, 60, 120, 180, 240)]
+        page, result, _ = await self.run_lines(
+            "Finish the setup",
+            ["click 900 900 Next\n"] * 4 + ["done Set up\n"],
+            pages,
+            "Next",
+        )
+        self.assertEqual(page.mouse.click.await_count, 4)
+        self.assertEqual(result, "Set up")
+
+    async def test_one_target_clicked_too_often_ends_the_request(self) -> None:
+        pages = [frame(0, mark) for mark in range(9)]
+        page, result, _ = await self.run_lines(
+            "Add them all",
+            ["click 500 500 Add\n"] * 8,
+            pages,
+            "Add",
+        )
+        self.assertEqual(page.mouse.click.await_count, executor.MAX_SAME_CLICKS)
+        self.assertIn("Stopped", result)
 
     async def test_nameless_click_in_the_corner_is_rejected(self) -> None:
         """ "click 1 1" meant the button labelled 1, not the top left corner."""
-        page = page_showing("1")
-        agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        page, _, seen = await self.run_lines(
+            "One ticket",
+            ["click 1 1\n", "click 420 540 1\n", "done ok\n", "done ok\n"],
+            [frame(0), frame(0), frame(90), frame(90), frame(90)],
+            "1",
         )
-        agent.may_act.set()
-        replies = iter(["click 1 1\n", "click 420 540 1\n", "done ok\n", "done ok\n"])
-        seen = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            seen.append(request.content.decode())
-            stream = event({"content": next(replies)})
-            return httpx.Response(200, text=stream + "data: [DONE]\n\n")
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        with (
-            patch.object(executor, "STYLE", "line"),
-            patch.object(executor, "DESKTOP", False),
-            patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", return_value=b"frame"),
-            patch.object(executor, "looks_same", return_value=False),
-        ):
-            await agent.run("One ticket")
         self.assertEqual(page.mouse.click.await_count, 1)
         self.assertIn("corner of the screen", seen[1])
 
-    async def test_done_after_actions_that_went_through_ends_the_request(self) -> None:
+    async def test_done_after_actions_that_changed_the_screen_ends_the_request(
+        self,
+    ) -> None:
         """Looking again made the model play the new rightmost card each time."""
-        page = page_showing("Enemy")
-        agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        page, result, seen = await self.run_lines(
+            "Play the rightmost card",
+            ["key 5\nclick 500 500 Enemy\ndone Played it\n", "key 4\n"],
+            [frame(0), frame(200)],
+            "Enemy",
         )
-        agent.may_act.set()
-        replies = iter(["key 5\nclick 500 500 Enemy\ndone Played it\n", "key 4\n"])
-        calls = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            calls.append(request)
-            stream = event({"content": next(replies)})
-            return httpx.Response(200, text=stream + "data: [DONE]\n\n")
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        with (
-            patch.object(executor, "STYLE", "line"),
-            patch.object(executor, "DESKTOP", False),
-            patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", return_value=b"frame"),
-            patch.object(executor, "looks_same", return_value=False),
-        ):
-            result = await agent.run("Play the rightmost card")
         self.assertEqual(result, "Played it")
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(seen), 1)
 
-    async def test_clicking_through_the_refusal_ends_the_request(self) -> None:
-        """With "2 tickets" already ticked the model kept clicking the menu."""
-        page = page_showing("2 tickets")
-        agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+    async def test_done_after_actions_that_changed_nothing_looks_again(
+        self,
+    ) -> None:
+        """A click that went through but showed no effect does not count as done."""
+        page, result, seen = await self.run_lines(
+            "Submit the form",
+            ["click 500 500 Submit\ndone Submitted\n", "done Submitted\n"],
+            [frame(0), frame(0), frame(0)],
+            "Submit",
         )
-        agent.may_act.set()
-        replies = iter(["click 950 250 2 tickets\n"] * 6)
+        self.assertEqual(len(seen), 2)
+        self.assertIn("NOT CONFIRMED", seen[1])
 
-        def respond(request: httpx.Request) -> httpx.Response:
-            stream = event({"content": next(replies)})
-            return httpx.Response(200, text=stream + "data: [DONE]\n\n")
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        with (
-            patch.object(executor, "STYLE", "line"),
-            patch.object(executor, "DESKTOP", False),
-            patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", return_value=b"frame"),
-            patch.object(executor, "looks_same", return_value=False),
-        ):
-            result = await agent.run("Select two tickets")
-        self.assertEqual(page.mouse.click.await_count, 2)
+    async def test_a_refused_click_is_not_put_to_the_user(self) -> None:
+        """Asking to confirm a click and then refusing it would ignore the answer."""
+        replies = ["click 500 500 Submit\n"] * 3
+        with patch.object(Executor, "allowed", return_value=True) as allowed:
+            page, result, _ = await self.run_lines(
+                "Submit the form", replies, [frame(0)] * 3, "Submit"
+            )
+        self.assertEqual(page.mouse.click.await_count, 1)
+        self.assertEqual(allowed.await_count, 1)
         self.assertIn("Stopped", result)
+
+    async def test_a_repeated_click_still_reports_no_effect(self) -> None:
+        """The same-spot note used to hide that the second click changed nothing."""
+        _, _, seen = await self.run_lines(
+            "Search",
+            ["click 500 500 Go\n", "click 505 500 Search\n", "done ok\n"],
+            [frame(0)] * 3,
+        )
+        self.assertIn("same spot", seen[2])
+        self.assertEqual(seen[2].count("NO EFFECT"), 2)
 
 
 def test_same_spot_flags_a_repeated_coordinate_click() -> None:
