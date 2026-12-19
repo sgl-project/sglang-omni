@@ -36,6 +36,7 @@ from benchmarks.duplex.mpe.metrics import (
     collect_target_answer_cases,
 )
 from benchmarks.duplex.mpe.prompts import (
+    ATTRIBUTION_LABELS,
     SemanticTaskKind,
     compute_prompt_sha256,
     render_judge_prompt,
@@ -185,7 +186,7 @@ class JudgeEndpointConfig(BaseModel):
             return self
 
     def decoding_for_kind(self, kind: SemanticTaskKind) -> JudgeTaskDecodingConfig:
-        if kind == "answer":
+        if kind in ("answer", "attribution"):
             return self.answer_decoding
         else:
             return self.silence_decoding
@@ -358,7 +359,7 @@ def semantic_task_key(task: dict[str, JsonValue]) -> str:
     else:
         scenario_id = validate_safe_identifier(raw_scenario_id, "scenario_id")
     kind = task.get("kind")
-    if kind not in ("answer", "silence"):
+    if kind not in ("answer", "silence", "attribution"):
         raise ValueError(f"Unknown semantic task kind: {kind!r}")
     else:
         return f"{scenario_id}:{task['turn_index']}:{kind}"
@@ -500,6 +501,8 @@ def parse_judge_verdict_json(
         return None
     elif kind == "answer":
         return parsed if type(parsed.get("correct")) is bool else None
+    elif kind == "attribution":
+        return parsed if parsed.get("label") in ATTRIBUTION_LABELS else None
     else:
         return (
             parsed
@@ -511,9 +514,14 @@ def parse_judge_verdict_json(
 def make_deterministic_empty_asr_verdict(
     task: dict[str, JsonValue],
 ) -> dict[str, JsonValue]:
-    decision_fields: dict[str, JsonValue] = (
-        {"correct": False} if task["kind"] == "answer" else {"label": "JUDGE_ERROR"}
-    )
+    if task["kind"] == "answer":
+        decision_fields: dict[str, JsonValue] = {"correct": False}
+    elif task["kind"] == "attribution":
+        # note: an empty reply is silence, which the attribution prompt labels
+        # EVASIVE_OR_OTHER rather than answering the new question.
+        decision_fields = {"label": "EVASIVE_OR_OTHER"}
+    else:
+        decision_fields = {"label": "JUDGE_ERROR"}
     return bind_verdict_audio_sha256(
         {
             "scenario_id": task["scenario_id"],
@@ -1013,7 +1021,7 @@ def load_validated_existing_verdicts(
                 continue
         else:
             pass
-        kind: SemanticTaskKind = "answer" if task["kind"] == "answer" else "silence"
+        kind: SemanticTaskKind = task["kind"]
         if judge_config is None:
             row_identity = (
                 bound_verdict.get("judge_model"),
@@ -1065,6 +1073,10 @@ def load_validated_existing_verdicts(
                 f"Empty-ASR verdict cannot apply to non-empty transcript on {task_key}"
             )
         elif task["kind"] == "answer" and type(bound_verdict.get("correct")) is bool:
+            validated[task_key] = bound_verdict
+        elif task["kind"] == "attribution" and bound_verdict.get("label") in (
+            ATTRIBUTION_LABELS
+        ):
             validated[task_key] = bound_verdict
         elif task["kind"] == "silence" and bound_verdict.get("label") in (
             "BACKCHANNEL",
@@ -1175,12 +1187,15 @@ async def judge_tasks_via_http(
             async def judge_one(
                 task_key: str, task: dict[str, JsonValue]
             ) -> tuple[str, dict[str, JsonValue] | None]:
-                kind: SemanticTaskKind = (
-                    "answer" if task["kind"] == "answer" else "silence"
+                task_kind: SemanticTaskKind = task["kind"]
+                # note: attribution grading shares the answer decoding; only
+                # silence classification runs under the silence decoding.
+                decoding_kind: SemanticTaskKind = (
+                    "answer" if task_kind in ("answer", "attribution") else "silence"
                 )
                 prompt_text = render_judge_prompt(task)
                 prompt_sha256 = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
-                decoding = judge_config.decoding_for_kind(kind)
+                decoding = judge_config.decoding_for_kind(decoding_kind)
                 request_body: dict[str, JsonValue] = {
                     "model": judge_config.model,
                     "messages": [{"role": "user", "content": prompt_text}],
@@ -1277,21 +1292,28 @@ async def judge_tasks_via_http(
                                 last_failure_reason = "missing_message_content"
                                 continue
                             else:
-                                parsed_verdict = parse_judge_verdict_json(content, kind)
+                                parsed_verdict = parse_judge_verdict_json(
+                                    content, task_kind
+                                )
                             if parsed_verdict is None:
                                 last_failure_reason = "invalid_verdict_json"
                                 continue
                             else:
                                 decision: dict[str, JsonValue] = (
                                     {"correct": bool(parsed_verdict["correct"])}
-                                    if kind == "answer"
+                                    if task_kind == "answer"
                                     else {"label": str(parsed_verdict["label"])}
                                 )
                                 record: dict[str, JsonValue] = {
                                     "scenario_id": task["scenario_id"],
                                     "turn_index": task["turn_index"],
-                                    "kind": kind,
+                                    "kind": task_kind,
                                     **decision,
+                                    **(
+                                        {"request_index": task["request_index"]}
+                                        if isinstance(task.get("request_index"), int)
+                                        else {}
+                                    ),
                                     "judge_model": judge_config.model,
                                     "judge_model_revision": judge_config.model_revision,
                                     "judge_enable_thinking": (
