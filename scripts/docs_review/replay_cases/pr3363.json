@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3363-dev30",
+    "pull_request_number": 3363,
+    "base_commit_sha": "7392fa0630fc9001fc3e488f470f885c79ef3b32",
+    "head_commit_sha": "18b0530ff34d3fab2c89205a9c209f46605e6ae3",
+    "review_cutoff_time": "2026-10-30T11:07:41Z",
+    "split": "calibration",
+    "title": "docs: add native MLX quickstart",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-30T11:07:41Z",
+        "body": "## Motivation\nThe MLX sidebar entry currently leads with contribution rules and includes CI details. New users also need a supported-model overview, environment requirements, and a minimal build-and-run path.\n\n## Changes\n- Reframe the page as the entry point for the native Apple Silicon MLX runtime and distinguish it from the Torch/MPS path.\n- Summarize supported model families and tasks.\n- Add environment requirements and a Qwen3-ASR 0.6B 4-bit quickstart covering checkpoint download, native build, health check, and transcription.\n- Move contribution guidance after the usage guide and link CI details to the Developer Reference.\n\n## Validation\n- Reviewed native build scripts, model pins, server arguments, and API behavior against repository sources.\n- Documentation build and execution on Apple Silicon are pending; the quickstart has not yet been run on a Mac.\n\nRefs #2839\nRefs #2537"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/7392fa0630fc9001fc3e488f470f885c79ef3b32...18b0530ff34d3fab2c89205a9c209f46605e6ae3",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DUPLICATE"
+    ]
+  }
+]

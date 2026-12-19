@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr5099-dev30",
+    "pull_request_number": 5099,
+    "base_commit_sha": "b287191d2310753e8774aa9a9f9a177bc7bb7aef",
+    "head_commit_sha": "e2616dc0d01c56fc0f4e002fddc1d947c3a53a63",
+    "review_cutoff_time": "2026-12-08T01:41:06Z",
+    "split": "calibration",
+    "title": "docs: fix NPU installation guide link in fun_asr cookbook",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-08T01:41:06Z",
+        "body": "The [NPU installation guide](../get_started/installation_npu.md) link in `docs/cookbook/fun_asr.md` 404s \u2014 the file lives at `docs/other_platforms/installation_npu.md`. Other NPU cookbooks (arkasr.md, dots_tts.md, fun_cosyvoice3.md) already use the correct `../other_platforms/installation_npu.md` path."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/b287191d2310753e8774aa9a9f9a177bc7bb7aef...e2616dc0d01c56fc0f4e002fddc1d947c3a53a63",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
+  }
+]

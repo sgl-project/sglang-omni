@@ -1,0 +1,26 @@
+[
+  {
+    "sample_id": "pr4517-clean",
+    "pull_request_number": 4517,
+    "base_commit_sha": "9940b7a150c31a72d3829bc728f6d10a07a9473a",
+    "head_commit_sha": "59cb2145ad5757dddfeead94727be032880025fb",
+    "review_cutoff_time": "2026-11-23T04:22:42Z",
+    "split": "calibration",
+    "title": "[Voxt] 2.1.3 release: bring in main (#4510) and pass 2.1.3 to the preflight example",
+    "merged_at": "2026-11-23T04:22:42Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-23T03:50:37Z",
+        "body": "Follow-up for #4476, targeting its branch. Merging this updates #4476, which then stays the 2.1.3 release PR.\n\n## What it does\n\n- Merges current `main` into the 2.1.3 release branch. It applies cleanly. The entries that #4510 added to `## [Unreleased]` on main land in the `## [2.1.3]` section, including \"Check for Updates finds new versions again\".\n- Changes the preflight example in `Voxt/AGENTS.md` from `2.1.2` to `2.1.3`, as the review on #4476 asked.\n\n## Checks run\n\n- `scripts/release-preflight.sh 2.1.3` reports version, changelog and links as ok. The `pulls` note names #4510 #4509 #4451 #4455 #4330 #4417 #4413 #4355 #4410 #4408 #4405, which CHANGELOG.md does not name by number. Most of their entries came in through #4510 without a PR number.\n- `CGO_ENABLED=0 go test -count=1 -run 'TestDownloadLinks|Changelog' .` passes in `Voxt/`.\n\nNot run: the full test suite and Mac CI on this branch.\n\n\ud83e\udd16 Generated with [Claude Code](https://claude.com/claude-code)\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4517",
+    "tags": []
+  }
+]

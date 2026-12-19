@@ -1,0 +1,77 @@
+[
+  {
+    "sample_id": "pr4309-clean",
+    "pull_request_number": 4309,
+    "base_commit_sha": "22bf41ef53a2565fcca65fc2b7b29e056fba1310",
+    "head_commit_sha": "4993fc358756f4d932313c6a05582e2e3ef6a97a",
+    "review_cutoff_time": "2026-11-22T13:27:00Z",
+    "split": "calibration",
+    "title": "[Docs] Refactor the Fish Audio Drama 3 cookbook (D8/D11)",
+    "merged_at": "2026-11-22T13:27:00Z",
+    "labeled_defects": [
+      {
+        "defect_id": "f90b0597031",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/fishaudio_drama3.md",
+        "line_start": 142,
+        "line_end": 148,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The page tells readers to pass previous_takes, but the request handling does not support that field.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      },
+      {
+        "defect_id": "fdec0cb05bd",
+        "rule_id": null,
+        "file_path": "docs/cookbook/fishaudio_drama3/tuning.md",
+        "line_start": 44,
+        "line_end": 44,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Reviewer finding judged not a defect: Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The 0.70 versus 0.65 mismatch predates this PR; the PR moved the text and did not introduce it.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-19T14:56:04Z",
+        "body": "## Motivation\n\nPart of the cookbook cleanup in #2839 (D8 dedup, D11 readability), tracked for Drama 3 in #3926. The Fish Audio Drama 3 page had grown to 437 lines with tuning, benchmark tables, MLX and limit details interleaved with the quick start. This PR moves it to the layout the Qwen3-TTS cookbook already uses (#3675, #3737): a short main page that gets a reader from install to first audio, and four linked subpages for everything else.\n\n## Modifications\n\n- `docs/cookbook/fishaudio_drama3.md`: rewritten to the Qwen3-TTS section order (Prerequisites, Server Configuration, Synthesizing Speech, Choose a model, Voice modes, Streaming, Common options, Known limitations, Advanced Guides). Every bash block is byte-identical to the previous page; the only new command is the `curl -i /health` readiness check that the Qwen3-TTS page uses. All 22 old heading anchors are kept as `<span id>` targets so existing links still resolve.\n- New subpages under `docs/cookbook/fishaudio_drama3/`, each with `orphan: true` and a back link: `tuning.md` (deployment performance, TP, concurrency, defaults, kernel fallbacks, incremental codec), `reference.md` (serving limits, int4 weight layout), `platforms.md` (native MLX), `benchmarks.md` (Tables 1 to 4, MLX parity). Text is moved, not rewritten.\n- `docs/basic_usage/tts.md`: add Drama 3 to the supported TTS models table.\n- `scripts/check_doc_style.py`: exempt the four subpages from the toctree check, as for `qwen3_tts/`.\n- `docs/cookbook/whisper_asr.md`: repoint the two Ascend NPU installation links at `other_platforms/`. This duplicates the Whisper half of #3969; the Drama 3 half of that PR is covered by the refactor. Happy to drop this commit if #3969 lands first.\n\nDocumentation only. No inference was run; no measurement or claim was changed. The speaker tag wording is unchanged pending #3381 / #3382. Open PRs #2997, #3718 and #3780 touch sections that moved to subpages and will need a trivial rebase.\n\nValidation: `pre-commit` doc hooks, `check_doc_headings.py` and `check_doc_style.py` pass; Sphinx builds with no warnings on the changed pages; every relative link and anchor across the five pages resolves.\n\n## Related Issues\n\nRelated to #3926, #2839.\n\n## Accuracy Test\n\nN/A: documentation only. No model, kernel or test code changes. Every launch and request command is byte-identical to the current page, split or moved but not edited. The one added command is the `curl -i /health` readiness check from the Qwen3-TTS page; it was not run for this PR, and no measurement or behaviour claim was changed. Speaker tag wording is left as is pending #3381 / #3382.\n\n## Benchmark & Profiling\n\nN/A for runtime performance. The measurable effect is on the page:\n\n| | Before | After |\n|---|---|---|\n| Main page | 436 lines | 221 lines |\n| Subpages (tuning, reference, platforms, benchmarks) | 0 | 324 lines |\n| Bash blocks on the main page | 12 | 7 |\n| Previous heading anchors still resolving | 22 | 22 |\n\nThe removed streaming request now links to the shared raw WAV and PCM examples (#3920). Sphinx builds with no warnings on the changed pages, `check_doc_headings.py` and `check_doc_style.py` pass, and every relative link and anchor across the five pages resolves. \n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Update documentation / docstrings / example tutorials as needed."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4309",
+    "tags": []
+  },
+  {
+    "sample_id": "pr4309-dev30",
+    "pull_request_number": 4309,
+    "base_commit_sha": "22bf41ef53a2565fcca65fc2b7b29e056fba1310",
+    "head_commit_sha": "5ddfcb8e2c1afe49e27288bf06dd757d5b503583",
+    "review_cutoff_time": "2026-11-22T12:58:22Z",
+    "split": "calibration",
+    "title": "[Docs] Refactor the Fish Audio Drama 3 cookbook (D8/D11)",
+    "merged_at": "2026-11-22T13:27:00Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-19T14:56:04Z",
+        "body": "## Motivation\n\nPart of the cookbook cleanup in #2839 (D8 dedup, D11 readability), tracked for Drama 3 in #3926. The Fish Audio Drama 3 page had grown to 437 lines with tuning, benchmark tables, MLX and limit details interleaved with the quick start. This PR moves it to the layout the Qwen3-TTS cookbook already uses (#3675, #3737): a short main page that gets a reader from install to first audio, and four linked subpages for everything else.\n\n## Modifications\n\n- `docs/cookbook/fishaudio_drama3.md`: rewritten to the Qwen3-TTS section order (Prerequisites, Server Configuration, Synthesizing Speech, Choose a model, Voice modes, Streaming, Common options, Known limitations, Advanced Guides). Every bash block is byte-identical to the previous page; the only new command is the `curl -i /health` readiness check that the Qwen3-TTS page uses. All 22 old heading anchors are kept as `<span id>` targets so existing links still resolve.\n- New subpages under `docs/cookbook/fishaudio_drama3/`, each with `orphan: true` and a back link: `tuning.md` (deployment performance, TP, concurrency, defaults, kernel fallbacks, incremental codec), `reference.md` (serving limits, int4 weight layout), `platforms.md` (native MLX), `benchmarks.md` (Tables 1 to 4, MLX parity). Text is moved, not rewritten.\n- `docs/basic_usage/tts.md`: add Drama 3 to the supported TTS models table.\n- `scripts/check_doc_style.py`: exempt the four subpages from the toctree check, as for `qwen3_tts/`.\n- `docs/cookbook/whisper_asr.md`: repoint the two Ascend NPU installation links at `other_platforms/`. This duplicates the Whisper half of #3969; the Drama 3 half of that PR is covered by the refactor. Happy to drop this commit if #3969 lands first.\n\nDocumentation only. No inference was run; no measurement or claim was changed. The speaker tag wording is unchanged pending #3381 / #3382. Open PRs #2997, #3718 and #3780 touch sections that moved to subpages and will need a trivial rebase.\n\nValidation: `pre-commit` doc hooks, `check_doc_headings.py` and `check_doc_style.py` pass; Sphinx builds with no warnings on the changed pages; every relative link and anchor across the five pages resolves.\n\n## Related Issues\n\nRelated to #3926, #2839.\n\n## Accuracy Test\n\nN/A: documentation only. No model, kernel or test code changes. Every launch and request command is byte-identical to the current page, split or moved but not edited. The one added command is the `curl -i /health` readiness check from the Qwen3-TTS page; it was not run for this PR, and no measurement or behaviour claim was changed. Speaker tag wording is left as is pending #3381 / #3382.\n\n## Benchmark & Profiling\n\nN/A for runtime performance. The measurable effect is on the page:\n\n| | Before | After |\n|---|---|---|\n| Main page | 436 lines | 221 lines |\n| Subpages (tuning, reference, platforms, benchmarks) | 0 | 324 lines |\n| Bash blocks on the main page | 12 | 7 |\n| Previous heading anchors still resolving | 22 | 22 |\n\nThe removed streaming request now links to the shared raw WAV and PCM examples (#3920). Sphinx builds with no warnings on the changed pages, `check_doc_headings.py` and `check_doc_style.py` pass, and every relative link and anchor across the five pages resolves. \n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Update documentation / docstrings / example tutorials as needed."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/22bf41ef53a2565fcca65fc2b7b29e056fba1310...5ddfcb8e2c1afe49e27288bf06dd757d5b503583",
+    "tags": [
+      "dev30",
+      "dev30-original:holdout",
+      "dev30:DOCS_GUIDE"
+    ]
+  }
+]

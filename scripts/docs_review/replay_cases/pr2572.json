@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr2572-dev30",
+    "pull_request_number": 2572,
+    "base_commit_sha": "014e9eb76f93f174f25aa3d287a80ee1fb18db89",
+    "head_commit_sha": "97413c4544167a76bc5e00f979d0b9bc81888fef",
+    "review_cutoff_time": "2026-10-06T07:19:54Z",
+    "split": "calibration",
+    "title": "[Docs] Launch the MiniCPM-o browser demo from the cookbook",
+    "merged_at": "2026-10-08T05:49:19Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-06T07:19:54Z",
+        "body": "## Motivation\n\nThe MiniCPM-o full-duplex demo merged in #2377, but its launch steps lived in `playground/realtime/README.md`, separate from the cookbook. This makes the [MiniCPM-o cookbook](https://sgl-project.github.io/sglang-omni/cookbook/minicpm_o.html) the one place to launch MiniCPM-o, including the browser demo.\n\n## Modifications\n\n- `docs/cookbook/minicpm_o.md`: add a short Browser demo section, and condense the voice cloning and full-duplex protocol sections to the fields a client needs.\n- Remove `playground/realtime/README.md`, whose launch steps duplicated the cookbook. The page code is unchanged.\n- Point `playground/README.md` and `examples/full_duplex/README.md` at the cookbook.\n\n## Accuracy Test\n\nDocs only. On one H100 (main at 014e9eb7 plus this change):\n\n- The full-duplex launch command and the capabilities check work.\n- The browser demo works, including microphone and camera through an SSH tunnel.\n- The documented session settings behave as described:\n  - reference voice and sampling are applied;\n  - an unknown sampling field is rejected;\n  - `max_slice_nums` lowers the frames-per-unit limit;\n  - camera frames are understood;\n  - connections beyond `max_sessions` get HTTP 503.\n- Voice cloning on the chat endpoint changes the output voice.\n\n`pre-commit` passes on the changed files, and a local Sphinx build adds no warnings for them.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests. (docs only)\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed. (docs only)\n\n\ud83e\udd16 Generated with [Claude Code](https://claude.com/claude-code)\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/014e9eb76f93f174f25aa3d287a80ee1fb18db89...97413c4544167a76bc5e00f979d0b9bc81888fef",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DROPPED_REQUIREMENT"
+    ]
+  }
+]

@@ -1,0 +1,31 @@
+[
+  {
+    "sample_id": "pr5276-clean",
+    "pull_request_number": 5276,
+    "base_commit_sha": "1b604a55df239f3b6c4d537a02e2e11b3397f367",
+    "head_commit_sha": "7570346f358f492ca22ac8d5eb8ef9c315cbf2e0",
+    "review_cutoff_time": "2026-12-15T08:36:02Z",
+    "split": "held_out",
+    "title": "[CI] Rename ci-approved to approved-to-run-ci and skip hardware authorization for lint-only runs",
+    "merged_at": "2026-12-15T08:36:02Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-15T07:27:58Z",
+        "body": "## Motivation\n\nThe green `ci-approved` label can read like a passing check or a code review. It grants permission to run protected CI on a PR. Today, a maintainer who asks for lint alone can also grant access to hardware that the request never uses.\n\n## Modifications\n\n- Use `approved-to-run-ci` for authorization, revocation, reruns, Docs Preview and bot messages. Keep the existing `/approve-ci` command, permission keys and `ci/run-ci-approved` commit status.\n- Keep `/tag-and-rerun-ci unit-test` as the one-step path for maintainers. It grants permission and selects `run-unit-test-ci-only`. Protected stages still require the configured commit checks. Sidebar stage labels only select tests.\n- For `/tag-and-rerun-ci lint`, check the comment author and tag/rerun permissions. Add only `run-lint-only` and retry the existing Omni CI gate when lint is the sole selection. Skip the Sec-Bot audit for pure lint. Preserve existing grants and leave preselected hardware workflows alone. Explicit mixed requests still need normal authorization.\n- Update the CI guide and PR template. Cover legacy labels, comment provenance, revocation, mixed selections and reruns of older workflows.\n\n## Rollout\n\nLet old runs finish or cancel them before retiring the old label. The new checks ignore `ci-approved`. Reauthorize affected fork PRs once on fresh runs with the new workflow definition. Avoid renaming the existing repository label in place.\n\n## Related Issues\n\nFollows #5014 and #5223.\n\n## Contributor checklist\n\n- Purpose: Clarify what the PR label grants and avoid granting hardware access for lint alone.\n- Reviewed the final diff: yes\n- Checks: `python3 -m pytest tests/unit_test/ci tests/unit_test/scripts/test_asr_ci_labels.py tests/unit_test/scripts/test_xpu_ci_model_labels.py -q --tb=short` passed all 291 tests. `pre-commit run --files <changed files>` passed all 18 applicable checks. `git diff --check` passed.\n- Untested: Live GitHub event delivery, Sec-Bot, Docs Preview deployment and self-hosted hardware.\n- Performance: not applicable"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-15T08:27:00Z",
+        "body": "0xtoward commented:\n\n/approve-ci 7570346f358f492ca22ac8d5eb8ef9c315cbf2e0 --force"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5276",
+    "tags": []
+  }
+]

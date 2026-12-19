@@ -1,0 +1,51 @@
+[
+  {
+    "sample_id": "pr3258-clean",
+    "pull_request_number": 3258,
+    "base_commit_sha": "8cc9c883af1691f5089486899169269f24d29c33",
+    "head_commit_sha": "81cd0a379a7357b96fd67f448b19deb9634da205",
+    "review_cutoff_time": "2026-11-27T05:48:21Z",
+    "split": "held_out",
+    "title": "[Cascade] Prefer an explicit dialog language over the recognizer's (B3)",
+    "merged_at": "2026-11-27T05:48:21Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-27T12:37:23Z",
+        "body": "<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\r\n\r\n## Motivation\r\n\r\nB3 in #2994: prefer an explicit session language, and otherwise establish a consistent initial language rather than changing it on every uncertain ASR result. This PR covers the explicit session language part noted as not covered in #3193.\r\nToday `dialog` has no language option. The session language comes only from the recognizer: since #3193 it is the language of the last utterance with at least 3 words or 3 Chinese, Japanese or Korean characters. Until such an utterance arrives the session has no language, so a short first utterance is passed to the model as is, and the note #3193 adds to short utterances (\"Reply in {language}, the language of this conversation; ...\") cannot be added.\r\nThis happens in practice. Qwen3-ASR-1.7B transcribed a 0.3 s \"\u55ef\u3002\" as \"\u3046\u3093\u3002\" with language `Japanese`, and Qwen3-4B-Instruct-2507 answered \"\u3046\u3093\u3002\" in all 20 runs.\r\n\r\n<!-- Explain the purpose of this PR and the goals it aims to achieve. -->\r\n\r\n## Modifications\r\n\r\n- `DialogConfig`: add `language: str = \"\"`.\r\n- `Dialog.respond`: a clear utterance carries the language the recognizer heard (`self.language`), while a shorter utterance leaves `self.language` unchanged and carries `config.language` when set, otherwise `self.language`. When the recognizer heard another language in a short utterance, or named none while `config.language` is set, that turn's latest user message gets the reply-language note, including on the first turn.\r\n- `Dialog` still records the recognizer's language from clear utterances, so clearing `dialog.language` mid-session (a `nodes` entry in a `/v1/session` `configure`) falls back to it.\r\n- `OpenAISpeechSynthesizerConfig` and `ComponentGraphConfig.check_languages`: add `supported_languages: tuple[str, ...] = QWEN3_TTS_LANGUAGES` on `openai_speech` and validate at startup and on `/v1/session` `configure` that every `dialog`'s `language` is one of the `supported_languages` of every `openai_speech` node.\r\n- Removed the duplicated `is_short_switch` assignment left by the merge of #3193 (review comment).\r\n- Docs: `dialog.language`, `openai_speech.supported_languages`, and the validation rule in `full_duplex_guide.md`, plus the `Dialog` and `OpenAISpeechSynthesizerConfig` docstrings.\r\n\r\n<!-- Describe the changes made in this PR. -->\r\n\r\n## Related Issues\r\n\r\nB3 in #2994; coordinates with #3193.\r\n\r\n<!-- Link to any related issues here. e.g. \"Fixes #123\" or \"Closes #456\" -->\r\n\r\n## Accuracy Test\r\n\r\n**Unit tests**: `pytest tests/unit_test/models/test_streaming_cascade.py` (236 passed). `pre-commit run` passes on the changed files.\r\n**Reply language with and without `dialog.language`**\r\nSetup: one H20 per model, `Qwen3-4B-Instruct-2507` and `Qwen3.8-27B` (`--reasoning-parser qwen3`, `enable_thinking: false`), served with sglang and called with the same request the cascade sends (server default sampling, `max_tokens: 512`, the bundled profiles' system prompt). The prompts are built by the real `dialog` component from the transcript and the recognizer language in each row. Each row is 20 requests. The reply language is judged by script: kana means Japanese, otherwise more Chinese characters than Latin words means Chinese.\r\nThe numbers are replies in the wanted language, with `dialog.language` set / left empty (empty is the behavior on main).\r\n| User says (recognizer language) | `dialog.language` | Wanted | Qwen3-4B | Qwen3.8-27B |\r\n| --- | --- | --- | --- | --- |\r\n| First turn \"\u3046\u3093\u3002\" (Japanese) | Chinese | Chinese | 20 / 0 | 19 / 0 |\r\n| First turn \"Okay.\" (English) | Chinese | Chinese | 20 / 0 | 18 / 0 |\r\n| First turn \"\u55ef\u3002\" (Chinese) | English | English | 20 / 0 | 20 / 7 |\r\n| \"Yeah.\" (English) after a Chinese turn | Chinese | Chinese | 20 / 20 | 20 / 18 |\r\n| \"What's the weather like today?\" (English) | Chinese | English | 20 / 20 | 20 / 20 |\r\n| \"\u8bf7\u7528\u4e2d\u6587\u56de\u7b54\uff1a\u4eca\u5929\u5929\u6c14\u600e\u4e48\u6837\uff1f\" (Chinese) | English | Chinese | 20 / 20 | 20 / 20 |\r\n| \"\u628a\u8fd9\u53e5\u8bdd\u7ffb\u8bd1\u6210\u4e2d\u6587\uff1aThe weather is nice today.\" (Chinese) | English | Chinese | 20 / 20 | 14 / 15 |\r\n| \"Translate into Chinese: The weather is nice today.\" (English) | English | Chinese | 20 / 20 | 15 / 9 |\r\n- The first three rows are the change: without a session language the model follows the misheard short utterance.\r\n- The rest show that explicit requests and full utterances in another language are not overridden.\r\n- The 27B misses on the translation rows are refusals such as \"I'm unable to translate that into Chinese in this context\", with or without the option.\r\n- 27B occasionally returned an empty reply after the short-utterance note, with or without this option; I will look into it separately.\r\n\r\n## Benchmark & Profiling\r\n\r\nOnly string checks and one config field lookup per turn in `Dialog.respond`; no extra LLM request on the turn path.\r\n\r\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\r\n\r\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\r\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-12T03:59:07Z",
+        "body": "evanderfff123-boop commented:\n\nHi @AkazaAkane, I've finished fixing it. If you have a moment, could you please take another look?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-19T03:22:50Z",
+        "body": "evanderfff123-boop commented:\n\nHi, @AkazaAkane. I've already fixed my code according to the review comments. Could you please take another look when you have a chance?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T06:56:36Z",
+        "body": "AkazaAkane commented:\n\n@evanderfff123-boop approved, please resolve conflict and wait for CI runs. "
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-24T04:16:29Z",
+        "body": "AkazaAkane commented:\n\n@evanderfff123-boop please resolve conflict and then stop merging main branch. Just wait for CI to pass."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-24T04:21:26Z",
+        "body": "evanderfff123-boop commented:\n\n> @evanderfff123-boop please resolve conflict and then stop merging main branch. Just wait for CI to pass.\r\n\r\nOkay, okay, I'm sorry."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3258",
+    "tags": []
+  }
+]

@@ -1,0 +1,41 @@
+[
+  {
+    "sample_id": "pr5237-r1",
+    "pull_request_number": 5237,
+    "base_commit_sha": "ef7d3106e0aa0d900faf9151c34276e487d5becf",
+    "head_commit_sha": "4703852f86b27bff56845ac2b5fb40b6189dec9b",
+    "review_cutoff_time": "2026-12-13T14:38:21Z",
+    "split": "held_out",
+    "title": "[Intel-XPU][MAGENTA-RT3] Serve Magenta RealTime 3 on Intel XPU",
+    "merged_at": "2026-12-15T05:13:28Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4904598419",
+        "rule_id": "CLAIMS_HAVE_EVIDENCE",
+        "file_path": "docs/other_platforms/installation_xpu.md",
+        "line_start": 1230,
+        "line_end": 1230,
+        "accepted_rule_ids": [
+          "PERFORMANCE_EVIDENCE",
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "defect",
+        "note": "43 ms per 40 ms frame explains at most about 2.3 s of lag over 30 s, not p50 6.1 s and p99 12.0 s; the step quoted looks like the offline step, not the live one.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5237#discussion_r4904598419"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-13T05:35:21Z",
+        "body": "## Motivation\n\nMagenta RealTime 3 loads and serves on Intel XPU unchanged, but its output is not reproducible there. oneDNN's default float32 matmul gives the SpectroStream decoder's 2560-wide shortcut a different result on each run, which moves decoded samples by up to 3e-5 and flips int16 output steps. Every serving test that asserts byte-exact output fails on XPU at `main`: four of the five realtime tests and the offline-equals-live test.\n\n## Modifications\n\n`use_reference_convolutions` sets `torch.backends.mkldnn.deterministic = True` on XPU, beside the cuDNN pins it already sets on CUDA. It costs about 0.5 ms of the 43 ms frame step. Nothing else needed a change: the language model loads in bfloat16 and its frame graph captures through the XPU graph backend, and the codec and MusicCoCa run in float32 on the card, the codec steps eager because an XPU graph cannot capture their FFT.\n\n| File | Change |\n|---|---|\n| `sglang_omni/models/magenta_rt3/stages.py` | turn on oneDNN's deterministic mode on XPU |\n| `docs/other_platforms/installation_xpu.md` | a Magenta RealTime 3 section: launch, the real-time limit, measurements |\n| `docs/cookbook/magenta_rt3.md` | a one-line pointer to that section |\n\n## Accuracy Test\n\nOne Arc Pro B60 (23.91 GiB), torch 2.14.0+xpu, SGLang 1.0.0, `MAGENTA_RT3_MODEL_PATH` set to a local copy at the pinned revision:\n\n| Test | `main` | This PR |\n|---|---|---|\n| `test_magenta_rt3_serving.py::test_a_30_second_session_returns_stereo_accompaniment` | passed | passed |\n| `test_magenta_rt3_serving.py::test_a_mono_session_hears_the_downmix_of_a_duplicated_stereo_session` | failed | passed |\n| `test_magenta_rt3_serving.py::test_a_control_change_applies_on_the_next_frame` | failed | passed |\n| `test_magenta_rt3_serving.py::test_concurrent_sessions_match_each_alone_and_a_reopen_repeats` | failed | passed |\n| `test_magenta_rt3_serving.py::test_text_style_prompts_steer_the_session_and_replay_exactly` | failed | passed |\n| `test_magenta_rt3_offline.py::test_offline_output_is_the_live_stream_aligned` | failed | passed |\n| `test_magenta_rt3_offline.py::test_any_rate_mono_or_stereo_recording_returns_48_khz_stereo` | passed | passed |\n| `tests/unit_test/magenta_rt3` (CPU) | 71 passed | 71 passed |\n\nAgainst the same code on the CPU, MusicCoCa's style tokens match on three prompts, the codec's encoded codes match on every frame, the decoded audio is 116 dB SNR from the CPU's, and the language model's teacher-forced argmax agrees on 96.3% of codes.\n\n## Benchmark & Profiling\n\nOne card does not keep up with the 25 Hz frame rate. A frame step takes about 43 ms against the 40 ms frame (language-model graph 29 ms, eager codec 12 ms), so a live session's output falls behind its input. An offline request takes 1.07 times its length.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## Contributor checklist\n\n- Purpose: make Magenta RealTime 3's output reproducible on Intel XPU, so its realtime and offline serving tests pass there.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files <the three files>` passed. The two accelerator modules above passed on a B60; `tests/unit_test/magenta_rt3` passed on the CPU.\n- Untested: CUDA and ROCm (no card here); the new branch is XPU-only.\n- Performance: see above; this change adds no CUDA work and claims no CUDA speed difference.\n\ncc: @siju-samuel\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5237#discussion_r4904598419",
+    "tags": []
+  }
+]

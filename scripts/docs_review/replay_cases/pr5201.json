@@ -1,0 +1,41 @@
+[
+  {
+    "sample_id": "pr5201-clean",
+    "pull_request_number": 5201,
+    "base_commit_sha": "b6f6958d40bfdddcf38c1e3ea216b9e8eb95059d",
+    "head_commit_sha": "1f777e035645fab5808ed0402c0e07039e436098",
+    "review_cutoff_time": "2026-12-14T07:45:40Z",
+    "split": "held_out",
+    "title": "[Serve] Log per-service and phase startup timings",
+    "merged_at": "2026-12-14T07:45:40Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-11T17:59:28Z",
+        "body": "## Motivation\n\nLong server startups in cascaded and native pipelines are hard to attribute from standard logs alone because each service and startup phase finishes without its elapsed duration, and no single ready line breaks down how long external services, the pipeline, and HTTP setup plus warmup each took. This change records monotonic wall-clock durations for every external service and logs a structured startup summary at server readiness.\n\n## Modifications\n\n- Record per-service readiness duration and reused-versus-started status in `ServiceProcesses` (`sglang_omni/serve/services.py`), log each service duration on readiness, and emit a declaration-ordered `services startup summary` line when startup finishes.\n- Time contiguous startup phases in `run_server` and `warm_up_server` (`sglang_omni/serve/launcher.py`), adding the elapsed duration to the pipeline started log and invoking `on_server_ready` to log `Server ready for '<model>' in <total> s (services=<s> s, pipeline=<s> s, http_setup_and_warmup=<s> s)` right when `app.state.server_status` transitions to `ServerStatus.UP` before `freeze_serving_gc()`.\n- Document the updated startup log format in the full-duplex deployment guide (`docs/developer_reference/full_duplex_guide.md`).\n- Cover sequential service timing records, declaration-ordered summary formatting under `gpu_aware` overlap, and contiguous `run_server` phase timings with `ServerStatus.UP` before `freeze_serving_gc` (with warmup skipped and enabled) in the service and launcher unit suites (`tests/unit_test/serve/test_launch_services.py`, `tests/unit_test/pipeline/test_ipc.py`).\n\n## Tests\n\n- `pytest tests/unit_test/serve/test_launch_services.py tests/unit_test/pipeline/test_ipc.py`\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-13T06:57:29Z",
+        "body": "0xtoward commented:\n\nUpdated warmup log wording and simplified tests. @charliechenye"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-14T07:22:26Z",
+        "body": "charliechenye commented:\n\n/tag-and-rerun-ci unit"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-14T07:23:53Z",
+        "body": "charliechenye commented:\n\n/approve-ci"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5201",
+    "tags": []
+  }
+]

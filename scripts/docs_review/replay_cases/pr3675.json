@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3675-dev30",
+    "pull_request_number": 3675,
+    "base_commit_sha": "376ad68c61c9cad5010d051ce1cd71758920569e",
+    "head_commit_sha": "c4b851b44d76aa08d2e3deb8c4d48e3f4548385a",
+    "review_cutoff_time": "2026-11-08T16:15:03Z",
+    "split": "calibration",
+    "title": "[Docs] Focus Qwen3-TTS cookbook on model usage",
+    "merged_at": "2026-11-09T07:17:35Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-08T16:15:03Z",
+        "body": "## Motivation\n\nThe Qwen3-TTS cookbook repeats shared HTTP and streaming instructions, while VoiceDesign setup and request requirements are scattered in the general TTS guide. Keep transport guidance in the shared guide and make the cookbook the place for Qwen-specific behavior.\n\n## Modifications\n\n- Replace the generic curl, Python and streaming tutorials with links to TTS Model Usage and concise model-specific request payloads.\n- Keep Base reference cloning and precomputed speaker embeddings, CustomVoice speakers, incremental streaming, chunk ramps, stateful decoding and benchmark details.\n- Add a VoiceDesign launch command and request payload alongside its requirements.\n- Preserve the existing Streaming heading and give the first-audio chunk ramp a real anchor.\n\nThis PR only changes the Qwen3-TTS cookbook. Other model cookbooks are outside its scope. Both this branch and #3674 target `main`; the shared-guide links point to the existing page so they work independently of merge order.\n\n## Related Issues\n\nRefs #2839 and #3674. The shared-streaming work in #3143 also touches this cookbook, and #1630 proposes broader documentation restructuring; maintainers should coordinate before merging.\n\n## Validation\n\n- `pre-commit run --all-files` passed.\n- `sphinx-build -b html -n --keep-going docs <output>` passed with 58 warnings, one fewer than the unmodified base after fixing the existing chunk-ramp anchor.\n- Parsed all Python and JSON examples in the cookbook and checked the rendered Streaming, speaker-embedding, chunk-ramp and VoiceDesign anchors.\n- `git diff --check` passed.\n\nNo model inference, speech accuracy evaluation, or performance benchmark was run for this documentation-only change.\n\n## Checklist\n\n- [x] Format changed files according to pre-commit.\n- [x] Update documentation as needed.\n- [ ] For reviewers: remove yourself as a co-author if you only assist with merging.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/376ad68c61c9cad5010d051ce1cd71758920569e...c4b851b44d76aa08d2e3deb8c4d48e3f4548385a",
+    "tags": [
+      "dev30",
+      "dev30-original:holdout",
+      "dev30:DOC_DROPPED_REQUIREMENT"
+    ]
+  }
+]

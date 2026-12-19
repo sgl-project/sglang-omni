@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr4971-dev30",
+    "pull_request_number": 4971,
+    "base_commit_sha": "2a3e6a6db1ffcee188f34fbc095dd20604ef7030",
+    "head_commit_sha": "4557b461e084d1faf30a53adacfdda9bb9799362",
+    "review_cutoff_time": "2026-12-04T06:34:35Z",
+    "split": "calibration",
+    "title": "[Docs] refactor MOSS-Transcribe-Diarize cookbook",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-04T06:34:35Z",
+        "body": "## Motivation\n\nThis PR is part of #3926 (D8 deduplication and D11 readability). The MOSS-Transcribe-Diarize cookbook repeats the Python request example in ASR Model Usage (D8). It also combines several request parameter rules in one paragraph (D11), and its response format table omits `srt` and `vtt`.\n\n## Modifications\n\n- **Shared transcription request** \u2014 Replace the duplicated Python request with a link to the [shared transcription example in ASR Model Usage](https://github.com/sgl-project/sglang-omni/blob/main/docs/basic_usage/asr.md#basic-transcription). Keep the MOSS model ID, `response_format=verbose_json`, and the snippet that prints the transcript and timestamped speaker segments.\n- **Request parameters** \u2014 Explain the duration-based `max_new_tokens` default and `repetition_penalty` in separate paragraphs. Link to the existing parameter table for the detailed token budget rules.\n- **Subtitle formats** \u2014 Add `srt` and `vtt` to the response format table. Document that subtitle output requires a non-streaming, unchunked request and model-generated segment timestamps.\n\n## Related Issues\n\nPart of #3926 (D8 deduplication and D11 readability).\n\n## Accuracy Test\n\nN/A. This PR is limited to documentation and examples. Live serving results are recorded below.\n\n## Benchmark & Profiling\n\nN/A for this documentation change.\n\n## Contributor checklist\n\n- Purpose: Reuse the shared Python transcription example and clarify MOSS-specific request and response behavior.\n- Reviewed the final diff: yes.\n- Checks: `git diff main --check`, Markdown style and heading checks, and the Sphinx HTML build passed. Both updated links resolve. The Python response snippet printed segments for both speakers using a mocked response. All 9 transcription adapter tests and 11 selected request-builder tests passed.\n- Untested: The full `pre-commit run --all-files` suite and live requests that trigger server-side audio chunking. Rejection of subtitle requests for chunked audio or missing model-generated timestamps was verified with simulated model output.\n- Performance: not applicable.\n\n### Live serving verification\n\nTested commit `4557b46` with the CUDA backend on an NVIDIA RTX 5060 Laptop GPU (8 GB).\n\n- Model: `OpenMOSS-Team/MOSS-Transcribe-Diarize`\n- Checkpoint revision: `10304d926740cf5a5cee05a268086e3265197910`\n- Input audio: `docs/_static/audio/gaokao-listening.wav`\n\n| Request | Result |\n| --- | --- |\n| `response_format=srt` | HTTP 200 with four timestamped cues across two speakers |\n| `response_format=vtt` | HTTP 200 with a `WEBVTT` header and four timestamped cues across two speakers |\n| `response_format=vtt` with `stream=true` | HTTP 400, as expected |\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/2a3e6a6db1ffcee188f34fbc095dd20604ef7030...4557b461e084d1faf30a53adacfdda9bb9799362",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
+  }
+]

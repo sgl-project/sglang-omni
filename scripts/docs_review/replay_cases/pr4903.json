@@ -1,0 +1,31 @@
+[
+  {
+    "sample_id": "pr4903-clean",
+    "pull_request_number": 4903,
+    "base_commit_sha": "5a9195fc5d4d3437469587b8bdfed88beee9bea3",
+    "head_commit_sha": "c4a55bafb9a97d3e44b0037035b930732f27312b",
+    "review_cutoff_time": "2026-12-02T10:25:11Z",
+    "split": "held_out",
+    "title": "[Docs][XPU] update README with Intel XPU-supported models",
+    "merged_at": "2026-12-02T10:25:11Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-02T04:17:05Z",
+        "body": "## Motivation\n\nThe Intel XPU row in the README's Hardware Support table is stale. Several models whose XPU enablement has already merged are missing from it.\n\n## Modifications\n\nDocumentation only: `README.md`, `docs/other_platforms/installation_xpu.md` and `docs/cookbook/nemotron_diarization.md`.\n\n- `README.md`: the Intel XPU row lists the models below.\n- XPU guide: launch sections for ARK-ASR-3B, Nemotron 3 Diarization, Higgs Audio v3, Ming-3.0-TTS and Ming-3.0-audio-tiny, using the commands their enablement PRs were validated with, and Support status now matches the README row with each model's card count.\n- Nemotron 3 Diarization cookbook: the launch line names the Intel GPU recipe beside the NVIDIA GPU.\n\nAdded to the XPU list, each backed by a merged enablement PR:\n\n| Model | PR |\n|---|---|\n| ARK-ASR-3B | #2411 |\n| Nemotron Transcribe | #4057 |\n| Ming-3.0-ASR-Tiny | #3337 |\n| Nemotron 3 Diarization (Sortformer) | #3329 |\n| Hy-SimulMT | #3326 |\n| Higgs Audio v3 | #1706 |\n| Ming-3.0-TTS | #3342 |\n| YuE2 | #4051 |\n| Cosmos3 Nano | #3332 |\n| Ming-3.0-audio-tiny | #3339 |\n\n- Ming-3.0-audio is listed as **Ming-3.0-audio-tiny only**. Ming-3.0-audio-flash is left out because it is unverified on XPU, not because it is known to fail:\n  - #3339 is titled for the flash checkpoint, but its description says flash \"cannot be served on this host\" and is \"untested for want of device memory\": the thinker is 238.8 GiB of bf16 weights and the eight Arc Pro B60 cards total 191 GiB.\n  - Every served case in #3339 ran on Ming-3.0-audio-tiny, which shares the architecture, pipeline config and talker weights; only the thinker is smaller.\n  - The fix itself (talker acoustic graph) is not size-dependent, so flash is expected to work on Intel hardware with enough memory. It can be added to the row once someone serves it.\n- Cosmos3 Nano keeps its XPU instructions in its cookbook and MOSS-Transcribe-Diarize has no guide section, so the row says the guide has the launch command \"for most of these models\".\n\n## Related Issues\n\nNone.\n\n## Contributor checklist\n\n- Purpose: Bring the README's Intel XPU model list up to date with the models that already serve.\n- Reviewed the final diff: yes\n- Checks: `scripts/check_doc_headings.py` and `scripts/check_doc_style.py` passed, the doc-style tests are 141 passed, every new link and anchor resolves, and `git diff --check` is clean; `pre-commit` and Sphinx are not installed on this host, so the hooks and the HTML build were not run\n- Untested: no model was served for this PR; the list and the launch commands rely on the merged PRs above\n- Performance: not applicable\n\ncc: @siju-samuel\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-02T09:14:33Z",
+        "body": "siju-samuel commented:\n\n/tag-and-rerun-ci unit-test"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4903",
+    "tags": []
+  }
+]

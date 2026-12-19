@@ -1,0 +1,45 @@
+[
+  {
+    "sample_id": "fish-s2pro-wheel-config",
+    "pull_request_number": 4286,
+    "base_commit_sha": "a89843c45d69432fa3478d1dfb9d75a77bd1a257",
+    "head_commit_sha": "e7446c1337a265cc4cfce653145f3456e5746c1a",
+    "review_cutoff_time": "2026-11-22T15:20:39Z",
+    "split": "calibration",
+    "title": "",
+    "merged_at": null,
+    "labeled_defects": [
+      {
+        "defect_id": "wheel-lacks-launch-yaml",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/fishaudio_s2_pro.md",
+        "line_start": 7,
+        "line_end": 28,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE",
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "defect",
+        "note": "The page offers a wheel install, but the launch command passes examples/configs/s2pro_tts.yaml, which the published 0.2.0 wheel does not ship. Fixed in 8d7d2dd4f by pointing wheel users at a matching checkout.",
+        "source": ""
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-19T04:33:01Z",
+        "body": "## Problem\n\nThe Fish Audio S2-Pro cookbook mixed a launch recipe with duplicated `/v1/audio/speech` HTTP, Python, SDK, and streaming clients. That overlaps [TTS Model Usage](https://github.com/sgl-project/sglang-omni/blob/main/docs/basic_usage/tts.md) and is the first remaining TTS page on the non-Qwen cookbook list.\n\n## Solution\n\nRewrite `docs/cookbook/fishaudio_s2_pro.md` to the Zonos3 / Qwen3-TTS pattern:\n\n- One launch command, a `/health` check, and a first text-only speech request.\n- Model-specific cloning (reference plus transcript), 44.1 kHz streaming windows, DAC extra, GPU preprocessing budget, async decode, Apple Silicon, and Ascend NPU.\n- Shared clients, voice-upload, and media-access rules linked from TTS Model Usage.\n- Parameter table limited to S2-Pro defaults and the `top_k` range.\n- Preserve existing anchors (`server-configuration`, `synthesize-speech`, `request-parameters`, `apple-silicon-native-mlx`, `known-limitations`).\n\nAlso note 44.1 kHz and the cloning transcript in the TTS model table.\n\n## Related Issues\n\nPart of #3926. Refs #2839.\n\n## Accuracy Test\n\nDocumentation only.\n\n## Benchmark & Profiling\n\nDocumentation only.\n\n## Validation results\n\n| Check | Result |\n|---|---|\n| `scripts/check_doc_headings.py` on the two Markdown files | pass |\n| `scripts/check_doc_style.py` | pass |\n| `pre-commit run --files docs/cookbook/fishaudio_s2_pro.md docs/basic_usage/tts.md` | pass |\n\n## Limitations & follow-ups\n\n- Remaining TTS cookbooks on #3926 (MOSS-TTS-Local, Drama 3, and later pages) are unchanged.\n- The S2-Pro Gradio playground still lives on the shared TTS page; this PR only links to it.\n- Self-hosted CI needs a maintainer label. `run-lint-only` is enough for this docs change.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4286#issuecomment-7081230244",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_CONTRACT_MISMATCH"
+    ]
+  }
+]

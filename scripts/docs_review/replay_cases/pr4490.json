@@ -1,0 +1,41 @@
+[
+  {
+    "sample_id": "pr4490-clean",
+    "pull_request_number": 4490,
+    "base_commit_sha": "a488e6cfd66bcfee8b99149425b6d630325b9cd5",
+    "head_commit_sha": "4a4b0c3fbc0292d7f563738d54cb994ae7bb3818",
+    "review_cutoff_time": "2026-11-24T04:14:41Z",
+    "split": "calibration",
+    "title": "[Cascade] Show screen blocks in the playground only when the server skips them (B2)",
+    "merged_at": "2026-11-24T04:14:41Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-22T16:42:46Z",
+        "body": "## Motivation\n\nAkazaAkane's review of #4235: since #4235, only `qwen3-asr-qwen3.8-27b-vivian-screen` skips `<screen>` blocks in its audio (`skip_screen_blocks`), but the orb playground split them out of every reply. In any other profile a reply such as \"Wrap the page in a `<screen>` tag. Then reload it.\" is spoken whole, while the caption stopped at \"Wrap the page in a\" and the rest showed as a card.\n\n## Modifications\n\n- `SessionPorts` and the granted capabilities carry `skips_screen_blocks`, which is true when every `openai_speech` node whose audio is published sets `skip_screen_blocks`. `/v1/realtime/capabilities` and `session.updated` report it.\n- The orb playground removes blocks from the caption and transcript, and shows the card, only when the server grants `skips_screen_blocks`. Otherwise the caption shows a screen tag the way the audio says it.\n- Docs: both capabilities examples and their notes, the transcript event row, and the playground paragraph.\n\n## Related Issues\n\nFollow-up to #4235, part of #2994 (B2).\n\n## Accuracy Test\n\nThe playground's display changes, and the server only adds one field to the grant. Speech and alignment do not change.\n\n## Benchmark & Profiling\n\nNone.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n  - `session.test.mjs`: AkazaAkane's reply in a session without `skips_screen_blocks`. The caption keeps it whole and the screen stays empty; this fails on main. The existing screen tests open their session with the grant.\n  - `test_realtime_turn_based.py`: the grant reports `skips_screen_blocks`, and `with_node` keeps it from either node.\n  - `test_streaming_cascade.py`: only the screen profile's session ports skip screen blocks, a second speaker that says the blocks leaves it on while its audio is unpublished and turns it off once it is published.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T16:42:52Z",
+        "body": "HaolingPu commented:\n\n@AkazaAkane could you take a look? This is the follow-up to your review of #4235.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T19:00:21Z",
+        "body": "HaolingPu commented:\n\n@WilsonZheng0327 could you add `run-unit-test-ci-only` to this PR? `omni-ci-gate` needs a stage label, and the change is in the realtime capabilities grant, its tests and the playground."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-24T03:41:44Z",
+        "body": "HaolingPu commented:\n\n@AkazaAkane CI passed, including the cascaded Full-Duplex-Bench job. Could you merge this?"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4490",
+    "tags": []
+  }
+]

@@ -1,0 +1,36 @@
+[
+  {
+    "sample_id": "pr5154-clean",
+    "pull_request_number": 5154,
+    "base_commit_sha": "12fe16d7ce0ca778f311a8664bdebc3508bb0815",
+    "head_commit_sha": "5bb9e3c09f39350cc062247394187a44b967928c",
+    "review_cutoff_time": "2026-12-09T21:33:51Z",
+    "split": "held_out",
+    "title": "[Cascade] Dim the screen card once a newer reply starts, and add a copy button (B2)",
+    "merged_at": "2026-12-09T21:33:51Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-09T17:21:46Z",
+        "body": "## Motivation\n\nOn `qwen3-asr-qwen3.8-27b-vivian-screen`, the playground card keeps the latest `<screen>` blocks through later replies that have none (#4235), so they stay up while the user asks about them. Trying #5134 live, that card misled: after \"\u7528 Python \u5199\u4e00\u4e2a\u5224\u65ad\u8d28\u6570\u7684\u51fd\u6570\", the reply to \"\u600e\u4e48\u5728 Windows \u4e0a\u88c5 Node.js\uff1f\" wrote no block, and the prime-number function stayed under its caption as if it were the answer. The card also has no copy button, and selecting all of the page also selects the caption, so copying a command or a recipe takes a careful drag. #5134 lists both as follow-ups.\n\n## Modifications\n\n- `session.js`: `screen` returns `{ text, earlier }`. `earlier` is true while the blocks come from a reply other than the latest one, which is from a newer reply's `response.created` until that reply shows a block of its own.\n- `index.html` and `app.js`:\n  - The card keeps an earlier reply's blocks, as #4235 chose so that a follow-up question can still refer to them, but while `earlier` is true it dims them and shows \"From an earlier reply\" above them.\n  - A Copy button in the card's corner copies the blocks alone with `navigator.clipboard.writeText` and shows \"Copied\". A browser that refuses the clipboard gets the blocks selected instead, and the button shows \"Selected\".\n- Docs: the playground paragraph in `full_duplex_guide.md`.\n\nIn a live conversation, the reply to a follow-up question about the prime-number function wrote no block, so the card kept the function, dimmed and labelled:\n\n<img src=\"https://raw.githubusercontent.com/HaolingPu/sglang-omni/460bfd25b43c5225736315987acf40cf86be86c9/screen-card-earlier-reply/earlier-reply.png\" width=\"420\" alt=\"The card keeps the prime-number function from an earlier reply, dimmed under the label From an earlier reply, with a Copy button\">\n\n#5087 (draft) also changes the `screen` getter, with a `reply.screen` text that the tts-tool profiles send in `sglang.response.screen`. Whichever lands second keeps both: its early `return reply.screen` becomes `{ text: reply.screen, earlier: ... }` with the same check as here.\n\n## Related Issues\n\nPart of #2994 (B2). Follows #4235 and #5134.\n\n## Accuracy Test\n\nNot applicable: only the playground page changes.\n\n## Benchmark & Profiling\n\nNot applicable: only the playground page changes.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\n- [x] Add unit tests.\n  - `session.test.mjs`: a newer reply without a block leaves the earlier block on the screen marked as earlier, not as its own (the Node.js case above). The existing case with two replies now also checks that the first reply's block is marked earlier until the second reply's block has played, and not after.\n  - `app.test.mjs`: the Copy button copies the card's blocks alone, not its label or its own text, and then says \"Copied\".\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## Contributor checklist\n\n- Purpose: Mark the playground's screen card as from an earlier reply once a newer reply starts, so a reply without blocks never seems to own them, and add a copy button to the card.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files` on the six changed files passed. `node --test playground/cascade/frontend/orb/*.test.mjs`: 76 passed. The page served by `playground/cascade/app.py`, with the card filled by hand in a browser: the label and the dimming show only while `data-earlier` is true, and Copy, in a browser that refused the clipboard, selected the blocks and showed \"Selected\". A live conversation with the screen profile and #5134's prompt on two H200s: after a reply with a prime-number function in its block, the reply to a follow-up question about that function wrote no block, and the card kept the function dimmed under \"From an earlier reply\"; a reply with a block of its own showed it at full strength, without the label. Copy on the card showed \"Copied\", and the pasted text was the blocks alone.\n- Untested: none\n- Performance: not applicable\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-09T18:44:10Z",
+        "body": "HaolingPu commented:\n\n@AkazaAkane @yingzhou-bjtu could you take a look when you have time? This is the follow-up #5134 mentioned: once a newer reply starts, the screen card dims and is labelled \"From an earlier reply\", and the card gets a Copy button.\n\n@yingzhou-bjtu #5087 also changes the `screen` getter in `session.js` (it returns `reply.screen` first), while this PR makes the getter return `{ text, earlier }`, so whichever lands second needs a small merge there.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-09T21:03:20Z",
+        "body": "AkazaAkane commented:\n\n/approve-ci"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5154",
+    "tags": []
+  }
+]

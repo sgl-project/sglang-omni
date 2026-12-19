@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3721-dev30",
+    "pull_request_number": 3721,
+    "base_commit_sha": "ad39fc4f8408b458add21bcf6b37da78b9fc72ab",
+    "head_commit_sha": "740e1623a0304022dad151df28127f9387544757",
+    "review_cutoff_time": "2026-11-09T07:46:15Z",
+    "split": "calibration",
+    "title": "[Docs] Keep Apple Silicon setup on the installation page and the launch command in the Qwen3-ASR cookbook",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-09T07:41:18Z",
+        "body": "## Motivation\n\nThe Apple Silicon installation lives on its own page, but the Qwen3-ASR cookbook keeps a second copy of most of it, and the two pages disagree about the order the steps run in.\n\n- **The same export is printed twice.** `export DYLD_LIBRARY_PATH=\"$(brew --prefix ffmpeg@7)/lib...\"` appears in the installation page's `Next steps` and again inside the cookbook's `sgl-omni serve` block. The cookbook also repeats the macOS version, Python 3.12, Homebrew, the `ffmpeg@7` argument, the pinned SGLang `v0.5.23` + `all_mps` build and the Metal/FFmpeg check. Nothing says which page owns them, and the two copies already disagree: the cookbook says the Apple path installs `torchcodec==0.15.0` with FFmpeg 4-8, while the installation page says `torchcodec==0.17.0` with FFmpeg 4-9.\n- **The order is wrong at both ends.** The cookbook asks for the Metal/FFmpeg check only after building SGLang from source, and its Prerequisites download `Qwen/Qwen3-ASR-1.7B` before that check runs, while the installation page has no check at all. The compressed-input advice (M4A or MP3, because WAV can decode without FFmpeg) sits inside the SIP note, before any server exists to test.\n- **Install and run are mixed.** The installation page exports the variable as setup and then links straight to a cookbook; the cookbook repeats the export as if it were part of the launch command, so a reader cannot tell whether the export belongs to installing or to every server start.\n- **The checkpoint is inconsistent.** Prerequisites pin `Qwen/Qwen3-ASR-1.7B`, and the Apple section serves `Qwen/Qwen3-ASR-0.6B`, with no sentence explaining the switch; it reads like a typo.\n\nEach page should state one thing. The installation page owns the environment: activate it, export the FFmpeg libraries, prove Metal and FFmpeg load, and hand over a shell that is ready to run. The cookbook owns what this checkpoint does differently on that path, and its launch command should contain nothing but the launch.\n\n## Modifications\n\n- `docs/other_platforms/installation_apple_silicon.md`: turn `Next steps` into four ordered steps \u2014 activate the environment; export `DYLD_LIBRARY_PATH` (with the `ffmpeg@7` reason and the SIP caveat attached to that step); check Metal and FFmpeg **before** downloading a checkpoint or starting a server, which also proves the export took effect; then start a server from a cookbook and send a compressed input first. The Metal/FFmpeg snippet moves here from the cookbook, so the check has one home.\n- `docs/cookbook/qwen3_asr.md`: reduce the Apple Silicon section from 77 lines to the facts that are specific to this checkpoint and this path \u2014 single device (`tp_size=1`), greedy decoding, the eager `torch_native`/`sdpa` profile, `--asr.engine.max_running_requests 1`, no radix caching, chunked prefill or CUDA graphs, `stream=true` pseudo-streaming, `repetition_penalty` as the only sampling penalty, the 2,048-token KV budget, the 30 s non-streaming chunk limit and the 60 s whole-upload cap. The install steps, the export and the check are replaced by a pointer to the installation page, and the `sgl-omni serve` block no longer carries the export, only the command.\n- Say which checkpoint the path serves: Prerequisites notes that `Qwen/Qwen3-ASR-0.6B` is what [Apple Silicon](#apple-silicon) runs and that the pinned 1.7B download is the CUDA path's; the section repeats that the example's checkpoint can be substituted.\n\n## Related Issues\n\nStandalone fix; it does not build on another branch. It touches the same Apple Silicon area that #3700 restructures, and drops the stale `torchcodec`/FFmpeg claim that #3700 also removes.\n\n## Accuracy Test\n\nDocumentation only; no model-side code changes.\n\n## Benchmark & Profiling\n\nDocumentation only.\n\n## Validation\n\n- `cd docs && make html`: 55 warnings, with a warning set identical to the build before the change \u2014 no new warnings and no new broken anchors.\n- After rendering, the installation page carries the only `export DYLD_LIBRARY_PATH` command, and the cookbook page contains none; neither page renders a stray code fence from the new ordered list.\n- Both anchors on the cookbook still resolve: `#apple-silicon` and the explicit `apple-silicon-torch-mps` id used by earlier links.\n- The sequence is runnable in the order it now appears: the export needs only the installer, the Metal/FFmpeg check needs only the exported shell, and `sgl-omni serve` depends on nothing set two pages earlier beyond that shell.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [x] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/ad39fc4f8408b458add21bcf6b37da78b9fc72ab...740e1623a0304022dad151df28127f9387544757",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DROPPED_REQUIREMENT"
+    ]
+  }
+]

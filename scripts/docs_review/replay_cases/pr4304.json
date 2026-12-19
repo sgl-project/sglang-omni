@@ -1,0 +1,31 @@
+[
+  {
+    "sample_id": "pr4304-clean",
+    "pull_request_number": 4304,
+    "base_commit_sha": "91d06c70b00746c0b2b84db12a318240db360f1d",
+    "head_commit_sha": "e42867bb257cf65c3a346bb59791e83b8dc50119",
+    "review_cutoff_time": "2026-11-25T15:06:28Z",
+    "split": "held_out",
+    "title": "[Docs] Simplify the MiniCPM-o cookbook",
+    "merged_at": "2026-11-25T15:06:28Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-19T12:16:30Z",
+        "body": "## Motivation\n\nThe MiniCPM-o cookbook grew one paragraph per feature PR. Launch commands sit under Prerequisites, the only request example is a voice-cloning script, more than half of the page describes HiFT graph and speculative decoding internals, and nothing links to Omni Model Usage. This rewrites it in the shape of the Zonos3 cookbook, as part of #3926.\n\n## Modifications\n\n- Quick start: installation, the serve command with a `/health` check, and one chat request, with speech output and video input as additions to that request.\n- Text to speech links to TTS Model Usage and keeps the MiniCPM-o fields.\n- Full duplex shows the session command, the capabilities check and the browser demo. Realtime-Venus sits under it as a separate checkpoint.\n- Speculative decoding keeps the DSpark command and adds the H100 speedup measured in #3782.\n- Request format, examples and shared limits link to Omni Model Usage.\n- The page drops the HiFT CUDA graph, video decoding and draft verification internals.\n\n## Related Issues\n\nPart of #3926.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Update documentation / docstrings / example tutorials as needed.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-25T07:32:29Z",
+        "body": "fengxiaohu commented:\n\n1.Please rebase onto the latest main and reconcile the changes from #4556 and #3163. The conflict affects the documented behavior, not just the wording.\r\n\r\n2.Please update the speculative-decoding limitations.\r\nsince [#4556](https://github.com/sgl-project/sglang-omni/pull/4556) repetition_penalty is now supported for DFlash/DSpark under CUDA;\r\nThe same PR also allows greedy requests to use min_p;\r\n[#3163](https://github.com/sgl-project/sglang-omni/pull/3163) Also added the behavior and limitations of compact/ragged verification.\u3002"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4304",
+    "tags": []
+  }
+]

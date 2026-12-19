@@ -1,0 +1,26 @@
+[
+  {
+    "sample_id": "pr5255-clean",
+    "pull_request_number": 5255,
+    "base_commit_sha": "a5220121342a61d7ca62946882548bd61e41b43b",
+    "head_commit_sha": "b89970c90e47cc74e0a2f2611331111fe011d4b2",
+    "review_cutoff_time": "2026-12-14T04:44:32Z",
+    "split": "held_out",
+    "title": "[Docs] Refresh Voxt and TTS news and unify the SGLang-Omni citation",
+    "merged_at": "2026-12-14T04:44:32Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-14T04:34:29Z",
+        "body": "## Motivation\n\nThe README and docs homepage still lead with the November Voxt announcement. Both are missing the [Voxt dictation](https://www.sglang.io/blog/voxt-dictation) and [TTS as a tool](https://www.sglang.io/blog/tts-as-a-tool) posts. The README also asks readers to cite two posts while GitHub recommends one project citation.\n\n## Modifications\n\n- Feature Voxt 2.2.0 and TTS as a tool on both pages. Point the README Blog link to the SGLang blog.\n- Give the SPG overview its own news item and link the Drama 3 announcement to Fish Audio. Move the older Voxt and Drama 3 announcements into Earlier news.\n- Keep `sglangomni2026` as the single project citation, matching the preferred citation from #5190. The full-duplex runtime post stays in News.\n\nThe two existing Voxt download URLs move with the older announcements. #5138 owns the installer version bump across all six pages and the Go test. If this lands first, keep this README layout and apply the two URL replacements in Earlier news when updating #5138.\n\n## Contributor checklist\n\n- Purpose: Bring the README and docs homepage up to date with the latest Omni posts and make the project citation consistent.\n- Reviewed the final diff: yes\n- Checks: `git diff --check` and `pre-commit run --files README.md docs/index.rst` passed. `sphinx-build -q -b html docs /tmp/omni-site` completed with warnings outside the changed page. Checked the rendered news links, dates and BibTeX against `CITATION.cff`. The isolated Go `TestDownloadLinks` passed with the current versions and again with #5138's version changes applied to the new layout.\n- Untested: Full Voxt suite and macOS app. No runtime code changed.\n- Performance: not applicable"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5255",
+    "tags": []
+  }
+]

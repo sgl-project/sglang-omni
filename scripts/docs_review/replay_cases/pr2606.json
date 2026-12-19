@@ -1,0 +1,133 @@
+[
+  {
+    "sample_id": "pr2606-r1",
+    "pull_request_number": 2606,
+    "base_commit_sha": "abba158ef8f88ed987c0045ccacd6186e1cfe38b",
+    "head_commit_sha": "86d459009b71c1214af1ea3b7c153b7bf50cde1e",
+    "review_cutoff_time": "2026-10-08T13:20:31Z",
+    "split": "calibration",
+    "title": "[Docs] Add Qwen3-TTS variants and AuK XPU launch recipes",
+    "merged_at": "2026-10-08T14:59:48Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4219443598",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 202,
+        "line_end": 202,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Question about the 0.60 choice; no error asserted.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4219443598"
+      },
+      {
+        "defect_id": "c4219443612",
+        "rule_id": null,
+        "file_path": "docs/cookbook/auk.md",
+        "line_start": 30,
+        "line_end": 30,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Wording alignment with the other XPU pointer sentences.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4219443612"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-07T21:21:24Z",
+        "body": "## Motivation\r\n\r\nExtend the Intel XPU installation guide with explicit launch and request examples for Qwen3-TTS CustomVoice and VoiceDesign, plus AuK and AuK-Flash.\r\n\r\n## Checklist\r\n\r\n- [x] Update documentation and cookbook link.\r\n- [x] Check launch configurations, Bash syntax, request JSON, and `git diff --check`.\r\n- [x] Run `pre-commit run --all-files`."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-07T21:23:23Z",
+        "body": "yao-matrix commented:\n\n@Ratish1 , pls take a look, thx very much."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4219443598",
+    "tags": []
+  },
+  {
+    "sample_id": "pr2606-r2",
+    "pull_request_number": 2606,
+    "base_commit_sha": "a093c7a2542fc513d0d850ed090bf9d900e945b5",
+    "head_commit_sha": "39a24505949f2f4f47221d39eccaf8507d0431b3",
+    "review_cutoff_time": "2026-10-08T14:46:38Z",
+    "split": "calibration",
+    "title": "[Docs] Add Qwen3-TTS variants and AuK XPU launch recipes",
+    "merged_at": "2026-10-08T14:59:48Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4220435660",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 15,
+        "line_end": 15,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Support-status note omits AuK/AuK-Flash; reviewer marked nit.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4220435660"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-07T21:21:24Z",
+        "body": "## Motivation\r\n\r\nExtend the Intel XPU installation guide with explicit launch and request examples for Qwen3-TTS CustomVoice and VoiceDesign, plus AuK and AuK-Flash.\r\n\r\n## Checklist\r\n\r\n- [x] Update documentation and cookbook link.\r\n- [x] Check launch configurations, Bash syntax, request JSON, and `git diff --check`.\r\n- [x] Run `pre-commit run --all-files`."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-07T21:23:23Z",
+        "body": "yao-matrix commented:\n\n@Ratish1 , pls take a look, thx very much."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-08T13:20:31Z",
+        "body": "Ratish1 commented on docs/get_started/installation_xpu.md:202:\n\nwhy 0.60 here? the base example above runs with the default 0.85 on the same card, so what goes wrong at the default for customvoice and voicedesign?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-08T13:20:31Z",
+        "body": "Ratish1 commented on docs/cookbook/auk.md:30:\n\nnit: same wording as the other xpu pointers:\n\n```suggestion\nFor Intel GPUs, follow the [AuK XPU recipe](../get_started/installation_xpu.md#auk-speech-generation-and-editing-single-xpu).\n```"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4220435660",
+    "tags": []
+  },
+  {
+    "sample_id": "pr2606-dev30",
+    "pull_request_number": 2606,
+    "base_commit_sha": "fe4b23f06b27f7b2492703891c8036a919d2041e",
+    "head_commit_sha": "bb2b56a7ea60b51d446c2c5bd62d67fecdb3a313",
+    "review_cutoff_time": "2026-10-07T21:21:24Z",
+    "split": "calibration",
+    "title": "[Docs] Add Qwen3-TTS variants and AuK XPU launch recipes",
+    "merged_at": "2026-10-08T14:59:48Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-07T21:21:24Z",
+        "body": "## Motivation\n\nExtend the Intel XPU installation guide with explicit launch and request examples for Qwen3-TTS CustomVoice and VoiceDesign, plus AuK and AuK-Flash.\n\n## Modifications\n\n- Split the Qwen3-TTS examples into Base, CustomVoice, and VoiceDesign subsections.\n- Document the matching CustomVoice and VoiceDesign configs, requests without reference audio, and the tested `mem_fraction_static=0.60` override.\n- Add single-XPU launch commands for `tencent/AuK` and `tencent/AuK-Flash`, preserving the default block compilation and step-graph settings used on CUDA, plus a duration-controlled WAV request.\n- Link the AuK cookbook to the XPU guide.\n\nDocumentation changes only; two Markdown files are changed.\n\n## Related Issues\n\nSubmitted from https://github.com/yao-matrix/sglang-omni/pull/8.\n\n## Accuracy Test\n\nValidation used Intel Arc Pro B60 cards (23.91 GiB), one card per server, torch `2.13.0+xpu`, SGLang `e00930c5489053f26d86b179cee0d087f846acbb` (`v0.5.21`), and unmodified SGLang-Omni runtime at `fe4b23f06b27f7b2492703891c8036a919d2041e`.\n\n- **VoiceDesign:** the registered config with `mem_fraction_static=0.60` served one short English request (`Hello, how are you?`, voice instructions, seed 42). HTTP 200; non-silent 24 kHz mono PCM16 WAV, 1.52 seconds. Whisper-base transcribed the requested text exactly. Decode XPU graph capture succeeded. The stock memory fraction, streaming, concurrency, and broader accuracy were not tested.\n- **CustomVoice:** the documented launch/config override resolved successfully and the request matches the existing cookbook. Serving and accuracy were not tested in this round.\n- **AuK and AuK-Flash:** both documented launch configurations resolved to XPU. Both servers returned HTTP 200 with non-silent 3-second, 24 kHz mono WAVs for `Welcome home.` with voice instructions and seed 1234. **Speech-content checks failed:** Whisper-small transcribed AuK as `A warm welcome home!` and AuK-Flash as `A warm, relaxed, welcome home.` The same extra words occurred with block compilation and step graphs disabled. Using the cookbook's exact `warm, relaxed female voice` description also produced extra words. The cause remains unresolved; these results establish startup and audio generation, not speech-content correctness.\n- On both AuK servers, the default settings enabled compilation and step graphs, but **0/20 graph shapes were captured** because approximately 2.6 GiB free memory was below the 4 GiB reserve. Compilation remained enabled. Graph replay was therefore not validated.\n\nAuK voice cloning, editing, batching, and CUDA comparison were not tested. Neither AuK checkpoint is added to the guide's confirmed end-to-end support list.\n\n## Benchmark & Profiling\n\nNo performance benchmark or peak-memory measurement. Observed AuK/AuK-Flash first-request times were 5.60/5.17 seconds respectively; these are smoke-test observations.\n\n## Checklist\n\n- [x] Update documentation and cookbook link.\n- [x] Check launch configurations, Bash syntax, request JSON, and `git diff --check`.\n- [x] Run `pre-commit run --all-files`.\n- Unit tests: not applicable to these documentation changes.\n- Serving and accuracy evidence, including failures and untested paths, is recorded above.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/fe4b23f06b27f7b2492703891c8036a919d2041e...bb2b56a7ea60b51d446c2c5bd62d67fecdb3a313",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOCS_GUIDE"
+    ]
+  }
+]

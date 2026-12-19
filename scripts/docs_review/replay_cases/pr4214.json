@@ -1,0 +1,79 @@
+[
+  {
+    "sample_id": "pr4214-clean",
+    "pull_request_number": 4214,
+    "base_commit_sha": "7f35543d0508342cc86d24275b36b76c00983beb",
+    "head_commit_sha": "f44c84b515fec67ff4f573dc8fcd56dfea97cbab",
+    "review_cutoff_time": "2026-11-24T03:28:31Z",
+    "split": "calibration",
+    "title": "[docs]extract shared Omni usage from Qwen3 cookbook",
+    "merged_at": "2026-11-24T03:28:31Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-18T06:27:21Z",
+        "body": "## Motivation\n\nThe Qwen3-Omni cookbook mixes model-specific setup with shared memory configuration, server-readiness behavior, and request parameters. Speech tuning sections also lead with implementation details before explaining when users need to change the defaults. This moves shared guidance to Omni Model Usage and makes the Qwen3-specific tuning guidance easier to follow, as part of #2839.\n\n## Modifications\n\n- Omni Model Usage covers memory budgets and concurrency, video decoder thread allocation, speech streaming latency, and server warmup behavior.\n- The Qwen3-Omni cookbook links to shared request parameters, speech output requirements, and operational guidance while keeping Qwen3 sampling defaults and talker-specific fields.\n- Speech chunking, Code2Wav execution, and stage placement keep short, practical summaries on the cookbook homepage. Their detailed settings and measurements move to one speech tuning guide under Advanced Guides, following #3737. Existing section anchors are preserved, with direct links to the corresponding guide sections.\n- The official Qwen3-Omni architecture figure is stored under `docs/_static/image/` and appears between the introduction and Prerequisites, following #3974. The caption explains the Thinker, Talker, and streaming codec decoder, credits the Qwen team, and links to the official architecture source and release blog.\n- Qwen3-specific video constraints and speculative decoding guidance stay in the cookbook; known limitations use simpler wording.\n- All Bash code blocks are preserved verbatim across the two original documents, including the two memory examples moved to Omni Model Usage. The complete Server Configuration selector and Compatibility Matrix sections are unchanged.\n\n## Related Issues\n\nPart of #2839.\n\n## Validation\n\n- Pre-commit checks pass for the changed documentation and architecture image.\n- The full HTML documentation build succeeds with 31 warnings; none name the changed pages.\n- Verified that all three advanced sections are preserved in the new guide, Bash examples are unchanged, and the old and new section anchors resolve in the generated HTML.\n- The Bash-block multiset and both preserved sections were checked against the base commit.\n- Full-repository pre-commit was run. The WSL-dependent rustfmt hook stalled and was stopped; the end-of-file-fixer change to the Windows symlink placeholder `CLAUDE.md` was restored and excluded. All other hooks passed.\n\n## Checklist\n\n- [x] Format your code according with pre-commit (changed files; full-repository limitations noted above).\n- [x] Update documentation / docstrings / example tutorials as needed.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-19T08:05:51Z",
+        "body": "fengxiaohu commented:\n\n@1iyouzhen Could you add the official Qwen3-Omni model architecture diagram near the top of the [Qwen3-Omni cookbook](https://sgl-project.github.io/sglang-omni/cookbook/qwen3_omni.html), just after the introduction? The [Qwen3-TTS cookbook change in #3974](https://github.com/sgl-project/sglang-omni/pull/3974) shows the format. A short caption explaining how the Thinker produces text and the Talker and codec decoder produce speech would help readers understand the deployment modes before they choose one.\n\nThe diagram is in the [official Qwen3-Omni GitHub README](https://github.com/QwenLM/Qwen3-Omni#model-architecture). Please credit the Qwen team and link the [official release blog](https://qwen.ai/blog?id=qwen3-omni). Thanks!\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-20T00:15:10Z",
+        "body": "1iyouzhen commented:\n\n> @1iyouzhen Could you add the official Qwen3-Omni model architecture diagram near the top of the [Qwen3-Omni cookbook](https://sgl-project.github.io/sglang-omni/cookbook/qwen3_omni.html), just after the introduction? The [Qwen3-TTS cookbook change in #3974](https://github.com/sgl-project/sglang-omni/pull/3974) shows the format. A short caption explaining how the Thinker produces text and the Talker and codec decoder produce speech would help readers understand the deployment modes before they choose one.\r\n> \r\n> The diagram is in the [official Qwen3-Omni GitHub README](https://github.com/QwenLM/Qwen3-Omni#model-architecture). Please credit the Qwen team and link the [official release blog](https://qwen.ai/blog?id=qwen3-omni). Thanks!\r\n\r\nI add it."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T03:32:29Z",
+        "body": "1iyouzhen commented:\n\n@fengxiaohu Please help review this, thank you."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T09:59:12Z",
+        "body": "fengxiaohu commented:\n\nCould you make two follow-up changes to the Qwen3-Omni cookbook?\n\n1. **Move the three advanced sections to a dedicated guide** (following the Advanced Guides pattern in #3737):\n   - Relocate the detailed content from the *Speech Chunking*, *Code2Wav Execution*, and *Speech Stage Placement* collapsible sections into one linked guide.\n   - Leave a short, practical summary and a direct link to each corresponding section on the cookbook homepage.\n   - Preserve the existing section anchors so published links continue to work.\n2. **Add the official Qwen3-Omni architecture diagram** (following #3974):\n   - Store the image under `docs/_static/image/` and place it between the introduction and **Prerequisites**.\n   - Add a short caption explaining how the Thinker generates text, the Talker produces speech tokens, and the codec decoder turns them into audio.\n   - Credit the Qwen team and include links to the official architecture source and release blog.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T11:06:34Z",
+        "body": "fengxiaohu commented:\n\nThanks for adding the architecture diagram and moving the tuning details into a dedicated page. Could you also leave **Qwen3-Omni Speech Tuning** out of the left sidebar, following the Qwen3-TTS pattern in #3737?\n\nPlease keep the three direct links in the cookbook so readers can still jump from **Speech Chunking and First-Audio Latency**, **Code2Wav Execution**, and **Speech Stage Placement** to their corresponding sections on the tuning page.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4214",
+    "tags": []
+  },
+  {
+    "sample_id": "pr4214-dev30",
+    "pull_request_number": 4214,
+    "base_commit_sha": "a385eac6d9b3464fe6711f3aac7f0f118a46a11e",
+    "head_commit_sha": "37b1a9c7f6800e0ab6ad2a895bd79889050592ff",
+    "review_cutoff_time": "2026-11-18T06:27:21Z",
+    "split": "calibration",
+    "title": "[docs]extract shared Omni usage from Qwen3 cookbook",
+    "merged_at": "2026-11-24T03:28:31Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-18T06:27:21Z",
+        "body": "Move shared memory-budget configuration and server-readiness behavior into the general Omni usage guide, and link to the existing shared request reference instead of repeating common parameter rows in the Qwen3 cookbook. Keep Qwen3 sampling defaults, speech tuning, deployment profiles, video constraints, and speculative decoding details with the model.\n\nAll Bash code blocks are preserved verbatim across the two documents (the two general memory examples are moved intact). The complete Server Configuration selector section and Compatibility Matrix section are unchanged.\n\nValidation:\n- All checks for the two modified documents pass via pre-commit.\n- HTML documentation build succeeds with 22 warnings; none name either modified document.\n- Verified the Bash-block multiset and both protected sections against the base commit.\n- Full-repository pre-commit was also run: rustfmt could not run because cargo is missing in the WSL environment; end-of-file-fixer touched the Windows symlink placeholder CLAUDE.md, which was restored and excluded from this commit. Other hooks passed.\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/a385eac6d9b3464fe6711f3aac7f0f118a46a11e...37b1a9c7f6800e0ab6ad2a895bd79889050592ff",
+    "tags": [
+      "dev30",
+      "dev30-original:holdout",
+      "dev30:DOC_DUPLICATE"
+    ]
+  }
+]

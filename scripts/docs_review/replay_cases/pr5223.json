@@ -1,0 +1,61 @@
+[
+  {
+    "sample_id": "pr5223-clean",
+    "pull_request_number": 5223,
+    "base_commit_sha": "385793a00ba2868fa2ffecc468e5d5e4250be010",
+    "head_commit_sha": "6ee5d6a0538ad2394ba9a725e366a8118ef63d24",
+    "review_cutoff_time": "2026-12-14T17:57:55Z",
+    "split": "held_out",
+    "title": "[CI] Recommend exact CI labels and leave selection to maintainers",
+    "merged_at": "2026-12-14T17:57:55Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-12T08:45:38Z",
+        "body": "## Motivation\n\nMaintainers need to know which labels match a change before approving CI on a fork. The existing suggestion can leave them guessing which GitHub labels correspond to a command and which runners it will use. For example, the paths in #5200 call for both a CosyVoice model and Intel CPU coverage.\n\n## Modifications\n\n- Extend the existing suggestion comment from #4419 with exact labels from the CI resolver, matching paths, alternative selections and runner costs. Show recommendations before approval and update the bot's own comment in place.\n- Keep automatic classification labels such as `bug`, `enhancement` and `documentation`. Stop automatically adding `run-lint-only`, including for trusted authors. Clear it only on a push to a PR already labeled `documentation` when the complete diff includes a non-documentation path.\n- Account for both sides of renames and ask for manual review when the file list is incomplete. Clear stale suggestions on empty diffs and check Intel approval independently of PR Test. Pin checkout to the revision used by Omni CI. Update the PR template and CI guide.\n\nThe suggestion bot never applies a CI label, approves a PR or starts a runner. Existing approval rules and maintainer commands are unchanged.\n\n| Changed paths | Suggested labels for maintainers |\n| --- | --- |\n| Cookbook only (#4808) | `run-lint-only` |\n| Fun-CosyVoice3 model and CPU tests (#5200) | `run-fun-cosyvoice3-0.5b-2512` and `run-intel-cpu-ci` |\n| MLX runtime | `run-mac-ci`, with `run-mac-metal-ci` as an optional additional check |\n\nMac labels do not cover Python unit tests. A change to both Voxt and Python tests now gets both `run-mac-ci` and `run-unit-test-ci-only` unless another target covers PR Test. Changing only `voxtnew-ci.yaml` needs `run-mac-ci` for hosted Go tests without hardware approval. Dedicated `*_xpu.py` tests get `run-intel-xpu-ci`. The bot flags unauthorized `ci-approved` labels even before target selection.\n\n## Related Issues\n\nFollow-up to #4419 and #5091. Related to #3927.\n\n## Validation\n\nReplayed changed paths from seven PRs locally, including #4808 and #5200. Also checked synthetic MLX and multi-model changes.\n\n```sh\npython3 -m pytest -q --noconftest -o addopts= \\\n  tests/unit_test/ci/test_ci_stage_suggestion.py \\\n  tests/unit_test/ci/test_pr_labeler.py \\\n  tests/unit_test/ci/test_pr_ci_approval.py \\\n  tests/unit_test/ci/test_pr_description.py\n```\n\n## Contributor checklist\n\n- Purpose: Give maintainers actionable CI label recommendations while keeping runner selection manual.\n- Reviewed the final diff: yes\n- Checks: 180 tests passed. `pre-commit run --all-files` and `git diff --check` passed.\n- Untested: Live fork workflows, bot comment writes and hardware jobs.\n- Performance: not applicable"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-12T11:42:08Z",
+        "body": "fengxiaohu commented:\n\n@0xtoward please review for me\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-12T13:19:05Z",
+        "body": "stevejake007 commented:\n\nThanks for this PR \u2014 moving to explicit label recommendations, removing automatic `run-*` labeling in `pr-documentation-labeler.yml`, hardening comment ownership (`login == APPROVAL_CREATOR` + `startswith(COMMENT_MARKER)`), and using `@json` + file-count checks to guard against truncated file lists and newlines in filenames are all great improvements.\n\nA few review suggestions before merging:\n\n1. **Align `docs_only` in `scripts/ci/utils/suggest_ci_stages.py` with `isDocumentationPath` in `.github/workflows/pr-documentation-labeler.yml`**\n   - Currently `docs_only` only matches `docs/`, `README.md`, and `CONTRIBUTING.md`.\n   - If a PR only edits Markdown/docs outside those paths (e.g., `playground/README.md`, `AGENTS.md`, or a cookbook outside `docs/`), `pr-documentation-labeler.yml` may classify it as `documentation`, while `suggest_ci_stages.py` falls through to recommending `run-unit-test-ci-only` (H100) instead of `run-lint-only`.\n   - Keeping both documentation-only definitions aligned avoids conflicting signals for maintainers.\n\n2. **Keep `CPU CI` / `XPU CI` explicit in `has_selected_approval_workflow`**\n   - `has_selected_approval_workflow` currently checks `(runs_omni_ci and \"Omni CI\" in selected_workflows) or mac_selected or metal_selected`, which implicitly relies on `run-intel-cpu-ci` / `run-intel-xpu-ci` always selecting `\"Omni CI\"` via PR Test.\n   - Explicitly checking `{\"Omni CI\", \"CPU CI\", \"XPU CI\"} & selected_workflows` (like the previous `APPROVAL_GATED_WORKFLOWS`) keeps approval gating resilient if CPU/XPU workflows are ever decoupled from PR Test.\n\n3. **Guard `voxt_docs_only` against empty `changed_paths` (and empty-diff PRs)**\n   - `voxt_docs_only = all(...)` evaluates to `True` when `changed_paths` is empty; matching `docs_only` with `bool(changed_paths) and all(...)` is safer if `build_comment_body` is called directly.\n   - For a 0-file PR (`pull_request[\"changed_files\"] == 0`), `if not changed_files or len(changed_files) != pull_request[\"changed_files\"]:` will currently post `\"The changed file list is incomplete...\"` \u2014 consider handling `changed_files == 0` explicitly or skipping the comment.\n\n4. **Reduce path-filter drift for Intel CPU / XPU recommendations**\n   - `recommend_labels()` duplicates the Intel CPU/XPU path patterns from `omni-cpu-ci.yaml` and `omni-xpu-ci.yaml`. Sharing these constants or adding a small unit test to keep them in sync with the workflow path filters would help prevent silent drift.\n\n5. **Minor CI hardening & test suggestions**\n   - In `.github/workflows/pr-ci-stage-suggestion.yml`, consider pinning `actions/checkout@v4` to a full 40-char commit SHA (matching `pr-documentation-labeler.yml`'s SHA-pinned `actions/github-script`) since the workflow has `pull-requests: write`.\n   - Consider adding a unit test covering a rename from a docs path to a model code path (both `previous_filename` and `filename` expanded) and a subdirectory `README.md`-only PR.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-12T14:05:13Z",
+        "body": "fengxiaohu commented:\n\nThanks @stevejake007 for the detailed review. I pushed bfc134029 to address your suggestions.\n\n- CPU CI and XPU CI now prompt for approval even if they stop selecting PR Test. An empty diff clears any stale suggestion without posting a new comment. A file count mismatch still prompts for manual review.\n- I pinned checkout to the same SHA as Omni CI and added coverage for renames between docs and model code in both directions.\n- I checked both documentation predicates. They already cover the same paths (`docs/`, root `README.md` and root `CONTRIBUTING.md`). I kept that scope and added tests on both sides for `playground/README.md`. It gets no documentation label and falls back to unit tests. Expanding lint-only coverage would change the policy for both workflows.\n- The Intel workflow filters define where a selected job can run. The bot recommends Intel labels only for platform-specific changes. For example, a Qwen3-ASR test can run on XPU, but editing it alone doesn't imply that the maintainer needs an Intel run. New tests check the dedicated paths against both workflow files and cover that Qwen3-ASR case.\n\nAll 166 focused tests passed locally, along with pre-commit and `git diff --check`. I haven't run the live fork workflows or hardware jobs."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-12T14:10:24Z",
+        "body": "fengxiaohu commented:\n\n@stevejake007 Could you take another look at the changes in bfc134029? If everything looks good, could you approve the PR? Thanks again for your feedback!"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-12T15:18:48Z",
+        "body": "0xtoward commented:\n\nThe restructure and `bfc134029` fixes look clean overall. Caught a few real edge cases worth fixing before merging:\n\n1. **Mixed Mac/Voxt + non-MLX changes drop the Omni CI baseline recommendation.**\n   If a PR edits both `Voxt/app/main.go` and `tests/unit_test/ci/test_pr_labeler.py`, the bot only suggests `run-mac-ci`, and once `run-mac-ci` is applied it updates to `All set.` even though `run-mac-ci` has `runs_pr_test=False` and none of the Python tests ran (same for `run-mac-metal-ci` + Python tests). Checking whether Omni CI still needs a target independently from Mac/Mac Metal (instead of sharing `has_any_ci_label` and `not recommendations`) would fix this.\n\n2. **`pr-documentation-labeler.yml` can strip a maintainer's manually added `run-lint-only`.**\n   Now that `run-lint-only` is always added manually, the labeler still deletes it whenever `!hasOnlyDocumentationChanges` on `[opened, reopened, synchronize, ready_for_review, edited]` \u2014 including on `sglang_omni_mlx/native/README.md` (where `suggest_ci_stages.py` itself recommends `run-lint-only`) or just editing the PR title/body on a non-`docs/` PR. Limiting auto-removal to `synchronize` when the PR previously had `documentation` (and checking `changedFiles.length === pullRequest.changed_files` like the suggester does) avoids fighting manual selections.\n\n3. **Editing `.github/workflows/voxtnew-ci.yaml` recommends `run-lint-only` instead of `run-mac-ci`.**\n   `voxtnew-ci.yaml`'s Go job explicitly triggers on `.github/workflows/voxtnew-ci.yaml` and requires `run-mac-ci`, so `runs_mac_ci_jobs` should include `.github/workflows/voxtnew-ci.yaml` too.\n\n4. **Two small rule gaps:**\n   - Dedicated `*_xpu.py` tests (e.g., `tests/unit_test/models/test_ellsa2_xpu.py`, `tests/unit_test/miburi/test_miburi_gesture_xpu.py`) fall through to `run-unit-test-ci-only` instead of suggesting `run-intel-xpu-ci`.\n   - On a fork PR that has an unauthorized `ci-approved` label but no `run-*` target yet, the comment only says approval is required without calling out that the existing `ci-approved` label is invalid.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-13T09:23:31Z",
+        "body": "fengxiaohu commented:\n\nThanks @0xtoward for the concrete examples in [your review](https://github.com/sgl-project/sglang-omni/pull/5223#issuecomment-7654119780). I addressed all five cases in 38f478661.\n\n- Mixed Mac/Voxt and Python changes keep the Omni unit-test recommendation even after Mac CI or Mac Metal is selected and approved. A model or Intel label that already selects PR Test covers the baseline.\n- The labeler clears `run-lint-only` only on a push to a PR already labeled `documentation`, and only when a complete file list shows a non-docs path. Editing the PR title or body preserves the maintainer\u2019s choice.\n- Changing only `voxtnew-ci.yaml` now suggests `run-mac-ci` for the Go tests on hosted Ubuntu, without prompting for hardware approval.\n- Both dedicated `*_xpu.py` examples now get `run-intel-xpu-ci`.\n- The comment flags an unauthorized `ci-approved` label even before a target is selected.\n\nAll 180 focused tests passed locally, along with the full pre-commit checks and `git diff --check`. I haven\u2019t run live fork workflows or hardware jobs.\n\nCould you take another look when you have a chance?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-13T16:45:16Z",
+        "body": "fengxiaohu commented:\n\n@0xtoward Could you please take another look at this PR and approve it if your review comments have been addressed? Thanks!"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5223",
+    "tags": []
+  }
+]

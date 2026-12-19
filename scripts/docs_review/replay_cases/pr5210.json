@@ -1,0 +1,51 @@
+[
+  {
+    "sample_id": "pr5210-clean",
+    "pull_request_number": 5210,
+    "base_commit_sha": "a5220121342a61d7ca62946882548bd61e41b43b",
+    "head_commit_sha": "67877d59d24b5aba9dfa4cd6af1c6b19335eb1d5",
+    "review_cutoff_time": "2026-12-14T07:07:43Z",
+    "split": "held_out",
+    "title": "[Haru] Use the official Chinese card and a Chinese voice in the playground's Chinese preset",
+    "merged_at": "2026-12-14T07:07:43Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-11T21:10:13Z",
+        "body": "## Motivation\n\nThe Haru playground's Chinese preset used a short card we wrote, without a voice reference, so Haru spoke in its default voice and mostly answered with greetings. The Haru-122B roadmap lists this under Related: use the official Chinese card, and note in the cookbook that a Chinese card needs a Chinese voice reference. P0-4 on the same roadmap found text without audio in 2 of 32 calls with an English voice and the short playground card, and in none with a Chinese voice and the official card.\n\n## Modifications\n\n- `playground/realtime/assets/haru/presets/audio_duplex/haru_zh_call.yaml`: the system prompt is the official Chinese card, `haru/haru/assets/cards/zh.json` in [higurashi-ai/Haru](https://github.com/higurashi-ai/Haru) (Apache-2.0), rendered with that repository's `render_card`. The preset now sends `assets/minicpmo/ref_audio/ref_minicpm_signature.wav`, the 6 s Chinese voice that the MiniCPM-o Chinese presets already use; the official repository ships no voice files. The description says what the preset is.\n- `docs/cookbook/haru.md`: the playground paragraph names the preset's card and voice, and says to pair a card with a voice reference in the same language, with the P0-4 count.\n\n## Related Issues\n\nRelated to #5093 (Related: playground Chinese preset).\n\n## Accuracy Test\n\n`higurashi-ai/Haru-4B` on one H100 at 2392e36de, `sgl-omni serve --model-path higurashi-ai/Haru-4B --enable-realtime`, one call at a time through the realtime API with each preset's card and voice. Each call ran 3 minutes of caller audio: Voxt's Chinese eval clips (`zh-plain-1`, `zh-filler-1` to `zh-filler-5`) with 8 s pauses between them. Seeds 47, 48 and 49 for both presets.\n\n| Seed | Haru's speech, old preset | Haru's speech, new preset |\n| --- | --- | --- |\n| 47 | 13.3 s | 44.4 s |\n| 48 | 39.7 s | 72.9 s |\n| 49 | 17.5 s | 43.3 s |\n\nSpeech counts Haru's 133 ms output frames with RMS of at least 100, out of 180 s. With the new preset Haru introduced itself from the card (its name, 22, a senior who likes running) and asked the caller questions; with the old one it mostly said \u5582, \u4f60\u597d or Hello. With the new preset and seed 48, Haru-4B slid into repeated apologies late in the call. I listened to all six calls; the Chinese voice sounds right.\n\n## Benchmark & Profiling\n\nNot applicable.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## Contributor checklist\n\n- Purpose: Use the official Chinese Haru card and a Chinese voice reference in the playground's Chinese preset, and tell cookbook readers to pair a card with a voice in the same language.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files docs/cookbook/haru.md playground/realtime/assets/haru/presets/audio_duplex/haru_zh_call.yaml` \u2014 passed. Loaded the preset's YAML and its voice with the playground's `load_reference` \u2014 6.0 s at 16 kHz.\n- Untested: a browser call through the playground with this preset (the calls above sent the same card and voice through the realtime API); Haru-122B with this preset.\n- Performance: not applicable\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-11T21:37:18Z",
+        "body": "HaolingPu commented:\n\n@lijrjyan Could you review this when you have time? It's the \"Playground Chinese preset\" item under Related on #5093: the official zh card, MiniCPM-o's Chinese clip as the voice, and a cookbook note. The official repository ships no voice files, so if you used a better Chinese reference for Haru in P0-4, I can switch to it."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-13T20:23:24Z",
+        "body": "HaolingPu commented:\n\nSmoke-tested in Chrome against Haru-4B on one H100 with this branch's playground: the Chinese preset is selected by default with the official card and the Chinese voice, and Haru introduced itself as the card describes, in that voice. Both calls opened and closed cleanly with no errors.\n\n@AkazaAkane could you take a look?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-13T21:52:55Z",
+        "body": "charliechenye commented:\n\nok I will add the CI tag."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-13T21:53:57Z",
+        "body": "charliechenye commented:\n\n/approve-ci"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-13T22:00:26Z",
+        "body": "charliechenye commented:\n\n/rerun-failed-ci"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5210",
+    "tags": []
+  }
+]

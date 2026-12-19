@@ -1,0 +1,42 @@
+[
+  {
+    "sample_id": "pr3752-clean",
+    "pull_request_number": 3752,
+    "base_commit_sha": "65f23ccc11d27957ee68b171643c95e42ff80237",
+    "head_commit_sha": "e9af2da31afbad4d459daa46d87143c0c2021adc",
+    "review_cutoff_time": "2026-11-09T22:21:36Z",
+    "split": "calibration",
+    "title": "[Docs] Fix Zonos3-Mini Hugging Face link",
+    "merged_at": "2026-11-09T22:21:36Z",
+    "labeled_defects": [
+      {
+        "defect_id": "f2396744d02",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/zonos3.md",
+        "line_start": 3,
+        "line_end": 3,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The same page gives two different model ids.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-09T22:16:47Z",
+        "body": "<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\n\n## Motivation\n\nCurrent Zonos3-Mini cookbook: https://sgl-project.github.io/sglang-omni/cookbook/zonos3.html refers to the wrong Hugging Face link\n\n## Modifications\n\nReplace https://huggingface.co/Zyphra-staging/Zonos3-Mini-Staging-Release to https://huggingface.co/Zyphra/ZONOS3-Mini \n\n## Related Issues\n\nN/A\n\n## Accuracy Test\n\nN/A\n\n## Benchmark & Profiling\n\nN/A\n\n## Checklist\n\n- [ ] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nLint runs on GitHub-hosted runners for every PR, and Test Layout, Docs Check, Playground Test and Rust Router for every PR that changes more than the MLX path (`sglang_omni_mlx/`, `Voxt/` and their workflows); the NPU image build runs for PRs that change its Dockerfile, installer, pyproject files or workflows, and `lint` must pass before merging. The rest of CI runs on self-hosted runners, starts only after lint passes, and requires a maintainer to add CI labels. A PR that changes only the MLX path does not start Omni CI, but Mac CI fails without a label: `run-mac-ci` runs its Mac tests, and `run-lint-only` runs none. Once labeled, every subsequent push re-triggers CI as long as the labels remain. Draft PRs are skipped even if labeled.\n\n- `run-lint-only` runs lint only. The self-hosted gates succeed and run no tests. Use `/tag-and-rerun-ci lint` to add it. It does not turn off a stage label that is also present.\n- A stage label runs one stage, and there is no label that runs every stage: `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex` and `run-cascaded-duplex` on H100, `run-intel-cpu-ci` (Intel Xeon), `run-intel-xpu-ci` (Intel GPU) and `run-mac-ci` (Apple Silicon). The hardware stages still skip a PR that touches none of their paths.\n- Any stage label except `run-mac-ci` also runs the H100 unit tests.\n- `run-unit-test-ci-only` runs just the H100 unit tests after shared setup when no other stage labels are present. Use `/tag-and-rerun-ci unit-test` to add it and re-run completed CI.\n- A model label picks the model of every selected stage that accepts it. It does not select a stage. Without one, a selected stage draws its model at random. Keep at most one model label per stage.\n  - ASR: `run-fun-asr-nano-2512`, `run-qwen3-asr-1.7b`, `run-whisper-large-v3`\n  - TTS and MPS: `run-higgs-tts-3-4b`, `run-moss-tts-local-transformer-v1.5`. `run-mps-ci` is the only MPS stage label. With both stage labels, one model label selects that model for both. With only `run-tts-ci`, MPS does not run.\n  - TTS: `run-qwen3-tts-12hz-1.7b-base`, `run-qwen3-tts-12hz-1.7b-customvoice` (label only, never drawn), `run-fun-cosyvoice3-0.5b-2512`\n  - Omni: `run-qwen3-omni-30b-a3b-instruct`, `run-minicpm-o-4.5`\n\nUse `/tag-and-rerun-ci` with short targets, for example `/tag-and-rerun-ci tts asr` or `/tag-and-rerun-ci qwen3-tts qwen3-asr`. Bare `/tag-and-rerun-ci` and full GitHub label arguments are not accepted. Existing stage selections stay enabled. Use `/rerun-failed-ci` to retry failed jobs.\n\nThe rules live in `.github/scripts/resolve_ci_labels.py`, and [docs/developer_reference/ci_labels.md](https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/ci_labels.md) describes what every stage covers.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3752",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
+  }
+]

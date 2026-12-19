@@ -1,0 +1,38 @@
+[
+  {
+    "sample_id": "pr5200-r1",
+    "pull_request_number": 5200,
+    "base_commit_sha": "65f79f33cce08ca9c9504fc3bf64acacd96d28c7",
+    "head_commit_sha": "ab3b8f051d7ebc659681b5d4b4c7959f1505e541",
+    "review_cutoff_time": "2026-12-12T14:28:11Z",
+    "split": "held_out",
+    "title": "[Intel-CPU][Fun-CosyVoice3] Serve Fun-CosyVoice3 on Intel CPU",
+    "merged_at": "2026-12-15T12:59:21Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4898898840",
+        "rule_id": null,
+        "file_path": "docs/cookbook/fun_cosyvoice3.md",
+        "line_start": 129,
+        "line_end": 129,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Question whether the compiled DiT fails on CPU, and a code change suggestion; the documented command matches the validation.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5200#discussion_r4898898840"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-11T17:54:42Z",
+        "body": "## Motivation\n\nFun-CosyVoice3 could not start on an Intel Xeon: the `tts_engine` failed with `'Parameter' object has no attribute 'weight_loader'`. SGLang's AMX path packs the Qwen2 linear layers right after the load and cannot unpack them, so the `llm.pt` reload in `before_memory_pool` hit packed layers.\n\n## Modifications\n\n- `sglang_model.py`: on CPU, `load_weights` reads `llm.pt` with `torch.load` and loads it with the backbone, before packing and whatever `load_format` is.\n- `engine_builder.py`: on CPU, skip the post-load `llm.pt` reload.\n- `tests/unit_test/cpu/test_fun_cosyvoice3.py`: with `load_format` `auto` or `safetensors`, the loader resolves only `CosyVoice-BlankEN`, and on CPU the backbone also receives `llm.pt` after it.\n- `docs/cookbook/fun_cosyvoice3.md`: an Intel CPU section with the dependencies the CPU manifest lacks (including `x-transformers`) and an eager-DiT launch.\n\nCUDA, XPU and NPU paths are unchanged.\n\n## Accuracy Test\n\nIntel Xeon 6980P, torch 2.14.0+cpu, SGLang 1.0.0, `SGLANG_USE_CPU_ENGINE=1`, eager DiT, seed 1234. Transcribed with Whisper large-v3; speaker cosine is CAMPPlus against the reference voice. With `--tts_engine.engine.load_format safetensors` every output is byte-identical to the default `auto`.\n\n| Case | Result |\n| --- | --- |\n| Plain TTS | pass, WER 0.15 (the only miss is \"CosyVoice\" heard as \"Cozy Voice\") |\n| Zero-shot cloning | pass, WER 0, speaker cosine 0.87 (0.34 and 0.21 to two other voices) |\n| Cross-lingual (zh) | pass, CER 0 |\n| Instruction | pass, WER 0 |\n| Speed 1.0 / 1.3 | pass, 3.44 s / 2.65 s (1.30x), same transcript |\n| Streaming PCM | pass, 5 incremental chunks, no seam artifacts, WER 0.026 on 13.4 s |\n\n## Benchmark & Profiling\n\nBuffered RTF 1.3-2.9, streaming TTFC 2.2-2.9 s, AR decode 32-44 tok/s, peak RSS 10.4 GB, weights load 3.7 s.\n\n## Contributor checklist\n\n- Purpose: serve Fun-CosyVoice3 on Intel CPU by loading `llm.pt` with the backbone, before AMX packing.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files <4 changed files>` passed; `tests/unit_test/cpu` 39 passed; `tests/unit_test/fun_cosyvoice3` 266 passed, 75 skipped, outcomes identical to main.\n- Untested: CUDA, XPU and NPU hardware; `tests/unit_test/fun_cosyvoice3/test_model_runner.py` (imports FlashInfer, which the CPU environment lacks, on main too). On current main, SGLang's CPU thread setup leaves later threads on one core and startup takes about 12 minutes, so the numbers above were measured with the server's threads widened to all cores.\n- Performance: not applicable\n\ncc: @siju-samuel\n\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5200#discussion_r4898898840",
+    "tags": []
+  }
+]

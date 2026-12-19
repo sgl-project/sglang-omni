@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3737-dev30",
+    "pull_request_number": 3737,
+    "base_commit_sha": "ce0bb2c60537b21c71b069fd969a00f0c38bb15d",
+    "head_commit_sha": "4ee9a64224334ee7816a56fe440091efc11eb03c",
+    "review_cutoff_time": "2026-11-09T17:27:03Z",
+    "split": "calibration",
+    "title": "docs: simplify Qwen3-TTS cookbook and separate advanced guides",
+    "merged_at": "2026-11-12T16:41:44Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-09T17:27:03Z",
+        "body": "The Qwen3-TTS cookbook currently puts advanced configuration ahead of the first synthesis request. This change starts with model selection and a complete CustomVoice quick start, then provides matching server/request examples for Base cloning and VoiceDesign.\n\nMoves tuning, parameter and behavior reference, platform deployment, and benchmark reports into four linked guides. Keeps evaluation conditions and advanced settings, retains legacy section anchors at the relevant navigation entries, and adds the guides to the documentation tree. Clarifies that Base requires reference audio or a precomputed speaker embedding.\n\nValidation:\n- Sphinx HTML build completed; no warnings in the five changed pages. Other pages have existing warnings, and external intersphinx inventories were unavailable in the sandbox.\n- All local links and fragments in the five rendered articles checked.\n- Three request JSON payloads, shell snippet syntax, and example config paths checked. GPU inference was not run for this documentation-only change.\n- All applicable pre-commit checks passed for the five changed files.\n- Full-repository pre-commit attempted: Rust formatting could not run because the local Homebrew cargo requires a missing libgit2.1.6.dylib; black-jupyter reported files modified, but left no unrelated working-tree diff.\n\nDraft for local preview and wording review.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/ce0bb2c60537b21c71b069fd969a00f0c38bb15d...4ee9a64224334ee7816a56fe440091efc11eb03c",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOCS_GUIDE"
+    ]
+  }
+]

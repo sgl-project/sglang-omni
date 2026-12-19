@@ -1,0 +1,41 @@
+[
+  {
+    "sample_id": "pr5169-clean",
+    "pull_request_number": 5169,
+    "base_commit_sha": "b6f6958d40bfdddcf38c1e3ea216b9e8eb95059d",
+    "head_commit_sha": "9f0809b3769893f8cde9456f203e0ab854a63090",
+    "review_cutoff_time": "2026-12-11T17:56:32Z",
+    "split": "held_out",
+    "title": "fix(metrics): distinguish stage replicas in scheduler metrics",
+    "merged_at": "2026-12-11T17:56:32Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-10T05:19:58Z",
+        "body": "## Motivation\n\nThis PR gives replicated engine stages distinct Prometheus series through a zero-based `stage_replica` label.\n\nMultiple process replicas of the same stage publish identical Prometheus labels. For example, both ASR replicas export `stage=\"asr\"` and `tp_rank=\"0\"`. The multiprocess collector keeps only the most recent sample for gauges such as `sglang:num_running_reqs`, so a scrape hides the other replica's activity.\n\n## Modifications\n\n- Add the zero-based `stage_replica` label to the engine arguments for each expanded replica with metrics enabled.\n- Preserve the logical `stage` label and other custom labels. Derive `stage_replica` from the runtime instance.\n- Add regression coverage for replicated, single, and metrics-disabled stages, and document the new label.\n\n## Related Issues\n\nFollow-up to #4846.\n\n## Accuracy Test\n\nBoth runs returned HTTP 200 for all 24 Qwen3-ASR transcription requests. The transcription text matched for all 24 requests by input order.\n\n## Benchmark & Profiling\n\nValidated metric identity on 2 \u00d7 RTX A6000 with Qwen3-ASR-1.7B, SGLang 1.0.0, and one server with two TP=1 ASR process replicas on GPUs `[0, 1]`. Both runs used the same model revision, input audio, and launch options. Each run sent 24 requests to `/v1/audio/transcriptions` at concurrency 8 while scraping `/metrics`. MPS and speculative decoding were off.\n\n| Check | `main` at `1ccc0c6b` | Fix at `a4987fd2b` |\n| --- | --- | --- |\n| Running gauge while each worker had 4 requests | One series with value `4` | Two series with values `4` and `4`, labeled `stage_replica=\"0\"` and `\"1\"` |\n| Queue size and generation throughput gauges | One series per metric | Two series per metric |\n\nThe per-worker Prometheus files showed activity on both workers in both runs. The core settings for reproducing the scrape are below. Set `model_path` to a local Qwen3-ASR-1.7B checkpoint.\n\n```yaml\nconfig_cls: Qwen3ASRPipelineConfig\nmodel_path: /path/to/Qwen3-ASR-1.7B\nmps: \"off\"\nstages:\n  asr:\n    engine:\n      enable_metrics: true\n      disable_speculative_decoding: true\nprocesses:\n  asr:\n    num_replicas: 2\n    replica_devices: [0, 1]\n```\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed. Performance is not applicable to this change. The transcription check is above.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nSuggested test-selection label is `run-unit-test-ci-only`.\n\n## Contributor checklist\n\n- Purpose: Distinguish scheduler metrics emitted by replicas of the same stage.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files sglang_omni/config/runtime.py tests/unit_test/config/test_stage_metrics.py docs/developer_reference/config.md` passed. `python -m pytest -p no:cacheprovider tests/unit_test/config/test_stage_metrics.py tests/unit_test/config/test_config_path.py tests/unit_test/config/test_config_patch.py tests/unit_test/config/test_config_resolver.py -q` passed with 67 tests. The dual-GPU reproduction and fix verification passed as described above.\n- Untested: Full CI suite, same-GPU MPS serving, and TP > 1 on real hardware.\n- Performance: not applicable\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-10T05:34:42Z",
+        "body": "googs1025 commented:\n\n@WilsonZheng0327 @AkazaAkane  can you plz take a look ? \ud83d\ude04 "
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-10T20:58:27Z",
+        "body": "AkazaAkane commented:\n\n/approve-ci"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-11T16:35:34Z",
+        "body": "googs1025 commented:\n\ncan we ready to merged? \ud83d\ude04  \r\nWe are currently adapting sglang-omni metrics."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5169",
+    "tags": []
+  }
+]

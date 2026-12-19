@@ -1,0 +1,31 @@
+[
+  {
+    "sample_id": "pr4476-clean",
+    "pull_request_number": 4476,
+    "base_commit_sha": "a488e6cfd66bcfee8b99149425b6d630325b9cd5",
+    "head_commit_sha": "a9c3f00bfc0f1060f1941c6d6d1280d289152da7",
+    "review_cutoff_time": "2026-11-23T19:16:23Z",
+    "split": "calibration",
+    "title": "[Voxt] Release 2.1.3: version, download links, and the changelog",
+    "merged_at": "2026-11-23T19:16:23Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-22T09:26:55Z",
+        "body": "## Motivation\n\n2.1.2, the current Latest release, can ignore a shortcut press while recording, so a recording runs on until the next press. The fix (#4451) is only in betas. 2.1.3 ships it with the other changes already on `main`, including the clean-up rules from #4361 and #4459.\n\n## Changes\n\n- Version 2.1.2 to 2.1.3 in `Voxt/mygo.json` and the helper's `Info.plist`.\n- Download links and install text in both Voxt READMEs, the root README, the quickstart and the tutorials.\n- The Unreleased entries move to `2.1.3 - 2026-11-22`, English and Chinese. The Transcribe clean-up entry links the landed #4459; its duplicate copy that linked the closed-unmerged #4383 is removed, English and Chinese.\n- The tutorials' Beta route names the real `2.1.3-beta.YYYYMMDD.N` series (not a 2.1.4 series, which does not exist), says a Beta updates itself through Check for Updates\u2026 from GitHub releases with the DMG as a fallback, and dates the current build (`2.1.3-beta.20261123.105`, build #105) instead of freezing the expired Beta #40 artifact as the newest.\n- New text regressions: `TestTutorialBetaGuidance` (the Beta series matches the release in `mygo.json`, no build frozen as \"the newest\", no \"a Beta does not update itself\") and `TestChangelogEntryTitlesOncePerVersion` (one entry per change in the release being prepared).\n\nThe release contains `main` at `22bf41ef5`. Open PRs, including #4367, are outside it. Anything that has to ship in 2.1.3 should merge before this one, and I'll move its changelog entry.\n\n## Tests\n\n- `TestTutorialBetaGuidance` and `TestChangelogEntryTitlesOncePerVersion` fail on the old tutorials and the old changelog (the 2.1.4 series, the frozen Beta #40, \"does not update itself\", the #4383 duplicate in both languages) and pass with the corrections; the corrections restored pass them again.\n- `CGO_ENABLED=0 go test -count=1 -run 'TestDownloadLinks|Changelog' .` in `Voxt/`: pass.\n- `CGO_ENABLED=0 go test ./...` in `Voxt/`: all packages pass except `TestPageSanitizesTranscriptInBrowser`, which renders in a browser and fails identically with the diff stashed (no GUI in this sandbox; pre-existing there).\n- `scripts/release-preflight.sh 2.1.3`: version, changelog and links pass.\n- gofmt, `go tool mygo vet .`, `go test -run TestKeyParity ./internal/i18n`, `pre-commit run --from-ref origin/main --to-ref HEAD`: pass.\n- The Voxt release package failure on the previous head (`TestReviewTranscribeCardSurvivesInitialBackgroundAnswer`, run 45108334941) did not reproduce locally: `CGO_ENABLED=0 go test -count=3 -run '^TestReviewTranscribeCardSurvivesInitialBackgroundAnswer$' .` passes 3/3 on this head and 3/3 on unmodified `origin/main` (`c15bfc80bf`). The failure is observed only in that CI run; the increment is docs, the changelog and text tests only and cannot affect it, so no product change is made.\n- Independent cross-model review of `59cb2145ad..a9c3f00bfc`: Ship, with no Must or Should findings. The review checked both tutorials, the English and Chinese changelog entries, and both new regressions.\n- On `a9c3f00bfc`, GitHub `go`, `lint`, Docs Check and Mac CI pass. A local rerun of `CGO_ENABLED=0 go test -count=1 -run 'TestTutorialBetaGuidance|TestChangelogEntryTitlesOncePerVersion|TestDownloadLinks|TestChangelogHeadingsOncePerVersion' .` and `scripts/release-preflight.sh 2.1.3` passes.\n- The path-scoped Voxt release package workflow did not run on this head. The automatic previous-beta A-to-B update check remains skipped and is not claimed as passed. Real-app, interactive-browser and screenshot checks are unavailable in this sandbox and were not run.\n\n## After merge\n\n1. Push `voxt-v2.1.3` on the merge commit. The release workflow builds, signs and notarizes a draft.\n2. On a Mac, verify the draft's signature and notarization, then start and stop Transcribe repeatedly with the shortcut while the live preview updates.\n3. Publish as Latest. The new download links work from that point, so steps 1 to 3 should follow the merge directly.\n\n\ud83e\udd16 Generated with [Claude Code](https://claude.com/claude-code)\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-23T03:54:49Z",
+        "body": "cosekii commented:\n\nThanks @luojiaxuan. We've taken over this branch to ship 2.1.3. It now has current main (with #4510) and the AGENTS.md fix from the review, fast-forwarded from #4517. Further fixes land here directly."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4476",
+    "tags": []
+  }
+]

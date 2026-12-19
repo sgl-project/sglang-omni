@@ -1,0 +1,41 @@
+[
+  {
+    "sample_id": "pr4555-clean",
+    "pull_request_number": 4555,
+    "base_commit_sha": "3a31bd72e034db37ce5115a03dd4827b449683be",
+    "head_commit_sha": "51c7974158b9c619157fdad0fc82b6f6ddd62585",
+    "review_cutoff_time": "2026-11-26T19:17:51Z",
+    "split": "held_out",
+    "title": "[MPS-DP] Serve the measured H200 replica counts and the RTX 4090 D Nemotron count by default",
+    "merged_at": "2026-11-26T19:17:51Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-24T00:42:27Z",
+        "body": "## Motivation\n\n#4302 made `sgl-omni serve` apply a measured replica profile by default when the GPU matches, and #4317 added the RTX 4090 D. This PR adds H200 profiles for Qwen3-TTS 1.7B Base and MOSS-Transcribe-Diarize, and a Nemotron 3.5 ASR profile on the RTX 4090 D. Each one beats the model's own config (`sgl-omni serve --model-path`, `--mps off`) on every seed.\n\n## Modifications\n\n* `sglang_omni/mps/replica_profiles.py`: `H200` (NVML name `NVIDIA H200`, 143,771 MiB) with Qwen3-TTS 1.7B Base at 6 replicas (B200 budget in GB per stage) and MOSS-Transcribe-Diarize at 2 replicas on the engine's own settings (64 running, no queue cap, the GPU's memory split evenly); Nemotron 3.5 ASR at 2 replicas on the RTX 4090 D, without the B200 thread caps.\n* `examples/mps_dp/h200/`, `examples/mps_dp/rtx4090d/nemotron3_5_asr_rtx4090d_dp2.yaml`: the measured configs.\n* `docs/basic_usage/mps_dp.md`: a \"Default replica counts on an H200\" section and a Nemotron row in the RTX 4090 D one, each against the model's own config.\n* `tests/unit_test/mps/test_mps_replica_profiles.py`: H200 examples are matched to profiles, and an H200 serves its own MOSS-Transcribe-Diarize count.\n\n## Accuracy Test\n\n`tests/unit_test/mps` passes.\n\n## Benchmark & Profiling\n\nGoodput (audio s/s) at seeds 1234 / 1235 / 1236, each cell pinned to 16 CPU threads on its GPU's NUMA node; all arms of a GPU in one run. p99 request latency for the ASR models, p99 stall-free start for Qwen3-TTS.\n\n| GPU | Model | S | Model's own config | This PR | Ratio |\n|---|---|---|---:|---:|---:|\n| H200 | Qwen3-TTS 1.7B Base, 6 replicas | 0.5 s | 152 / 154 / 183 | 318 / 331 / 317 | 1.97x |\n| H200 | MOSS-Transcribe-Diarize, 2 replicas, main with its DFlash draft | 0.5 s | 1610 / 1644 / 1616 | 1918 / 2037 / 1924 | 1.21x |\n| RTX 4090 D | Nemotron 3.5 ASR, 2 replicas | 0.5 s | 100 / 103 / 0 | 293 / 303 / 289 | 4.36x |\n| RTX 4090 D | Nemotron 3.5 ASR, 2 replicas | 1 s | 121 / 125 / 122 | 358 / 367 / 361 | 2.95x |\n\nQwen3-TTS and MOSS-Transcribe-Diarize are the same at 1 and 3 s; Nemotron is the same at 3 s as at 1 s. Other arms measured on the H200 (a385eac6, without the draft):\n\n| Model | Arm | Goodput at 0.5 s | vs own config |\n|---|---|---:|---:|\n| MOSS-Transcribe-Diarize | 4 replicas, B200 caps (16 running, 16 queued, 16,384 KV) | 742 / 926 / 869 | 0.77x |\n| MOSS-Transcribe-Diarize | 3 / 4 replicas, engine's own settings | 1897 / 1235 (means) | 1.72x / 1.12x, 4 loses on two seeds |\n| Qwen3-TTS 1.7B Base | 2 / 3 / 4 replicas, engine's own settings | 254 / 284 / 324 (means) | 1.56x / 1.74x / 1.99x |\n\nVersions: sglang-omni a385eac6 (MOSS-Transcribe-Diarize: this PR on main 6da0589b3, with the default DFlash draft), sglang 0.5.23, torch 2.14.1 with CUDA 13.0; NVIDIA driver 595.71.05 (H200) and 595.58.03 (RTX 4090 D).\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-25T06:45:12Z",
+        "body": "JiaxinD commented:\n\nRe-measured all three against the model's own config (`--mps off`) at seeds 1234, 1235, 1236, 16 pinned threads per cell, one run per GPU, and kept only the entries ahead on every seed.\nMOSS-TD on the H200 now serves 2 replicas on the engine's own settings; the capped 4 and 10 replica entries are gone.\n\n| GPU | Model | Own config at 0.5 s | This PR at 0.5 s | Ratio |\n|---|---|---:|---:|---:|\n| H200 | Qwen3-TTS 1.7B Base, 6 replicas | 152 / 154 / 183 | 318 / 331 / 317 | 1.97x |\n| H200 | MOSS-TD, 2 replicas, own settings | 1095 / 1139 / 1078 | 1925 / 1995 / 1929 | 1.77x |\n| H200 | MOSS-TD, 4 replicas, B200 caps (dropped) | 1095 / 1139 / 1078 | 742 / 926 / 869 | 0.77x |\n| RTX 4090 D | Nemotron 3.5 ASR, 2 replicas | 100 / 103 / 0 | 293 / 303 / 289 | 4.36x |\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-25T06:45:14Z",
+        "body": "JiaxinD commented:\n\nThe 4090 D cells ran without the caps: every server.log shows OMP_NUM_THREADS=64 (cpu_plan_fallback) and server_env is empty, so the profile matches what was measured.\nThe pinned re-run above kept them off as well.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-26T08:53:53Z",
+        "body": "JiaxinD commented:\n\nPlain `sgl-omni serve` on main (DFlash draft on) starts the 2 replicas in 115 s at the default timeout and serves; it beats the model's own config on every seed. Body updated with these numbers.\n\n| Config at 0.5 s | 1234 / 1235 / 1236 | Mean |\n|---|---:|---:|\n| Model's own config (`--mps off`) | 1610 / 1644 / 1616 | 1623 |\n| This PR, plain serve, 2 replicas | 1918 / 2037 / 1924 | 1960 (1.21x) |\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4555",
+    "tags": []
+  }
+]
