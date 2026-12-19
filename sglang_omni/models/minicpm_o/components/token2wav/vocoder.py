@@ -39,6 +39,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
+from sglang_omni.models.minicpm_o.routing import validate_speaker_reference_length
 from sglang_omni.platforms.device_graph import freeze_gc_for_capture
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.scheduling.reference_encoder import (
@@ -74,7 +75,25 @@ class SpeakerPrompt:
 
 
 StreamCaches = tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]
-HiftBatchKey = tuple[int, bool, int, int, int]
+
+
+def clone_stream_caches(caches: StreamCaches) -> StreamCaches:
+    """Return an independent copy of read-only prefilled flow and HiFT caches."""
+    flow_cache, hift_cache = caches
+    return (
+        {name: tensor.clone() for name, tensor in flow_cache.items()},
+        {name: tensor.clone() for name, tensor in hift_cache.items()},
+    )
+
+
+def chunk_graph_stream_counts(max_streams: int) -> tuple[int, ...]:
+    """Return power-of-two chunk-graph stream buckets up to and including max_streams."""
+    return tuple(
+        2**power for power in range(max_streams.bit_length()) if 2**power < max_streams
+    ) + (max_streams,)
+
+
+HiftBatchKey = tuple[int, bool, int, int, int, bool]
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -83,6 +102,7 @@ class StreamChunk:
     prompt: SpeakerPrompt
     caches: StreamCaches
     is_last_chunk: bool
+    noise_generator: torch.Generator | None = None
 
 
 FLOW_TYPES = {
@@ -180,6 +200,7 @@ class SpeakerReferenceEncoder(
         audio, sample_rate = load_with_torchaudio(
             source, source_name="speaker reference"
         )
+        validate_speaker_reference_length(audio.shape[-1], sample_rate)
         if sample_rate != 16000:
             speech = torchaudio.transforms.Resample(sample_rate, 16000)(audio)
         else:
@@ -380,7 +401,7 @@ class Token2Wav(torch.nn.Module):
             dtype=prompt_speech_tokens.dtype,
         )
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             flow_cache = self.flow.setup_cache(
                 torch.cat([prompt_speech_tokens, right_pad_speech_tokens], dim=1),
@@ -403,10 +424,11 @@ class Token2Wav(torch.nn.Module):
         *,
         stream_counts: tuple[int, ...],
         frame_counts: tuple[int, ...],
+        extended_history_capacities: tuple[int, ...] = (),
     ) -> None:
         """Capture the flow's chunk loop for streams that continue this voice, or any voice with a prompt no longer.
 
-        A stream's history never exceeds the prompt plus FLOW_CACHE_TAIL_FRAMES; longer histories run eagerly.
+        A stream's history never exceeds the prompt plus FLOW_CACHE_TAIL_FRAMES; longer histories run eagerly unless covered by extended_history_capacities.
         """
         flow_cache, _ = caches
         if self.device.type in {"cuda", "npu"}:
@@ -420,6 +442,7 @@ class Token2Wav(torch.nn.Module):
                     + FLOW_CACHE_TAIL_FRAMES,
                     convolution_cache=flow_cache["estimator_convolution_cache"],
                     attention_cache=flow_cache["estimator_attention_cache"],
+                    extended_history_capacities=extended_history_capacities,
                 )
         else:
             pass
@@ -523,9 +546,19 @@ class Token2Wav(torch.nn.Module):
     def stream_batch(
         self, chunks: list[StreamChunk]
     ) -> list[tuple[bytes, StreamCaches]]:
-        """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
+        """Encode the session runtime's signed 16-bit PCM once at its byte boundary."""
+        return [
+            ((waveform * 32767.0).astype("<i2").tobytes(), caches)
+            for waveform, caches in self.stream_waveforms(chunks)
+        ]
+
+    @torch.inference_mode()
+    def stream_waveforms(
+        self, chunks: list[StreamChunk]
+    ) -> list[tuple[np.ndarray, StreamCaches]]:
+        """Decode one chunk per stream, keeping float32 samples for downstream audio processing."""
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             decoded = self.flow.inference_chunks(
                 token_ids=[
@@ -554,9 +587,11 @@ class Token2Wav(torch.nn.Module):
                     hift_cache["mel"].shape[2],
                     hift_cache["source"].shape[2],
                     hift_cache["speech"].shape[1],
+                    chunk.noise_generator is not None,
                 )
             ].append(index)
-        results: dict[int, tuple[bytes, StreamCaches]] = {}
+        gpu_waveforms: dict[int, torch.Tensor] = {}
+        next_caches_by_index: dict[int, StreamCaches] = {}
         for indices in groups.values():
             is_last_chunk = chunks[indices[0]].is_last_chunk
             hift_cache = {
@@ -566,21 +601,37 @@ class Token2Wav(torch.nn.Module):
             predicted_mel = torch.cat([decoded[index][0] for index in indices])
             hift_cache_speech = hift_cache["speech"]
             mel = torch.concat([hift_cache["mel"], predicted_mel], dim=2)
+            noise_generators = [
+                chunks[index].noise_generator
+                for index in indices
+                if chunks[index].noise_generator is not None
+            ]
+            assert len(noise_generators) in (0, len(indices))
             padding_rows = hift_batch_rows(len(indices)) - len(indices)
             if padding_rows:
                 # note (Junnan Li): Padding rows repeat the last row; HiFT treats rows independently and their output is dropped.
-                speech, source = self.hift(
-                    torch.cat((mel, mel[-1:].expand(padding_rows, -1, -1))).float(),
-                    torch.cat(
-                        (
-                            hift_cache["source"],
-                            hift_cache["source"][-1:].expand(padding_rows, -1, -1),
-                        )
-                    ),
+                hift_mel = torch.cat((mel, mel[-1:].expand(padding_rows, -1, -1)))
+                hift_source = torch.cat(
+                    (
+                        hift_cache["source"],
+                        hift_cache["source"][-1:].expand(padding_rows, -1, -1),
+                    )
                 )
+            else:
+                hift_mel = mel
+                hift_source = hift_cache["source"]
+            if noise_generators:
+                speech, source = self.hift(
+                    hift_mel.float(),
+                    hift_source,
+                    noise_generators=noise_generators,
+                )
+            else:
+                speech, source = self.hift(hift_mel.float(), hift_source)
+            if padding_rows:
                 speech, source = speech[: len(indices)], source[: len(indices)]
             else:
-                speech, source = self.hift(mel.float(), hift_cache["source"])
+                pass
             if hift_cache_speech.shape[-1] > 0:
                 overlap = min(
                     self.source_cache_len, speech.shape[-1], hift_cache_speech.shape[-1]
@@ -604,17 +655,26 @@ class Token2Wav(torch.nn.Module):
                 speech = speech[:, : -self.source_cache_len]
             else:
                 pass
-            waveform = np.clip(speech.cpu().numpy(), -1.0, 1.0)
-            pcm = (waveform * 32767.0).astype("<i2")
+            clipped_speech = speech.float().clamp(-1.0, 1.0)
             for position, index in enumerate(indices):
-                results[index] = (
-                    pcm[position].tobytes(),
-                    (
-                        decoded[index][1],
-                        {
-                            name: value[position : position + 1].clone()
-                            for name, value in next_hift_cache.items()
-                        },
-                    ),
+                gpu_waveforms[index] = clipped_speech[position].reshape(-1)
+                next_caches_by_index[index] = (
+                    decoded[index][1],
+                    {
+                        name: value[position : position + 1].clone()
+                        for name, value in next_hift_cache.items()
+                    },
                 )
-        return [results[index] for index in range(len(chunks))]
+        # note (goldenfox2025): coalesce host readback once across all HiFT groups so mixed batches avoid inter-group GPU syncs.
+        ordered_waveforms = [gpu_waveforms[index] for index in range(len(chunks))]
+        sample_counts = [int(waveform.numel()) for waveform in ordered_waveforms]
+        if sum(sample_counts) > 0:
+            host_waveforms = torch.cat(ordered_waveforms).cpu().numpy()
+            offsets = np.cumsum(sample_counts[:-1])
+            split_waveforms = list(np.split(host_waveforms, offsets))
+        else:
+            split_waveforms = [np.zeros(0, dtype=np.float32) for _ in chunks]
+        return [
+            (split_waveforms[index], next_caches_by_index[index])
+            for index in range(len(chunks))
+        ]

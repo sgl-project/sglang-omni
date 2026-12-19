@@ -23,6 +23,10 @@ from sglang_omni.models.minicpm_o.components.token2wav.flow import (
     CausalConditionalCFM,
     CausalMaskedDiffWithXvec,
 )
+from sglang_omni.models.minicpm_o.components.token2wav.hift import (
+    ConvRNNF0Predictor,
+    HiFTGenerator,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     FLOW_CACHE_TAIL_FRAMES,
     MEL_CACHE_FRAMES,
@@ -36,6 +40,7 @@ from sglang_omni.models.minicpm_o.components.tts_runtime import (
     SILENCE_PREFIX_LENGTH,
     MiniCPMOVocoderRuntime,
     SynthesisRequest,
+    clone_caches,
 )
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
@@ -728,3 +733,591 @@ def test_sessions_decoded_together_match_each_session_alone() -> None:
         together.sessions["2"].caches[0]["estimator_attention_cache"].shape[4]
         == PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES
     )
+
+
+@torch.inference_mode()
+def test_dense_dit_dispatch_leaves_streaming_blocks_eager() -> None:
+    flow = tiny_flow()
+    estimator = flow.decoder.estimator
+    mel = torch.randn(1, MEL_CHANNELS, 4)
+    args = (mel, torch.ones(1, 1, 4), mel, torch.ones(1), mel[:, :, 0], mel)
+    expected = estimator(*args)
+    dense = [Mock(wraps=block) for block in estimator.blocks]
+    estimator.dense_blocks = dense
+    torch.testing.assert_close(estimator(*args), expected)
+    warmed_caches(flow, [1])
+    for block in dense:
+        block.assert_called_once()
+
+
+@torch.inference_mode()
+def test_stream_waveforms_preserves_float_samples_until_session_encoding() -> None:
+    vocoder = tiny_token2wav()
+    (prompt,) = TinyCode2Wav(vocoder).prepare_references([b"1"])
+    caches = vocoder.open_stream(prompt)
+
+    def chunk() -> StreamChunk:
+        return StreamChunk(
+            token_ids=[7, 8],
+            prompt=prompt,
+            caches=clone_caches(caches),
+            is_last_chunk=True,
+        )
+
+    ((waveform, _),) = vocoder.stream_waveforms([chunk()])
+    ((encoded, _),) = vocoder.stream_batch([chunk()])
+    assert waveform.dtype == np.float32
+    scaled = waveform * 32767.0
+    assert np.any(scaled != np.trunc(scaled))
+    np.testing.assert_array_equal(np.frombuffer(encoded, dtype="<i2"), np.trunc(scaled))
+
+
+@torch.inference_mode()
+def test_seeded_hift_rows_match_single_streams_and_use_compiled_decoder() -> None:
+    vocoder = tiny_token2wav()
+    hift = HiFTGenerator(
+        in_channels=MEL_CHANNELS,
+        base_channels=32,
+        f0_predictor=ConvRNNF0Predictor(in_channels=MEL_CHANNELS, cond_channels=16),
+    ).eval()
+    vocoder.hift = hift
+    hift.compiled_decode_body = Mock(wraps=hift.decode_body)
+    (prompt,) = TinyCode2Wav(vocoder).prepare_references([b"1"])
+    caches = vocoder.open_stream(prompt)
+
+    def chunk(seed: int | None) -> StreamChunk:
+        return StreamChunk(
+            token_ids=[7, 8],
+            prompt=prompt,
+            caches=clone_caches(caches),
+            is_last_chunk=True,
+            noise_generator=(
+                torch.Generator().manual_seed(seed) if seed is not None else None
+            ),
+        )
+
+    batched = vocoder.stream_batch([chunk(11), chunk(None), chunk(12)])
+    assert batched[0][0] != batched[2][0]
+    session_rng = hift.noise_generator.get_state()
+    for index, seed in ((0, 11), (2, 12)):
+        ((single, _),) = vocoder.stream_batch([chunk(seed)])
+        np.testing.assert_allclose(
+            np.frombuffer(batched[index][0], dtype="<i2"),
+            np.frombuffer(single, dtype="<i2"),
+            atol=1,
+            rtol=0,
+        )
+    assert hift.compiled_decode_body.call_count == 4
+    assert torch.equal(hift.noise_generator.get_state(), session_rng)
+
+
+@pytest.mark.accelerator
+@pytest.mark.serial
+@torch.inference_mode()
+def test_chunk_graph_replay_matches_eager_and_preserves_offline_flow_graphs() -> None:
+    """Captured streaming chunk graphs match eager streaming and leave offline flow CUDA graphs intact."""
+    require_cuda()
+    torch.manual_seed(0)
+    vocoder = tiny_token2wav().to(device="cuda", dtype=torch.float16).eval()
+    vocoder.device = torch.device("cuda")
+    vocoder.dtype = torch.float16
+    vocoder.speech_window = vocoder.speech_window.to(device="cuda")
+    prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(16, 1).cuda(),
+        prompt_token_lengths=torch.tensor([16], dtype=torch.int32, device="cuda"),
+        speaker_embedding=speaker_embedding(1).to(device="cuda", dtype=torch.float16),
+        prompt_mel=torch.zeros(1, 32, MEL_CHANNELS, device="cuda", dtype=torch.float16),
+    )
+    offline_tokens = random_token_ids(8, 2).cuda()
+    offline_lengths = torch.tensor([8], dtype=torch.int32, device="cuda")
+
+    vocoder.capture_flow_graphs(((1, 48),), ())
+    assert vocoder.flow.decoder.graph_runner is not None
+    offline_step_spy = Mock(wraps=vocoder.flow.decoder.graph_runner.run_step)
+    vocoder.flow.decoder.graph_runner.run_step = offline_step_spy
+    with torch.amp.autocast("cuda", dtype=torch.float16):
+        offline_before = vocoder.flow.inference(
+            offline_tokens,
+            offline_lengths,
+            prompt.prompt_tokens,
+            prompt.prompt_token_lengths,
+            prompt.prompt_mel,
+            prompt.speaker_embedding,
+            n_timesteps=vocoder.n_timesteps,
+        ).clone()
+    assert offline_step_spy.call_count == vocoder.n_timesteps
+
+    base_caches = vocoder.open_stream(prompt)
+    chunk_tokens = random_token_ids(6 + vocoder.flow.pre_lookahead_len, 3)[0].tolist()
+    eager_chunk = StreamChunk(
+        token_ids=chunk_tokens,
+        prompt=prompt,
+        caches=clone_caches(base_caches),
+        is_last_chunk=False,
+        noise_generator=None,
+    )
+    ((eager_wave, _),) = vocoder.stream_waveforms([eager_chunk])
+
+    vocoder.capture_chunk_graphs(
+        prompt,
+        base_caches,
+        stream_counts=(1, 2),
+        frame_counts=(12, 16),
+    )
+    assert len(vocoder.flow.decoder.chunk_graphs) == 4
+    chunk_replay_spy = Mock(wraps=vocoder.flow.decoder.replay_chunk)
+    vocoder.flow.decoder.replay_chunk = chunk_replay_spy
+    graphed_chunk = StreamChunk(
+        token_ids=chunk_tokens,
+        prompt=prompt,
+        caches=clone_caches(base_caches),
+        is_last_chunk=False,
+        noise_generator=None,
+    )
+    ((graphed_wave, _),) = vocoder.stream_waveforms([graphed_chunk])
+    assert chunk_replay_spy.call_count == 1
+    np.testing.assert_allclose(graphed_wave, eager_wave, rtol=1e-2, atol=2e-2)
+
+    with torch.amp.autocast("cuda", dtype=torch.float16):
+        offline_after = vocoder.flow.inference(
+            offline_tokens,
+            offline_lengths,
+            prompt.prompt_tokens,
+            prompt.prompt_token_lengths,
+            prompt.prompt_mel,
+            prompt.speaker_embedding,
+            n_timesteps=vocoder.n_timesteps,
+        ).clone()
+    assert offline_step_spy.call_count == 2 * vocoder.n_timesteps
+    torch.testing.assert_close(offline_after, offline_before, rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+@pytest.mark.serial
+@torch.inference_mode()
+def test_extended_history_chunk_graphs_share_window_storage_and_padded_hift_preserves_rng() -> (
+    None
+):
+    """Extended-history chunk graphs reuse window_storage at zero extra window VRAM and padded HiFT preserves per-stream RNG."""
+    require_cuda()
+    torch.manual_seed(0)
+    vocoder = tiny_token2wav().to(device="cuda", dtype=torch.float16).eval()
+    vocoder.device = torch.device("cuda")
+    vocoder.dtype = torch.float16
+    vocoder.speech_window = vocoder.speech_window.to(device="cuda")
+    short_prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(16, 1).cuda(),
+        prompt_token_lengths=torch.tensor([16], dtype=torch.int32, device="cuda"),
+        speaker_embedding=speaker_embedding(1).to(device="cuda", dtype=torch.float16),
+        prompt_mel=torch.zeros(1, 32, MEL_CHANNELS, device="cuda", dtype=torch.float16),
+    )
+    long_prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(90, 2).cuda(),
+        prompt_token_lengths=torch.tensor([90], dtype=torch.int32, device="cuda"),
+        speaker_embedding=speaker_embedding(1).to(device="cuda", dtype=torch.float16),
+        prompt_mel=torch.zeros(
+            1, 180, MEL_CHANNELS, device="cuda", dtype=torch.float16
+        ),
+    )
+    short_base = vocoder.open_stream(short_prompt)
+    long_base = vocoder.open_stream(long_prompt)
+    chunk_tokens = random_token_ids(6 + vocoder.flow.pre_lookahead_len, 3)[0].tolist()
+
+    ((eager_long_wave, eager_next_caches),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=long_prompt,
+                caches=clone_caches(long_base),
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+    ((eager_long_wave_2, _),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=long_prompt,
+                caches=eager_next_caches,
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+    # 2 * (16 + 132) = 296 stream-frames -> bs=1 supports extended history 296 - 16 = 280.
+    vocoder.capture_chunk_graphs(
+        short_prompt,
+        short_base,
+        stream_counts=(1, 2),
+        frame_counts=(12, 16),
+        extended_history_capacities=(280,),
+    )
+    graphs = vocoder.flow.decoder.chunk_graphs
+    assert len(graphs) == 6
+    storage_ptrs = {
+        graph.attention_window.untyped_storage().data_ptr() for graph in graphs
+    }
+    assert (
+        len(storage_ptrs) == 1
+    ), "all chunk graphs must share one window_storage buffer"
+
+    chunk_replay_spy = Mock(wraps=vocoder.flow.decoder.replay_chunk)
+    vocoder.flow.decoder.replay_chunk = chunk_replay_spy
+    ((graphed_long_wave, graphed_next_caches),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=long_prompt,
+                caches=clone_caches(long_base),
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+    ((graphed_long_wave_2, _),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=long_prompt,
+                caches=graphed_next_caches,
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+    assert chunk_replay_spy.call_count == 2
+    assert all(
+        call.args[0].history_capacity == 280 for call in chunk_replay_spy.call_args_list
+    )
+    np.testing.assert_allclose(graphed_long_wave, eager_long_wave, rtol=1e-2, atol=2e-2)
+    np.testing.assert_allclose(
+        graphed_long_wave_2, eager_long_wave_2, rtol=1e-2, atol=2e-2
+    )
+
+    # Padded HiFT (3 rows -> padded to 4) with per-stream noise_generators matches unpadded and keeps RNG state exact.
+    real_hift = (
+        HiFTGenerator(
+            in_channels=MEL_CHANNELS,
+            base_channels=32,
+            f0_predictor=ConvRNNF0Predictor(in_channels=MEL_CHANNELS, cond_channels=16),
+        )
+        .to(device="cuda")
+        .eval()
+    )
+    mel = torch.randn(3, MEL_CHANNELS, 20, device="cuda", dtype=torch.float32)
+    padded_mel = torch.cat((mel, mel[-1:].expand(1, -1, -1)))
+    unpadded_gens = [
+        torch.Generator(device="cuda").manual_seed(100 + i) for i in range(3)
+    ]
+    padded_gens = [
+        torch.Generator(device="cuda").manual_seed(100 + i) for i in range(3)
+    ]
+    unpadded_out, _ = real_hift(mel, noise_generators=unpadded_gens)
+    padded_out, _ = real_hift(padded_mel, noise_generators=padded_gens)
+    torch.testing.assert_close(padded_out[:3], unpadded_out, rtol=1e-3, atol=1e-3)
+    for g1, g2 in zip(unpadded_gens, padded_gens, strict=True):
+        assert torch.equal(g1.get_state(), g2.get_state())
+
+
+@pytest.mark.accelerator
+@pytest.mark.serial
+@torch.inference_mode()
+def test_chunk_graph_capture_falls_back_to_eager_on_low_vram_or_capture_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chunk graph headroom check and capture RuntimeError fall back to eager without breaking startup."""
+    from sglang_omni.platforms import current_platform
+
+    require_cuda()
+    torch.manual_seed(0)
+    vocoder = tiny_token2wav().to(device="cuda", dtype=torch.float16).eval()
+    vocoder.device = torch.device("cuda")
+    vocoder.dtype = torch.float16
+    vocoder.speech_window = vocoder.speech_window.to(device="cuda")
+    short_prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(16, 1).cuda(),
+        prompt_token_lengths=torch.tensor([16], dtype=torch.int32, device="cuda"),
+        speaker_embedding=speaker_embedding(1).to(device="cuda", dtype=torch.float16),
+        prompt_mel=torch.zeros(1, 32, MEL_CHANNELS, device="cuda", dtype=torch.float16),
+    )
+    base = vocoder.open_stream(short_prompt)
+    chunk_tokens = random_token_ids(6 + vocoder.flow.pre_lookahead_len, 3)[0].tolist()
+
+    # Case A: insufficient free VRAM before allocating window_storage -> returns on initial check before pool/window allocation.
+    real_backend = current_platform.get_device_graph_backend(torch.device("cuda"))
+    assert real_backend is not None
+    minimum_free_bytes = (
+        vocoder.flow.decoder.graph_runner.minimum_free_bytes
+        if vocoder.flow.decoder.graph_runner is not None
+        else int(3.0 * 1024**3)
+    )
+    mem_info_calls = 0
+
+    def low_initial_headroom(device: object = None) -> tuple[int, int]:
+        nonlocal mem_info_calls
+        mem_info_calls += 1
+        # Equal to minimum_free_bytes so per-bucket checks would pass while initial minimum_free_bytes + window_bytes fails.
+        return (minimum_free_bytes, 80 * 1024**3)
+
+    class FailIfPoolReachedBackend:
+        def graph_pool_handle(self) -> object:
+            raise AssertionError(
+                "initial headroom check must return before window allocation and graph pool"
+            )
+
+        def capture(self, *, pool: object) -> object:
+            raise AssertionError("initial headroom check must return before capture")
+
+    real_empty = torch.empty
+
+    def fail_if_window_allocated(*args: object, **kwargs: object) -> torch.Tensor:
+        if args and isinstance(args[0], int) and args[0] > 1024:
+            raise AssertionError(
+                "initial headroom check must return before window_storage allocation"
+            )
+        return real_empty(*args, **kwargs)
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", low_initial_headroom)
+    monkeypatch.setattr(torch, "empty", fail_if_window_allocated)
+    monkeypatch.setattr(
+        current_platform,
+        "get_device_graph_backend",
+        lambda dev: FailIfPoolReachedBackend(),
+    )
+    vocoder.capture_chunk_graphs(
+        short_prompt, base, stream_counts=(1, 2), frame_counts=(12, 16)
+    )
+    assert mem_info_calls == 1
+    assert vocoder.flow.decoder.chunk_graphs == []
+    ((eager_wave, _),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=short_prompt,
+                caches=clone_caches(base),
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+    assert np.isfinite(eager_wave).all()
+
+    # Case B: recoverable RuntimeError capturing a later bucket keeps earlier captured graphs usable.
+    monkeypatch.undo()
+    capture_calls = 0
+
+    class FailingSecondCaptureBackend:
+        def graph_pool_handle(self) -> object:
+            return real_backend.graph_pool_handle()
+
+        def capture(self, *, pool: object) -> object:
+            nonlocal capture_calls
+            capture_calls += 1
+            if capture_calls >= 2:
+                raise RuntimeError("simulated CUDA graph OOM on second bucket")
+            else:
+                return real_backend.capture(pool=pool)
+
+    monkeypatch.setattr(
+        current_platform,
+        "get_device_graph_backend",
+        lambda _dev: FailingSecondCaptureBackend(),
+    )
+    vocoder.capture_chunk_graphs(
+        short_prompt, base, stream_counts=(1, 2), frame_counts=(12, 16)
+    )
+    assert len(vocoder.flow.decoder.chunk_graphs) == 1
+    ((partial_wave, _),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=short_prompt,
+                caches=clone_caches(base),
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+    np.testing.assert_allclose(partial_wave, eager_wave, rtol=1e-2, atol=2e-2)
+
+    # Case C: warmup failure on side_stream after queueing K/V writes still joins side_stream before next bucket zeroes window_storage.
+    monkeypatch.undo()
+    vocoder.flow.decoder.chunk_graphs.clear()
+    main_stream = torch.cuda.current_stream()
+    joined_side_streams: list[torch.cuda.Stream] = []
+    failed_side_stream: torch.cuda.Stream | None = None
+    real_wait_stream = torch.cuda.Stream.wait_stream
+
+    def spy_wait_stream(
+        self_stream: torch.cuda.Stream, other_stream: torch.cuda.Stream
+    ) -> None:
+        if self_stream == main_stream:
+            joined_side_streams.append(other_stream)
+        real_wait_stream(self_stream, other_stream)
+
+    warmup_fail_calls = 0
+    real_solve = vocoder.flow.decoder.solve_euler
+
+    def fail_first_warmup_after_write(*args: object, **kwargs: object) -> object:
+        nonlocal warmup_fail_calls, failed_side_stream
+        warmup_fail_calls += 1
+        if warmup_fail_calls == 1:
+            failed_side_stream = torch.cuda.current_stream()
+            # Queue an in-place write into the shared attention window before failing on side_stream.
+            args[6][0].attention.fill_(1.0)
+            raise RuntimeError("simulated warmup failure after K/V write")
+        return real_solve(*args, **kwargs)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_stream", spy_wait_stream)
+    monkeypatch.setattr(
+        vocoder.flow.decoder, "solve_euler", fail_first_warmup_after_write
+    )
+    vocoder.capture_chunk_graphs(
+        short_prompt, base, stream_counts=(1, 2), frame_counts=(12, 16)
+    )
+    assert failed_side_stream is not None
+    assert failed_side_stream in joined_side_streams
+    assert len(vocoder.flow.decoder.chunk_graphs) == 3
+
+    # Case D: failure inside backend.capture() entry/exit after switching streams restores caller stream and waits on abandoned capture stream.
+    monkeypatch.undo()
+    vocoder.flow.decoder.chunk_graphs.clear()
+    main_stream = torch.cuda.current_stream()
+    abandoned_streams: list[torch.cuda.Stream] = []
+    joined_abandoned: list[torch.cuda.Stream] = []
+    seen_bucket_streams: list[torch.cuda.Stream] = []
+
+    def spy_wait_abandoned(
+        self_stream: torch.cuda.Stream, other_stream: torch.cuda.Stream
+    ) -> None:
+        if self_stream == main_stream:
+            joined_abandoned.append(other_stream)
+        real_wait_stream(self_stream, other_stream)
+
+    class LeakyCaptureContext:
+        def __init__(self, fail_on_enter: bool) -> None:
+            self.fail_on_enter = fail_on_enter
+            self.capture_stream = torch.cuda.Stream()
+
+        def __enter__(self) -> object:
+            abandoned_streams.append(self.capture_stream)
+            torch.cuda.set_stream(self.capture_stream)
+            if self.fail_on_enter:
+                raise RuntimeError("simulated capture_begin failure after set_stream")
+            return object()
+
+        def __exit__(self, *_exc: object) -> None:
+            raise RuntimeError("simulated capture_end failure before stream restore")
+
+    leak_calls = 0
+
+    class LeakyCaptureBackend:
+        def graph_pool_handle(self) -> object:
+            return real_backend.graph_pool_handle()
+
+        def capture(self, *, pool: object) -> object:
+            nonlocal leak_calls
+            seen_bucket_streams.append(torch.cuda.current_stream())
+            leak_calls += 1
+            if leak_calls == 1:
+                return LeakyCaptureContext(fail_on_enter=True)
+            if leak_calls == 2:
+                return LeakyCaptureContext(fail_on_enter=False)
+            return real_backend.capture(pool=pool)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_stream", spy_wait_abandoned)
+    monkeypatch.setattr(
+        current_platform,
+        "get_device_graph_backend",
+        lambda _dev: LeakyCaptureBackend(),
+    )
+    vocoder.capture_chunk_graphs(
+        short_prompt, base, stream_counts=(1, 2), frame_counts=(12, 16)
+    )
+    assert torch.cuda.current_stream() == main_stream
+    assert all(s == main_stream for s in seen_bucket_streams)
+    assert len(abandoned_streams) == 2
+    assert all(s in joined_abandoned for s in abandoned_streams)
+    assert len(vocoder.flow.decoder.chunk_graphs) == 2
+
+
+@pytest.mark.accelerator
+@pytest.mark.serial
+@torch.inference_mode()
+def test_stream_waveforms_coalesces_host_readback_across_mixed_hift_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mixed first+continuation HiFT groups share one single coalesced .cpu() readback."""
+    require_cuda()
+    torch.manual_seed(0)
+    vocoder = tiny_token2wav().to(device="cuda", dtype=torch.float16).eval()
+    vocoder.device = torch.device("cuda")
+    vocoder.dtype = torch.float16
+    vocoder.speech_window = vocoder.speech_window.to(device="cuda")
+    short_prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(16, 1).cuda(),
+        prompt_token_lengths=torch.tensor([16], dtype=torch.int32, device="cuda"),
+        speaker_embedding=speaker_embedding(1).to(device="cuda", dtype=torch.float16),
+        prompt_mel=torch.zeros(1, 32, MEL_CHANNELS, device="cuda", dtype=torch.float16),
+    )
+    base = vocoder.open_stream(short_prompt)
+    chunk_tokens = random_token_ids(6 + vocoder.flow.pre_lookahead_len, 3)[0].tolist()
+    ((solo_first, cont_cache),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=short_prompt,
+                caches=clone_caches(base),
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+    ((solo_second, _),) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=short_prompt,
+                caches=clone_caches(cont_cache),
+                is_last_chunk=False,
+                noise_generator=None,
+            )
+        ]
+    )
+
+    cpu_calls = 0
+    real_cpu = torch.Tensor.cpu
+
+    def counted_cpu(
+        self: torch.Tensor, *args: object, **kwargs: object
+    ) -> torch.Tensor:
+        nonlocal cpu_calls
+        if self.device.type == "cuda":
+            cpu_calls += 1
+        else:
+            pass
+        return real_cpu(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", counted_cpu)
+    (mixed_first, _), (mixed_second, _) = vocoder.stream_waveforms(
+        [
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=short_prompt,
+                caches=clone_caches(base),
+                is_last_chunk=False,
+                noise_generator=None,
+            ),
+            StreamChunk(
+                token_ids=chunk_tokens,
+                prompt=short_prompt,
+                caches=clone_caches(cont_cache),
+                is_last_chunk=False,
+                noise_generator=None,
+            ),
+        ]
+    )
+    assert cpu_calls == 1
+    np.testing.assert_allclose(mixed_first, solo_first, rtol=1e-2, atol=2e-2)
+    np.testing.assert_allclose(mixed_second, solo_second, rtol=1e-2, atol=2e-2)

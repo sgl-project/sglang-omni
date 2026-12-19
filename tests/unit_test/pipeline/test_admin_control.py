@@ -3053,6 +3053,7 @@ def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -
             scheduler=decode_scheduler,
             stage_caches=decode_registry,
             can_accept_stream_before_payload=True,
+            is_terminal=True,
         )
         decode_stage.stream_queue = StreamQueue()
 
@@ -3070,6 +3071,21 @@ def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -
         decode_control.completions.clear()
         assert decode_stage.completed_requests["req-1"] == 1
         assert "req-1" not in decode_stage.active_requests
+
+        # A late payload must not reopen a terminal stage before the next generation.
+        await decode_stage.receive_local_payload(
+            "req-1",
+            "thinker",
+            StagePayload(
+                request_id="req-1",
+                request=OmniRequest(inputs="late"),
+                data={"round": 1},
+            ),
+            generation=1,
+        )
+        assert "req-1" not in decode_stage.active_requests
+        assert not decode_stage.stream_queue.has("req-1")
+        assert decode_scheduler.inbox.empty()
 
         # Round 2 (generation=2) starts pre-payload with its first chunk and replica binding.
         await decode_stage.receive_local_stream_chunks(
@@ -3154,6 +3170,7 @@ def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -
         )
         while not decode_scheduler.inbox.empty():
             msg = decode_scheduler.inbox.get_nowait()
+            assert msg.generation == 2
             if msg.type == "new_request":
                 decode_scheduler.on_new_request(msg.request_id, msg.data)
             elif msg.type == "stream_chunk":
@@ -3171,6 +3188,7 @@ def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -
         while not decode_scheduler.inbox.empty():
             msg = decode_scheduler.inbox.get_nowait()
             assert msg.type == "stream_done"
+            assert msg.generation == 2
             decode_scheduler.on_stream_done(msg.request_id)
 
         streamed: list[str] = []

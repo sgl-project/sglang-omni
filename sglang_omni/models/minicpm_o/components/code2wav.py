@@ -6,23 +6,31 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 import torch
 import torch.nn as nn
+from torch._dynamo.exc import TorchDynamoException
 from torch.nn.utils.rnn import pad_sequence
 
 from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
     HiftBodyCudaGraphRunner,
 )
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    FLOW_CACHE_TAIL_FRAMES,
     SpeakerPrompt,
     SpeakerReferenceFeatures,
+    StreamCaches,
     Token2Wav,
+    chunk_graph_stream_counts,
+    clone_stream_caches,
 )
 from sglang_omni.models.weight_loader import resolve_dtype, resolve_model_path
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
@@ -39,6 +47,12 @@ SAMPLES_PER_CODEC_TOKEN = OUTPUT_SAMPLE_RATE // CODEC_TOKEN_RATE
 FLOW_WARMUP_TOKENS = 32
 # note (0xtoward): dense Flow attention memory grows with rows x (reference + codec tokens)^2; a full batch of 16 rows up to 512 tokens stays one call.
 FLOW_BATCH_TOKEN_SQUARE_BUDGET = 16 * 512 * 512
+# note (goldenfox2025): each prefilled StreamCaches holds ~200 MiB on GPU, so bound unreserved entries separately from prompt_cache.
+STREAM_BASE_CACHE_CAPACITY = 2
+
+
+class PublishGuard(Protocol):
+    def __call__(self) -> bool: ...
 
 
 class MiniCPMOCode2Wav(nn.Module):
@@ -51,6 +65,7 @@ class MiniCPMOCode2Wav(nn.Module):
         device: str = "cuda",
         dtype: str | torch.dtype | None = None,
         n_timesteps: int = 10,
+        request_streaming: bool = False,
         prompt_wav: str | None = None,
         enable_dit_torch_compile: bool = False,
         enable_hift_torch_compile: bool = False,
@@ -63,6 +78,9 @@ class MiniCPMOCode2Wav(nn.Module):
         flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
         packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
         hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
+        stream_chunk_graph_max_streams: int = 0,
+        stream_codec_chunk_size: int = 0,
+        stream_base_cache_capacity: int = STREAM_BASE_CACHE_CAPACITY,
     ) -> None:
         super().__init__()
         resolved_device = torch.device(device)
@@ -74,6 +92,11 @@ class MiniCPMOCode2Wav(nn.Module):
             raise ValueError(
                 "reference_workers and prompt_cache_capacity must be positive, got "
                 f"{reference_workers} and {prompt_cache_capacity}"
+            )
+        elif stream_base_cache_capacity < 0:
+            raise ValueError(
+                "stream_base_cache_capacity must be non-negative, got "
+                f"{stream_base_cache_capacity}"
             )
         elif (
             enable_dit_torch_compile or enable_hift_torch_compile
@@ -150,11 +173,19 @@ class MiniCPMOCode2Wav(nn.Module):
             pass
         self.default_prompt_wav = prompt_wav
         self.prompt_cache_capacity = prompt_cache_capacity
+        self.stream_base_cache_capacity = min(
+            prompt_cache_capacity, stream_base_cache_capacity
+        )
         self.prompt_cache: OrderedDict[str, SpeakerPrompt] = OrderedDict()
+        self.stream_base_caches: OrderedDict[str, StreamCaches] = OrderedDict()
         self.pending_references: dict[str, Future[SpeakerPrompt]] = {}
         self.prepared_reference_keys: set[str] = set()
         self.reserved_reference_keys_by_request: dict[str, str] = {}
         self.reference_reservations: Counter[str] = Counter()
+        self.reference_publish_guards: dict[
+            str, tuple[PublishGuard, threading.Lock | None]
+        ] = {}
+        self.unscoped_pending_references: set[str] = set()
         self.reference_lock = threading.RLock()
         self.reference_executor = ThreadPoolExecutor(
             max_workers=reference_workers, thread_name_prefix="minicpmo-reference"
@@ -166,10 +197,19 @@ class MiniCPMOCode2Wav(nn.Module):
             flow = self.token2wav.flow
             # note (Dayuxiaoshui): compile the dense blocks only; the packed path
             # slices by data-dependent lengths and would recompile per length.
-            for block in flow.decoder.estimator.blocks:
-                block.forward = torch.compile(
+            compiled_blocks = [
+                torch.compile(
                     block.forward, dynamic=True, options={"triton.cudagraphs": False}
                 )
+                for block in flow.decoder.estimator.blocks
+            ]
+            if request_streaming:
+                flow.decoder.estimator.dense_blocks = compiled_blocks
+            else:
+                for block, compiled_forward in zip(
+                    flow.decoder.estimator.blocks, compiled_blocks, strict=True
+                ):
+                    block.forward = compiled_forward
             warmup_prompt = SpeakerPrompt(
                 prompt_tokens=torch.zeros(
                     1, FLOW_WARMUP_TOKENS, dtype=torch.int32, device=resolved_device
@@ -223,7 +263,7 @@ class MiniCPMOCode2Wav(nn.Module):
         if enable_hift_torch_compile:
             hift = self.token2wav.hift
             # note (0xtoward): STFT and iSTFT stay eager; the real-valued body compiles.
-            hift.decode_body = torch.compile(
+            hift.compiled_decode_body = torch.compile(
                 hift.decode_body,
                 dynamic=True,
                 fullgraph=True,
@@ -235,31 +275,34 @@ class MiniCPMOCode2Wav(nn.Module):
                 mel_frames * int(hift.f0_upsamp.scale_factor)
             ) // hift.istft_params["hop_len"] + 1
             # note (0xtoward): warm the compiled body for batch 1 and batch >= 2 with
-            # the shapes decode feeds it, without running the F0 and source path. The
-            # mel is made outside inference mode like the one vocode passes, and the
-            # source spectrum inside it like the one HiFT computes, so serving meets
-            # the same guards.
-            with self.device_context:
+            # the shapes decode feeds it, without running the F0 and source path. Both
+            # offline vocode and streaming stream_waveforms run under inference_mode,
+            # so warming both tensors inside inference_mode avoids dispatch-key recompiles.
+            with self.device_context, torch.inference_mode():
                 for batch_size in (1, 2):
                     mel = torch.zeros(
                         batch_size, mel_bins, mel_frames, device=resolved_device
                     )
-                    with torch.inference_mode():
-                        hift.decode_body(
-                            mel,
-                            torch.zeros(
-                                batch_size,
-                                hift.istft_params["n_fft"] + 2,
-                                stft_frames,
-                                device=resolved_device,
-                            ),
-                        )
+                    hift.compiled_decode_body(
+                        mel,
+                        torch.zeros(
+                            batch_size,
+                            hift.istft_params["n_fft"] + 2,
+                            stft_frames,
+                            device=resolved_device,
+                        ),
+                    )
         else:
             pass
 
         if hift_cuda_graph_capture_shapes and resolved_device.type == "cuda":
             hift = self.token2wav.hift
-            runner = HiftBodyCudaGraphRunner(hift.decode_body)
+            decode_body = (
+                hift.compiled_decode_body
+                if hift.compiled_decode_body is not None
+                else hift.decode_body
+            )
+            runner = HiftBodyCudaGraphRunner(decode_body)
             with self.device_context:
                 self.decode_stream.wait_stream(
                     torch.cuda.current_stream(resolved_device)
@@ -283,6 +326,20 @@ class MiniCPMOCode2Wav(nn.Module):
                     flow_cuda_graph_capture_shapes,
                     packed_dit_cuda_graph_capture_shapes,
                 )
+        else:
+            pass
+
+        if (
+            enable_flow_cuda_graph
+            and stream_chunk_graph_max_streams > 0
+            and self.default_prompt_wav is not None
+            and resolved_device.type == "cuda"
+        ):
+            assert stream_codec_chunk_size > 0
+            self.warm_up_streaming(
+                codec_chunk_size=stream_codec_chunk_size,
+                chunk_graph_max_streams=stream_chunk_graph_max_streams,
+            )
         else:
             pass
 
@@ -354,33 +411,69 @@ class MiniCPMOCode2Wav(nn.Module):
                 del self.pending_references[reference_key]
             else:
                 pass
-            if future.exception() is not None:
-                pass
-            elif (
-                reference_key in self.prepared_reference_keys
-                and reference_key not in self.reference_reservations
-            ):
-                # note (0xtoward): every request that asked for this clone is gone, so the
-                # prompt it waited for is dropped instead of kept for a later request.
-                self.prepared_reference_keys.discard(reference_key)
-            else:
-                self.prompt_cache[reference_key] = future.result()
-                self.prompt_cache.move_to_end(reference_key)
-            self.evict_unreserved_references()
+            unscoped_pending = reference_key in self.unscoped_pending_references
+            self.unscoped_pending_references.discard(reference_key)
+            owner_guards: list[PublishGuard | None] = []
+            owner_locks: dict[int, threading.Lock] = {}
+            for (
+                request_id,
+                reserved_key,
+            ) in self.reserved_reference_keys_by_request.items():
+                if reserved_key != reference_key:
+                    continue
+                else:
+                    pass
+                guard_entry = self.reference_publish_guards.get(request_id)
+                if guard_entry is None:
+                    owner_guards.append(None)
+                else:
+                    guard, publish_lock = guard_entry
+                    owner_guards.append(guard)
+                    if publish_lock is not None:
+                        owner_locks[id(publish_lock)] = publish_lock
+                    else:
+                        pass
+            # note (goldenfox2025): hold publish locks (abort_lock) across owner check, publish, and eviction so abort cannot race publication.
+            with ExitStack() as stack:
+                for lock_id in sorted(owner_locks):
+                    stack.enter_context(owner_locks[lock_id])
+                has_live_owner = unscoped_pending or any(
+                    guard is None or guard() for guard in owner_guards
+                )
+                if not has_live_owner:
+                    if (
+                        reference_key in self.prepared_reference_keys
+                        and reference_key not in self.reference_reservations
+                    ):
+                        # note (0xtoward): every request that asked for this clone is gone, so the
+                        # prompt it waited for is dropped instead of kept for a later request.
+                        self.prepared_reference_keys.discard(reference_key)
+                    else:
+                        pass
+                    return
+                elif not future.cancelled() and future.exception() is None:
+                    self.prompt_cache[reference_key] = future.result()
+                    self.prompt_cache.move_to_end(reference_key)
+                else:
+                    pass
+                self.evict_unreserved_references()
 
     def evict_unreserved_references(self) -> None:
         overflow = len(self.prompt_cache) - self.prompt_cache_capacity
-        if overflow <= 0:
-            return
+        if overflow > 0:
+            evictable_reference_keys = [
+                reference_key
+                for reference_key in self.prompt_cache
+                if reference_key not in self.reference_reservations
+            ][:overflow]
+            for reference_key in evictable_reference_keys:
+                self.prompt_cache.pop(reference_key, None)
+                self.stream_base_caches.pop(reference_key, None)
         else:
             pass
-        evictable_reference_keys = [
-            reference_key
-            for reference_key in self.prompt_cache
-            if reference_key not in self.reference_reservations
-        ][:overflow]
-        for reference_key in evictable_reference_keys:
-            del self.prompt_cache[reference_key]
+        # note (goldenfox2025): in-flight streams own independent clones and evicted bases rebuild on demand, so bound base-cache occupancy unconditionally.
+        while len(self.stream_base_caches) > self.stream_base_cache_capacity:
+            self.stream_base_caches.popitem(last=False)
 
     def prefetch_reference(
         self,
@@ -388,12 +481,21 @@ class MiniCPMOCode2Wav(nn.Module):
         reference: str | bytes | None,
         *,
         features: SpeakerReferenceFeatures | None = None,
-    ) -> None:
-        """Start preparing a queued request's reference and pin it until release."""
+        should_publish: PublishGuard | None = None,
+        publish_lock: threading.Lock | None = None,
+    ) -> Future[SpeakerPrompt]:
+        """Pin the reference and return its pending or cached speaker prompt."""
         reference_key, resolved = self.resolve_reference_key(reference)
         with self.reference_lock:
             self.reserved_reference_keys_by_request[request_id] = reference_key
             self.reference_reservations[reference_key] += 1
+            if should_publish is not None:
+                self.reference_publish_guards[request_id] = (
+                    should_publish,
+                    publish_lock,
+                )
+            else:
+                self.reference_publish_guards.pop(request_id, None)
             if features is None:
                 pass
             else:
@@ -402,14 +504,18 @@ class MiniCPMOCode2Wav(nn.Module):
                 self.prepared_reference_keys.add(reference_key)
             if reference_key in self.prompt_cache:
                 self.prompt_cache.move_to_end(reference_key)
+                cached_prompt_future: Future[SpeakerPrompt] = Future()
+                cached_prompt_future.set_result(self.prompt_cache[reference_key])
+                return cached_prompt_future
             elif reference_key not in self.pending_references:
-                self.submit_reference(reference_key, resolved, features)
+                return self.submit_reference(reference_key, resolved, features)
             else:
-                pass
+                return self.pending_references[reference_key]
 
     def release_reference(self, request_id: str) -> None:
         """Unpin a request's prompt once its batch consumed it or it was aborted."""
         with self.reference_lock:
+            self.reference_publish_guards.pop(request_id, None)
             reference_key = self.reserved_reference_keys_by_request.pop(
                 request_id, None
             )
@@ -422,6 +528,7 @@ class MiniCPMOCode2Wav(nn.Module):
                 del self.reference_reservations[reference_key]
                 if reference_key in self.prepared_reference_keys:
                     self.prompt_cache.pop(reference_key, None)
+                    self.stream_base_caches.pop(reference_key, None)
                     if reference_key in self.pending_references:
                         # note (0xtoward): a prompt still being prepared is dropped on arrival.
                         pass
@@ -433,10 +540,144 @@ class MiniCPMOCode2Wav(nn.Module):
                 pass
             self.evict_unreserved_references()
 
+    def warm_up_streaming(
+        self,
+        *,
+        codec_chunk_size: int,
+        chunk_graph_max_streams: int,
+    ) -> None:
+        """Prefill the default speaker's stream caches and capture bounded chunk graphs."""
+        start_seconds = time.perf_counter()
+        reference_key, resolved = self.resolve_reference_key(None)
+        device_module = torch.get_device_module(self.token2wav.device)
+        with self.device_context:
+            self.decode_stream.wait_stream(
+                device_module.current_stream(self.token2wav.device)
+            )
+        prompt: SpeakerPrompt | None = None
+        base_caches: StreamCaches | None = None
+        try:
+            with (
+                self.device_context,
+                torch.inference_mode(),
+                device_module.stream(self.decode_stream),
+            ):
+                prompt = self.token2wav.prepare_prompt(resolved)
+                base_caches = self.token2wav.open_stream(prompt)
+                up_rate = self.token2wav.flow.up_rate
+                stream_counts = chunk_graph_stream_counts(chunk_graph_max_streams)
+                frame_counts = (
+                    codec_chunk_size * up_rate,
+                    (codec_chunk_size + self.token2wav.flow.pre_lookahead_len - 1)
+                    * up_rate,
+                )
+                base_history_capacity = (
+                    prompt.prompt_mel.shape[1] + FLOW_CACHE_TAIL_FRAMES
+                )
+                max_frames = max(frame_counts)
+                max_streams = max(stream_counts)
+                stream_frame_budget = max_streams * (max_frames + base_history_capacity)
+                extended_history_capacities = tuple(
+                    sorted(
+                        {
+                            stream_frame_budget // count - max_frames
+                            for count in stream_counts
+                            if count < max_streams
+                        }
+                    )
+                )
+                self.token2wav.capture_chunk_graphs(
+                    prompt,
+                    base_caches,
+                    stream_counts=stream_counts,
+                    frame_counts=frame_counts,
+                    extended_history_capacities=extended_history_capacities,
+                )
+        except TorchDynamoException:
+            raise
+        except RuntimeError as exc:
+            prompt = None
+            base_caches = None
+            empty_cache = getattr(device_module, "empty_cache", None)
+            if empty_cache is not None:
+                with self.device_context:
+                    empty_cache()
+            else:
+                pass
+            logger.warning(f"MiniCPM-o streaming warmup failed: {exc}; using eager")
+            return
+        with self.reference_lock:
+            self.prompt_cache[reference_key] = prompt
+            self.prompt_cache.move_to_end(reference_key)
+            self.stream_base_caches[reference_key] = base_caches
+            self.stream_base_caches.move_to_end(reference_key)
+            self.evict_unreserved_references()
+        elapsed_seconds = time.perf_counter() - start_seconds
+        logger.info(
+            f"Warmed MiniCPM-o streaming vocoder chunk graphs for stream_counts={stream_counts} in {elapsed_seconds:.2f}s"
+        )
+
+    def open_stream_caches(
+        self,
+        request_id: str,
+        prompt: SpeakerPrompt,
+        *,
+        should_publish: PublishGuard | None = None,
+        publish_lock: threading.Lock | None = None,
+    ) -> StreamCaches:
+        """Clone cached read-only speaker stream caches or prefill once on cache miss."""
+        cached_base: StreamCaches | None = None
+        with self.reference_lock:
+            reference_key = self.reserved_reference_keys_by_request.get(request_id)
+            if reference_key is not None and reference_key in self.stream_base_caches:
+                self.stream_base_caches.move_to_end(reference_key)
+                cached_base = self.stream_base_caches[reference_key]
+            else:
+                pass
+        if cached_base is not None:
+            return clone_stream_caches(cached_base)
+        else:
+            pass
+        base_caches = self.token2wav.open_stream(prompt)
+        if reference_key is None or self.stream_base_cache_capacity == 0:
+            return base_caches
+        else:
+            pass
+        published = False
+        with self.reference_lock:
+            with publish_lock if publish_lock is not None else nullcontext():
+                # note (goldenfox2025): a solo cloned voice drops its caches on release, so skip duplicating its base cache or evicting the default voice.
+                skip_solo_clone_cache = (
+                    reference_key in self.prepared_reference_keys
+                    and self.reference_reservations.get(reference_key, 0) <= 1
+                )
+                if (
+                    self.stream_base_cache_capacity > 0
+                    and not skip_solo_clone_cache
+                    and self.reserved_reference_keys_by_request.get(request_id)
+                    == reference_key
+                    and (should_publish is None or should_publish())
+                ):
+                    self.stream_base_caches[reference_key] = base_caches
+                    self.stream_base_caches.move_to_end(reference_key)
+                    self.evict_unreserved_references()
+                    published = True
+                else:
+                    pass
+        # note (goldenfox2025): clone read-only base tensors outside reference_lock and abort_lock so unrelated aborts never block on tensor copies.
+        return clone_stream_caches(base_caches) if published else base_caches
+
     def prepare_references(
-        self, references: Sequence[str | bytes | None]
+        self,
+        references: Sequence[str | bytes | None],
+        *,
+        request_ids: Sequence[str] | None = None,
     ) -> list[SpeakerPrompt]:
         """Prepare each distinct reference once, in parallel, and keep row order."""
+        if request_ids is not None:
+            assert len(request_ids) == len(references)
+        else:
+            pass
         row_reference_keys: list[str] = []
         references_by_reference_key: dict[str, str | bytes] = {}
         for reference in references:
@@ -458,6 +699,10 @@ class MiniCPMOCode2Wav(nn.Module):
                         reference_key
                     ]
                 else:
+                    if request_ids is None:
+                        self.unscoped_pending_references.add(reference_key)
+                    else:
+                        pass
                     futures_by_reference_key[reference_key] = self.submit_reference(
                         reference_key, reference
                     )
@@ -481,7 +726,14 @@ class MiniCPMOCode2Wav(nn.Module):
             if self.reference_reservations or self.pending_references:
                 return False
             else:
+                had_cached = bool(self.prompt_cache or self.stream_base_caches)
                 self.prompt_cache.clear()
+                self.stream_base_caches.clear()
+                if had_cached and self.token2wav.device.type == "cuda":
+                    with self.device_context:
+                        torch.cuda.empty_cache()
+                else:
+                    pass
                 return True
 
     def cache_stats(self) -> StageCacheStats:
@@ -527,10 +779,13 @@ class MiniCPMOCode2Wav(nn.Module):
                 self.token2wav.n_timesteps,
             )
 
+    @torch.inference_mode()
     def vocode(
         self,
         token_sequences: Sequence[Sequence[int]],
         references: Sequence[str | bytes | None],
+        *,
+        request_ids: Sequence[str] | None = None,
     ) -> list[np.ndarray]:
         """Batch flow across references and keep each HiFT sequence boundary exact."""
         assert len(references) == len(token_sequences)
@@ -541,7 +796,7 @@ class MiniCPMOCode2Wav(nn.Module):
         else:
             pass
 
-        speaker_prompts = self.prepare_references(references)
+        speaker_prompts = self.prepare_references(references, request_ids=request_ids)
         combined_token_lengths = [
             len(tokens) + prompt.prompt_tokens.shape[1]
             for tokens, prompt in zip(token_sequences, speaker_prompts, strict=True)

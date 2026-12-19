@@ -39,7 +39,10 @@ from sglang_omni.models.minicpm_o.prompt_frontend import (
     video_frame_sizes,
     video_to_images,
 )
-from sglang_omni.models.minicpm_o.routing import should_generate_audio_output
+from sglang_omni.models.minicpm_o.routing import (
+    code2wav_reference_audio,
+    should_generate_audio_output,
+)
 from sglang_omni.models.minicpm_o.video_frontend import VideoProcessingOptions
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.preprocessing.audio import (
@@ -96,6 +99,8 @@ def tts_read_prompt(text: str, language: str | None) -> str:
 
 
 class MiniCPMOPreprocessor:
+    speech_enabled: bool = False
+
     # Shared with the image encoder stage, so a warm request can skip pixel work.
     image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None
 
@@ -238,10 +243,13 @@ class MiniCPMOPreprocessor:
                 raise ValueError("speech requests require the speech pipeline")
             elif raw_images or raw_audios or raw_videos:
                 raise ValueError("speech requests take text only")
-            elif params.get("stream", False):
-                raise ValueError("MiniCPM-o speech output does not stream")
             else:
                 pass
+        else:
+            pass
+
+        if self.should_use_tts_template(payload):
+            code2wav_reference_audio(payload)
         else:
             pass
 

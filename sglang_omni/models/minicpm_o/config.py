@@ -128,6 +128,8 @@ def talker_stage(
         factory=FactoryArgs(max_seq_len=4096),
         gpu=gpu,
         next="code2wav",
+        stream_to=["code2wav"],
+        stream_done_to_fn=f"{PKG}.routing.talker_stream_targets",
         project_payload={
             "code2wav": f"{PKG}.routing.project_talker_to_code2wav",
         },
@@ -145,6 +147,10 @@ class MiniCPMOCode2WavFactoryArgs(FactoryArgs):
     packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (
         SEEDTTS_EN_DENSE_PACKED_DIT_CUDA_GRAPH_SHAPES
     )
+    max_stream_batch_size: int = Field(default=4, ge=1)
+    stream_chunk_graph_max_streams: int = Field(default=4, ge=0)
+    stream_base_cache_capacity: int = Field(default=2, ge=0)
+    stream_forward_cache_budget_bytes: int = Field(default=3 * 1024**3, ge=0)
 
 
 class MiniCPMOCode2WavStageConfig(StageConfig):
@@ -184,10 +190,13 @@ def code2wav_stage(*, gpu: int, process: str) -> MiniCPMOCode2WavStageConfig:
         # As SGLang Omni Runtime moves better, we shall probably wait several
         # ms for grouping the batchs, but right now, set it to 0.0.
         gpu=gpu,
-        wait_for=["talker", "reference"],
+        can_accept_stream_before_payload=True,
+        wait_for=["talker", "reference", "preprocessing"],
         wait_for_fn=f"{PKG}.routing.resolve_code2wav_wait_sources",
         merge_fn=f"{PKG}.merge.merge_for_code2wav",
         terminal=True,
+        # note (goldenfox2025): match duplex speech stage; ragged streaming vocoder batches fragment the default allocator, and code2wav receives CPU payloads only.
+        env={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"},
     )
 
 
@@ -204,7 +213,10 @@ def text_stages() -> list[StageConfig]:
 
 def speech_stages() -> list[StageConfig]:
     preprocessing = preprocessing_stage(gpu=0, process="pipeline")
-    preprocessing.next.append("reference")
+    preprocessing.next.extend(["reference", "code2wav"])
+    preprocessing.project_payload["code2wav"] = (
+        f"{PKG}.routing.project_preprocessing_to_reference"
+    )
     preprocessing.route_fn = f"{PKG}.routing.resolve_speech_preprocessing_next_stages"
     preprocessing.project_payload["reference"] = (
         f"{PKG}.routing.project_preprocessing_to_reference"
@@ -273,6 +285,9 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
         )
     )
 
+    speech_request_validator_factory: ClassVar[str] = (
+        f"{PKG}.speech_validation.MiniCPMOSpeechValidator"
+    )
     terminal_stages_fn: str | None = f"{PKG}.routing.resolve_terminal_stages"
     stages: list[StageConfig] = Field(default_factory=speech_stages)
     mps: Literal["off", "on", "auto"] = "auto"

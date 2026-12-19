@@ -7,7 +7,7 @@ import asyncio
 import base64
 import binascii
 import logging
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias, TypedDict
@@ -135,6 +135,8 @@ class PreparedSpeechReferences:
 
 class SpeechRequestValidator:
     """Validate and lower OpenAI-compatible TTS requests."""
+
+    continuous_stream_speed: bool = False
 
     def __init__(
         self,
@@ -666,9 +668,7 @@ class SpeechRequestValidator:
         tasks: list[asyncio.Task[SpeechBatchResult]] = []
         task_indexes: list[int] = []
         task_request_ids: list[str] = []
-        reference_tasks: dict[
-            _ReferenceCacheKey, asyncio.Task[PreparedSpeechReferences]
-        ] = {}
+        reference_tasks: dict[Hashable, asyncio.Task[PreparedSpeechReferences]] = {}
         reference_task_lock = asyncio.Lock()
 
         for index, item in enumerate(batch.items):
@@ -735,9 +735,7 @@ class SpeechRequestValidator:
         *,
         request_id: str,
         index: int,
-        reference_tasks: dict[
-            _ReferenceCacheKey, asyncio.Task[PreparedSpeechReferences]
-        ],
+        reference_tasks: dict[Hashable, asyncio.Task[PreparedSpeechReferences]],
         reference_task_lock: asyncio.Lock,
     ) -> SpeechBatchResult:
         prepared = await self.prepare_batch_item_request(
@@ -773,18 +771,19 @@ class SpeechRequestValidator:
             text=result.text,
         )
 
+    def batch_reference_cache_key(self, request: CreateSpeechRequest) -> Hashable:
+        return batch_reference_cache_key(request)
+
     async def prepare_batch_item_request(
         self,
         request: CreateSpeechRequest,
         *,
-        reference_tasks: dict[
-            _ReferenceCacheKey, asyncio.Task[PreparedSpeechReferences]
-        ],
+        reference_tasks: dict[Hashable, asyncio.Task[PreparedSpeechReferences]],
         reference_task_lock: asyncio.Lock,
     ) -> PreparedSpeechRequest:
         # note (XXXXRT666): a model's generation updates may load media through the reference connector, so they run off the event loop like the reference fields
         updates = await asyncio.to_thread(self.prepare_generation_updates, request)
-        cache_key = batch_reference_cache_key(request)
+        cache_key = self.batch_reference_cache_key(request)
         async with reference_task_lock:
             task = reference_tasks.get(cache_key)
             if task is None:

@@ -17,6 +17,8 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     StreamCaches,
     StreamChunk,
     Token2Wav,
+    chunk_graph_stream_counts,
+    clone_stream_caches,
 )
 from sglang_omni.proto.session import ResourceUsage
 from sglang_omni.scheduling.speaker_cache import estimate_cache_bytes
@@ -29,12 +31,7 @@ FORWARD_CACHE_COPIES = 2
 CHUNK_GRAPH_MAX_STREAMS = 8
 
 
-def clone_caches(caches: StreamCaches) -> StreamCaches:
-    flow_cache, hift_cache = caches
-    return (
-        {name: tensor.clone() for name, tensor in flow_cache.items()},
-        {name: tensor.clone() for name, tensor in hift_cache.items()},
-    )
+clone_caches = clone_stream_caches
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -259,12 +256,7 @@ class MiniCPMOVocoderRuntime:
             self.token2wav.capture_chunk_graphs(
                 speaker.prompt,
                 speaker.base_caches,
-                stream_counts=tuple(
-                    2**power
-                    for power in range(widest_graph.bit_length())
-                    if 2**power < widest_graph
-                )
-                + (widest_graph,),
+                stream_counts=chunk_graph_stream_counts(widest_graph),
                 frame_counts=(
                     CODEC_CHUNK_SIZE * up_rate,
                     (CODEC_CHUNK_SIZE + self.token2wav.flow.pre_lookahead_len - 1)

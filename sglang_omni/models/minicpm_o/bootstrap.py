@@ -17,6 +17,7 @@ from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.minicpm_o.components.sglang_thinker import (
     SPECULATIVE_HIDDEN_ROWS,
 )
+from sglang_omni.models.minicpm_o.talker_request import codec_stream_output
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
     get_decode_cuda_graph_bs,
@@ -155,6 +156,7 @@ def create_talker_scheduler(
         model_runner=model_runner,
         request_builder=request_builder,
         result_adapter=result_adapter,
+        stream_output_builder=None if session_mode else codec_stream_output,
         # note (0xtoward): The same request limit OmniScheduler enforces from the context and the KV pool.
         session_adapter=(
             TalkerAdapter(

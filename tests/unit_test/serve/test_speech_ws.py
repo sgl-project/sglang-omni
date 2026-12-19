@@ -1,8 +1,7 @@
-# SPDX-License-Identifier: Apache-2.0
-
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -14,13 +13,14 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from sglang_omni.client import GenerateChunk
-from sglang_omni.client.audio import encode_audio
+from sglang_omni.client.audio import encode_audio, encode_pcm
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateRequest, SpeechResult
 from sglang_omni.config import CustomVoiceConfig
 from sglang_omni.models.firered_tts3.speech_validation import (
     FireRedTTS3SpeechRequestValidator,
 )
+from sglang_omni.models.minicpm_o.speech_validation import MiniCPMOSpeechValidator
 from sglang_omni.serve import create_app
 from sglang_omni.serve import speech_ws as speech_ws_module
 from sglang_omni.serve.protocol import SpeechStreamSessionConfig
@@ -35,6 +35,9 @@ from sglang_omni.serve.speech_ws import (
     SpeechWebSocketSession,
 )
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
+
+# SPDX-License-Identifier: Apache-2.0
+
 
 CONTEXT_LENGTH_ERROR = (
     "Requested token count exceeds the model's maximum context length"
@@ -1281,16 +1284,22 @@ async def wait_for_buffered_receive(session: SpeechWebSocketSession) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sample_rate", "stream_audio"),
-    [(8000, False), (44100, True)],
+    ("sample_rate", "stream_audio", "speed"),
+    [(8000, False, 1.0), (44100, True, 1.0), (36000, True, 1.5)],
 )
 def test_speech_websocket_resamples_audio_and_reports_output_rate(
-    sample_rate: int, stream_audio: bool
+    sample_rate: int, stream_audio: bool, speed: float
 ) -> None:
-    """WebSocket audio metadata and payload must use the requested rate in both modes."""
-    audio = np.linspace(-0.5, 0.5, 24001, dtype=np.float32)
-    speech_client = FixedSpeechClient(audio)
-    client = TestClient(create_app(speech_client, model_name="tts"))
+    """At 1.5x, 24 kHz samples play at 36 kHz without any interpolation."""
+    audio = np.linspace(-0.5, 0.5, 4801, dtype=np.float32)
+    validator = MiniCPMOSpeechValidator if speed != 1.0 else SpeechRequestValidator
+    client = TestClient(
+        create_app(
+            FixedSpeechClient(audio),
+            model_name="tts",
+            speech_request_validator_cls=validator,
+        )
+    )
     audio_bytes = bytearray()
     with client.websocket_connect("/v1/audio/speech/stream") as websocket:
         websocket.send_json(
@@ -1298,6 +1307,7 @@ def test_speech_websocket_resamples_audio_and_reports_output_rate(
                 response_format="pcm",
                 stream_audio=stream_audio,
                 sample_rate=sample_rate,
+                speed=speed,
             )
         )
         assert websocket.receive_json()["type"] == "session.configured"
@@ -1314,8 +1324,179 @@ def test_speech_websocket_resamples_audio_and_reports_output_rate(
                 assert done["type"] == "audio.done" and done["error"] is False
                 assert done["total_bytes"] == len(audio_bytes)
                 break
-    expected_pcm = encode_audio(
-        audio, response_format="pcm", output_sample_rate=sample_rate
-    ).audio_bytes
+    expected_pcm = (
+        encode_pcm(audio, sample_rate)
+        if speed != 1.0
+        else encode_audio(
+            audio, response_format="pcm", output_sample_rate=sample_rate
+        ).audio_bytes
+    )
     assert audio_bytes == expected_pcm
-    assert len(audio_bytes) == round(audio.size * sample_rate / 24000) * 2
+    assert len(audio_bytes) == round(audio.size * sample_rate / (24000 * speed)) * 2
+
+
+def test_minicpmo_ws_rejects_invalid_stage_ref_audio_during_session_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MiniCPM-o session.config rejects non-inline, unreadable, and zero-frame references before session.configured."""
+    import io
+    import wave
+
+    import sglang_omni.utils.audio as audio_utils
+
+    valid_wav = encode_audio(
+        np.zeros(480, dtype=np.float32), response_format="wav", output_sample_rate=24000
+    ).audio_bytes
+    valid_uri = "data:audio/wav;base64," + base64.b64encode(valid_wav).decode("ascii")
+    client = TestClient(
+        create_app(
+            FixedSpeechClient(np.zeros(480, dtype=np.float32)),
+            model_name="minicpm-o",
+            speech_request_validator_cls=MiniCPMOSpeechValidator,
+        )
+    )
+    with client.websocket_connect("/v1/audio/speech/stream") as websocket:
+        websocket.send_json(
+            session_config(
+                response_format="pcm",
+                stream_audio=True,
+                ref_audio=valid_uri,
+                stage_params={"code2wav": {"ref_audio": "/etc/passwd"}},
+            )
+        )
+        reply = websocket.receive_json()
+        assert reply["type"] == "error"
+        assert reply["code"] == 400
+        assert "inline audio bytes" in reply["message"]
+    bad_audio_uri = "data:audio/wav;base64," + base64.b64encode(
+        b"not-audio-bytes"
+    ).decode("ascii")
+    with client.websocket_connect("/v1/audio/speech/stream") as websocket:
+        websocket.send_json(
+            session_config(
+                response_format="pcm",
+                stream_audio=True,
+                ref_audio=bad_audio_uri,
+            )
+        )
+        reply = websocket.receive_json()
+        assert reply["type"] == "error"
+        assert reply["code"] == 400
+
+    # Zero-frame header-only WAV decodes to 0 samples under the SoundFile fallback and must be rejected.
+    header_only = io.BytesIO()
+    with wave.open(header_only, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(24000)
+        wav_file.writeframes(b"")
+    empty_wav_uri = "data:audio/wav;base64," + base64.b64encode(
+        header_only.getvalue()
+    ).decode("ascii")
+    monkeypatch.setattr(audio_utils, "check_torchcodec_ready", lambda: False)
+    with client.websocket_connect("/v1/audio/speech/stream") as websocket:
+        websocket.send_json(
+            session_config(
+                response_format="pcm",
+                stream_audio=True,
+                ref_audio=empty_wav_uri,
+            )
+        )
+        reply = websocket.receive_json()
+        assert reply["type"] == "error"
+        assert reply["code"] == 400
+        assert "at least 720 samples" in reply["message"]
+
+
+def test_minicpmo_ws_continuous_speed_interpolates_and_flushes_multi_chunk_pcm() -> (
+    None
+):
+    """Streaming speed=1.5 at 24 kHz matches whole-signal continuous resampling across uneven cuts and final flush."""
+    import soxr
+
+    t = np.arange(9600, dtype=np.float32) / 24000.0
+    full_audio = (0.25 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    cut_sizes = (1373, 2117, 3001, 3109)
+    assert sum(cut_sizes) == len(full_audio)
+    offsets = np.cumsum((0, *cut_sizes))
+    chunks = [full_audio[offsets[i] : offsets[i + 1]] for i in range(len(cut_sizes))]
+    ref_resampler = soxr.ResampleStream(
+        round(24000 * 1.5), 24000, num_channels=1, dtype="float32"
+    )
+    ref_float = np.concatenate(
+        [
+            ref_resampler.resample_chunk(full_audio, last=False),
+            ref_resampler.resample_chunk(np.empty(0, dtype=np.float32), last=True),
+        ]
+    )
+    ref_pcm = np.round(np.clip(ref_float, -1.0, 1.0) * 32767.0).astype("<i2")
+
+    class MultiChunkSpeechClient:
+        async def generate(
+            self, request: object, *, request_id: str | None = None
+        ) -> AsyncIterator[GenerateChunk]:
+            del request, request_id
+            for part in chunks:
+                yield GenerateChunk(
+                    request_id="ws-interp",
+                    audio_data=part,
+                    sample_rate=24000,
+                    modality="audio",
+                )
+            yield GenerateChunk(
+                request_id="ws-interp",
+                finish_reason="stop",
+                modality="audio",
+            )
+
+        async def abort(self, request_id: str) -> None:
+            del request_id
+
+    client = TestClient(
+        create_app(
+            MultiChunkSpeechClient(),
+            model_name="minicpm-o",
+            speech_request_validator_cls=MiniCPMOSpeechValidator,
+        )
+    )
+    audio_bytes = bytearray()
+    binary_frames = 0
+    with client.websocket_connect("/v1/audio/speech/stream") as websocket:
+        websocket.send_json(
+            session_config(
+                response_format="pcm",
+                stream_audio=True,
+                sample_rate=24000,
+                speed=1.5,
+            )
+        )
+        assert websocket.receive_json()["type"] == "session.configured"
+        websocket.send_json({"type": "input.text", "text": "Hello world."})
+        start = websocket.receive_json()
+        assert start["type"] == "audio.start" and start["sample_rate"] == 24000
+        while True:
+            message = websocket.receive()
+            if "bytes" in message:
+                binary_frames += 1
+                audio_bytes.extend(message["bytes"])
+            else:
+                done = json.loads(message["text"])
+                assert done["type"] == "audio.done" and done["error"] is False
+                assert done["total_bytes"] == len(audio_bytes)
+                break
+    assert binary_frames >= 2
+    samples = np.frombuffer(audio_bytes, dtype="<i2")
+    assert len(samples) == len(ref_pcm)
+    assert np.max(np.abs(samples)) > 1000
+    max_diff = int(np.max(np.abs(samples.astype(np.int32) - ref_pcm.astype(np.int32))))
+    assert (
+        max_diff <= 2
+    ), f"uneven continuous stream diverged from whole-signal ref: max_diff={max_diff}"
+
+    from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
+    from sglang_omni.utils import import_string
+
+    assert (
+        import_string(MiniCPMOSpeechPipelineConfig.speech_request_validator_factory)
+        is MiniCPMOSpeechValidator
+    )
