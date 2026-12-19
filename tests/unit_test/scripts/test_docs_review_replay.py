@@ -1697,7 +1697,9 @@ def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
 # --------------------------------------------------- additional anchors (v1.1)
 
 from scripts.docs_review.adjudicate import (  # noqa: E402
+    AgreementRow,
     FindingRow,
+    judge_agreement,
 )
 from scripts.docs_review.replay import AnchorRange  # noqa: E402
 
@@ -1971,4 +1973,49 @@ def test_a_failed_review_records_its_cause_and_attempts() -> None:
     )
     assert "models.example" not in describe_failure(
         OSError("cannot reach https://models.example/v1/chat")
+    )
+
+
+def test_judge_agreement_keeps_independent_decisions_apart() -> None:
+    rows = [
+        AgreementRow(
+            finding_id="1",
+            human_decision="defect",
+            judge_verdict="real_defect",
+            independent=True,
+        ),
+        AgreementRow(
+            finding_id="2",
+            human_decision="nit",
+            judge_verdict="not_a_defect",
+            independent=True,
+        ),
+        AgreementRow(
+            finding_id="3",
+            human_decision="duplicate",
+            judge_verdict="real_defect",
+            independent=True,
+        ),
+        AgreementRow(
+            finding_id="4",
+            human_decision="uncertain",
+            judge_verdict="real_defect",
+            independent=True,
+        ),
+        AgreementRow(
+            finding_id="5",
+            human_decision="reject",
+            judge_verdict="real_defect",
+            independent=False,
+        ),
+    ]
+    result = judge_agreement(rows)
+    independent = result["independent_human_judge"]
+    assert isinstance(independent, dict)
+    assert independent["compared"] == 3 and independent["uncertain_excluded"] == 1
+    assert independent["agreement"] == pytest.approx(2 / 3)
+    assert [d["finding_id"] for d in independent["disagreements"]] == ["3"]
+    after = result["after_seeing_drafts"]
+    assert (
+        isinstance(after, dict) and after["compared"] == 1 and after["agreement"] == 0.0
     )

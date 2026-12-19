@@ -26,6 +26,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from scripts.docs_review.adjudicate import (
+    AgreementRow,
     FindingRow,
     Judgement,
     LabelRow,
@@ -33,6 +34,7 @@ from scripts.docs_review.adjudicate import (
     apply_labels,
     draft_labels,
     export_findings,
+    judge_agreement,
     read_rows,
     write_rows,
 )
@@ -115,6 +117,14 @@ def run_command(argv: list[str] | None) -> int:
         "--previous-revision",
         help="Git revision where the version being replaced can still be checked out.",
     )
+    agreement_parser = subcommands.add_parser("judge-agreement")
+    agreement_parser.add_argument(
+        "--worksheet",
+        required=True,
+        type=Path,
+        help="JSON list of finding_id, human_decision, judge_verdict, independent.",
+    )
+    agreement_parser.add_argument("--output", required=True, type=Path)
     rescore_parser = subcommands.add_parser("rescore")
     rescore_parser.add_argument("--cases", required=True, type=Path)
     rescore_parser.add_argument(
@@ -206,6 +216,17 @@ def run_command(argv: list[str] | None) -> int:
         return 0
     elif parsed.command == "rescore":
         return run_rescore_command(parsed)
+    elif parsed.command == "judge-agreement":
+        rows = read_rows(parsed.worksheet, AgreementRow)
+        result = judge_agreement(rows)  # type: ignore[arg-type]
+        parsed.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        independent = result["independent_human_judge"]
+        assert isinstance(independent, dict)
+        print(
+            f"independent human-judge agreement on {independent['compared']} findings: "
+            f"{independent['agreement']}"
+        )
+        return 0
     elif parsed.command == "split":
         return run_split_command(parsed)
     elif parsed.command == "draft-labels":

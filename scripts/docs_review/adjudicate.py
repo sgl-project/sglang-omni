@@ -648,3 +648,90 @@ def write_rows(path: Path, rows: list[BaseModel]) -> None:
         json.dumps([row.model_dump(mode="json") for row in rows], indent=2) + "\n",
         encoding="utf-8",
     )
+
+
+# ------------------------------------------------------- judge agreement
+
+HUMAN_TO_CLASS = {
+    "defect": "defect",
+    "nit": "not_defect",
+    "reject": "not_defect",
+    "duplicate": "duplicate",
+}
+JUDGE_TO_CLASS = {
+    "real_defect": "defect",
+    "not_a_defect": "not_defect",
+    "same_defect": "duplicate",
+}
+AGREEMENT_CLASSES = ("defect", "not_defect", "duplicate")
+
+
+class AgreementRow(BaseModel):
+    """One finding decided by a person, with the judge's verdict on it.
+
+    independent is true when the person decided without seeing any
+    drafted decision or the judge's verdict; only those rows measure
+    human-judge agreement.
+    """
+
+    finding_id: str
+    human_decision: Literal["defect", "nit", "reject", "duplicate", "uncertain"]
+    judge_verdict: Verdict
+    independent: bool
+
+
+def judge_agreement(rows: list[AgreementRow]) -> dict[str, object]:
+    """Agreement, Cohen's kappa and the confusion matrix, independent rows apart."""
+    from scripts.docs_review.evaluate import wilson_interval
+
+    def report(selected: list[AgreementRow]) -> dict[str, object]:
+        pairs = [
+            (
+                HUMAN_TO_CLASS[row.human_decision],
+                JUDGE_TO_CLASS[row.judge_verdict],
+                row.finding_id,
+            )
+            for row in selected
+            if row.human_decision != "uncertain"
+        ]
+        count = len(pairs)
+        agreed = sum(human == judge for human, judge, _ in pairs)
+        matrix = {
+            human: {
+                judge: sum(1 for h, j, _ in pairs if (h, j) == (human, judge))
+                for judge in AGREEMENT_CLASSES
+            }
+            for human in AGREEMENT_CLASSES
+        }
+        if count:
+            observed = agreed / count
+            expected = sum(
+                sum(matrix[c].values()) * sum(matrix[h][c] for h in AGREEMENT_CLASSES)
+                for c in AGREEMENT_CLASSES
+            ) / (count * count)
+            kappa = None if expected == 1 else (observed - expected) / (1 - expected)
+            low, high = wilson_interval(agreed, count)
+        else:
+            observed, kappa, low, high = None, None, None, None
+        return {
+            "rows": len(selected),
+            "uncertain_excluded": sum(
+                row.human_decision == "uncertain" for row in selected
+            ),
+            "compared": count,
+            "agreement": observed,
+            "agreement_interval": [low, high],
+            "cohens_kappa": kappa,
+            "confusion_matrix_human_by_judge": matrix,
+            "disagreements": [
+                {"finding_id": fid, "human": h, "judge": j}
+                for h, j, fid in pairs
+                if h != j
+            ],
+        }
+
+    return {
+        "independent_human_judge": report([r for r in rows if r.independent]),
+        "after_seeing_drafts": report([r for r in rows if not r.independent]),
+        "all": report(rows),
+    }
