@@ -28,11 +28,13 @@ from sglang_omni.models.irodori_tts.encoders import (
     TextBackbone,
 )
 from sglang_omni.models.irodori_tts.kernels import (
+    Fp8Rows,
     Fp8Weight,
     GatedResidual,
     project,
     query_key_norm_rotary,
     sigmoid_gate_,
+    sigmoid_gate_fp8,
 )
 from sglang_omni.models.irodori_tts.layers import (
     LowRankAdaLN,
@@ -95,7 +97,6 @@ class JointAttention(nn.Module):
         self.k_norm = RMSNorm((self.heads, self.head_dim), eps=config.norm_eps)
         self.fused_weight: torch.Tensor | None = None
         self.fp8_weights: tuple[Fp8Weight, Fp8Weight] | None = None
-        self.fp8_min_rows = 0
         context_dims = {
             "text": config.text_dim,
             "speaker": config.speaker_dim,
@@ -118,27 +119,31 @@ class JointAttention(nn.Module):
                 self.fused_weight[index * dim : (index + 1) * dim], requires_grad=False
             )
 
-    def use_fp8(self, min_rows: int) -> None:
-        """Keep FP8 copies of the fused and output weights for steps of at least min_rows packed frames; call after fuse."""
+    def use_fp8(self) -> None:
+        """Keep FP8 copies of the fused and output weights, which FP8 inputs multiply; call after fuse."""
         assert self.fused_weight is not None
         self.fp8_weights = (
             Fp8Weight.quantize(self.fused_weight),
             Fp8Weight.quantize(self.wo.weight),
         )
-        self.fp8_min_rows = min_rows
 
     def forward(
         self,
-        hidden_states: torch.Tensor,
+        hidden_states: torch.Tensor | Fp8Rows,
         rotary: tuple[torch.Tensor, torch.Tensor],
         context: PagedContext,
         layer: int,
     ) -> torch.Tensor:
-        token_count, dim = hidden_states.shape
+        """Attention output (N, dim) in the weights' dtype for packed normed states; FP8 rows run the projections in FP8."""
+        assert self.fused_weight is not None
+        quantized = isinstance(hidden_states, Fp8Rows)
+        token_count, dim = (
+            hidden_states.values.shape if quantized else hidden_states.shape
+        )
         head_shape = (token_count, self.heads, self.head_dim)
         frame_pages = slice(context.frames_start, context.frames_start + token_count)
         fused, output = (None, None) if self.fp8_weights is None else self.fp8_weights
-        projection = project(hidden_states, self.fused_weight, fused, self.fp8_min_rows)
+        projection = project(hidden_states, self.fused_weight, fused)
         cos, sin = rotary
         queries, _ = query_key_norm_rotary(
             projection,
@@ -152,8 +157,13 @@ class JointAttention(nn.Module):
             value_out=context.value_pool[frame_pages].view(head_shape),
         )
         attended = paged_attention(queries, context, layer)
-        sigmoid_gate_(attended, projection, 3 * dim)
-        return project(attended, self.wo.weight, output, self.fp8_min_rows)
+        if quantized:
+            return project(
+                sigmoid_gate_fp8(attended, projection, 3 * dim), self.wo.weight, output
+            )
+        else:
+            sigmoid_gate_(attended, projection, 3 * dim)
+            return self.wo(attended)
 
 
 class DiffusionBlock(nn.Module):
@@ -164,6 +174,13 @@ class DiffusionBlock(nn.Module):
         rank = max(1, min(config.adaln_rank, config.model_dim))
         self.attention_adaln = LowRankAdaLN(config.model_dim, rank, config.norm_eps)
         self.mlp_adaln = LowRankAdaLN(config.model_dim, rank, config.norm_eps)
+        # note (XXXXRT666): steps with at least this many packed frames run the projections in FP8; 0 never does
+        self.fp8_min_rows = 0
+
+    def use_fp8(self, min_rows: int) -> None:
+        self.attention.use_fp8()
+        self.mlp.use_fp8()
+        self.fp8_min_rows = min_rows
 
     def modulation(self, timestep_condition: torch.Tensor) -> torch.Tensor:
         """(T, 6, model_dim) attention and MLP shift, 1 + scale and tanh gate for (T, 3 * model_dim) timestep conditions."""
@@ -186,9 +203,11 @@ class DiffusionBlock(nn.Module):
 
         residual is the previous block's MLP residual; modulation is this block's (B, 6, model_dim) slice of a modulation table.
         """
+        # note (XXXXRT666): the norms, the attention gate and the MLP activation write FP8 rows with their scales themselves, so no separate quantization pass reads the activations again
+        quantize = 0 < self.fp8_min_rows <= hidden_states.shape[0]
         # note (XXXXRT666): each gated residual add is fused into the norm after it; on its own it ran as a broadcast elementwise kernel 2.6x slower than the norm
         normed = self.attention_adaln.normalize(
-            hidden_states, modulation, 0, 1, context.token_rows, residual
+            hidden_states, modulation, 0, 1, context.token_rows, residual, quantize
         )
         attended = self.attention(normed, rotary, context, layer)
         normed = self.mlp_adaln.normalize(
@@ -198,6 +217,7 @@ class DiffusionBlock(nn.Module):
             4,
             context.token_rows,
             GatedResidual(attended, modulation, 2),
+            quantize,
         )
         return GatedResidual(self.mlp(normed), modulation, 5)
 
@@ -497,8 +517,7 @@ class IrodoriModel(nn.Module):
     def use_fp8(self, min_rows: int) -> None:
         """Run the diffusion transformer's projections in FP8 for steps of at least min_rows packed frames; call after fuse."""
         for block in self.blocks:
-            block.attention.use_fp8(min_rows)
-            block.mlp.use_fp8(min_rows)
+            block.use_fp8(min_rows)
 
     def fuse(self) -> None:
         """Fuse projections that share an input; call after the weights are loaded."""

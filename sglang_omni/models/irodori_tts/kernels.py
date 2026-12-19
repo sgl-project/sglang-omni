@@ -25,12 +25,10 @@ except ImportError:
 try:
     from sgl_kernel import fp8_scaled_mm
     from sgl_kernel import gelu_and_mul as sgl_gelu_and_mul
-    from sgl_kernel import sgl_per_token_quant_fp8
     from sgl_kernel import silu_and_mul as sgl_silu_and_mul
 except ImportError:
     fp8_scaled_mm = None
     sgl_gelu_and_mul = None
-    sgl_per_token_quant_fp8 = None
     sgl_silu_and_mul = None
 
 SNAKE_BLOCK = 1024
@@ -51,6 +49,64 @@ def use_triton(tensor: torch.Tensor) -> bool:
 
 
 if HAS_TRITON:
+    TRITON_FP8_MAX = tl.constexpr(FP8_MAX)
+    TRITON_FP8_SCALE_FLOOR = tl.constexpr(FP8_SCALE_FLOOR)
+
+    @triton.jit
+    def store_fp8_row(values, mask, output_ptr, scale_ptr):
+        """Store one row in FP8 with its own scale, the row's largest magnitude over the FP8 maximum."""
+        largest = tl.max(tl.where(mask, tl.abs(values), 0.0), axis=0)
+        scale = tl.maximum(largest, TRITON_FP8_SCALE_FLOOR) / TRITON_FP8_MAX
+        quantized = tl.clamp(values / scale, -TRITON_FP8_MAX, TRITON_FP8_MAX)
+        tl.store(output_ptr, quantized.to(output_ptr.dtype.element_ty), mask=mask)
+        tl.store(scale_ptr, scale)
+
+    @triton.jit
+    def sigmoid_gate_fp8_kernel(
+        states_ptr,
+        gate_ptr,
+        output_ptr,
+        output_scales_ptr,
+        dim,
+        gate_row_stride,
+        BLOCK: tl.constexpr,
+    ):
+        token = tl.program_id(0).to(tl.int64)
+        columns = tl.arange(0, BLOCK)
+        mask = columns < dim
+        states = tl.load(states_ptr + token * dim + columns, mask=mask, other=0.0).to(
+            tl.float32
+        )
+        gate = tl.load(
+            gate_ptr + token * gate_row_stride + columns, mask=mask, other=0.0
+        ).to(tl.float32)
+        store_fp8_row(
+            states * tl.sigmoid(gate),
+            mask,
+            output_ptr + token * dim + columns,
+            output_scales_ptr + token,
+        )
+
+    @triton.jit
+    def silu_and_mul_fp8_kernel(
+        gate_and_up_ptr,
+        output_ptr,
+        output_scales_ptr,
+        hidden,
+        BLOCK: tl.constexpr,
+    ):
+        token = tl.program_id(0).to(tl.int64)
+        columns = tl.arange(0, BLOCK)
+        mask = columns < hidden
+        source = gate_and_up_ptr + token * 2 * hidden + columns
+        gate = tl.load(source, mask=mask, other=0.0).to(tl.float32)
+        up = tl.load(source + hidden, mask=mask, other=0.0).to(tl.float32)
+        store_fp8_row(
+            gate * tl.sigmoid(gate) * up,
+            mask,
+            output_ptr + token * hidden + columns,
+            output_scales_ptr + token,
+        )
 
     @triton.jit
     def modulated_rms_norm_kernel(
@@ -59,6 +115,7 @@ if HAS_TRITON:
         gate_ptr,
         modulation_ptr,
         output_ptr,
+        output_scales_ptr,
         token_rows_ptr,
         gate_row_stride,
         gate_offset,
@@ -68,6 +125,7 @@ if HAS_TRITON:
         dim,
         eps,
         HAS_RESIDUAL: tl.constexpr,
+        QUANTIZE: tl.constexpr,
         BLOCK: tl.constexpr,
     ):
         token = tl.program_id(0).to(tl.int64)
@@ -97,11 +155,19 @@ if HAS_TRITON:
         shift = tl.load(modulation + shift_offset, mask=mask, other=0.0).to(tl.float32)
         scale = tl.load(modulation + scale_offset, mask=mask, other=0.0).to(tl.float32)
         output = hidden * inverse_rms * scale + shift
-        tl.store(
-            output_ptr + token * dim + columns,
-            output.to(output_ptr.dtype.element_ty),
-            mask=mask,
-        )
+        if QUANTIZE:
+            store_fp8_row(
+                output,
+                mask,
+                output_ptr + token * dim + columns,
+                output_scales_ptr + token,
+            )
+        else:
+            tl.store(
+                output_ptr + token * dim + columns,
+                output.to(output_ptr.dtype.element_ty),
+                mask=mask,
+            )
 
     @triton.jit
     def query_key_norm_rotary_kernel(
@@ -326,8 +392,9 @@ def modulated_rms_norm(
     eps: float,
     token_rows: torch.Tensor,
     residual: GatedResidual | None = None,
-) -> torch.Tensor:
-    """rms_norm(hidden) * scale + shift for packed (N, D) hidden states, (N,) row indices and a (R, 6, D) modulation slice holding shift and 1 + scale.
+    quantize: bool = False,
+) -> torch.Tensor | Fp8Rows:
+    """rms_norm(hidden) * scale + shift for packed (N, D) hidden states, (N,) row indices and a (R, 6, D) modulation slice holding shift and 1 + scale; with quantize, in FP8 rows.
 
     A residual is first added into hidden_states in place.
     """
@@ -345,7 +412,10 @@ def modulated_rms_norm(
             pass
         shift = modulation[rows, shift_index]
         scale = modulation[rows, scale_index]
-        return torch.addcmul(shift, F.rms_norm(hidden_states, (dim,), None, eps), scale)
+        output = torch.addcmul(
+            shift, F.rms_norm(hidden_states, (dim,), None, eps), scale
+        )
+        return Fp8Rows.quantize(output) if quantize else output
     else:
         pass
     assert modulation.stride(2) == 1
@@ -356,13 +426,21 @@ def modulated_rms_norm(
         update = residual.update
         gate = residual.modulation
         gate_offset = residual.gate_index * gate.stride(1)
-    output = torch.empty_like(hidden_states)
+    if quantize:
+        output = torch.empty_like(hidden_states, dtype=FP8_DTYPE)
+        output_scales = torch.empty(
+            token_count, 1, device=hidden_states.device, dtype=torch.float32
+        )
+    else:
+        output = torch.empty_like(hidden_states)
+        output_scales = output
     modulated_rms_norm_kernel[(token_count,)](
         hidden_states,
         update,
         gate,
         modulation,
         output,
+        output_scales,
         token_rows,
         gate.stride(0),
         gate_offset,
@@ -372,10 +450,11 @@ def modulated_rms_norm(
         dim,
         eps,
         HAS_RESIDUAL=residual is not None,
+        QUANTIZE=quantize,
         BLOCK=triton.next_power_of_2(dim),
         num_warps=4,
     )
-    return output
+    return Fp8Rows(output, output_scales) if quantize else output
 
 
 def query_key_norm_rotary(
@@ -446,6 +525,58 @@ def query_key_norm_rotary(
     return query, key
 
 
+def sigmoid_gate_fp8(
+    states: torch.Tensor, projection: torch.Tensor, offset: int
+) -> Fp8Rows:
+    """states * sigmoid(gate) in FP8 rows, for packed (N, D) states and the gate at columns offset to offset + D of an (N, width) projection."""
+    token_count, dim = states.shape
+    if (
+        not use_triton(states)
+        or not states.is_contiguous()
+        or not projection.is_contiguous()
+    ):
+        return Fp8Rows.quantize(
+            states * torch.sigmoid(projection[:, offset : offset + dim])
+        )
+    else:
+        pass
+    output = torch.empty_like(states, dtype=FP8_DTYPE)
+    scales = torch.empty(token_count, 1, device=states.device, dtype=torch.float32)
+    sigmoid_gate_fp8_kernel[(token_count,)](
+        states,
+        projection[:, offset:],
+        output,
+        scales,
+        dim,
+        projection.shape[-1],
+        BLOCK=triton.next_power_of_2(dim),
+        num_warps=4,
+    )
+    return Fp8Rows(output, scales)
+
+
+def silu_and_mul_fp8(gate_and_up: torch.Tensor) -> Fp8Rows:
+    """silu(gate) * up in FP8 rows, for a packed (N, 2 * hidden) tensor holding gate then up."""
+    token_count, width = gate_and_up.shape
+    hidden = width // 2
+    if not use_triton(gate_and_up) or not gate_and_up.is_contiguous():
+        gate, up = gate_and_up.chunk(2, dim=-1)
+        return Fp8Rows.quantize(F.silu(gate) * up)
+    else:
+        pass
+    output = gate_and_up.new_empty((token_count, hidden), dtype=FP8_DTYPE)
+    scales = torch.empty(token_count, 1, device=gate_and_up.device, dtype=torch.float32)
+    silu_and_mul_fp8_kernel[(token_count,)](
+        gate_and_up,
+        output,
+        scales,
+        hidden,
+        BLOCK=triton.next_power_of_2(hidden),
+        num_warps=8,
+    )
+    return Fp8Rows(output, scales)
+
+
 def sigmoid_gate_(states: torch.Tensor, projection: torch.Tensor, offset: int) -> None:
     """states *= sigmoid(gate) in place, for (B, F, D) states and the gate at columns offset to offset + D of a (B, F, width) projection."""
     dim = states.shape[-1]
@@ -501,6 +632,23 @@ class Fp8Weight:
         return cls(quantized.t(), scale)
 
 
+@dataclass(frozen=True)
+class Fp8Rows:
+    """Activations (M, K) in FP8 with one float32 scale per row, scales (M, 1)."""
+
+    values: torch.Tensor
+    scales: torch.Tensor
+
+    @classmethod
+    def quantize(cls, states: torch.Tensor) -> Fp8Rows:
+        scales = (
+            states.abs().amax(dim=-1, keepdim=True).float().clamp_min(FP8_SCALE_FLOOR)
+            / FP8_MAX
+        )
+        values = (states.float() / scales).clamp(-FP8_MAX, FP8_MAX).to(FP8_DTYPE)
+        return cls(values, scales)
+
+
 def fp8_supported(device: torch.device) -> bool:
     return (
         fp8_scaled_mm is not None
@@ -510,23 +658,20 @@ def fp8_supported(device: torch.device) -> bool:
 
 
 def project(
-    states: torch.Tensor,
-    weight: torch.Tensor,
-    fp8_weight: Fp8Weight | None,
-    fp8_min_rows: int,
+    states: torch.Tensor | Fp8Rows, weight: torch.Tensor, fp8_weight: Fp8Weight | None
 ) -> torch.Tensor:
-    """states (M, K) times weight (N, K) transposed; with an FP8 copy of the weight and at least fp8_min_rows rows, in FP8 with the states quantized per row."""
-    if fp8_weight is None or states.shape[0] < fp8_min_rows:
-        return F.linear(states, weight)
-    else:
-        quantized = torch.empty_like(states, dtype=FP8_DTYPE)
-        scales = torch.empty(
-            states.shape[0], 1, device=states.device, dtype=torch.float32
-        )
-        sgl_per_token_quant_fp8(states, quantized, scales)
+    """states (M, K) times weight (N, K) transposed, in weight's dtype; FP8 rows multiply the FP8 copy of the weight."""
+    if isinstance(states, Fp8Rows):
+        assert fp8_weight is not None
         return fp8_scaled_mm(
-            quantized, fp8_weight.weight, scales, fp8_weight.scale, states.dtype
+            states.values,
+            fp8_weight.weight,
+            states.scales,
+            fp8_weight.scale,
+            weight.dtype,
         )
+    else:
+        return F.linear(states, weight)
 
 
 def gelu_and_mul(input_and_gate: torch.Tensor) -> torch.Tensor:

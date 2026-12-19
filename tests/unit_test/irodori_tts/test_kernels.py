@@ -178,20 +178,44 @@ def test_half_rotary_matches_its_fallback_on_a_projection_view() -> None:
     ),
     reason="needs FP8 tensor cores and sgl_kernel",
 )
-def test_fp8_projection_only_from_its_row_threshold() -> None:
+def test_fp8_rows_from_the_fused_kernels() -> None:
     torch.manual_seed(0)
-    weight = torch.randn(1280, 3680, device="cuda", dtype=torch.bfloat16) * 0.02
-    fp8_weight = kernels.Fp8Weight.quantize(weight)
-    for rows in (64, 1024):
-        states = torch.randn(rows, 3680, device="cuda", dtype=torch.bfloat16)
-        expected = F.linear(states, weight)
-        projected = kernels.project(states, weight, fp8_weight, 1024)
-        if rows < 1024:
-            assert torch.equal(projected, expected)
-        else:
-            error = (projected - expected).float().norm() / expected.float().norm()
-            assert error < 0.06
-            assert projected.dtype == torch.bfloat16
+    tokens, dim, hidden = 1024, 1280, 3680
+
+    def assert_rows(rows: kernels.Fp8Rows, expected: torch.Tensor) -> None:
+        assert rows.values.dtype == kernels.FP8_DTYPE
+        restored = rows.values.float() * rows.scales
+        error = (restored - expected.float()).norm() / expected.float().norm()
+        assert error < 0.05
+
+    states = torch.randn(tokens, dim, device="cuda", dtype=torch.bfloat16)
+    projection = torch.randn(tokens, 4 * dim, device="cuda", dtype=torch.bfloat16)
+    gated = states * torch.sigmoid(projection[:, 3 * dim :])
+    assert_rows(kernels.sigmoid_gate_fp8(states, projection, 3 * dim), gated)
+    gate_and_up = torch.randn(tokens, 2 * hidden, device="cuda", dtype=torch.bfloat16)
+    assert_rows(
+        kernels.silu_and_mul_fp8(gate_and_up),
+        F.silu(gate_and_up[:, :hidden]) * gate_and_up[:, hidden:],
+    )
+    modulation = torch.randn(3, 6, dim, device="cuda", dtype=torch.bfloat16)
+    token_rows = torch.randint(0, 3, (tokens,), device="cuda", dtype=torch.int32)
+    hidden_states = torch.randn(tokens, dim, device="cuda", dtype=torch.bfloat16)
+    expected = kernels.modulated_rms_norm(
+        hidden_states.clone(), modulation, 0, 1, 1e-6, token_rows
+    )
+    assert_rows(
+        kernels.modulated_rms_norm(
+            hidden_states, modulation, 0, 1, 1e-6, token_rows, quantize=True
+        ),
+        expected,
+    )
+    weight = torch.randn(1280, dim, device="cuda", dtype=torch.bfloat16) * 0.02
+    reference = F.linear(gated, weight).float()
+    projected = kernels.project(
+        kernels.Fp8Rows.quantize(gated), weight, kernels.Fp8Weight.quantize(weight)
+    )
+    assert projected.dtype == torch.bfloat16
+    assert (projected.float() - reference).norm() / reference.norm() < 0.06
 
 
 def test_snake() -> None:
