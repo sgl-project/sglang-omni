@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping, Sequence
 
 import numpy as np
@@ -55,11 +54,8 @@ class PerceptionBatchMixin:
     def encode_ready_sessions(
         self,
         ready_states: Sequence[PerceptionSessionState],
-    ) -> tuple[float, float, set[int]]:
+    ) -> None:
         """Batch-encode every session that has accumulated a complete FastConformer chunk."""
-        total_mel_ms = 0.0
-        total_conformer_ms = 0.0
-        encoded_slot_ids: set[int] = set()
         with torch.autocast(device_type=self.device.type, enabled=False):
             while True:
                 first_group: list[
@@ -78,7 +74,6 @@ class PerceptionBatchMixin:
                         continue
                     else:
                         segment, is_first, start_mel, end_mel = chunk_segment
-                        encoded_slot_ids.add(state.encoder_slot.slot_id)
                         if is_first:
                             first_group.append((state, segment, start_mel, end_mel))
                         else:
@@ -97,7 +92,6 @@ class PerceptionBatchMixin:
                         continue
                     else:
                         pass
-                    mel_start_s = time.perf_counter()
                     waveforms = torch.stack(
                         [segment for _, segment, _, _ in group], dim=0
                     )
@@ -106,9 +100,7 @@ class PerceptionBatchMixin:
                     encoder_input_mel = mel[
                         :, slice_start_mel_frame:slice_end_mel_frame, :
                     ].to(dtype=self.dtype)
-                    total_mel_ms += (time.perf_counter() - mel_start_s) * 1000.0
 
-                    conformer_start_s = time.perf_counter()
                     slot_ids = torch.tensor(
                         [
                             session_state.encoder_slot.slot_id
@@ -141,24 +133,18 @@ class PerceptionBatchMixin:
                         )
                     else:
                         pass
-                    total_conformer_ms += (
-                        time.perf_counter() - conformer_start_s
-                    ) * 1000.0
                     for row_index, (state, _, _, _) in enumerate(group):
                         state.encoder_slot.seen_frames += int(encoded_cpu.shape[1])
                         for frame_index in range(encoded_cpu.shape[1]):
                             state.ready_frames.append(
                                 encoded_cpu[row_index, frame_index]
                             )
-        return total_mel_ms, total_conformer_ms, encoded_slot_ids
 
     @torch.inference_mode()
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
-        step_start_s = time.perf_counter()
         audio_entries: list[
             tuple[int, SessionAppend, PerceptionSessionState, BlockSpeechActivity]
         ] = []
-        vad_elapsed_ms: dict[int, float] = {}
         results: list[StagePayload | None] = [None] * len(appends)
 
         for append_index, session_append in enumerate(appends):
@@ -168,7 +154,6 @@ class PerceptionBatchMixin:
 
             if chunk.modality == "text" and chunk.format == AMPHIONLIVE_INSERT_FORMAT:
                 payload.data = non_audio_frame(
-                    step_start_s,
                     eos=chunk.eos,
                     insert=parse_insert_payload(chunk.payload),
                 )
@@ -201,7 +186,6 @@ class PerceptionBatchMixin:
                             drained_frame = None
                             drained_frame_index = -1
                         payload.data = non_audio_frame(
-                            step_start_s,
                             eos=True,
                             encoder_frame=drained_frame,
                             frame_index=drained_frame_index,
@@ -217,11 +201,7 @@ class PerceptionBatchMixin:
                         np.frombuffer(raw_bytes, dtype="<i2").astype(np.float32)
                         / PCM16_AMPLITUDE_SCALE
                     )
-                    vad_start_s = time.perf_counter()
                     speech_activity = state.speech_detector.evaluate_block(pcm_samples)
-                    vad_elapsed_ms[append_index] = (
-                        time.perf_counter() - vad_start_s
-                    ) * 1000.0
                     state.audio_buffer = torch.cat(
                         (state.audio_buffer, torch.from_numpy(pcm_samples))
                     )
@@ -231,10 +211,9 @@ class PerceptionBatchMixin:
                     )
 
         if audio_entries:
-            mel_ms, conformer_ms, encoded_slot_ids = self.encode_ready_sessions(
+            self.encode_ready_sessions(
                 [audio_entry[2] for audio_entry in audio_entries]
             )
-            step_elapsed_ms = (time.perf_counter() - step_start_s) * 1000.0
             for append_index, session_append, state, speech_activity in audio_entries:
                 if state.ready_frames:
                     encoder_frame: torch.Tensor | None = state.ready_frames.popleft()
@@ -243,22 +222,13 @@ class PerceptionBatchMixin:
                 else:
                     encoder_frame = None
                     frame_index = -1
-                did_encode = state.encoder_slot.slot_id in encoded_slot_ids
                 session_append.payload.data = {
                     "encoder_frame": encoder_frame,
-                    "block_rms": speech_activity.block_rms,
-                    "speech_prob": speech_activity.speech_probability,
                     "is_listening_speech": speech_activity.is_listening_speech,
                     "is_talking_over_speech": speech_activity.is_talking_over_speech,
                     "frame_index": frame_index,
                     "insert": None,
                     "eos": session_append.chunk.eos,
-                    "micro_timings": {
-                        "mel_ms": mel_ms if did_encode else 0.0,
-                        "conformer_graph_ms": conformer_ms if did_encode else 0.0,
-                        "vad_ms": vad_elapsed_ms[append_index],
-                        "perception_step_ms": step_elapsed_ms,
-                    },
                 }
                 results[append_index] = session_append.payload
         else:
@@ -300,7 +270,6 @@ def parse_insert_payload(raw_payload: object) -> InsertPayload:
 
 
 def non_audio_frame(
-    step_start_s: float,
     *,
     eos: bool,
     insert: InsertPayload | None = None,
@@ -309,17 +278,9 @@ def non_audio_frame(
 ) -> PerceptionFramePayload:
     return {
         "encoder_frame": encoder_frame,
-        "block_rms": 0.0,
-        "speech_prob": None,
         "is_listening_speech": False,
         "is_talking_over_speech": False,
         "frame_index": frame_index,
         "insert": insert,
         "eos": eos,
-        "micro_timings": {
-            "mel_ms": 0.0,
-            "conformer_graph_ms": 0.0,
-            "vad_ms": 0.0,
-            "perception_step_ms": (time.perf_counter() - step_start_s) * 1000.0,
-        },
     }

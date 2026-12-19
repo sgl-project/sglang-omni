@@ -14,7 +14,10 @@ from sglang_omni.models.amphionlive.reply_text import (
     decode_tokens_text,
 )
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
-from sglang_omni.models.amphionlive.thinker_state import AmphionLiveSessionState
+from sglang_omni.models.amphionlive.thinker_state import (
+    DEFAULT_MAX_TOOL_TOKENS,
+    AmphionLiveSessionState,
+)
 
 
 class ThinkerPhasesMixin:
@@ -40,7 +43,7 @@ class ThinkerPhasesMixin:
                 state.in_header = True
             elif state.in_header and final_token_id == self.header_last_token_id:
                 state.in_header = False
-                self.open_new_reply(unit_data, state, force_start=unit_data.force_start)
+                self.open_new_reply(unit_data, state)
             else:
                 pass
         else:
@@ -77,13 +80,10 @@ class ThinkerPhasesMixin:
         self,
         unit_data: AmphionLiveUnitRequestData,
         state: AmphionLiveSessionState,
-        *,
-        force_start: bool,
     ) -> ActiveReplyState:
         """Close any previous open reply and start a new ActiveReplyState."""
         if state.active_reply is not None and not state.active_reply.text_finished:
             unit_data.previous_reply_finished = True
-            unit_data.previous_reply_id = state.active_reply.reply_id
             unit_data.previous_reply_done_reason = "next_reply"
             unit_data.previous_reply_text = decode_tokens_text(
                 self.tokenizer, state.active_reply.token_ids
@@ -91,7 +91,7 @@ class ThinkerPhasesMixin:
         else:
             pass
         state.reply_counter += 1
-        state.mark_answered()
+        state.answered = True
         new_reply = ActiveReplyState(
             reply_id=state.reply_counter,
             start_frame=unit_data.frame_index,
@@ -99,7 +99,6 @@ class ThinkerPhasesMixin:
         state.active_reply = new_reply
         unit_data.reply_id = new_reply.reply_id
         unit_data.reply_started = True
-        unit_data.reply_forced = force_start
         return new_reply
 
     def step_frame_phase(
@@ -112,15 +111,6 @@ class ThinkerPhasesMixin:
         spec = self.spec
         frame_index = unit_data.frame_index
         token_id = sampled_token_id
-        force_start = token_id == spec.pad_token_id and state.should_force_reply(
-            frame_index, spec.user_frame_lag
-        )
-        if force_start:
-            token_id = spec.im_start_token_id
-        else:
-            pass
-        unit_data.force_start = force_start
-        unit_data.yield_probability = yield_probability
 
         if unit_data.yield_consumed:
             token_id = spec.pad_token_id
@@ -144,29 +134,12 @@ class ThinkerPhasesMixin:
             )
         else:
             user_run = 0
-        yield_fired, yield_score = state.advance_yield_decision(
+        unit_data.yield_fired = state.advance_yield_decision(
             yield_probability,
             speaking=speaking,
             consumed=unit_data.yield_consumed,
             user_run=user_run,
         )
-        if (
-            state.check_talked_over(
-                frame_index,
-                spec.user_frame_lag,
-                speaking=speaking and not unit_data.yield_consumed,
-            )
-            and not yield_fired
-        ):
-            yield_fired = True
-            yield_score = 1.0
-        else:
-            pass
-        unit_data.yield_fired = yield_fired
-        if yield_fired:
-            unit_data.yield_probability = yield_score
-        else:
-            pass
 
         if (
             state.active_reply is not None
@@ -189,7 +162,6 @@ class ThinkerPhasesMixin:
                 state.active_reply.speech_pending = False
                 state.active_reply.token_ids.append(token_id)
                 unit_data.reply_id = state.active_reply.reply_id
-                unit_data.reply_token_id = token_id
                 delta, full_text = advance_reply_text(
                     self.tokenizer, state.active_reply
                 )
@@ -250,9 +222,7 @@ class ThinkerPhasesMixin:
             unit_data.start_tool_burst(first_token_id)
             return first_token_id
         else:
-            reply = self.open_new_reply(
-                unit_data, state, force_start=unit_data.force_start
-            )
+            reply = self.open_new_reply(unit_data, state)
             if first_token_id == spec.im_end_token_id:
                 reply.text_finished = True
                 unit_data.reply_finished = True
@@ -267,7 +237,6 @@ class ThinkerPhasesMixin:
             else:
                 reply.speech_pending = False
                 reply.token_ids.append(first_token_id)
-                unit_data.reply_token_id = first_token_id
                 delta, full_text = advance_reply_text(self.tokenizer, reply)
                 unit_data.reply_text_delta = delta
                 unit_data.reply_text = full_text
@@ -300,9 +269,7 @@ class ThinkerPhasesMixin:
                     self.tokenizer, unit_data.tool_call_tokens, keep_special=True
                 )
                 try:
-                    parsed_call = checked_tool_call(
-                        raw_text, delegate_mode=self.layout.delegate_mode
-                    )
+                    parsed_call = checked_tool_call(raw_text)
                 except ValueError as validation_error:
                     unit_data.tool_call_error = str(validation_error)
                     self.finalize_frame_transition(unit_data, state, spec.pad_token_id)
@@ -329,10 +296,10 @@ class ThinkerPhasesMixin:
                             unit_data, state, spec.tool_close_token_id
                         )
                         return next_token_id
-            elif len(unit_data.tool_call_tokens) >= state.max_tool_tokens:
+            elif len(unit_data.tool_call_tokens) >= DEFAULT_MAX_TOOL_TOKENS:
                 unit_data.tool_call_error = (
                     "Invalid generated tool call: "
-                    f"exceeded {state.max_tool_tokens} tokens without closing"
+                    f"exceeded {DEFAULT_MAX_TOOL_TOKENS} tokens without closing"
                 )
                 self.finalize_frame_transition(unit_data, state, spec.pad_token_id)
                 return next_token_id

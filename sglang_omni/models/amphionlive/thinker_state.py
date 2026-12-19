@@ -9,13 +9,11 @@ from dataclasses import dataclass, field
 
 import torch
 
-from sglang_omni.models.amphionlive.prompt_layout import SessionMode
 from sglang_omni.models.amphionlive.reply_text import ActiveReplyState, ParsedToolCall
 from sglang_omni.models.amphionlive.spec import DecodePresetSpec
 from sglang_omni.proto.session import TimedChunk
 
 DEFAULT_MAX_TOOL_TOKENS = 512
-DEFAULT_VOICE_RMS_THRESHOLD = 0.02
 DEFAULT_REPLAY_MAX_FRAMES = 25
 RECENT_USER_HISTORY_FRAMES = 64
 BARGE_IN_QUIET_TOLERANCE_FRAMES = 3
@@ -25,8 +23,6 @@ USER_RUN_QUIET_TOLERANCE_FRAMES = 1
 @dataclass(kw_only=True)
 class DeferredOpening:
     reply_id: int | None
-    forced: bool
-    first_token_id: int | None
     text: str
     text_delta: str
     finished: bool
@@ -38,21 +34,11 @@ class DeferredOpening:
 class AmphionLiveSessionState:
     """Per-session 80 ms full-duplex state retained across streaming units."""
 
-    mode: SessionMode
     decode_preset: DecodePresetSpec
     system_ids: list[int]
     previous_token_id: int
     idle_pause: bool
     replay_barge_in: bool
-    replay_max_frames: int
-    max_tool_tokens: int
-    voice_rms_threshold: float
-    yield_null_logit_penalty: float
-    force_reply_frames: int
-    force_min_speech_blocks: int
-    force_result_frames: int
-    force_yield_blocks: int
-    apply_bias_window: bool = True
     fusion_rows: list[torch.Tensor] = field(default_factory=list)
     opening_chunk: TimedChunk | None = None
     position_count: int = 0
@@ -73,12 +59,6 @@ class AmphionLiveSessionState:
     recent_yield_probabilities: list[float] = field(default_factory=list)
     yield_pending: bool = False
     last_confirmed_speech: tuple[int, int] | None = None
-    force_voice_blocks: int = 0
-    force_speech_run: int = 0
-    force_last_voice_frame: int | None = None
-    result_wait_frames: int | None = None
-    talk_over_run: int = 0
-    talk_over_quiet: int = 0
     recent_users: deque[tuple[int, torch.Tensor, bool]] = field(
         default_factory=lambda: deque(maxlen=RECENT_USER_HISTORY_FRAMES)
     )
@@ -133,10 +113,6 @@ class AmphionLiveSessionState:
             return self.block_listening[block_index]
 
     def is_bias_open(self, frame_index: int, user_frame_lag: int) -> bool:
-        if not self.apply_bias_window:
-            return True
-        else:
-            pass
         if self.is_speech_at(frame_index - user_frame_lag, over_reply=False):
             self.last_voice_frame = frame_index
             self.answered = False
@@ -170,93 +146,6 @@ class AmphionLiveSessionState:
                     pass
             block_index -= 1
         return speech_run
-
-    def is_result_unanswered(self, frame_index: int, user_frame_lag: int) -> bool:
-        if self.result_wait_frames is None:
-            return False
-        else:
-            pass
-        user_talking = self.is_speech_at(frame_index - user_frame_lag, over_reply=False)
-        if (
-            self.active_reply is not None
-            or self.is_open
-            or self.in_header
-            or self.yield_consumed
-            or user_talking
-        ):
-            self.result_wait_frames = 0
-            return False
-        else:
-            self.result_wait_frames += 1
-            return self.result_wait_frames >= self.force_result_frames
-
-    def should_force_reply(self, frame_index: int, user_frame_lag: int) -> bool:
-        if self.is_result_unanswered(frame_index, user_frame_lag):
-            return True
-        elif self.force_reply_frames <= 0:
-            return False
-        else:
-            pass
-        block_index = frame_index - user_frame_lag
-        if self.active_reply is None and 0 <= block_index < len(self.block_listening):
-            if self.is_speech_at(block_index, over_reply=False):
-                self.force_speech_run += 1
-                if self.force_speech_run >= self.force_min_speech_blocks:
-                    self.force_voice_blocks = max(
-                        self.force_voice_blocks, self.force_speech_run
-                    )
-                else:
-                    pass
-                if self.force_voice_blocks >= self.force_min_speech_blocks:
-                    self.force_last_voice_frame = frame_index
-                else:
-                    pass
-            else:
-                self.force_speech_run = 0
-        else:
-            pass
-        if (
-            self.force_last_voice_frame is None
-            or self.force_voice_blocks < self.force_min_speech_blocks
-        ):
-            return False
-        elif (
-            self.active_reply is not None
-            or self.is_open
-            or self.in_header
-            or self.yield_consumed
-        ):
-            return False
-        else:
-            return frame_index - self.force_last_voice_frame >= self.force_reply_frames
-
-    def mark_answered(self) -> None:
-        self.answered = True
-        self.result_wait_frames = None
-        self.force_voice_blocks = 0
-        self.force_last_voice_frame = None
-        self.force_speech_run = 0
-
-    def check_talked_over(
-        self, frame_index: int, user_frame_lag: int, *, speaking: bool
-    ) -> bool:
-        if self.force_yield_blocks <= 0 or not speaking:
-            self.talk_over_run = 0
-            self.talk_over_quiet = 0
-            return False
-        else:
-            pass
-        if self.is_speech_at(frame_index - user_frame_lag, over_reply=True):
-            self.talk_over_run += 1
-            self.talk_over_quiet = 0
-        else:
-            self.talk_over_quiet += 1
-            if self.talk_over_quiet > BARGE_IN_QUIET_TOLERANCE_FRAMES:
-                self.talk_over_run = 0
-                self.talk_over_quiet = 0
-            else:
-                pass
-        return self.talk_over_run >= self.force_yield_blocks
 
     def collect_barge_frames(
         self, frame_index: int, user_frame_lag: int, reply: ActiveReplyState | None
@@ -294,7 +183,7 @@ class AmphionLiveSessionState:
             if not frames:
                 return None
             else:
-                return frames[-self.replay_max_frames :]
+                return frames[-DEFAULT_REPLAY_MAX_FRAMES:]
 
     def advance_yield_decision(
         self,
@@ -303,8 +192,8 @@ class AmphionLiveSessionState:
         speaking: bool,
         consumed: bool,
         user_run: int,
-    ) -> tuple[bool, float]:
-        """Return the speech-gated yield decision and its window score."""
+    ) -> bool:
+        """Return whether the speech-gated yield window triggers an interruption."""
         window_size = max(1, self.decode_preset.yield_window)
         if not consumed and speaking:
             self.recent_yield_probabilities = (
@@ -361,4 +250,4 @@ class AmphionLiveSessionState:
                 pass
         else:
             pass
-        return fires, window_score
+        return fires

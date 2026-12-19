@@ -202,8 +202,6 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
             reply_done_reason=reason,
             talker_speaking=speaking,
             pcm_patches=[pcm] if pcm else [],
-            output_sample_rate_hz=self.output_sample_rate_hz,
-            eos=eos,
         )
         if offset:
             packet.update(

@@ -97,14 +97,12 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         spec: AmphionLiveSpec,
         *,
         max_open_sessions: int,
-        idle_pause: bool,
         quantization: QuantizationKind | None,
         enable_prefill_cuda_graph: bool,
         prefill_coalesce_wait_ms: float,
     ) -> None:
         self.spec: AmphionLiveSpec = spec
         self.max_open_sessions: int = max(1, int(max_open_sessions))
-        self.idle_pause: bool = idle_pause
         self.quantization: QuantizationKind | None = quantization
         self.enable_prefill_cuda_graph: bool = enable_prefill_cuda_graph
         self.prefill_coalesce_wait_ms: float = max(0.0, float(prefill_coalesce_wait_ms))
@@ -246,7 +244,6 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             layout=self.layout,
             tokenizer=self.tokenizer,
             context_length=self.context_length,
-            default_idle_pause=self.idle_pause,
             prefill_coalesce_wait_ms=self.prefill_coalesce_wait_ms,
         )
         return None, None
@@ -305,7 +302,6 @@ def create_thinker_scheduler(
     device: str | None = None,
     gpu_id: int | None = None,
     max_open_sessions: int,
-    idle_pause: bool,
     quantization: QuantizationKind | None,
     enable_prefill_cuda_graph: bool,
     prefill_coalesce_wait_ms: float,
@@ -318,7 +314,6 @@ def create_thinker_scheduler(
     builder = AmphionLiveThinkerEngineBuilder(
         spec,
         max_open_sessions=max_open_sessions,
-        idle_pause=idle_pause,
         quantization=quantization,
         enable_prefill_cuda_graph=enable_prefill_cuda_graph,
         prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,

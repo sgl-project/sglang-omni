@@ -21,25 +21,12 @@ class ParsedToolCall:
 
     name: str
     arguments: dict[str, str]
-    text: str
-    delegate_mode: str | None = None
 
     def to_payload_dict(self) -> ToolCallPayload:
-        payload: ToolCallPayload = {
-            "name": self.name,
-            "arguments": dict(self.arguments),
-            "text": self.text,
-        }
-        if self.delegate_mode is not None:
-            payload["delegate_mode"] = self.delegate_mode
-        else:
-            pass
-        return payload
+        return {"name": self.name, "arguments": dict(self.arguments)}
 
 
-def checked_tool_call(
-    call_text: str, *, delegate_mode: str | None = None
-) -> ParsedToolCall:
+def checked_tool_call(call_text: str) -> ParsedToolCall:
     """Validate a complete tool_call envelope and return a structured ParsedToolCall."""
     open_tag = "<tool_call>"
     close_tag = "</tool_call>"
@@ -79,13 +66,7 @@ def checked_tool_call(
     else:
         pass
     function_name = match.group(1).strip()
-    resolved_delegate_mode = delegate_mode if function_name == "delegate" else None
-    return ParsedToolCall(
-        name=function_name,
-        arguments=arguments,
-        text=call_text,
-        delegate_mode=resolved_delegate_mode,
-    )
+    return ParsedToolCall(name=function_name, arguments=arguments)
 
 
 def decode_tokens_text(

@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from pathlib import Path
 
 import torch
 from safetensors.torch import load_file
@@ -23,23 +21,12 @@ CONTROL_SLOTS = 5
 YIELD_CONTROL_SLOT = 0
 
 
-def validate_null_logit_penalty(penalty_value: float) -> float:
-    """Validate that the auxiliary null-readout logit penalty is finite and nonnegative."""
-    penalty = float(penalty_value)
-    if not math.isfinite(penalty) or penalty < 0.0:
-        raise ValueError("yield_null_logit_penalty must be finite and nonnegative")
-    else:
-        return penalty
-
-
 @dataclass(frozen=True, kw_only=True)
 class BatchedYieldReadoutResult:
     """Outputs from one batched multi-session state-aware yield-head evaluation."""
 
     selected_logits: torch.Tensor
     audio_histories: list[torch.Tensor | None]
-    real_logits: torch.Tensor
-    null_logits: torch.Tensor | None
 
 
 class DuplexHeads(nn.Module):
@@ -94,12 +81,9 @@ class DuplexHeads(nn.Module):
         spec: AmphionLiveSpec,
         *,
         device: torch.device | str = "cpu",
-        weights_path: Path | None = None,
     ) -> DuplexHeads:
         """Instantiate DuplexHeads from AmphionLiveSpec and load duplex_heads.safetensors."""
-        resolved_weights = (
-            spec.duplex_heads_path if weights_path is None else Path(weights_path)
-        )
+        resolved_weights = spec.duplex_heads_path
         if not resolved_weights.is_file():
             raise FileNotFoundError(
                 f"Duplex heads weights not found at {resolved_weights}"
@@ -169,7 +153,6 @@ class DuplexHeads(nn.Module):
         audio_histories: list[torch.Tensor | None],
         text_frames: list[bool],
         readouts: list[YieldReadoutMode],
-        null_logit_penalties: list[float],
     ) -> BatchedYieldReadoutResult:
         """Evaluate state-aware yield logits for a batch of active sessions in one pass."""
         assert (
@@ -181,7 +164,6 @@ class DuplexHeads(nn.Module):
             and len(text_frames) == batch_size
             and len(audio_histories) == batch_size
             and len(readouts) == batch_size
-            and len(null_logit_penalties) == batch_size
         ), "batched yield readout inputs must share batch size"
 
         if self.audio_yield_head is None:
@@ -191,8 +173,6 @@ class DuplexHeads(nn.Module):
             return BatchedYieldReadoutResult(
                 selected_logits=real_logits,
                 audio_histories=[None] * batch_size,
-                real_logits=real_logits,
-                null_logits=None,
             )
         else:
             audio_context, updated_histories = (
@@ -208,8 +188,6 @@ class DuplexHeads(nn.Module):
                 return BatchedYieldReadoutResult(
                     selected_logits=real_logits,
                     audio_histories=list(updated_histories),
-                    real_logits=real_logits,
-                    null_logits=None,
                 )
             else:
                 null_hidden_states = self.apply_null_hidden(
@@ -222,16 +200,9 @@ class DuplexHeads(nn.Module):
                 if all(mode == "null" for mode in readouts):
                     selected_logits = null_logits
                 else:
-                    penalized_logits = null_logits.float()
-                    if any(null_logit_penalties):
-                        penalized_logits = penalized_logits - torch.tensor(
-                            null_logit_penalties,
-                            dtype=torch.float32,
-                            device=real_logits.device,
-                        )
-                    else:
-                        pass
-                    either_logits = torch.maximum(real_logits.float(), penalized_logits)
+                    either_logits = torch.maximum(
+                        real_logits.float(), null_logits.float()
+                    )
                     if all(mode == "either" for mode in readouts):
                         selected_logits = either_logits
                     else:
@@ -255,8 +226,6 @@ class DuplexHeads(nn.Module):
                 return BatchedYieldReadoutResult(
                     selected_logits=selected_logits,
                     audio_histories=list(updated_histories),
-                    real_logits=real_logits,
-                    null_logits=null_logits,
                 )
 
 
@@ -265,5 +234,4 @@ __all__ = [
     "YIELD_CONTROL_SLOT",
     "BatchedYieldReadoutResult",
     "DuplexHeads",
-    "validate_null_logit_penalty",
 ]

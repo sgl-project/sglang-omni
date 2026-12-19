@@ -42,7 +42,6 @@ GRAPH_BATCH_BUCKETS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 
 class SilencePrimeSnapshot:
     """Read-only encoder and audio-tail state captured once after silence priming."""
 
-    prime_frames: int
     key_states: torch.Tensor
     value_states: torch.Tensor
     convolution_states: dict[str, torch.Tensor]
@@ -131,8 +130,6 @@ class EncoderGraphRunner:
         max_batch_size: int,
     ) -> None:
         self.device: torch.device = pool.layout.device
-        self.subsequent_mel_frames: int = subsequent_mel_frames
-        self.num_lookahead_tokens: int = num_lookahead_tokens
         self.max_batch_size: int = min(max_batch_size, pool.capacity_slots - 1)
         self.batch_buckets: tuple[int, ...] = graph_buckets_for_capacity(
             self.max_batch_size
@@ -267,7 +264,6 @@ def build_silence_prime_snapshot(
     ), f"Encoder silence prime requested {prime_frames} frames, produced {produced_frames}"
 
     snapshot = SilencePrimeSnapshot(
-        prime_frames=prime_frames,
         key_states=pool.key_states[:, scratch_slot_id].clone(),
         value_states=pool.value_states[:, scratch_slot_id].clone(),
         convolution_states={
