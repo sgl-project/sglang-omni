@@ -1,0 +1,27 @@
+{
+  "model_name": "deepseek-v4-1-flash-1017-new-eiqjko",
+  "endpoint_url": "<private OpenAI-compatible endpoint>",
+  "max_output_tokens": 8192,
+  "reasoning_effort": "low",
+  "model_settings": {
+    "model_name": "deepseek-v4-1-flash-1017-new-eiqjko",
+    "endpoint_url": "<private OpenAI-compatible endpoint>",
+    "max_output_tokens": 8192,
+    "reasoning_effort": "low",
+    "max_tool_rounds": 20,
+    "request_timeout_seconds": 120
+  },
+  "prompt_versions": [
+    "5e5a37e523a5b679c7832532afc921cddf6e88a8a776897a2821a88eb2d9817c"
+  ],
+  "policy_versions": [
+    "2026-12-14.1"
+  ],
+  "case_count": 193,
+  "complete_case_count": 192,
+  "total_cost_cents": 3711,
+  "total_latency_seconds": 16628.891,
+  "mean_latency_seconds": 86.609,
+  "matching": "file and lines",
+  "call_cost_cents": 1
+}

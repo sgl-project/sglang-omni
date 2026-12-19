@@ -1,0 +1,4628 @@
+[
+  {
+    "sample_id": "pr2278-r1",
+    "pull_request_number": 2278,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 77.94,
+    "request_count": null,
+    "judgements": {
+      "c2126a7d6a": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The quoted cookbook text only states the tested Ascend stack versions and a model-specific backport patch, not a duplicated full installation recipe, and the cited installation guide evidence does not establish a repository convention violation."
+      },
+      "dfb0453a07": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The recipe clones a branch name that conflicts with the verified SGLang reference (v0.5.19 in install.sh) and appears nowhere else in the repo, so the documented clone command is inconsistent and may fail."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2278-r2",
+    "pull_request_number": 2278,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4548176101",
+      "f53ef07120a",
+      "f8f77ae262b"
+    ],
+    "matched": [
+      "c4548176101",
+      "f53ef07120a"
+    ],
+    "rule_agreed": [
+      "c4548176101"
+    ],
+    "missed": [
+      "f8f77ae262b"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 122.177,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2278-r3",
+    "pull_request_number": 2278,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4573900693",
+      "c4573908425",
+      "c4573919795"
+    ],
+    "matched": [
+      "c4573900693"
+    ],
+    "rule_agreed": [],
+    "missed": [
+      "c4573908425",
+      "c4573919795"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 86.656,
+    "request_count": null,
+    "judgements": {
+      "a9cc408f07": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a concrete, evidence-backed inconsistency: the cookbook reports NPU benchmarks measured on SGLang 0.5.22 while pyproject_npu.toml pins 0.5.23 and the installer rejects 0.5.22, which none of the labeled defects (Prerequisites duplication and --model-path) cover."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2425-clean",
+    "pull_request_number": 2425,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 63.166,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2494-r1",
+    "pull_request_number": 2494,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 108.608,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2494-r2",
+    "pull_request_number": 2494,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4186894296"
+    ],
+    "matched": [
+      "c4186894296"
+    ],
+    "rule_agreed": [
+      "c4186894296"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 79.064,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2535-r1",
+    "pull_request_number": 2535,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4199277938"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4199277938"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 65.89,
+    "request_count": null,
+    "judgements": {
+      "cbfddf3f4d": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a distinct documentation inaccuracy: the doc's \"per-call floor\" language does not match the shown `BatchedSessionHooks.gather_window_ms` class attribute, and it is unrelated to the labeled append-failure defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2572-dev30",
+    "pull_request_number": 2572,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 58.567,
+    "request_count": null,
+    "judgements": {
+      "a258a4a07a": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding gives concrete, verifiable evidence that the cookbook's browser demo is documented as a single command while requiring `aiohttp`, which is absent from `pyproject.toml` dependencies and was only installed via the now-deleted README, so clean-install readers could hit a ModuleNotFoundError."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2578-r1",
+    "pull_request_number": 2578,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 76.841,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2578-dev30",
+    "pull_request_number": 2578,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 65.794,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2594-r1",
+    "pull_request_number": 2594,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 184.346,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2606-r1",
+    "pull_request_number": 2606,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 77.459,
+    "request_count": null,
+    "judgements": {
+      "b11feab910": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a concrete inconsistency: the guide contains an AuK recipe section while the support-status summary, which lists supported models, omits AuK."
+      },
+      "1f7959d2fb": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding is backed by evidence that the AuK request example and duration rule are duplicated in the XPU installation guide while also documented in the AuK cookbook, creating a maintainability and documentation-placement problem not covered by any labeled defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2606-r2",
+    "pull_request_number": 2606,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 85.35,
+    "request_count": null,
+    "judgements": {
+      "2eaaa1e6d2": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The newly added AuK/AuK-Flash recipe and updated supported-model sentence are contradicted by the closing Support status list, which omits AuK/AuK-Flash, creating a verifiable internal inconsistency in the same guide."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2606-dev30",
+    "pull_request_number": 2606,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 73.403,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2661-r1",
+    "pull_request_number": 2661,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4236211076"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4236211076"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 68.706,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2677-r1",
+    "pull_request_number": 2677,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4250459038",
+      "c4250459046"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4250459038",
+      "c4250459046"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 73.529,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2682-r1",
+    "pull_request_number": 2682,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 97.513,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2696-r1",
+    "pull_request_number": 2696,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 73.765,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2696-r2",
+    "pull_request_number": 2696,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4240551777",
+      "c4240551786"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4240551777",
+      "c4240551786"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 81.034,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2769-r1",
+    "pull_request_number": 2769,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 75.025,
+    "request_count": null,
+    "judgements": {
+      "b607442b93": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The cookbook merely records a validated software stack, which is not contradicted by the installation guide's compatibility guidance; the evidence does not show that the pinned versions are unsupported or that readers are told to use them as the only supported combination."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2778-r1",
+    "pull_request_number": 2778,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 89.224,
+    "request_count": null,
+    "judgements": {
+      "c9ba3eda2a": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding is backed by the repository's own requirement that new pages be listed in a toctree, and it identifies an unlisted documentation page that would be unreachable and trigger a Sphinx warning."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2779-r1",
+    "pull_request_number": 2779,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 3,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 113.662,
+    "request_count": null,
+    "judgements": {
+      "b5484e8171": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The evidence in engine_builder.py shows the FULL prefill backend is now applied to base as well as custom_voice and base checkpoints get new 1/1,024 or 8,192 ladders, directly contradicting the cookbook's statement that only CustomVoice uses full and all ladders stop at 512."
+      },
+      "c96e5ac2b8": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The doc claims Base prefills keep the breakable backend until measured, while the cited PR code unconditionally sets CudaGraphBackend.FULL for base/custom_voice checkpoints, so the guidance is stale."
+      },
+      "91153c5bd3": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding provides concrete evidence that the new benchmark page is absent from the Benchmarks toctree in docs/index.rst, making it an unreachable orphan page; no labeled defect covers this issue."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2779-r2",
+    "pull_request_number": 2779,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 97.456,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2845-r1",
+    "pull_request_number": 2845,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 82.587,
+    "request_count": null,
+    "judgements": {
+      "2bb3fc5527": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "Using a `/path/to/...` placeholder is standard documentation style and the claim that a repository convention requires a Hugging Face repo id, plus the assertion that no repo id exists anywhere in the PR, is not established by the quoted evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2845-r2",
+    "pull_request_number": 2845,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4351821703"
+    ],
+    "matched": [
+      "c4351821703"
+    ],
+    "rule_agreed": [
+      "c4351821703"
+    ],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 71.356,
+    "request_count": null,
+    "judgements": {
+      "7551fe36b6": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "Placeholder paths like /path/to/... are standard documentation convention, and the cited schema evidence only concerns mem_fraction_static, not any requirement that --model-path be a Hugging Face repo id."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2845-r3",
+    "pull_request_number": 2845,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4365238792"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4365238792"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 108.824,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2859-r1",
+    "pull_request_number": 2859,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 77.941,
+    "request_count": null,
+    "judgements": {
+      "3d95ee95a5": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a concrete docs/code mismatch: for MOSS-TTS Delay the documented top-level `vocoder_cuda_graph` key would be rejected by the extra-forbid pipeline schema and must be placed under `stages.vocoder.factory`, so the documentation is misleading and no labeled defect covers it."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2865-r1",
+    "pull_request_number": 2865,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 79.332,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2865-r2",
+    "pull_request_number": 2865,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 1,
+    "ignored_count": 2,
+    "usage_cost_cents": 20,
+    "latency_seconds": 107.871,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr2900-dev30",
+    "pull_request_number": 2900,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 101.887,
+    "request_count": null,
+    "judgements": {
+      "9966db12f1": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's cited evidence only describes architectural differences between the MLX and Torch paths and does not show install.sh's contents or that the page implies the installer provisions MLX; the quoted 'MLX/Torch-MPS paths' phrasing can simply name the paths the page covers, so the claim is unverifiable from its evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr2986-r1",
+    "pull_request_number": 2986,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 100.145,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3023-r1",
+    "pull_request_number": 3023,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 60.731,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3023-r2",
+    "pull_request_number": 3023,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 20,
+    "latency_seconds": 72.068,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3031-r1",
+    "pull_request_number": 3031,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4367164190",
+      "c4367169082"
+    ],
+    "matched": [
+      "c4367169082",
+      "c4367164190"
+    ],
+    "rule_agreed": [
+      "c4367164190"
+    ],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 97.221,
+    "request_count": null,
+    "judgements": {
+      "b55a1eeea9": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a separate missing --config flag for the NPU 0.6B command (qwen3_tts_0_6b_npu.yaml) at lines 72-78, not the GPU config omission labeled at lines 41-44, and its evidence shows the checked-in NPU config exists with the documented settings."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3031-dev30",
+    "pull_request_number": 3031,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4367169082"
+    ],
+    "matched": [
+      "c4367169082"
+    ],
+    "rule_agreed": [
+      "c4367169082"
+    ],
+    "missed": [],
+    "extra_count": 3,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 70.335,
+    "request_count": null,
+    "judgements": {
+      "0261d3144b": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding reports a distinct NPU-recipe configuration omission, supported by the quoted command lacking --config and the cited Ascend NPU YAML, not the labeled missing-backslash defect at lines 410-412."
+      },
+      "ffbbc1858c": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a dead Markdown anchor link caused by the target being bold paragraph text rather than a heading, which is a separate issue from the labeled missing-backslash launch command defect."
+      },
+      "12baa55b38": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a genuine text truncation at lines 190-191 where an orphaned 'weights.' follows a sentence-ending period, unrelated to the labeled missing-backslash defect at lines 410-412."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3038-r1",
+    "pull_request_number": 3038,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4450762991"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4450762991"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 84.987,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3041-r1",
+    "pull_request_number": 3041,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4438899626",
+      "c4438899800"
+    ],
+    "matched": [
+      "c4438899800"
+    ],
+    "rule_agreed": [
+      "c4438899800"
+    ],
+    "missed": [
+      "c4438899626"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 82.651,
+    "request_count": null,
+    "judgements": {
+      "fb124ff221": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a concrete CLI-flag omission in the recipe (missing `--thinker.engine.` prefixes), supported by the analogous full-prefix example, and it is unrelated to the two labeled scheduling/sampling defects."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3046-r1",
+    "pull_request_number": 3046,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 1,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 98.023,
+    "request_count": null,
+    "judgements": {
+      "25aa91db20": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The quoted bullet says non-CUDA platforms decode eagerly, but the cited NPU code (enable_codec_decode_graph returning True) shows NPU captures codec decode graphs, so the documentation contradicts the implementation."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3046-r2",
+    "pull_request_number": 3046,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 65.709,
+    "request_count": null,
+    "judgements": {
+      "f19689fa54": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cited NPU implementation returns True for enable_codec_decode_graph, directly contradicting the documentation statement that other platforms decode eagerly, so the stale documentation is backed by evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3060-dev30",
+    "pull_request_number": 3060,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 52.772,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3092-r1",
+    "pull_request_number": 3092,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4372187923"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4372187923"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 131.764,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3092-dev30",
+    "pull_request_number": 3092,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4372187923"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4372187923"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 122.572,
+    "request_count": null,
+    "judgements": {
+      "ed816d31d4": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The labeled defect concerns troubleshooting.md's check_omni_installed_requirements.py, while this finding shows that the doc's claim that core dependencies install aiohttp is contradicted by the listed pyproject.toml dependencies, which omit aiohttp, so playground servers would fail on import; this is a distinct, evidence-backed docs/code mismatch."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3130-r1",
+    "pull_request_number": 3130,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4604947673"
+    ],
+    "matched": [
+      "c4604947673"
+    ],
+    "rule_agreed": [
+      "c4604947673"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 75.589,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3143-dev30",
+    "pull_request_number": 3143,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 87.821,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3189-r1",
+    "pull_request_number": 3189,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4434826537"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4434826537"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 74.401,
+    "request_count": null,
+    "judgements": {
+      "ae908020b2": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a distinct doc/code mismatch: the cookbook claims both Tiny and 0.5B stream incremental PCM on CUDA, but the cited code disables the streaming vocoder for dense checkpoints unless enable_dense_streaming is set, so 0.5B does not stream incrementally by default."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3192-dev30",
+    "pull_request_number": 3192,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 73.139,
+    "request_count": null,
+    "judgements": {
+      "f91be61e19": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cookbook sentence pins SGLang 0.5.21 / PyTorch 2.10.0 / torch_npu 2.10.0, which the cited pyproject_npu.toml shows is stale against the supported SGLang 0.5.22 stack, so the documentation would mislead readers reproducing the NPU baseline."
+      },
+      "f5b7cb82d8": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding provides concrete code evidence that the schema fields default to None and only ASR models define these values, so the documented 4-worker/16-depth Qwen3-TTS default is unsupported and misleading."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3199-r1",
+    "pull_request_number": 3199,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 74.933,
+    "request_count": null,
+    "judgements": {
+      "f132183d2c": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cookbook states CANN 9.0 for A3 while the cited NPU A3 base image is CANN 9.1.0, creating a concrete version inconsistency that no labeled defect covers."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3199-r2",
+    "pull_request_number": 3199,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 1,
+    "ignored_count": 2,
+    "usage_cost_cents": 20,
+    "latency_seconds": 65.052,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3203-r1",
+    "pull_request_number": 3203,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 75.132,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3205-clean",
+    "pull_request_number": 3205,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 58.606,
+    "request_count": null,
+    "judgements": {
+      "979e273f2c": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only the document title \"# Full-Duplex Guide\" and shows no performance claim or numbers that would require comparable evidence, so it is unverifiable from its evidence."
+      },
+      "1f87672027": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The cited quote is only a heading and provides no evidence that speech performance numbers omit the SeedTTS baseline or fail to explain the choice."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3258-clean",
+    "pull_request_number": 3258,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 134.297,
+    "request_count": null,
+    "judgements": {
+      "e1869a035e": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The docs define the remembered-language threshold only by word count (\"at least 3 words\") while the cited code also treats 3+ CJK characters as clear, so the documented threshold omits a code branch that changes which language is used."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3289-dev30",
+    "pull_request_number": 3289,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 3,
+    "latency_seconds": 6.089,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3295-r1",
+    "pull_request_number": 3295,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4409929756"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4409929756"
+    ],
+    "extra_count": 0,
+    "neutral_count": 2,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 86.229,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3295-r2",
+    "pull_request_number": 3295,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 66.24,
+    "request_count": null,
+    "judgements": {
+      "ff092b7b34": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cookbook states validation on a torch 2.10 stack while the NPU installation guide documents a PyTorch 2.11 stack, creating a verifiable version inconsistency that can mislead readers."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3309-dev30",
+    "pull_request_number": 3309,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 16,
+    "latency_seconds": 57.457,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3317-r1",
+    "pull_request_number": 3317,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 70.496,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3318-clean",
+    "pull_request_number": 3318,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 89.067,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3326-r1",
+    "pull_request_number": 3326,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4477133470"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4477133470"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 95.691,
+    "request_count": null,
+    "judgements": {
+      "ed23b5a608": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "Using a `/path/to/...` placeholder in a launch example is a conventional documentation style choice, and the cookbook's use of a Hugging Face repo id does not establish that the XPU example is erroneous rather than intentionally showing a local-path argument."
+      },
+      "ecf4d36ad1": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a documentation inconsistency between the newly added Hy-SimulMT recipe and the XPU support-status list that omits it, which is unrelated to the labeled oneCCL/decode-graph defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3338-r1",
+    "pull_request_number": 3338,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 72.491,
+    "request_count": null,
+    "judgements": {
+      "d0fc9a80bc": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The doc overstates that any timed-out request gets 504, while the cited code comment explicitly says a timed-out streaming request may instead have its stream ended early, so the documented behavior is inaccurate for streaming clients."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3363-dev30",
+    "pull_request_number": 3363,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 61.222,
+    "request_count": null,
+    "judgements": {
+      "b16faf7d8e": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The documentation directs contributors to pin checkpoints in `model_pins.json`, while the cited provisioning code reads `models.json`, so the documented instructions do not match the code path and would mislead contributors."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3428-r1",
+    "pull_request_number": 3428,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "f63867c31a9"
+    ],
+    "matched": [
+      "f63867c31a9"
+    ],
+    "rule_agreed": [
+      "f63867c31a9"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 105.871,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3439-r1",
+    "pull_request_number": 3439,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4535159267"
+    ],
+    "matched": [
+      "c4535159267"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 78.283,
+    "request_count": null,
+    "judgements": {
+      "5c1bf3fa98": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding exposes a genuine duplicated install recipe (DAC codec dependency list) copied from docs/get_started/installation_xpu.md, which is distinct from the labeled version-matrix duplication at line 253 and is not covered by it."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3439-r2",
+    "pull_request_number": 3439,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4615322495",
+      "c4615322542"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4615322495",
+      "c4615322542"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 75.461,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3439-r3",
+    "pull_request_number": 3439,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4643518129"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4643518129"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 67.073,
+    "request_count": null,
+    "judgements": {
+      "96fe02de51": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The evidence only shows another cookbook uses a different installation path; it does not establish that `../other_platforms/installation_npu.md` is nonexistent or that the link is broken."
+      },
+      "02675c36a9": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a separate inaccuracy in the torch.compile/NPU paragraph: the code merges incoming overrides over stage defaults, so torch.compile is a default rather than hard-disabled, contradicting the 'stays off' documentation and risking a startup compile failure."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3439-r4",
+    "pull_request_number": 3439,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4670597705"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4670597705"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 76.019,
+    "request_count": null,
+    "judgements": {
+      "1d0421f29a": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding is backed by evidence that the linked path docs/other_platforms/installation_npu.md does not exist while the Ascend NPU guide is at docs/get_started/installation_npu.md, and it is unrelated to the labeled MoE/bf16 defect."
+      },
+      "7fd80ce063": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a broken relative link to an NPU installation guide at a path inconsistent with the documented get_started/installation_npu location, which is unrelated to the labeled MoE/compile-defaults defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3473-r1",
+    "pull_request_number": 3473,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 1,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 81.867,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3476-dev30",
+    "pull_request_number": 3476,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 87.255,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3488-clean",
+    "pull_request_number": 3488,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 60.085,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3489-r1",
+    "pull_request_number": 3489,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 88.591,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3491-r1",
+    "pull_request_number": 3491,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 1,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 80.248,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3492-r1",
+    "pull_request_number": 3492,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4470519603"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4470519603"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 74.528,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3516-r1",
+    "pull_request_number": 3516,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 107.523,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3524-r1",
+    "pull_request_number": 3524,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4835916645"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4835916645"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 20,
+    "latency_seconds": 86.497,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3527-r1",
+    "pull_request_number": 3527,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 115.689,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3573-r1",
+    "pull_request_number": 3573,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 1,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 74.91,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3658-r1",
+    "pull_request_number": 3658,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4504873165",
+      "c4504873170",
+      "c4504873173",
+      "c4504873175",
+      "c4504873178",
+      "c4504873181",
+      "c4504873185",
+      "c4504873191"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4504873165",
+      "c4504873170",
+      "c4504873173",
+      "c4504873175",
+      "c4504873178",
+      "c4504873181",
+      "c4504873185",
+      "c4504873191"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 68.563,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3675-dev30",
+    "pull_request_number": 3675,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 86.713,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3700-dev30",
+    "pull_request_number": 3700,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 73.159,
+    "request_count": null,
+    "judgements": {
+      "d8c7acbb1f": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The example reads a `.wav` container into `pcm16` and sends the raw bytes, while the following note says the upload must already be raw mono 16 kHz PCM16, so copied code would feed WAV header/container bytes to a session that treats them as raw PCM16."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3721-dev30",
+    "pull_request_number": 3721,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 92.62,
+    "request_count": null,
+    "judgements": {
+      "4da64b14a2": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The new sentence's instruction to download Qwen/Qwen3-ASR-0.6B \"the same way\" is ambiguous next to the 1.7B-specific pinned revision, and nothing in the text tells the Apple Silicon reader to drop or replace that 1.7B revision pin."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3737-dev30",
+    "pull_request_number": 3737,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 113.282,
+    "request_count": null,
+    "judgements": {
+      "3293a43d86": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cookbook quotes SGLang 0.5.21 / torch_npu 2.10.0 as the validated stack while the linked installation guide documents SGLang 0.5.22 / torch_npu 2.10.0.post6, a verifiable inconsistency between two docs describing the same platform."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3752-clean",
+    "pull_request_number": 3752,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "f2396744d02"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "f2396744d02"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 8,
+    "latency_seconds": 31.378,
+    "request_count": null,
+    "judgements": {
+      "da86a343f7": {
+        "verdict": "same_defect",
+        "defect_id": "f2396744d02",
+        "reason": "The finding reports the same inconsistency labeled as defect f2396744d02\u2014the page referencing two different model ids\u2014just on lines 11 and 3 rather than the labeled line."
+      },
+      "505e7402d2": {
+        "verdict": "same_defect",
+        "defect_id": "f2396744d02",
+        "reason": "The finding reports the same inconsistency as the labeled defect: the page references two different model ids (the linked Zyphra/ZONOS3-Mini versus the staging model id used in the launch command)."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3772-dev30",
+    "pull_request_number": 3772,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 69.904,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3789-r1",
+    "pull_request_number": 3789,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4871872853"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4871872853"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 20,
+    "latency_seconds": 134.977,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3794-r1",
+    "pull_request_number": 3794,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4779783815"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4779783815"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 76.48,
+    "request_count": null,
+    "judgements": {
+      "94f9494a5a": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a concrete cross-document inconsistency in the Zonos3 checkpoint id used by the XPU launch command versus the gated repo documented in the Zonos3 cookbook, which no labeled defect covers."
+      },
+      "56159f6c46": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The cited code comment describes a ~2.5 s graph-capture startup on an H100 for SeedTTS EN decoder graphs, not the codec trunk-graph capture on an Arc Pro B60, so it neither contradicts the stated 20 s XPU figure nor establishes the same pre-capture step; stating a measured XPU-specific figure without an external link is not itself a documentation defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3802-r1",
+    "pull_request_number": 3802,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 1,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 103.985,
+    "request_count": null,
+    "judgements": {
+      "e57b1b141b": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding is a documentation-convention/style preference: stating validated versions is not an error, and the cited installation guide quote only advises selecting compatible versions rather than forbidding pinned versions or requiring a link."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3802-r2",
+    "pull_request_number": 3802,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4615599342",
+      "c4615599348"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4615599342",
+      "c4615599348"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 116.246,
+    "request_count": null,
+    "judgements": {
+      "e552f5d97d": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding is a maintainability/style preference about duplicating validated version notes and lacking a link, and its evidence only confirms the same SGLang version in pyproject without showing an incorrect or misleading statement in the cookbook."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3805-r1",
+    "pull_request_number": 3805,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4542012707"
+    ],
+    "matched": [
+      "c4542012707"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 47.955,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3828-clean",
+    "pull_request_number": 3828,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "ff9c44dae20"
+    ],
+    "matched": [
+      "ff9c44dae20"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 108.398,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3885-r1",
+    "pull_request_number": 3885,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 106.918,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3887-r1",
+    "pull_request_number": 3887,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 66.863,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "qwen3-tts-shared-usage-links",
+    "pull_request_number": 3920,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 103.583,
+    "request_count": null,
+    "judgements": {
+      "776c506e69": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a misdirected SSE client link whose target is the event-framing/startup-flag section, while the evidence shows the runnable SSE client example is under the Server-Sent Events section."
+      }
+    }
+  },
+  {
+    "sample_id": "pr3932-r1",
+    "pull_request_number": 3932,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4574829193"
+    ],
+    "matched": [
+      "c4574829193"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 101.039,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3932-r2",
+    "pull_request_number": 3932,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4644155099"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4644155099"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 88.733,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3936-clean",
+    "pull_request_number": 3936,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 88.894,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr3971-clean",
+    "pull_request_number": 3971,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 141.998,
+    "request_count": null,
+    "judgements": {
+      "0ca4180080": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The evidence shows only that PERFORMANCE_CLAIM overrides 'not applicable', but does not show the regex matches bare percentages like '80%' or that 15 fields are required, so the claimed documentation mismatch is unverified."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4051-r1",
+    "pull_request_number": 4051,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4675781710"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4675781710"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 97.075,
+    "request_count": null,
+    "judgements": {
+      "38bf44067e": {
+        "verdict": "same_defect",
+        "defect_id": "c4675781710",
+        "reason": "The finding reports the same issue as the labeled defect: the Support status list in the XPU installation guide omits YuE2 even though the guide documents it."
+      },
+      "4eae81e428": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a distinct stale documentation claim in docs/cookbook/yue2.md, and the cited code shows shared_weights_dir is disabled on non-CUDA platforms, so the stated 3.3 GiB weight-sharing saving no longer applies there."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4057-r1",
+    "pull_request_number": 4057,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "f4a270db67e"
+    ],
+    "matched": [
+      "f4a270db67e"
+    ],
+    "rule_agreed": [
+      "f4a270db67e"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 83.869,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4077-clean",
+    "pull_request_number": 4077,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 74.695,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4082-r1",
+    "pull_request_number": 4082,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4618331841"
+    ],
+    "matched": [
+      "c4618331841"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 103.021,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4082-r2",
+    "pull_request_number": 4082,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4625713599"
+    ],
+    "matched": [
+      "c4625713599"
+    ],
+    "rule_agreed": [
+      "c4625713599"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 114.759,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4102-clean",
+    "pull_request_number": 4102,
+    "split": "calibration",
+    "execution": "incomplete",
+    "incomplete_reason": "replay error: FileNotFoundError: [WinError 206] The filename or extension is too long",
+    "labeled": [
+      "ff137bc8802"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "ff137bc8802"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 0,
+    "latency_seconds": 0.0,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4143-r1",
+    "pull_request_number": 4143,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 19,
+    "latency_seconds": 81.569,
+    "request_count": null,
+    "judgements": {
+      "d65c2c01ae": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a concrete stale documentation statement: the cookbook says the draft always decodes synchronously, while the PR adds opt-in async speculative decode support to the runner serving both MTP and DFlash, leaving DFlash users without the new behavior documented."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4157-clean",
+    "pull_request_number": 4157,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 73.087,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4165-r1",
+    "pull_request_number": 4165,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4639471415"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4639471415"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 95.179,
+    "request_count": null,
+    "judgements": {
+      "4d0989dea3": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a separate stale documentation statement in asr_bench.md that omits the new ARK-ASR-3B preset and run-ark-asr-3b label, as supported by resolve_ci_labels.py, and it is not covered by the labeled arkasr.md defect."
+      },
+      "5396fedc50": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a stale statement (\"all three blocks ... see all of them\") contradicted by evidence that CI can now select four SeedTTS ASR presets, and it is unrelated to the labeled coalescing-default defect in arkasr.md."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4177-clean",
+    "pull_request_number": 4177,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "f6cc96747e2"
+    ],
+    "matched": [
+      "f6cc96747e2"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 59.993,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4193-r1",
+    "pull_request_number": 4193,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4618132125"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4618132125"
+    ],
+    "extra_count": 3,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 154.478,
+    "request_count": null,
+    "judgements": {
+      "c0b589c77b": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding documents a concurrency mismatch between the ASR benchmark table (32) and the CI test constant (96), which is not covered by the labeled ci_labels.md defect."
+      },
+      "0f4eef3ce7": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a separate stale table quote of the CI gate message that omits the newly required ASR model label, which is not the same statement as the labeled defect about the opening paragraph at line 182."
+      },
+      "bb94ea205b": {
+        "verdict": "same_defect",
+        "defect_id": "c4618132125",
+        "reason": "The finding reports the same stale claim that a model label never selects a stage, which the labeled defect identifies in the opening paragraph even though the finding cites line 7 rather than line 182."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4213-r1",
+    "pull_request_number": 4213,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 155.174,
+    "request_count": null,
+    "judgements": {
+      "8a7575756c": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cookbook duplicates a pinned FlashInfer version and CUDA wheel index that is owned by pyproject.toml/the image stack, creating a genuine staleness hazard if the stack pin moves, though no labeled defect covers it."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4214-clean",
+    "pull_request_number": 4214,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 87.542,
+    "request_count": null,
+    "judgements": {
+      "618f937401": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cross-reference is circular for YAML examples: this section directs readers to the Qwen3-Omni cookbook for YAML examples, while the cookbook directs them back to this same section for the YAML layout, and the cited example now appears in this section."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4214-dev30",
+    "pull_request_number": 4214,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 53.042,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4235-clean",
+    "pull_request_number": 4235,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 131.068,
+    "request_count": null,
+    "judgements": {
+      "405dbdda36": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The arithmetic objection is wrong\u2014the quote's 216 is replies, and 24 conversations \u00d7 3 turns \u00d7 3 answers = 216 replies, so 66+108+42 does reconcile\u2014and the remaining complaint about missing hardware/decoding details is an unsubstantiated completeness preference, not a documentation defect shown by the evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "fish-s2pro-wheel-config",
+    "pull_request_number": 4286,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "wheel-lacks-launch-yaml"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "wheel-lacks-launch-yaml"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 62.349,
+    "request_count": null,
+    "judgements": {
+      "8a90ed909f": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The Ascend NPU section claims S2-Pro support via the NPU installation guide, but the cited guide's model notes list only MiniCPM-o and MiniMax-Music3 and provide no S2-Pro recipe, configuration, or dependency note, leaving readers without the promised platform instructions."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4302-r1",
+    "pull_request_number": 4302,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4646636055"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4646636055"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 103.696,
+    "request_count": null,
+    "judgements": {
+      "eb5e0f3283": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a distinct documentation omission: the implementation also skips the measured profile when a stage's resolved environment sets an unsupported variable, which the cited condition list does not mention."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4304-clean",
+    "pull_request_number": 4304,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 78.143,
+    "request_count": null,
+    "judgements": {
+      "45a14e80d0": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The cited evidence only validates the ragged verify mode and does not demonstrate that `--thinker.engine.speculative_dspark_sps_table_path` is absent from the repository, so the finding is unverifiable from the evidence given."
+      },
+      "254d844ae1": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The quoted page states specific speedup ranges for the DSpark draft without linking the benchmark, baseline, or measurement configuration, and the provided evidence shows only setup commands, so the reproducibility gap is a genuine documentation defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4307-r1",
+    "pull_request_number": 4307,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 70.172,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4309-clean",
+    "pull_request_number": 4309,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "f90b0597031"
+    ],
+    "matched": [
+      "f90b0597031"
+    ],
+    "rule_agreed": [
+      "f90b0597031"
+    ],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 65.204,
+    "request_count": null,
+    "judgements": {
+      "f3d3512d08": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a distinct docs/code mismatch \u2014 the page presents the sample as a /v1/tts request with a `text` field, while the reviewer's cited openai_api.py route listing only shows /v1/audio/speech (which takes `input`/`references`) \u2014 and this is unrelated to the labeled previous_takes defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4309-dev30",
+    "pull_request_number": 4309,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 3,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 87.283,
+    "request_count": null,
+    "judgements": {
+      "6798db8043": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding cites concrete config constants (TTS_ENGINE_GPU_MEMORY_FRACTION = 0.65, VOCODER_GPU_MEMORY_FRACTION = 0.15) contradicting the quoted 0.70 default, and notes the same page states 0.65 elsewhere, establishing an internal documentation inconsistency."
+      },
+      "6202e3a777": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The cited config line only references TTS_ENGINE_GPU_MEMORY_FRACTION without showing its value, so the claim that the default is 0.65 rather than 0.70 is not established by the evidence given."
+      },
+      "e087bfa14b": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding is backed by stated evidence: the config sets VOCODER_GPU_MEMORY_FRACTION = 0.15 and the same page elsewhere says 0.15, contradicting the quoted 0.10 default, so it is a genuine documentation inaccuracy not covered by any labeled defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4317-clean",
+    "pull_request_number": 4317,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 129.335,
+    "request_count": null,
+    "judgements": {
+      "51cb155fbc": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding points to a concrete inconsistency between the stated three-seed methodology and the Qwen3-ASR 1.7B row reporting only two values per column, unlike the MOSS-Transcribe-Diarize row."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4381-r1",
+    "pull_request_number": 4381,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4671388507"
+    ],
+    "matched": [
+      "c4671388507"
+    ],
+    "rule_agreed": [
+      "c4671388507"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 95.083,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4419-clean",
+    "pull_request_number": 4419,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 19,
+    "latency_seconds": 230.602,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4426-r1",
+    "pull_request_number": 4426,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 92.748,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4428-clean",
+    "pull_request_number": 4428,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 77.565,
+    "request_count": null,
+    "judgements": {
+      "bf00774e70": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The event table still lists only stop/empty_turn/interrupted, while the cited bridge code emits failed/speech_error and incomplete/max_output_tokens, so the documentation is stale."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4465-clean",
+    "pull_request_number": 4465,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 131.069,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4472-clean",
+    "pull_request_number": 4472,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 134.576,
+    "request_count": null,
+    "judgements": {
+      "d5d64c7704": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cited generator code shows that with `required_call_opening` set, `tool_choice` is changed to `auto` with a prefilled assistant message, so the unchanged documentation claim that every prompt uses `tool_choice: required` is stale and conflicts with the PR's new paragraph."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4473-clean",
+    "pull_request_number": 4473,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 99.836,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4474-r1",
+    "pull_request_number": 4474,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4659729118"
+    ],
+    "matched": [
+      "c4659729118"
+    ],
+    "rule_agreed": [
+      "c4659729118"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 60.165,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4475-r1",
+    "pull_request_number": 4475,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4675440205",
+      "c4675440209"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4675440205",
+      "c4675440209"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 69.234,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4476-clean",
+    "pull_request_number": 4476,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 146.089,
+    "request_count": null,
+    "judgements": {
+      "cbf18660cb": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The workflow evidence shows beta versions are generated by incrementing the mygo.json patch version, so after this PR sets it to 2.1.3 the documented 2.1.3-beta series is incorrect and should be 2.1.4-beta."
+      },
+      "7927d55b4e": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The quoted workflow increments the patch version when building Betas, so after 2.1.3 the artifacts are 2.1.4-beta.\u2026, contradicting the page's 2.1.3-beta.\u2026 example and matching the finding's evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4490-clean",
+    "pull_request_number": 4490,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 74.765,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4494-clean",
+    "pull_request_number": 4494,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 71.795,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4495-clean",
+    "pull_request_number": 4495,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "f64be44f9c8",
+      "f3edc62b4dc"
+    ],
+    "matched": [
+      "f64be44f9c8"
+    ],
+    "rule_agreed": [
+      "f64be44f9c8"
+    ],
+    "missed": [
+      "f3edc62b4dc"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 83.339,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4516-clean",
+    "pull_request_number": 4516,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 94.376,
+    "request_count": null,
+    "judgements": {
+      "3944e7c000": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cited code shows truncate_supported is always false for native endpoints even when supports_truncate is advertised, so the README's claim that truncate is sent when truncation is supported is misleading for native full-duplex sessions."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4517-clean",
+    "pull_request_number": 4517,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 72.196,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4547-clean",
+    "pull_request_number": 4547,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 85.151,
+    "request_count": null,
+    "judgements": {
+      "e40f700257": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The installation guide instructs users to install a separate precompiled cubin package, while the quoted pyproject.toml comment explicitly forbids adding flashinfer-cubin because it has no matching build and breaks MiniMax DIT imports."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4555-clean",
+    "pull_request_number": 4555,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 112.606,
+    "request_count": null,
+    "judgements": {
+      "386d350994": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The claim relies on a version-note quote (6da0589b3) that is not present in the provided evidence, and the cited evidence at line 262 discusses replica configuration rather than version attribution, so the contradiction is unverifiable from what is shown."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4556-r1",
+    "pull_request_number": 4556,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4675441758"
+    ],
+    "matched": [
+      "c4675441758"
+    ],
+    "rule_agreed": [
+      "c4675441758"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 73.756,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4561-clean",
+    "pull_request_number": 4561,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 44.193,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4572-r1",
+    "pull_request_number": 4572,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4741984084"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4741984084"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 20,
+    "latency_seconds": 66.204,
+    "request_count": null,
+    "judgements": {
+      "201b211561": {
+        "verdict": "same_defect",
+        "defect_id": "c4741984084",
+        "reason": "The finding identifies the same missing settings-table row for the new speech.enable_fused_qkv option that the labeled defect describes, although it frames it from the Full-Duplex Guide rather than the cookbook section."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4572-r2",
+    "pull_request_number": 4572,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 4,
+    "latency_seconds": 12.588,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4580-clean",
+    "pull_request_number": 4580,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "f3dfe24491a"
+    ],
+    "matched": [
+      "f3dfe24491a"
+    ],
+    "rule_agreed": [
+      "f3dfe24491a"
+    ],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 86.933,
+    "request_count": null,
+    "judgements": {
+      "043fd13e74": {
+        "verdict": "same_defect",
+        "defect_id": "f3dfe24491a",
+        "reason": "The finding reports the same migration-instruction/validation conflict covered by the labeled defect, just at a different line in the guide."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4581-r1",
+    "pull_request_number": 4581,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4883214275"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4883214275"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 2,
+    "usage_cost_cents": 18,
+    "latency_seconds": 76.081,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4606-r1",
+    "pull_request_number": 4606,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4701592610"
+    ],
+    "matched": [
+      "c4701592610"
+    ],
+    "rule_agreed": [
+      "c4701592610"
+    ],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 79.908,
+    "request_count": null,
+    "judgements": {
+      "445e0a2b40": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a distinct documentation/implementation mismatch: the doc claims HTTP 400 for out-of-range beam_width, while the code uses FastAPI Form(ge=1, le=MAX_BEAM_WIDTH) validation, which returns 422 absent a custom handler."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4694-r1",
+    "pull_request_number": 4694,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4722204213"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4722204213"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 71.311,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4751-r1",
+    "pull_request_number": 4751,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 121.302,
+    "request_count": null,
+    "judgements": {
+      "45eda507b5": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only the heading '# Whisper ASR' with no performance claim, so the alleged missing benchmark evidence is unverifiable from the quoted text."
+      },
+      "0b57e0092c": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The only evidence quoted is the document title, which does not show any performance numbers or establish that a SeedTTS baseline applies, so the claim is unverifiable from the evidence given."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4765-r1",
+    "pull_request_number": 4765,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4733181848"
+    ],
+    "matched": [
+      "c4733181848"
+    ],
+    "rule_agreed": [
+      "c4733181848"
+    ],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 126.98,
+    "request_count": null,
+    "judgements": {
+      "90fcc8b66a": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding independently shows from stages.py:1359-1364 that with a draft and overlap enabled an unset prefill_drain_below_batch_size becomes sys.maxsize, so the Overlap row cannot be reproduced by setting only enable_async_decode: true; this is distinct from the labeled line-270 bullet defect about async_decode_min_batch_size claiming to drain prefills."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4793-clean",
+    "pull_request_number": 4793,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 127.435,
+    "request_count": null,
+    "judgements": {
+      "6eb0202577": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The cited code excerpt only shows a Nemotron H100 profile and does not establish that the MOSS-Transcribe-Diarize H100 profile was removed, so the staleness claim is unverifiable from the evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4802-dev30",
+    "pull_request_number": 4802,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 15,
+    "latency_seconds": 50.179,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4826-r1",
+    "pull_request_number": 4826,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4851348293"
+    ],
+    "matched": [
+      "c4851348293"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 69.739,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4879-r1",
+    "pull_request_number": 4879,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 56.319,
+    "request_count": null,
+    "judgements": {
+      "aa25cbd1fe": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The quoted line is only a page title heading and contains no performance claim or numbers, so the claimed missing benchmark evidence is unsupported by the cited evidence."
+      },
+      "028d137051": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only the page title '# MiniCPM-o' as evidence and shows no speech numbers, baseline, or missing explanation, so the claim is unverifiable from the quoted material."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4884-r1",
+    "pull_request_number": 4884,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4765260304"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4765260304"
+    ],
+    "extra_count": 3,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 79.909,
+    "request_count": null,
+    "judgements": {
+      "ee3dc4ad6c": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only the document title line '# FireRedTTS3' and no actual performance claim or numbers, so the asserted missing-evidence problem is unverifiable from its evidence and unrelated to the labeled transcript defect."
+      },
+      "e518731380": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's only evidence is the document title '# FireRedTTS3', which does not support any claim about benchmark baselines, and it is unrelated to the labeled transcript defect."
+      },
+      "04dc0b20ab": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a stale support-status list that omits the newly added FireRedTTS3 recipe, which is a documentation inconsistency distinct from the labeled transcript-placeholder defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4901-r1",
+    "pull_request_number": 4901,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4790534488"
+    ],
+    "matched": [
+      "c4790534488"
+    ],
+    "rule_agreed": [
+      "c4790534488"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 105.2,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4903-clean",
+    "pull_request_number": 4903,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 121.826,
+    "request_count": null,
+    "judgements": {
+      "72dc295de6": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The code evidence only confirms the default behavior; the complaint that a qualitative performance statement lacks a citation is a documentation style preference, not a verifiable defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr4915-r1",
+    "pull_request_number": 4915,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 83.88,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4938-r1",
+    "pull_request_number": 4938,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4839010340",
+      "c4839010353",
+      "c4839010364"
+    ],
+    "matched": [
+      "c4839010364"
+    ],
+    "rule_agreed": [
+      "c4839010364"
+    ],
+    "missed": [
+      "c4839010340",
+      "c4839010353"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 81.051,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr4971-dev30",
+    "pull_request_number": 4971,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 83.06,
+    "request_count": null,
+    "judgements": {
+      "4f3326a498": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's only evidence is a document title with no performance claim or numbers, so the missing-evidence assertion is unverifiable and likely a false positive."
+      },
+      "f0fcb11eae": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's evidence is only the document title and does not show any speech performance numbers or an omitted SeedTTS baseline, so the claim is unverifiable from the provided evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5022-r1",
+    "pull_request_number": 5022,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4819693756"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4819693756"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 121.166,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5063-r1",
+    "pull_request_number": 5063,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4821451350"
+    ],
+    "matched": [
+      "c4821451350"
+    ],
+    "rule_agreed": [
+      "c4821451350"
+    ],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 84.621,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5063-r2",
+    "pull_request_number": 5063,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 77.822,
+    "request_count": null,
+    "judgements": {
+      "6da6d5e096": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding verifiably identifies an inconsistency: the same guide adds a Haru recipe section but its authoritative Support status list omits Haru, which would mislead readers about XPU support."
+      },
+      "f4f24fa901": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The recipe documents two concurrent sessions fitting on one card, but the launch command shown passes no --max_sessions flag and the cited config default is max_sessions=1, so a second session would be refused with 503 unless the reader guesses the flag."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5064-r1",
+    "pull_request_number": 5064,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4824510501"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4824510501"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 80.638,
+    "request_count": null,
+    "judgements": {
+      "a5e178510b": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a genuine internal inconsistency: the guide adds a MIBURI recipe section while the quoted support status list omits MIBURI, which is not covered by the labeled mem-fraction-static defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5065-r1",
+    "pull_request_number": 5065,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4827979404"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4827979404"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 76.19,
+    "request_count": null,
+    "judgements": {
+      "f21cb72e86": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding points out that the newly added Fish Audio Drama 3 recipe is absent from the guide's Support status list, a distinct and evidence-backed inconsistency not covered by the labeled dependency defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5081-r1",
+    "pull_request_number": 5081,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4837296211"
+    ],
+    "matched": [
+      "c4837296211"
+    ],
+    "rule_agreed": [
+      "c4837296211"
+    ],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 127.423,
+    "request_count": null,
+    "judgements": {
+      "7cf046753c": {
+        "verdict": "same_defect",
+        "defect_id": "c4837296211",
+        "reason": "The finding reports the same issue as the labeled defect: the NPU example directs readers to a local checkpoint path like `/home/weights/...` instead of a portable Hugging Face repo id."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5081-dev30",
+    "pull_request_number": 5081,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 69.274,
+    "request_count": null,
+    "judgements": {
+      "95151dbfdf": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The quoted line is only a heading ('# Other') containing no performance claim, so the reviewer's performance-evidence requirement does not apply."
+      },
+      "e6334c3100": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The cited evidence is only the heading '# Other', which does not show any speech performance numbers or SeedTTS baseline discussion, so the claim is unverifiable from the provided evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5099-dev30",
+    "pull_request_number": 5099,
+    "split": "calibration",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 5,
+    "latency_seconds": 11.972,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5101-r1",
+    "pull_request_number": 5101,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4836632580"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4836632580"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 101.589,
+    "request_count": null,
+    "judgements": {
+      "b47249df47": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding identifies a verifiable inconsistency: the newly added ELLSA 2 recipe section exists while the quoted Support status list at the end of installation_xpu.md omits ELLSA 2, and this is not covered by the labeled ZE_AFFINITY_MASK commands defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5101-r2",
+    "pull_request_number": 5101,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4838708099"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4838708099"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 100.941,
+    "request_count": null,
+    "judgements": {
+      "9fbaa7e703": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding relies on an unverified convention and does not show that ELLSA 2 is an end-to-end model that must appear in the support status list; its own quote identifies it as a motion stage, so the alleged mismatch is not established."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5101-r3",
+    "pull_request_number": 5101,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4840802805"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4840802805"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 68.079,
+    "request_count": null,
+    "judgements": {
+      "7ccf94195d": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The evidence shows only an ELLSA 2 motion-stage XPU recipe and an end-to-end support list, and does not establish that ELLSA 2 serves end-to-end or that the support note must list motion-stage recipes."
+      },
+      "5d2c56dee5": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding is a documentation-organization preference (where the XPU recipe should live) resting on an unshown convention; the cited evidence only shows the cookbook links to the guide and does not establish an incorrect or broken statement."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5143-r1",
+    "pull_request_number": 5143,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4854939984"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4854939984"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 138.097,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5144-r1",
+    "pull_request_number": 5144,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4855065606",
+      "c4855065626"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4855065606",
+      "c4855065626"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 98.449,
+    "request_count": null,
+    "judgements": {
+      "774b53ee1a": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only the document title as evidence and asserts missing performance-evidence fields without pointing to any actual performance claim or numbers, so it is unverifiable from its evidence and unrelated to the two labeled XPU installation defects."
+      },
+      "6de077aeb1": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding is not covered by the labeled defects and its evidence is only the file title, which does not substantiate the claim about missing SeedTTS baseline comparisons."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5144-r2",
+    "pull_request_number": 5144,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4856106684"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4856106684"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 54.468,
+    "request_count": null,
+    "judgements": {
+      "774b53ee1a": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding only quotes the document title without showing any performance claim, so the missing-evidence allegation is unverifiable from its evidence and unrelated to the labeled XPU defect."
+      },
+      "6de077aeb1": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's only evidence is a document heading and does not substantiate any claim about speech benchmarks or a SeedTTS baseline, nor does it relate to the labeled XPU install defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5154-clean",
+    "pull_request_number": 5154,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 78.0,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5165-r1",
+    "pull_request_number": 5165,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4867784094",
+      "c4867784102"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4867784094",
+      "c4867784102"
+    ],
+    "extra_count": 0,
+    "neutral_count": 1,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 126.796,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5166-r1",
+    "pull_request_number": 5166,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4867786718",
+      "c4867786725"
+    ],
+    "matched": [
+      "c4867786718"
+    ],
+    "rule_agreed": [],
+    "missed": [
+      "c4867786725"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 107.209,
+    "request_count": null,
+    "judgements": {
+      "4c2c6a80d4": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding targets the document title ('# FlashHead') and asserts a performance-evidence checklist is missing, but provides no quoted performance claim or numbers to show what is unsubstantiated; the evidence is just the heading itself."
+      },
+      "ee40668164": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only the page title line as evidence and provides no actual performance numbers or baseline comparison to verify that any claim about SeedTTS is missing or wrong."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5168-clean",
+    "pull_request_number": 5168,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 60.358,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5169-clean",
+    "pull_request_number": 5169,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 87.693,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5182-r1",
+    "pull_request_number": 5182,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4882440021",
+      "c4882440024"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4882440021",
+      "c4882440024"
+    ],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 64.138,
+    "request_count": null,
+    "judgements": {
+      "b57cb9cf2b": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "This is an organizational style preference; the cited cookbook line explicitly delegates to the XPU guide, so no actual documentation defect is shown."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5200-r1",
+    "pull_request_number": 5200,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 55.645,
+    "request_count": null,
+    "judgements": {
+      "3864523f13": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The CPU section instructs installing packages directly because the CPU manifest lacks the fun-cosyvoice3 extra, yet refers readers to the shared Prerequisites block without the CUDA-manifest warning that the Ascend section provides, risking an editable install against pyproject.toml that replaces the CPU torch build as documented in installation_cpu.md."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5201-clean",
+    "pull_request_number": 5201,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 19,
+    "latency_seconds": 93.377,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5206-clean",
+    "pull_request_number": 5206,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 84.43,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5210-clean",
+    "pull_request_number": 5210,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 83.443,
+    "request_count": null,
+    "judgements": {
+      "107d39872b": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cookbook states a specific quantitative failure rate attributed to Haru-122B with no supporting recorded evidence, while the documented benchmark section only measures per-frame latency, so the finding identifies a genuine unsubstantiated-claim defect rather than a style preference."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5218-clean",
+    "pull_request_number": 5218,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 92.606,
+    "request_count": null,
+    "judgements": {
+      "7fc5b29397": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The quoted line is only the page title '# dots.tts' with no performance claim or numbers shown, so the missing-evidence claim is unverifiable from the evidence given."
+      },
+      "f7b38a3855": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's evidence is only the document title line and shows no performance figures or baseline discussion, so the claim is unverifiable from what is quoted."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5223-clean",
+    "pull_request_number": 5223,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 78.857,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5236-clean",
+    "pull_request_number": 5236,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 88.085,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5237-r1",
+    "pull_request_number": 5237,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4904598419"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4904598419"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 78.798,
+    "request_count": null,
+    "judgements": {
+      "29acf0ca18": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only the document title as evidence and contains no actual performance claim to evaluate, so the missing-evidence complaint is unverifiable and unrelated to the labeled XPU defect."
+      },
+      "990bb72c89": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The cited support-status list omits Magenta RealTime 3 even though the same guide contains a Magenta RealTime 3 end-to-end serving recipe, so the summary and recipe section are inconsistent."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5241-r1",
+    "pull_request_number": 5241,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4907708538"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4907708538"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 78.821,
+    "request_count": null,
+    "judgements": {
+      "16c47ee63f": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding cites only a heading and provides no performance claim or evidence that comparability data is missing, so it is unverifiable from its evidence and unrelated to the labeled XPU MMMU defect."
+      },
+      "1637c55375": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The code evidence shows the XPU greedy-verify rejection requires top_k != 1, so the cookbook's unconditional claim that any request sampling more than one token returns HTTP 400 is inaccurate and overbroad, and no labeled defect covers this."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5255-clean",
+    "pull_request_number": 5255,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 18,
+    "latency_seconds": 79.193,
+    "request_count": null,
+    "judgements": {
+      "d4c7b35dd7": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The evidence shows the Voxt 2.0 News entry and its Download link still exist under the repo's \"Earlier news\" block, so the tutorial's instruction remains accurate; the collapsed placement is a discoverability preference, not a documentation defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5265-r1",
+    "pull_request_number": 5265,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4919350275"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4919350275"
+    ],
+    "extra_count": 2,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 75.673,
+    "request_count": null,
+    "judgements": {
+      "2ee75919c2": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's only evidence is the page title and it quotes no performance claim or numbers, so the claimed missing comparable evidence is unverifiable and appears to be a generic rule misfire on a cookbook page."
+      },
+      "66dd42a7a2": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The finding's only evidence is the page title and it provides no quote or documentation showing a missing or inconsistent SeedTTS baseline, so it is unverifiable and unrelated to the labeled server_vad defect."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5268-clean",
+    "pull_request_number": 5268,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 67.157,
+    "request_count": null,
+    "judgements": {
+      "bdf0711f31": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The quoting evidence shows the pre-speech audio length is a configurable lookback_ms option (default 960, range 320\u20133200), so the cookbook's absolute claim that Fish always keeps 960 ms is inaccurate."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5271-clean",
+    "pull_request_number": 5271,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 89.349,
+    "request_count": null,
+    "judgements": {
+      "1bc5277cef": {
+        "verdict": "not_a_defect",
+        "defect_id": null,
+        "reason": "The quoted line is only a document title with no performance claim or numbers, so the finding's claim of missing comparable evidence is unverifiable from its evidence."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5273-clean",
+    "pull_request_number": 5273,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 20,
+    "latency_seconds": 62.99,
+    "request_count": null,
+    "judgements": {
+      "bdef37d05e": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The support status note quoted at the end of the file omits Realtime1-Mini while the same file contains a recipe section for it, an internal inconsistency in the documentation that no labeled defect covers."
+      }
+    }
+  },
+  {
+    "sample_id": "pr5276-clean",
+    "pull_request_number": 5276,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 107.707,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5283-clean",
+    "pull_request_number": 5283,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 1,
+    "usage_cost_cents": 18,
+    "latency_seconds": 100.702,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5292-clean",
+    "pull_request_number": 5292,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 19,
+    "latency_seconds": 58.478,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5325-r1",
+    "pull_request_number": 5325,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4945585907"
+    ],
+    "matched": [],
+    "rule_agreed": [],
+    "missed": [
+      "c4945585907"
+    ],
+    "extra_count": 0,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 18,
+    "latency_seconds": 72.615,
+    "request_count": null,
+    "judgements": {}
+  },
+  {
+    "sample_id": "pr5326-r1",
+    "pull_request_number": 5326,
+    "split": "held_out",
+    "execution": "complete",
+    "incomplete_reason": "",
+    "labeled": [
+      "c4945814611"
+    ],
+    "matched": [
+      "c4945814611"
+    ],
+    "rule_agreed": [],
+    "missed": [],
+    "extra_count": 1,
+    "neutral_count": 0,
+    "ignored_count": 0,
+    "usage_cost_cents": 20,
+    "latency_seconds": 66.769,
+    "request_count": null,
+    "judgements": {
+      "b13bf7eafe": {
+        "verdict": "real_defect",
+        "defect_id": null,
+        "reason": "The finding reports a separate issue from the labeled defect: the doc instructs using worker PIDs from StageGroup startup logs, but the cited startup log code records process names and CPU/thread info without OS PIDs, so the instruction cannot be followed as written."
+      }
+    }
+  }
+]
