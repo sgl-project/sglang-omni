@@ -601,7 +601,7 @@ func TestUsedUpPlanIsNotFallenBackFrom(t *testing.T) {
 
 func TestAllowCopy(t *testing.T) {
 	for id, want := range map[string]bool{
-		"com.apple.TextEdit": true, "com.tinyspeck.slackmacgap": true, "": true,
+		"com.apple.TextEdit": true, "com.tinyspeck.slackmacgap": true, "com.openai.codex": true, "": true,
 		"com.microsoft.VSCode": false, "com.todesktop.230313mzl4w4u92": false, "com.jetbrains.goland": false,
 		"md.obsidian": false, "dev.zed.Zed": false, "com.example.MyVSCodeFork": false,
 	} {

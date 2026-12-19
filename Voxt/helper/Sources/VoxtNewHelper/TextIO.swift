@@ -19,7 +19,13 @@ final class TextIO: @unchecked Sendable {
     let restores = PendingRestores()
     @MainActor private(set) lazy var clipboard = PasteClipboard(.general)
 
-    init(front: FrontApps) { self.front = front }
+    // Only the opaque key leaves the helper. Eviction or a helper restart leaves Copy available.
+    private let taskFields = NSCache<NSString, TaskPaste.Field>()
+
+    init(front: FrontApps) {
+        self.front = front
+        taskFields.countLimit = 64
+    }
 
     static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"]
 
@@ -98,15 +104,40 @@ final class TextIO: @unchecked Sendable {
         return AXUIElementCopyAttributeValue(e, "AXEditableAncestor" as CFString, &v) == .success && v != nil
     }
 
+    private func taskField(in pid: Int? = nil) -> TaskPaste.Field? {
+        guard let e = focusedElement(pid: pid.flatMap(pid_t.init(exactly:)), skipOwn: pid != nil) else { return nil }
+        AXUIElementSetMessagingTimeout(e, 0.25)
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(e, &owner) == .success, owner > 0, pid == nil || Int(owner) == pid,
+              let role = string(e, kAXRoleAttribute), Self.textRoles.contains(role) || inEditableRegion(e),
+              string(e, kAXSubroleAttribute) != "AXSecureTextField",
+              let range = range(e), range.location >= 0, range.length >= 0 else { return nil }
+        var selection: String?
+        if range.length > 0 {
+            selection = string(e, kAXSelectedTextAttribute)
+            if selection?.utf16.count != range.length {
+                selection = string(e, in: .init(location: range.location, length: range.length))
+            }
+        }
+        return TaskPaste.Field(pid: Int(owner), element: e, range: range, selection: selection)
+    }
+
     func selection(_ p: SelectionParams) async throws -> SelectionResult {
         try requireTrust()
         let pid = SelectionRead.app(asked: p.pid, front: await front.current().pid)
+        let original = p.bindTaskField == true ? taskField(in: pid) : nil
         let world = SelectionWorld(
             read: { await self.readSelectionOnce(pid: pid) },
             now: { monotonicMs() },
             sleep: { ns in try? await Task.sleep(nanoseconds: ns) }
         )
-        return try await Self.selection(p, world: world, copyWorld: .live { self.clipboard })
+        var result = try await Self.selection(p, world: world, copyWorld: .live { self.clipboard })
+        if let original, original.matchesSelection(result.text), original.matches(taskField(in: pid)) {
+            let key = UUID().uuidString
+            taskFields.setObject(original, forKey: key as NSString)
+            result.taskField = key
+        }
+        return result
     }
 
     /// One reading of the focused element for textio.selection: every
@@ -278,9 +309,19 @@ final class TextIO: @unchecked Sendable {
         return (text?.isEmpty == false ? text : nil, image, "copy: changed" + held)
     }
 
+    private func originalField(_ key: String?) -> TaskPaste.Field? {
+        key.flatMap { taskFields.object(forKey: $0 as NSString) }
+    }
+
     func paste(_ p: PasteParams) async throws -> PasteResult {
         let t0 = monotonicMs()
         try requireTrust()
+        let targetOnly = p.targetOnly == true
+        if targetOnly {
+            guard let original = originalField(p.taskField), original.pid == p.targetPid, original.matches(taskField()) else {
+                return PasteResult(posted: false, restored: false, clipboardTaken: false, ms: round1(monotonicMs() - t0))
+            }
+        }
         var frontPid = 0
         if let target = p.targetPid, target != 0 {
             let now = await front.current()
@@ -305,9 +346,29 @@ final class TextIO: @unchecked Sendable {
             }
         }
         let restore = !(p.keepClipboard ?? false)
-        let (board, ours) = await onMain { (self.clipboard, self.clipboard.write(p.text, restore: restore)) }
+        let (board, ours, wrote) = await onMain {
+            let board = self.clipboard
+            let write = board.writeChecked(p.text, restore: restore || targetOnly)
+            return (board, write.count, write.wrote)
+        }
         let secure = secureInputOwner()
-        postKey(UInt16(kVK_ANSI_V), flags: .maskCommand)
+        if targetOnly {
+            // Focus may have moved during the AX reads or clipboard snapshot.
+            let refused = await onMain {
+                let now = NSWorkspace.shared.frontmostApplication.map(FrontApps.describe) ?? App(pid: 0, bundleId: nil, name: nil)
+                return TaskPaste.send(target: p.targetPid, front: now, original: self.originalField(p.taskField),
+                                      focused: self.taskField(),
+                                      ready: wrote && board.board.changeCount == ours,
+                                      start: t0, post: TaskPaste.post, putBack: {
+                                          let restored = board.restore(ours)
+                                          return (restored, !restored)
+                                      })
+            }
+            if let refused { return refused }
+            if !restore { _ = await board.keep(ours) }
+        } else {
+            postKey(UInt16(kVK_ANSI_V), flags: .maskCommand)
+        }
         let posted = monotonicMs()
 
         // The check: did the element change?
@@ -347,7 +408,7 @@ final class TextIO: @unchecked Sendable {
         // The keys after it, not into a field the text did not reach.
         var pressSkipped = false
         if let keys = p.press, !keys.isEmpty {
-            if unchanged {
+            if unchanged || targetOnly {
                 pressSkipped = true
             } else {
                 let wait = Double(max(0, p.pressDelayMs ?? 120)) - (monotonicMs() - posted)

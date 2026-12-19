@@ -19,6 +19,8 @@ from sglang_omni.utils.gpu_memory import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULTED_JIT_CACHE_DIR: str | None = None
+
 _FLASHINFER_USE_CUDA_NORM = "FLASHINFER_USE_CUDA_NORM"
 _FLASHINFER_CUDA_ARCH_LIST = "FLASHINFER_CUDA_ARCH_LIST"
 
@@ -213,18 +215,35 @@ def get_gpu_compat_env_defaults(
     return defaults
 
 
+def apply_sglang_jit_cache_env(
+    env: MutableMapping[str, str] | None = None,
+) -> None:
+    # note (0xtoward): SGLang 1.0 redirects third-party caches but its native JIT ignores SGLANG_CACHE_DIR.
+    global DEFAULTED_JIT_CACHE_DIR
+    target_env = os.environ if env is None else env
+    cache_root = target_env.get("SGLANG_CACHE_DIR")
+    if not cache_root or target_env.get("SGLANG_JIT_CACHE_DIR"):
+        return
+    else:
+        target_env["SGLANG_JIT_CACHE_DIR"] = str(Path(cache_root).expanduser() / "jit")
+    if target_env is os.environ:
+        DEFAULTED_JIT_CACHE_DIR = target_env["SGLANG_JIT_CACHE_DIR"]
+    else:
+        pass
+
+
 def apply_torch_compile_cache_env(
     env: MutableMapping[str, str] | None = None,
-) -> str:
-    """Pin TORCHINDUCTOR_CACHE_DIR so the first compile is reused on later starts."""
+) -> str | None:
+    """Keep the Omni fallback when SGLang has no configured cache root."""
     target_env = os.environ if env is None else env
-    if "TORCHINDUCTOR_CACHE_DIR" not in target_env:
+    if target_env.get("SGLANG_CACHE_DIR") or "TORCHINDUCTOR_CACHE_DIR" in target_env:
+        return target_env.get("TORCHINDUCTOR_CACHE_DIR")
+    else:
         cache_directory = str(Path.home() / ".cache" / "sglang-omni" / "torchinductor")
         target_env["TORCHINDUCTOR_CACHE_DIR"] = cache_directory
         logger.info(f"Torch compile cache directory: {cache_directory}")
-    else:
-        pass
-    return target_env["TORCHINDUCTOR_CACHE_DIR"]
+        return cache_directory
 
 
 def apply_gpu_compat_env_defaults(
@@ -236,6 +255,7 @@ def apply_gpu_compat_env_defaults(
     for key, value in overrides.items():
         target_env[key] = value
         logger.info(f"Applied GPU compatibility env override: {key}={value}")
+    apply_sglang_jit_cache_env(target_env)
     apply_torch_compile_cache_env(target_env)
     return overrides
 

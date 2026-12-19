@@ -57,9 +57,15 @@ type meetingOverlayViewState struct {
 	SystemLevels     []float64                     `json:"system_levels"`
 	Rows             []meetingOverlayTranscriptRow `json:"rows"`
 	Modes            []meetingModeOptionState      `json:"modes"`
-	MoreItems        []meetingMoreOptionState      `json:"more_items"`
-	CardSize         int                           `json:"card_size"`
-	Frame            settings.CardFrame            `json:"-"` // the size the user dragged the card to
+	Presenting       bool                          `json:"presenting,omitempty"`
+	CaptionHover     bool                          `json:"caption_hover,omitempty"`
+	CaptionFont      string                        `json:"-"` // the reading font the band measures its lines in
+	// TargetTitle ("→ Chinese") opens Targets while it translates: the language changes in the card.
+	TargetTitle string                   `json:"target_title,omitempty"`
+	Targets     []meetingModeOptionState `json:"targets,omitempty"`
+	MoreItems   []meetingMoreOptionState `json:"more_items"`
+	CardSize    int                      `json:"card_size"`
+	Frame       settings.CardFrame       `json:"-"` // the size the user dragged the card to
 }
 
 func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.Snapshot, collapsed bool, cardSize int) meetingOverlayViewState {
@@ -84,8 +90,9 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		Starting:         snapshot.State == meeting.StateStarting,
 		StatusText:       translator.T("Meeting in progress"),
 		ElapsedText:      formatMeetingOverlayElapsed(snapshot.Elapsed),
-		ModeTitle:        meetingOverlayModeTitle(translator, snapshot.Mode),
-		ModeHint:         meetingOverlayModeHint(translator, snapshot.Mode),
+		ModeTitle:        meetingOverlayModeTitle(translator, meetingModeOf(snapshot)),
+		Presenting:       snapshot.Presenting,
+		ModeHint:         meetingOverlayModeHint(translator, meetingModeOf(snapshot)),
 		FinishingText:    meetingOverlayFinishingText(translator, snapshot),
 		ShowMicrophone:   snapshot.Mode != meeting.ModeSubtitles,
 		ShowSystem:       snapshot.Mode != meeting.ModeRecording,
@@ -108,17 +115,22 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if snapshot.Problem != nil {
 		state.ProblemKey = snapshot.Problem.Key
 		state.ProblemText = meetingOverlayStateProblemText(translator, snapshot.Problem.Key)
+	} else if snapshot.CaptionMissed {
+		state.ProblemKey = "caption_missed"
+		state.ProblemText = translator.T("A caption was skipped. Check the meeting language model and connection.")
 	}
-	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeRecording} {
-		state.Modes = append(state.Modes, meetingModeOptionState{
-			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: snapshot.Mode == mode,
-		})
+	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meetingModeTranslate, meeting.ModeCaptions, meeting.ModeRecording} {
+		option := meetingModeOptionState{
+			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: meetingModeOf(snapshot) == mode,
+		}
+		state.Modes = append(state.Modes, option)
 	}
-	translationLabel := translator.T("Live translation")
 	if snapshot.Translate != "" {
-		translationLabel = translator.T("Translating to %s", compose.LanguageName(snapshot.Translate, translator.Locale()))
+		state.TargetTitle = "→ " + compose.LanguageName(snapshot.Translate, translator.Locale())
+		for _, code := range compose.TargetLanguages {
+			state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate})
+		}
 	}
-	state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "translate", Label: translationLabel, Selected: snapshot.Translate != ""})
 	if paused {
 		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "copy", Label: translator.T("Copy transcript")})
 	}
@@ -128,8 +140,12 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 
 func meetingOverlayModeTitle(translator *i18n.Translator, mode meeting.Mode) string {
 	switch mode {
-	case meeting.ModeSubtitles:
+	case meetingModeTranslate:
+		return translator.T("Live translation")
+	case meeting.ModeCaptions:
 		return translator.T("Subtitles")
+	case meeting.ModeSubtitles:
+		return translator.T("System audio only")
 	case meeting.ModeRecording:
 		return translator.T("Recording")
 	default:
@@ -139,6 +155,10 @@ func meetingOverlayModeTitle(translator *i18n.Translator, mode meeting.Mode) str
 
 func meetingOverlayModeHint(translator *i18n.Translator, mode meeting.Mode) string {
 	switch mode {
+	case meetingModeTranslate:
+		return translator.T("Each line with its translation")
+	case meeting.ModeCaptions:
+		return translator.T("Captions with their translation, as on a screen")
 	case meeting.ModeSubtitles:
 		return translator.T("System audio only")
 	case meeting.ModeRecording:
@@ -189,6 +209,16 @@ const meetingOverlayJoinGap = 2 * time.Second
 
 func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.Snapshot) []meetingOverlayTranscriptRow {
 	var rows []meetingOverlayTranscriptRow
+	if snapshot.Presenting {
+		// Subtitles: the audience reads the newest pair only, as on a screen.
+		if n := len(snapshot.Captions); n > 0 {
+			pair := snapshot.Captions[n-1]
+			rows = append(rows, meetingOverlayTranscriptRow{
+				Key: pair.ID, Text: pair.Text, Translation: pair.Translation,
+			})
+		}
+		return rows
+	}
 	var lastEnd, systemEnd time.Duration
 	add := func(row meetingOverlayTranscriptRow, start time.Duration, joinable bool) {
 		if count := len(rows); count > 0 {

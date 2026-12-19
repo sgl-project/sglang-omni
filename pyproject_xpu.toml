@@ -67,6 +67,7 @@ dependencies = [
     "av>=16.1.0",
     "soundfile>=0.12.0",
     "scipy>=1.10.0",
+    "mistral_common[audio]>=1.11.0",  # Voxtral TTS tokenizer
 
     # --- OpenAI Whisper ----------------------------------------------------
     "more-itertools",
@@ -99,6 +100,9 @@ dependencies = [
 
     # --- dots.tts ---
     "dots.tts==0.2.1",
+
+    # --- LLaDA2-Uni ---
+    "torchdiffeq>=0.2.4",     # LLaDA2-Uni image decoder sampling
 ]
 
 [project.optional-dependencies]
@@ -129,6 +133,19 @@ fun-cosyvoice3 = [
 ]
 haru = [
     "haru-speech==0.1.1",
+]
+gpt-sovits = [
+    "jieba_fast==0.53",
+    "pypinyin==0.55.0",
+    "opencc==1.4.2",
+    "inflect>=7.3.1",  # 7.3.1 and 7.6.0 normalize the frontend corpus identically.
+]
+# python -m sglang_omni.models.gpt_sovits.convert writes these packages' data into
+# the checkpoint.
+gpt-sovits-convert = [
+    "nltk>=3.9",
+    "g2p-en==2.1.0",
+    "wordsegment==1.3.1",
 ]
 
 [project.scripts]

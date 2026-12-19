@@ -31,6 +31,9 @@ from transformers.activations import ACT2FN
 from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
+from sglang_omni.models.whisper_asr.shared_cross_attention import (
+    WhisperSharedCrossAttentionController,
+)
 from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
 from sglang_omni.platforms import current_platform
 
@@ -224,7 +227,10 @@ class WhisperEncoder(nn.Module):
         )
         hidden_states = F.gelu(self.conv1(hidden_states))
         hidden_states = F.gelu(self.conv2(hidden_states))
-        hidden_states = hidden_states.permute(0, 2, 1)
+        # note (ericligit05): elementwise ops keep their first input's strides, so a
+        # permuted view here would leave every residual add and LayerNorm input of all
+        # encoder layers in the conv's [B, C, T] layout.
+        hidden_states = hidden_states.permute(0, 2, 1).contiguous()
 
         embed_pos = self.embed_positions.weight[: hidden_states.shape[1]]
         hidden_states = hidden_states + embed_pos.to(hidden_states.device)
@@ -301,6 +307,7 @@ class WhisperSGLangCrossAttention(nn.Module):
             layer_id=layer_id,
             is_cross_attention=True,
         )
+        self.shared_cross_attention: WhisperSharedCrossAttentionController | None = None
 
     def cache_encoder_states(
         self,
@@ -323,7 +330,16 @@ class WhisperSGLangCrossAttention(nn.Module):
         forward_batch: ForwardBatch,
     ) -> torch.Tensor:
         query = self.q_proj(hidden_states).view(-1, self.num_heads, self.head_dim)
-        attn_output = self.attn(query, None, None, forward_batch)
+        if self.shared_cross_attention is not None:
+            shared_output = self.shared_cross_attention.forward_layer(
+                query, self.attn, forward_batch
+            )
+        else:
+            shared_output = None
+        if shared_output is not None:
+            attn_output = shared_output
+        else:
+            attn_output = self.attn(query, None, None, forward_batch)
         attn_output = attn_output.reshape(hidden_states.shape[:-1] + (self.embed_dim,))
         return self.out_proj(attn_output)
 
@@ -486,6 +502,14 @@ class WhisperForConditionalGeneration(nn.Module):
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner: WhisperEncoderCudaGraphRunner | None = None
         self.start_of_transcript: WhisperStartOfTranscript | None = None
+
+    def set_shared_cross_attention(
+        self,
+        controller: WhisperSharedCrossAttentionController,
+    ) -> None:
+        """Attach the shared beam cross-attention controller on all decoder layers."""
+        for layer in self.model.decoder.layers:
+            layer.encoder_attn.shared_cross_attention = controller
 
     def init_encoder_graphs(
         self,

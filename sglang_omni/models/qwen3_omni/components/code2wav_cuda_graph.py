@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import threading
+import traceback
 from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager
@@ -593,14 +594,14 @@ class Code2WavCudaGraphRunner:
             )
             if not isinstance(exc, BuildFailure):
                 logger.warning(
-                    "Code2Wav graph build failed on %s while %s",
+                    "Code2Wav graph build failed on %s while %s\n%s",
                     self.device,
                     (
                         f"{capturing[1]} key={self.key_name(capturing[0])}"
                         if capturing
                         else "setting up the capture pool"
                     ),
-                    exc_info=True,
+                    traceback.format_exc().rstrip(),
                 )
             else:
                 pass
@@ -630,7 +631,9 @@ class Code2WavCudaGraphRunner:
                 self.device_api.empty_cache(self.device)
         except Exception as cleanup_exc:
             logger.warning(
-                "Code2Wav graph attempt rollback cleanup failed: %s", cleanup_exc
+                "Code2Wav graph attempt rollback cleanup failed: %s: %s",
+                type(cleanup_exc).__name__,
+                str(cleanup_exc),
             )
         if tier1_abandoned:
             return ("shrink", [])
@@ -770,14 +773,17 @@ class Code2WavCudaGraphRunner:
                 self.device_api.synchronize(self.device)
             except Exception as synchronize_exc:
                 logger.warning(
-                    "Code2Wav device graph rollback synchronize failed: %s",
-                    synchronize_exc,
+                    "Code2Wav device graph rollback synchronize failed: %s: %s",
+                    type(synchronize_exc).__name__,
+                    str(synchronize_exc),
                 )
             try:
                 self.memory_stats["after"] = self.device_api.memory_stats(self.device)
             except Exception as snapshot_exc:
                 logger.warning(
-                    "Code2Wav device graph rollback snapshot failed: %s", snapshot_exc
+                    "Code2Wav device graph rollback snapshot failed: %s: %s",
+                    type(snapshot_exc).__name__,
+                    str(snapshot_exc),
                 )
         else:
             pass
@@ -797,7 +803,9 @@ class Code2WavCudaGraphRunner:
                 )
         except Exception as cleanup_exc:
             logger.warning(
-                "Code2Wav device graph rollback cleanup failed: %s", cleanup_exc
+                "Code2Wav device graph rollback cleanup failed: %s: %s",
+                type(cleanup_exc).__name__,
+                str(cleanup_exc),
             )
         logger.warning("Code2Wav device graph runner disabled: %s", reason)
 
@@ -957,9 +965,14 @@ class Code2WavCudaGraphRunner:
                 self.device_api.empty_cache(self.device)
         except Exception as cleanup_exc:
             logger.warning(
-                "Code2Wav device graph runtime cleanup failed: %s", cleanup_exc
+                "Code2Wav device graph runtime cleanup failed: %s: %s",
+                type(cleanup_exc).__name__,
+                str(cleanup_exc),
             )
-        logger.exception("Code2Wav device graph replay disabled the runner")
+        logger.error(
+            "Code2Wav device graph replay disabled the runner\n%s",
+            traceback.format_exc().rstrip(),
+        )
 
     def stats(self) -> Code2WavGraphStats:
         """Return a strict JSON-safe snapshot of build and runtime state."""

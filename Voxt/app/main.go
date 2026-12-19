@@ -54,6 +54,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "dictionary" {
 		os.Exit(runDictionaryCLI(os.Args[2:]))
 	}
+	// Settings commands use an explicit library. Confirmed edits take the app lock.
+	if len(os.Args) > 1 && os.Args[1] == "settings" {
+		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	// The languages VoxtNew is written in, of which MyGo shows one
 	// (showLanguage, settings_locale.go).
 	mygo.App.SetLanguages(i18n.Supported()...)
@@ -101,7 +105,7 @@ func main() {
 	}
 	// The data folder may have moved (Settings → Storage); a move or an
 	// erase asked for finishes here, before the library opens.
-	dataDir, err := datadir.Resolve(home) // internal/datadir
+	dataDir, libraryKeys, err := datadir.ResolveWithLibraryKeys(home) // internal/datadir
 	if err != nil {
 		showFatal(err)
 		return
@@ -146,7 +150,11 @@ func main() {
 	a.applyDock() // tray.go
 
 	mygo.App.WhenReady(func() {
-		a.openWindow()           // shell.go
+		a.openWindow() // shell.go
+		if libraryKeys != nil && len(libraryKeys.Values) > 0 {
+			a.importLibraryKeys(libraryKeys)
+			libraryKeys = nil
+		}
 		a.probeOmniRuntime()     // models_omni.go: the models page warns without one
 		a.systemThemeChanged()   // settings_overlay_controller.go: overlays that follow the system
 		a.applyBeta()            // updates.go: betas or not, before the first check
@@ -165,6 +173,10 @@ func main() {
 		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
+		// Resume a saved sync only in builds where the user can stop it.
+		if _, ok := any(&a.settingsStorageLocalUI).(interface{ clearTransferPassword() }); ok {
+			a.loadTransferPreferences()
+		}
 		mygo.App.OnSecondInstance(func([]string, string) { a.post(a.showMainWindow) })
 	})
 	mygo.App.OnQuit(func() {
