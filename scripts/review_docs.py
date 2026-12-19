@@ -117,6 +117,19 @@ def run_command(argv: list[str] | None) -> int:
         "--previous-revision",
         help="Git revision where the version being replaced can still be checked out.",
     )
+    export_parser = subcommands.add_parser("export-xlsx")
+    export_parser.add_argument("--cases", required=True, type=Path)
+    export_parser.add_argument("--output", required=True, type=Path)
+    export_parser.add_argument(
+        "--excluded", type=Path, help="JSON list of excluded cases with their reasons."
+    )
+    export_parser.add_argument(
+        "--history",
+        type=Path,
+        action="append",
+        default=[],
+        help="JSON-lines adjudication record to include; repeat for more.",
+    )
     agreement_parser = subcommands.add_parser("judge-agreement")
     agreement_parser.add_argument(
         "--worksheet",
@@ -216,6 +229,14 @@ def run_command(argv: list[str] | None) -> int:
         return 0
     elif parsed.command == "rescore":
         return run_rescore_command(parsed)
+    elif parsed.command == "export-xlsx":
+        from scripts.docs_review.export import export_workbook
+
+        count = export_workbook(
+            parsed.cases, parsed.output, parsed.excluded, parsed.history
+        )
+        print(f"{count} cases written to {parsed.output}")
+        return 0
     elif parsed.command == "judge-agreement":
         rows = read_rows(parsed.worksheet, AgreementRow)
         result = judge_agreement(rows)  # type: ignore[arg-type]

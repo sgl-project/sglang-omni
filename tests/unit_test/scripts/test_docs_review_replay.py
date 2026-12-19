@@ -2019,3 +2019,37 @@ def test_judge_agreement_keeps_independent_decisions_apart() -> None:
     assert (
         isinstance(after, dict) and after["compared"] == 1 and after["agreement"] == 0.0
     )
+
+
+def test_export_xlsx_writes_every_sheet(tmp_path: Path) -> None:
+    openpyxl = pytest.importorskip("openpyxl")
+    from scripts.docs_review.export import export_workbook
+
+    cases_dir = tmp_path / "cases"
+    write_cases(cases_dir, [make_case(BASE_SHA, HEAD_SHA, defects=[anchored_defect()])])
+    freeze_dataset(cases_dir, "v1.1", datetime(2026, 12, 20, tzinfo=timezone.utc))
+    excluded = tmp_path / "excluded.json"
+    excluded.write_text(
+        json.dumps(
+            [
+                {
+                    "sample_id": "x",
+                    "pull_request_number": 1,
+                    "status": "invalid",
+                    "reason": "r",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert export_workbook(cases_dir, tmp_path / "out.xlsx", excluded) == 1
+    book = openpyxl.load_workbook(tmp_path / "out.xlsx", read_only=True)
+    assert book.sheetnames == [
+        "Summary",
+        "Cases",
+        "Ground Truth",
+        "Adjudication History",
+        "Excluded",
+    ]
+    truth = list(book["Ground Truth"].iter_rows(values_only=True))
+    assert truth[1][7] == "docs/cookbook/guide.md:20-21"
