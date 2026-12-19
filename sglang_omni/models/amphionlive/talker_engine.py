@@ -7,11 +7,12 @@ from transformers import AutoTokenizer
 
 from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES
+from sglang_omni.models.amphionlive.engine_builder import EngineOverrideValue
+from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES, AmphionLiveSpec
 from sglang_omni.models.amphionlive.talker_runner import SpeechInbox, SpeechRunner
 from sglang_omni.models.amphionlive.talker_session import SpeechAdapter
 from sglang_omni.models.amphionlive.talker_utils import (
-    load_talker_manifest_flags,
+    TalkerManifest,
     resolve_amphionlive_talker_assets,
 )
 from sglang_omni.models.amphionlive.talker_voice import AmphionLiveVoiceCache
@@ -73,16 +74,26 @@ def create_speech_engine(
     dit_patch_capacity: int,
     default_voice: str,
     enable_cuda_graph: bool,
-    eos_threshold: float,
     dtype: str,
+    eos_threshold: float | None,
     device: str | None = None,
     gpu_id: int | None = None,
     total_gpu_memory_fraction: float | None = None,
+    server_args_overrides: dict[str, EngineOverrideValue] | None = None,
 ) -> OmniScheduler:
     """Reserve one text and one feedback position per acoustic patch."""
     target = resolve_concrete_device(device, gpu_id)
+    resolved_eos_threshold = (
+        eos_threshold
+        if eos_threshold is not None
+        else AmphionLiveSpec.from_model_dir(model_path).decode_preset.eos_threshold
+    )
     talker, voices_dir, manifest = resolve_amphionlive_talker_assets(model_path)
-    should_spell_numbers, _, _ = load_talker_manifest_flags(manifest)
+    talker_manifest = (
+        TalkerManifest()
+        if manifest is None
+        else TalkerManifest.model_validate_json(manifest.read_bytes())
+    )
     checkpoint = str(talker)
     codec = load_dots_audio_codec(checkpoint, device=str(target))
     silence = codec.compute_initial_silence_patches(
@@ -99,9 +110,9 @@ def create_speech_engine(
             tokenizer,
             voices,
             silence,
-            should_spell_numbers=should_spell_numbers,
+            should_spell_numbers=talker_manifest.talker_number_words,
             default_voice=default_voice,
-            eos_threshold=eos_threshold,
+            eos_threshold=resolved_eos_threshold,
             ode_steps=ode_steps,
         )
 
@@ -130,6 +141,7 @@ def create_speech_engine(
                 MIN_ENGINE_TOTAL_TOKENS,
                 capacity * (2 * DEFAULT_MAX_PATCHES + ENGINE_TOKEN_HEADROOM),
             ),
+            **(server_args_overrides or {}),
         },
     )
     scheduler.inbox = SpeechInbox(builder.model_runner.request_data)

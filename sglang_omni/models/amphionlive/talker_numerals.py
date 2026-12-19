@@ -23,7 +23,10 @@ GROWING_TAIL_PATTERN = re.compile(
     r"(?:[$\u20ac\u00a3\u00a5]?\d[\d,.:]*(?:\s?[-\u2013~]\s?[$\u20ac\u00a3\u00a5]?[\d,.:]*)?"
     r"(?:\s?\u00b0\s?[CF]?|(?<=\d)[a-zA-Z]+)?|[$\u20ac\u00a3\u00a5])$"
 )
-SCALE_TAIL_PATTERN = re.compile(r"[$\u20ac\u00a3\u00a5]?\d[\d,.]* ([a-z]{0,9})$")
+SCALE_TAIL_PATTERN = re.compile(
+    r"(?:[$\u20ac\u00a3\u00a5]?\d[\d,.]*\s?[-\u2013~]\s?)?"
+    r"[$\u20ac\u00a3\u00a5]?\d[\d,.]* ([a-z]{0,9})$"
+)
 SCALE_WORDS = ("thousand", "million", "billion", "trillion")
 
 MAX_ENGLISH_CARDINAL_DIGITS = 15
