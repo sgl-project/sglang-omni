@@ -163,7 +163,7 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         self.random_seed = resolved_view(server_args).random_seed
         check_window_kv_cache(self.window, token_to_kv_pool_allocator.get_kvcache())
         output_proc = SGLangOutputProcessor(capture_hidden=True)
-        return super().build_runtime(
+        scheduler, runner = super().build_runtime(
             model_worker=model_worker,
             model=model,
             output_proc=output_proc,
@@ -173,3 +173,11 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             server_args=server_args,
             model_config=model_config,
         )
+        if (
+            self.window.sliding_window_mode != "off"
+            and not server_args.skip_server_warmup
+        ):
+            scheduler.session_bridge.warmup_history_cut()
+        else:
+            pass
+        return scheduler, runner

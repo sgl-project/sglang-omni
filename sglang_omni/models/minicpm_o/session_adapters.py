@@ -4,6 +4,7 @@
 import json
 import logging
 from array import array
+from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from itertools import compress
@@ -57,7 +58,10 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
 )
-from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
+from sglang_omni.scheduling.sglang_backend.history_cut import (
+    HistoryCut,
+    NeoxKeyPositionShifter,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
@@ -489,36 +493,59 @@ class ThinkerAdapter(ARSessionAdapter):
         history_length: int,
         history_capacity: int,
     ) -> HistoryCut | None:
-        """The checkpoint's StreamDecoder.enforce_window: past the high watermark, the oldest units go until the low one.
-
-        It also cuts early when the next unit would not fit in the context.
-        """
+        """Select the oldest whole units needed to reach the low watermark or fit the next unit."""
         window = self.window
         # note (bianyutong): The draft uses only the space left after the real input and its full output budget, so it never forces a cut.
         draft_token_count = len(request_data.draft_token_ids)
-        # note (0xtoward): The checkpoint checks its cache length after </unit>, which here comes with the next unit, so that length is the next <unit>'s position.
+        # note (0xtoward): The closing </unit> arrives with the next unit, so its start is the checkpoint's window boundary.
         next_unit_start = history_length + request_data.unit_token_index
         fitting_start = (
             history_capacity + draft_token_count + request_data.unit_token_index
         )
-        if window.sliding_window_mode == "off" or (
-            next_unit_start <= window.basic_window_high_tokens
-            and next_unit_start <= fitting_start
+        unit_starts = self.states[session_identity].unit_starts
+        if (
+            window.sliding_window_mode == "off"
+            or len(unit_starts) < 2
+            or next_unit_start <= min(window.basic_window_high_tokens, fitting_start)
         ):
             cut = None
         else:
-            state = self.states[session_identity]
-            cut = state.drop_units(
-                range(len(state.unit_starts)),
-                next_unit_start,
-                min(window.basic_window_low_tokens, fitting_start),
+            target_start = min(window.basic_window_low_tokens, fitting_start)
+            minimum_cut_end = unit_starts[0] + next_unit_start - target_start
+            # note (wangzihao): The newest unit's outputs join the committed ids only on the next append.
+            first_kept_index = bisect_left(
+                unit_starts, minimum_cut_end, hi=len(unit_starts) - 1
             )
+            cut = HistoryCut(((unit_starts[0], unit_starts[first_kept_index]),))
         retained_history_length = history_length - (cut.length if cut else 0)
         if retained_history_length > history_capacity:
             self.drop_draft(request_data)
         else:
             pass
         return cut
+
+    def on_history_cut(
+        self, session_identity: SessionIdentity, cut: HistoryCut
+    ) -> None:
+        state = self.states[session_identity]
+        state.unit_starts = [
+            cut.new_position(start)
+            for start in state.unit_starts
+            if not cut.drops(start, start + 1)
+        ]
+        state.reply_units = [
+            unit
+            for unit in state.reply_units
+            if not any(
+                start < unit.kept_token_count <= end for start, end in cut.ranges
+            )
+        ]
+        for unit in state.reply_units:
+            unit.kept_token_count = cut.new_position(unit.kept_token_count)
+        if state.kept_token_count is not None:
+            state.kept_token_count = cut.new_position(state.kept_token_count)
+        else:
+            pass
 
     def drop_draft(self, request_data: DuplexUnitRequestData) -> int:
         """Take the draft tokens off the unit's prompt, native ids included; returns how many went, for the capacity check."""
@@ -538,20 +565,10 @@ class ThinkerAdapter(ARSessionAdapter):
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
-        cosine, sine = (
-            self.rotary_embedding.cos_sin_cache[distances]
-            .to(torch.float32)
-            .unsqueeze(1)
-            .chunk(2, dim=-1)
-        )
-        first_half, second_half = keys.to(torch.float32).chunk(2, dim=-1)
-        return torch.cat(
-            (
-                first_half * cosine + second_half * sine,
-                second_half * cosine - first_half * sine,
-            ),
-            dim=-1,
-        ).to(keys.dtype)
+        return self.key_position_shifter()(keys, distances)
+
+    def key_position_shifter(self) -> NeoxKeyPositionShifter:
+        return NeoxKeyPositionShifter(self.rotary_embedding.cos_sin_cache)
 
     def result(
         self, session_identity: SessionIdentity, data: DuplexUnitRequestData

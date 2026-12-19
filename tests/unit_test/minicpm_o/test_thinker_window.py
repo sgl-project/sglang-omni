@@ -29,8 +29,15 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
-from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
+from sglang_omni.models.minicpm_o.thinker_state import (
+    DuplexUnitRequestData,
+    MiniCPMOThinkerSessionState,
+)
 from sglang_omni.proto.session import SessionIdentity
+from sglang_omni.scheduling.sglang_backend.ar_session import (
+    ARSessionBridge,
+    BridgeSession,
+)
 from sglang_omni.scheduling.sglang_backend.history_cut import (
     HistoryCut,
     cut_retained_kv,
@@ -120,6 +127,7 @@ def test_window_keeps_the_units_the_checkpoint_window_keeps(seed: int) -> None:
             history_capacity=4096,
         )
         if cut is not None:
+            adapter.on_history_cut(IDENTITY, cut)
             starts = [prefix_length]
             for index in kept[:-1]:
                 starts.append(starts[-1] + unit_lengths[index])
@@ -144,14 +152,42 @@ def test_window_keeps_the_units_the_checkpoint_window_keeps(seed: int) -> None:
 
 def test_window_cuts_early_when_the_next_unit_would_not_fit() -> None:
     adapter = make_adapter(MiniCPMODuplexWindow())
-    adapter.states[IDENTITY].unit_starts = [10, 110, 210, 310]
+    state = adapter.states[IDENTITY]
+    state.unit_starts = [10, 110, 210, 310]
     request = SimpleNamespace(unit_token_index=1, draft_token_ids=[])
 
     assert adapter.plan_history_cut(IDENTITY, request, 409, 500) is None
     cut = adapter.plan_history_cut(IDENTITY, request, 409, 250)
 
     assert cut == HistoryCut(((10, 210),))
-    assert adapter.states[IDENTITY].unit_starts == [10, 110]
+    assert state.unit_starts == [10, 110, 210, 310]
+    adapter.on_history_cut(IDENTITY, cut)
+    assert state.unit_starts == [10, 110]
+
+
+def test_window_drops_the_draft_instead_of_cutting_an_extra_unit() -> None:
+    """When one cut leaves exactly enough room for the real prompt, the draft yields to history."""
+    adapter = make_adapter(MiniCPMODuplexWindow())
+    state = adapter.states[IDENTITY]
+    state.unit_starts = [10, 110, 210, 310]
+    prompt = [adapter.special.unit_end, adapter.special.unit]
+    draft = [40, 41]
+    request = DuplexUnitRequestData(
+        req=adapter.unit_request("unit", [*prompt, *draft], state.sampling),
+        input_ids=torch.tensor([*prompt, *draft]),
+        thinker_state=state,
+        unit_token_index=1,
+        draft_token_ids=draft,
+    )
+
+    cut = adapter.plan_history_cut(IDENTITY, request, 409, history_capacity=307)
+
+    assert cut == HistoryCut(((10, 110),))
+    assert state.unit_starts == [10, 110, 210, 310]
+    assert request.draft_token_ids == []
+    assert request.input_ids.tolist() == prompt
+    assert list(request.req.origin_input_ids) == prompt
+    assert list(request.req.full_untruncated_fill_ids) == prompt
 
 
 def test_window_key_shift_rounds_the_exact_rotation_once() -> None:
@@ -235,6 +271,55 @@ def make_kv_cache(dtype: torch.dtype, device: str, **options) -> MHATokenToKVPoo
 
 def storage(buffer: torch.Tensor) -> torch.Tensor:
     return buffer.view(torch.uint8) if buffer.dtype.itemsize == 1 else buffer
+
+
+def test_refused_cut_leaves_the_window_and_session_until_retry() -> None:
+    """A short RoPE cache used to advance the thinker window even when the bridge refused the cut."""
+    adapter = make_adapter(MiniCPMODuplexWindow())
+    state = adapter.states[IDENTITY]
+    state.unit_starts = [4, 14, 24, 34]
+    native_session = Session(0, "session", streaming=True)
+    request = native_session.create_req(tokenized("a", list(range(40))), None, 1000)
+    request.full_untruncated_fill_ids = array("q", range(40))
+    native_session.finish_req(request)
+    record = ReqKvInfo(req_pool_idx=0, kv_committed_len=40, kv_allocated_len=40)
+    scheduler = Mock()
+    scheduler.tree_cache.session_records.return_value = {"session": record}
+    scheduler.tree_cache.page_size = 1
+    scheduler.tree_cache.req_to_token_pool.req_to_token = torch.arange(1, 41)[None]
+    kv_cache = make_kv_cache(torch.bfloat16, "cpu")
+    scheduler.token_to_kv_pool_allocator.get_kvcache.return_value = kv_cache
+    generator = torch.Generator().manual_seed(0)
+    buffers = [
+        buffer
+        for layer_id in range(kv_cache.layer_num)
+        for buffer in (
+            kv_cache.get_key_buffer(layer_id),
+            kv_cache.get_value_buffer(layer_id),
+        )
+    ]
+    buffers_before = [buffer.normal_(generator=generator).clone() for buffer in buffers]
+    bridge = ARSessionBridge(scheduler, adapter)
+    session = BridgeSession(session_identity=IDENTITY)
+    cos_sin_cache = adapter.rotary_embedding.cos_sin_cache
+    adapter.rotary_embedding.cos_sin_cache = cos_sin_cache[:20]
+
+    cut = adapter.plan_history_cut(
+        IDENTITY, SimpleNamespace(unit_token_index=1, draft_token_ids=[]), 40, 21
+    )
+    assert cut == HistoryCut(((4, 24),))
+    with pytest.raises(ValueError, match="RoPE cache"):
+        bridge.drop_history(session, native_session, cut)
+
+    assert state.unit_starts == [4, 14, 24, 34]
+    assert native_session.committed_origin_len == 40
+    assert (record.kv_committed_len, record.kv_allocated_len) == (40, 40)
+    for buffer, buffer_before in zip(buffers, buffers_before, strict=True):
+        assert torch.equal(buffer, buffer_before)
+    adapter.rotary_embedding.cos_sin_cache = cos_sin_cache
+    bridge.drop_history(session, native_session, cut)
+    assert state.unit_starts == [4, 14]
+    assert (native_session.committed_origin_len, record.kv_committed_len) == (20, 20)
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
