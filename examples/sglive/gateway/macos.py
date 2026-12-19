@@ -26,6 +26,15 @@ APP_IDS = {
     "chrome": "com.google.Chrome",
 }
 IMAGE_WIDTH = 1280
+# Note (Jiaxin Deng): Chromium shows text set through accessibility in its address bar but does not take it as
+# input, so Return opens nothing; a paste goes through its own editing path.
+PASTE_ONLY_PREFIXES = (
+    "com.google.Chrome",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "company.thebrowser.Browser",
+    "org.chromium.Chromium",
+)
 
 
 @dataclass(frozen=True)
@@ -141,6 +150,12 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
         return bytes(output)
 
 
+def pastes_only(pid: int) -> bool:
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = (app.bundleIdentifier() if app else None) or ""
+    return bundle.startswith(PASTE_ONLY_PREFIXES)
+
+
 def front_app() -> AppKit.NSRunningApplication:
     # NSWorkspace caches the front app until the main CFRunLoop processes activation changes.
     Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0, False)
@@ -154,8 +169,11 @@ async def open_app(name: str) -> None:
     workspace = AppKit.NSWorkspace.sharedWorkspace()
     bundle = APP_IDS.get(name.casefold())
     url = workspace.URLForApplicationWithBundleIdentifier_(bundle) if bundle else None
-    if not url and name and "/" not in name:
-        path = workspace.fullPathForApplication_(name)
+    # Note (Jiaxin Deng): game bundles such as SlayTheSpire2.app drop the spaces of the name the user says.
+    for candidate in dict.fromkeys((name, name.replace(" ", ""))):
+        if url or not candidate or "/" in candidate:
+            break
+        path = workspace.fullPathForApplication_(candidate)
         if path:
             url = AppKit.NSURL.fileURLWithPath_(path)
     if not url or url.pathExtension() != "app":
@@ -249,6 +267,12 @@ class DesktopPage:
 
     def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
         if action["action"] in ("click", "double_click", "drag"):
+            # Note (Jiaxin Deng): a point off the grid fails in act, where the model sees the error and corrects it.
+            ends = (
+                action[name] for name in ("x", "y", "to_x", "to_y") if name in action
+            )
+            if not all(0 <= end <= 1000 for end in ends):
+                return None
             element = ax.hit(*target.point(action["x"], action["y"]))
         elif action["action"] == "enter" or action.get("key", "").lower() in (
             "enter",
@@ -279,7 +303,7 @@ class DesktopPage:
         ax.check_input(element)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if ax.insert(element, text):
+        if not pastes_only(target.pid) and ax.insert(element, text):
             return
         before = ax.selection(element)
         with ax.Paste(text):
