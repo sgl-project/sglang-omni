@@ -7,6 +7,7 @@ import dataclasses
 import math
 from collections import OrderedDict
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 import torch
@@ -87,16 +88,32 @@ class EncodedBatch:
     duration_mask: torch.Tensor
 
 
-def host_values(values: torch.Tensor) -> list:
-    """A device tensor's values on the host, copied through pinned memory with the stream waited on afterwards."""
+class AdvanceRunningBatch(Protocol):
+    def __call__(self) -> None: ...
+
+
+def copy_to_host(
+    values: torch.Tensor, while_waiting: AdvanceRunningBatch | None = None
+) -> torch.Tensor:
+    """Read a tensor through pinned memory, optionally submitting work while the copy is pending."""
     if values.device.type != "cuda":
-        return values.tolist()
+        return values
     else:
         # note (XXXXRT666): a copy into pageable memory waits for the GPU inside the driver while holding a lock, so the other stage threads' event creation and kernel loading stall with it (up to 96 ms each at concurrency 32)
         host = torch.empty(values.shape, dtype=values.dtype, pin_memory=True)
         host.copy_(values, non_blocking=True)
-        torch.cuda.current_stream(values.device).synchronize()
-        return host.tolist()
+        stream = torch.cuda.current_stream(values.device)
+        if while_waiting is None:
+            stream.synchronize()
+        else:
+            # note (XXXXRT666): wait only for the copy. The sampler work queued after this event can continue during admission.
+            copied = stream.record_event()
+            if not copied.query():
+                while_waiting()
+                copied.synchronize()
+            else:
+                pass
+        return host
 
 
 def host_token_rows(
@@ -454,17 +471,21 @@ class LatentGenerator:
         )
 
     def predicted_frames(
-        self, requests: list[IrodoriRequest], encoded: EncodedBatch
+        self,
+        requests: list[IrodoriRequest],
+        encoded: EncodedBatch,
+        while_waiting: AdvanceRunningBatch | None = None,
     ) -> list[float]:
         """The Duration Predictor's frame estimate per request, before duration_scale; zeros when every request sets seconds."""
         if any(request.parameters.seconds is None for request in requests):
-            return host_values(
+            return copy_to_host(
                 self.model.predict_frames(
                     encoded.duration_conditions,
                     encoded.duration_ids,
                     encoded.duration_mask,
-                )
-            )
+                ),
+                while_waiting,
+            ).tolist()
         else:
             return [0.0] * len(requests)
 
@@ -573,14 +594,18 @@ class LatentGenerator:
 
     @torch.inference_mode()
     def prepare(
-        self, requests: list[IrodoriRequest], request_ids: list[str]
+        self,
+        requests: list[IrodoriRequest],
+        request_ids: list[str],
+        *,
+        while_waiting: AdvanceRunningBatch | None = None,
     ) -> list[PreparedFlow | None]:
         """Encode a group of newly admitted requests together and split the result per request; None for a whole text whose estimated length is over its one_pass_max_frames."""
         with sdpa_kernel(ENCODER_ATTENTION_BACKENDS):
             encoded = self.conditions(requests)
             # note (XXXXRT666): the condition projections do not depend on the length, so they are queued before the Duration Predictor's result is read back and run while the host waits for it; only a continuation's prefix needs the length
             context = self.model.project_context(encoded.conditions)
-            predicted = self.predicted_frames(requests, encoded)
+            predicted = self.predicted_frames(requests, encoded, while_waiting)
             frames, samples = self.target_lengths(requests, encoded, predicted)
             histories = self.histories(requests, frames)
             conditions, prefix_lengths = self.encode_histories(

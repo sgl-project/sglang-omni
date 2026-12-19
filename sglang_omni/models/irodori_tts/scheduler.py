@@ -17,7 +17,7 @@ from sglang_omni.models.irodori_tts.generator import (
     GeneratedSpeech,
     LatentGenerator,
     PreparedFlow,
-    host_values,
+    copy_to_host,
 )
 from sglang_omni.models.irodori_tts.request import IrodoriRequest, IrodoriUtterance
 from sglang_omni.models.irodori_tts.sampler import FlowBatcher
@@ -170,19 +170,36 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             return
         else:
             jobs = [self.waiting.popleft() for _ in range(count)]
+        # note (XXXXRT666): allow one MeanFlow update of the current batch while the incoming durations transfer to the host
+        overlap = (
+            self.stream is not None
+            and torch.version.cuda is not None
+            and self.batcher.is_meanflow
+            and bool(self.running)
+        )
         try:
             prepared = self.generator.prepare(
-                [job.request for job in jobs], [job.flow_id for job in jobs]
+                [job.request for job in jobs],
+                [job.flow_id for job in jobs],
+                while_waiting=self.advance_running if overlap else None,
             )
         except (RuntimeError, ValueError) as error:
             logger.exception("Irodori-TTS admission failed")
-            failed = {job.request_id for job in jobs}
+            failed = {
+                job.request_id for job in jobs if job.request_id in self.utterances
+            }
             for request_id in failed:
                 self.emit_error(request_id, error, self.outbox)
             self.forget(failed)
             return
-        self.batcher.admit([item.flow for item in prepared if item is not None])
-        for job, item in zip(jobs, prepared, strict=True):
+        # note (XXXXRT666): a failed update can retire an utterance with another chunk in this admission
+        pending = [
+            (job, item)
+            for job, item in zip(jobs, prepared, strict=True)
+            if job.request_id in self.utterances
+        ]
+        self.batcher.admit([item.flow for _, item in pending if item is not None])
+        for job, item in pending:
             if item is None:
                 self.run_chunks(job.request_id)
             else:
@@ -191,7 +208,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
 
     def step(self) -> None:
         for finished in self.batcher.step():
-            job = self.running.pop(finished.request.request_id)
+            job = self.running[finished.request.request_id]
             state = self.utterances[job.request_id]
             assert job.prepared is not None
             state.clips[job.index] = GeneratedLatents(
@@ -205,6 +222,8 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 self.release_anchored_chunks(job.request_id, state, finished.latents)
             else:
                 pass
+            # note (XXXXRT666): keep the job visible to fail_running until the voice handoff succeeds.
+            self.running.pop(finished.request.request_id)
             if all(clip is not None for clip in state.clips):
                 del self.utterances[job.request_id]
                 state.payload.data = GeneratedSpeech(
@@ -219,7 +238,9 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
     ) -> None:
         """Queue the chunks after the first, ahead of other requests, with the first chunk's speech as their voice."""
         frame_count = torch.tensor([latents.shape[0]], device=latents.device)
-        (speech_frames,) = host_values(speech_end_frames(latents[None], frame_count))
+        speech_frames = copy_to_host(
+            speech_end_frames(latents[None], frame_count)
+        ).item()
         voice = latents[: max(1, speech_frames)]
         jobs = [
             ChunkJob(
@@ -252,6 +273,13 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             self.emit_error(request_id, error, self.outbox)
         self.forget(failed)
 
+    def advance_running(self) -> None:
+        try:
+            self.step()
+        except (RuntimeError, ValueError) as error:
+            logger.exception("Irodori-TTS generation step failed")
+            self.fail_running(error)
+
     def start(self) -> None:
         self.running_loop = True
         with device_guard(self.device), torch.cuda.stream(self.stream):
@@ -259,15 +287,10 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 self.receive(block=not self.running and not self.waiting)
                 self.drop_aborted()
                 self.admit()
-                if not self.running:
-                    continue
+                if self.running:
+                    self.advance_running()
                 else:
                     pass
-                try:
-                    self.step()
-                except (RuntimeError, ValueError) as error:
-                    logger.exception("Irodori-TTS generation step failed")
-                    self.fail_running(error)
 
     def stop(self) -> None:
         self.running_loop = False
