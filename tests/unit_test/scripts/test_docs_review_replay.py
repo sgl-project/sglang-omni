@@ -450,22 +450,69 @@ def test_the_summary_names_the_model_and_prompt_as_the_baseline(
     assert f"Prompt: `{result.report.prompt_version}`" in summary
 
 
-def test_a_finding_outside_the_labeled_lines_or_rule_is_a_false_positive(
+def test_a_finding_outside_the_labeled_lines_is_a_false_positive(
     tmp_path: Path,
 ) -> None:
     base, head = guide_repository(tmp_path / "repo")
     wrong_lines = make_finding(COOKBOOK_RECIPE, 9, 9, "port 8000")
-    wrong_rule = make_finding("CLAIMS_HAVE_EVIDENCE", 5, 7, "sgl-omni serve")
-    reviewer = ScriptedReviewer([findings_json(wrong_lines, wrong_rule)])
+    other_rule = make_finding("CLAIMS_HAVE_EVIDENCE", 5, 7, "sgl-omni serve")
+    reviewer = ScriptedReviewer([findings_json(wrong_lines, other_rule)])
 
-    _, run = replay(tmp_path, [make_case(base, head)], reviewer)
+    output, run = replay(tmp_path, [make_case(base, head)], reviewer)
 
+    # Same lines under another rule still catches the defect; the rule
+    # disagreement is reported, not scored as a miss.
     (result,) = run.results
-    assert result.matched == []
-    assert result.missed == ["wheel-lacks-yaml"]
-    assert len(result.extra) == 2
-    assert run.evaluation.false_negative_count == 1
-    assert run.evaluation.false_positive_count == 2
+    assert result.matched == ["wheel-lacks-yaml"]
+    assert result.rule_agreed == []
+    assert len(result.extra) == 1
+    assert run.evaluation.false_negative_count == 0
+    assert run.evaluation.false_positive_count == 1
+    summary = (output / "replay.md").read_text(encoding="utf-8")
+    assert "Matching: file and lines. Rule agreement: 0 of 1 caught" in summary
+
+
+def test_require_rule_scores_a_finding_under_another_rule_as_a_miss(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    other_rule = make_finding("CLAIMS_HAVE_EVIDENCE", 5, 7, "sgl-omni serve")
+    accepted = make_finding(DOCS_MATCH_CODE, 5, 7, "sgl-omni serve")
+    reviewer = ScriptedReviewer([findings_json(other_rule), findings_json(accepted)])
+    strict = make_case(base, head, sample_id="strict")
+    also = make_case(
+        base,
+        head,
+        sample_id="accepted",
+        materials=[
+            ReplayMaterial(
+                kind="pull_request",
+                available_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
+                body="## Motivation\n\nAnother description.\n",
+            )
+        ],
+    )
+
+    output = tmp_path / "out"
+    run = run_replay(
+        [strict, also],
+        repository=tmp_path / "repo",
+        ledger_path=tmp_path / "ledgers",
+        output_directory=output,
+        thresholds=EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+        model_settings=None,
+        budget=sample_budget(),
+        reviewer=reviewer,
+        clock=FixedClock(),
+        require_rule=True,
+    )
+
+    first, second = run.results
+    assert first.matched == [] and len(first.extra) == 1
+    assert second.matched == ["wheel-lacks-yaml"]
+    assert second.rule_agreed == ["wheel-lacks-yaml"]
+    baseline = json.loads((output / "baseline.json").read_text(encoding="utf-8"))
+    assert baseline["matching"] == "file, lines and rule"
 
 
 def test_the_reviewer_sees_only_materials_before_the_cutoff(tmp_path: Path) -> None:
@@ -629,8 +676,12 @@ def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
     assert sum(1 for case in cases if case.sample_id.endswith("-clean")) >= 20
     # Pull requests the reviewer was debugged on must not leak into held-out.
     debugged = {4381, 4938, 5081}
+    # Every pull request of the 30-PR set run on #5331 is dev, in every
+    # revision, so the held-out split never saw an experiment.
+    dev30 = {case.pull_request_number for case in cases if "dev30" in case.tags}
+    assert len(dev30) == 30
     for case in cases:
-        if case.pull_request_number in debugged:
+        if case.pull_request_number in debugged | dev30:
             assert case.split == "calibration", case.sample_id
         else:
             pass
@@ -641,7 +692,11 @@ def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
         assert case.materials[0].kind == "pull_request", case.sample_id
         assert case.merged_at is None or case.review_cutoff_time <= case.merged_at
         if case.sample_id.endswith("-clean"):
-            assert case.labeled_defects == [], case.sample_id
+            # Clean means no human review comment; adjudicated reviewer
+            # findings (f) and regression probes (p) may still label it.
+            assert not any(
+                d.defect_id.startswith("c") for d in case.labeled_defects
+            ), case.sample_id
             assert case.review_cutoff_time == case.merged_at, case.sample_id
         else:
             pass
@@ -657,7 +712,10 @@ def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
                 assert defect.note, (case.sample_id, defect.defect_id)
             else:
                 pass
-            if defect.defect_id.startswith("c"):
+            assert defect.defect_id[0] in "cfp" or defect.defect_id in {
+                "wheel-lacks-launch-yaml"
+            }, defect.defect_id
+            if defect.defect_id[0] in "cfp":
                 assert defect.source.startswith("https://github.com/"), defect.defect_id
             else:
                 pass
@@ -1450,3 +1508,48 @@ def test_clean_discovery_keeps_documentation_pull_requests_nobody_reviewed() -> 
 
     since = datetime(2026, 11, 25, tzinfo=timezone.utc)
     assert discover_clean_pull_requests(github, "o/r", since) == [8]
+
+
+def test_every_round_of_one_pull_request_is_reviewed_in_parallel(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    # Four review rounds of pull request 7. One shared ledger would refuse
+    # the third with "pull request round limit reached".
+    rounds = [
+        make_case(
+            base,
+            head,
+            sample_id=f"pr7-r{index}",
+            materials=[
+                ReplayMaterial(
+                    kind="pull_request",
+                    available_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
+                    body=f"## Motivation\n\nRound {index}.\n",
+                )
+            ],
+        )
+        for index in range(1, 5)
+    ]
+    hit = make_finding(DOCS_MATCH_CODE, 5, 7, "sgl-omni serve")
+    reviewer = ScriptedReviewer([findings_json(hit)] * 4)
+
+    run = run_replay(
+        rounds,
+        repository=tmp_path / "repo",
+        ledger_path=tmp_path / "ledgers",
+        output_directory=tmp_path / "out",
+        thresholds=EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+        model_settings=None,
+        budget=sample_budget(),
+        reviewer=reviewer,
+        clock=FixedClock(),
+        workers=3,
+    )
+
+    assert [r.case.sample_id for r in run.results] == [c.sample_id for c in rounds]
+    assert [r.report.execution for r in run.results] == ["complete"] * 4
+    assert run.evaluation.true_positive_count == 4
+    assert sorted(p.name for p in (tmp_path / "ledgers").iterdir()) == [
+        f"pr7-r{index}.sqlite" for index in range(1, 5)
+    ]
