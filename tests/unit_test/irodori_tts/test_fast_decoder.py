@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import torch
 
+from sglang_omni.client.audio import encode_pcm
+from sglang_omni.models.irodori_tts import stages
 from sglang_omni.models.irodori_tts.codec import DACVAECodec, is_fast_decoder_file
 from sglang_omni.models.irodori_tts.fast_decoder import (
     FAST_DECODER_FORMAT,
@@ -14,6 +17,8 @@ from sglang_omni.models.irodori_tts.fast_decoder import (
     FastDecoder,
     apply_rotary,
 )
+from sglang_omni.models.irodori_tts.generator import GeneratedLatents, GeneratedSpeech
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from tests.unit_test.irodori_tts.test_codec import tiny_codec
 
 TINY_DECODER_CONFIG: dict[str, object] = {
@@ -92,6 +97,50 @@ def test_the_decoder_writes_hop_length_samples_per_frame_at_its_own_rate() -> No
         audio = decoder.decode_clip(torch.randn(10, 8))
     assert audio.shape == (10 * 12,) and audio.dtype == torch.float32
     assert torch.isfinite(audio).all()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    torch.version.cuda is None or not torch.cuda.is_available(),
+    reason="needs NVIDIA CUDA",
+)
+def test_decoder_pcm_matches_client_encoding_for_single_and_joined_clips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoder = FastDecoder.from_payload(tiny_payload()).cuda()
+    monkeypatch.setattr(stages, "load_clip_decoder", lambda *args: decoder)
+    monkeypatch.setattr(stages, "warm_up_decoder", lambda *args: None)
+    executor = stages.create_decoder_executor(
+        "",
+        device="cuda",
+        gpu_id=0,
+        dtype="float32",
+        codec_path="",
+        max_batch_size=2,
+        max_batch_frames=128,
+    )
+    clip = GeneratedLatents(
+        latents=torch.randn(10, 8, device="cuda"),
+        target_samples=stages.CODEC_SAMPLE_RATE // 3,
+        trim_tail=True,
+    )
+
+    def payload(count: int, pcm: bool) -> StagePayload:
+        return StagePayload(
+            request_id=str(count),
+            request=OmniRequest(inputs="", params={}, metadata={"accept_pcm16": pcm}),
+            data=GeneratedSpeech(clips=[clip] * count),
+        )
+
+    assert executor.batch_fn is not None
+    mixed = executor.batch_fn([payload(1, False), payload(2, True)])
+    encoded = executor.batch_fn([payload(1, True), payload(2, True)])
+    for original, result in zip(mixed, encoded, strict=True):
+        audio = np.frombuffer(original.data["audio_waveform"], dtype=np.float32)
+        assert result.data["sample_rate"] == decoder.sample_rate
+        assert result.data["audio_data"] == encode_pcm(audio, decoder.sample_rate)
+    assert len(encoded[0].data["audio_data"]) == 2 * 100
+    assert len(encoded[1].data["audio_data"]) == 2 * (200 + 90)
 
 
 def dense_reference(decoder: FastDecoder, latents: torch.Tensor) -> torch.Tensor:

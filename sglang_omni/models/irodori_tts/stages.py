@@ -302,7 +302,24 @@ def create_decoder_executor(
             )
             end_frames = speech_end_frames(latents, frame_counts)
             waveforms = clip_waveforms(clips)
-            joined = torch.cat(waveforms)
+            joined = waveforms[0] if len(waveforms) == 1 else torch.cat(waveforms)
+            use_pcm16 = (
+                stream is not None
+                and torch.version.cuda is not None
+                and all(
+                    payload.request.metadata.get("accept_pcm16") for payload in payloads
+                )
+            )
+            if use_pcm16:
+                # note (XXXXRT666): match the client's float32 clipping and truncation before transferring the samples
+                joined = (
+                    joined.float()
+                    .clamp(-1, 1)
+                    .mul_(torch.iinfo(torch.int16).max)
+                    .to(torch.int16)
+                )
+            else:
+                pass
             if stream is not None:
                 # note (XXXXRT666): both copies go to pinned memory before one wait; copying the end frames into pageable memory held a driver lock while the GPU caught up, which stalled the generation thread's event creation for up to 96 ms at concurrency 32
                 host_joined = torch.empty_like(joined, device="cpu", pin_memory=True)
@@ -325,7 +342,7 @@ def create_decoder_executor(
                 clips, host_waveforms, end_frame_list, strict=True
             )
         )
-        pause = torch.zeros(round(CHUNK_PAUSE_SECONDS * decoder.sample_rate))
+        pause = host_joined.new_zeros(round(CHUNK_PAUSE_SECONDS * decoder.sample_rate))
         for payload, speech in zip(payloads, speeches, strict=True):
             pieces = []
             for index, clip in enumerate(speech.clips):
@@ -334,9 +351,17 @@ def create_decoder_executor(
                     pieces.append(pause)
                 else:
                     pass
-            payload.data = audio_waveform_payload(
-                torch.cat(pieces), sample_rate=decoder.sample_rate, modality="audio"
-            )
+            waveform = pieces[0] if len(pieces) == 1 else torch.cat(pieces)
+            if use_pcm16:
+                payload.data = {
+                    "audio_data": memoryview(waveform.numpy()).cast("B").toreadonly(),
+                    "sample_rate": decoder.sample_rate,
+                    "modality": "audio",
+                }
+            else:
+                payload.data = audio_waveform_payload(
+                    waveform, sample_rate=decoder.sample_rate, modality="audio"
+                )
         return payloads
 
     def decode_one(payload: StagePayload) -> StagePayload:
