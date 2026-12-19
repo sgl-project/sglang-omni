@@ -8,7 +8,19 @@
     "split": "calibration",
     "title": "[Speculative][MOSS-TD][P6.5] Serve MOSS-TD with its DFlash draft by default",
     "merged_at": "2026-11-21T03:42:03Z",
-    "labeled_defects": [],
+    "labeled_defects": [
+      {
+        "defect_id": "f6cc96747e2",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/moss_transcribe_diarize.md",
+        "line_start": 342,
+        "line_end": 342,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The table was measured without the draft, but the Benchmarking command starts its own server, which after this PR serves the draft by default, so readers' numbers will not match.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      }
+    ],
     "materials": [
       {
         "kind": "pull_request",
@@ -20,6 +32,7 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4177"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4177",
+    "tags": []
   }
 ]

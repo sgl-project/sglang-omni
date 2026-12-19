@@ -8,7 +8,19 @@
     "split": "held_out",
     "title": "[Duplex][Cascade] Fuse VAD and semantic turn detection to enforce causal endpointing",
     "merged_at": "2026-12-01T22:01:09Z",
-    "labeled_defects": [],
+    "labeled_defects": [
+      {
+        "defect_id": "f3dfe24491a",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 1306,
+        "line_end": 1306,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The migration instructions conflict with the validation function.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      }
+    ],
     "materials": [
       {
         "kind": "pull_request",
@@ -20,6 +32,7 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4580"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4580",
+    "tags": []
   }
 ]

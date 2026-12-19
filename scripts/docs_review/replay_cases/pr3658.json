@@ -117,6 +117,11 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873165"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873165",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DROPPED_REQUIREMENT"
+    ]
   }
 ]

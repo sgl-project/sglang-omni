@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3289-dev30",
+    "pull_request_number": 3289,
+    "base_commit_sha": "0d221fae3279816181a045dd5935c290fa41bb2f",
+    "head_commit_sha": "ca8343c0b53eee7a948f5b525e9082f2408820b2",
+    "review_cutoff_time": "2026-10-28T05:47:23Z",
+    "split": "calibration",
+    "title": "[Docs] Keep MOSS-TTS-Local adjacent to MOSS-TTS in Cookbook index",
+    "merged_at": "2026-10-28T14:36:23Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-28T05:47:23Z",
+        "body": "## Summary\n\nFollow-up to #2876 (\"Reorder Cookbook Model Index\").\n\nIn `docs/index.rst`, the Cookbook toctree currently lists `cookbook/moss_tts.md` (MOSS-TTS) followed immediately by `cookbook/whisper_asr.md`, while `cookbook/moss_tts_local.md` (MOSS-TTS Local Transformer v1.5) is placed much later, right after `cookbook/higgs_tts.md`. These two entries belong to the same model family (`MOSS-TTS` and `MOSS-TTS-Local-Transformer`) and should stay adjacent in the sidebar.\n\nThis PR moves `cookbook/moss_tts_local.md` to directly follow `cookbook/moss_tts.md`, so the order becomes:\n\n```\ncookbook/qwen3_tts.md\ncookbook/moss_tts.md\ncookbook/moss_tts_local.md   <- moved up\ncookbook/whisper_asr.md\n...\ncookbook/higgs_tts.md\ncookbook/nemotron_diarization.md\n...\n```\n\nNo content changes; `moss_tts_local.md` still appears exactly once in the toctree.\n\n## Files changed\n\n- `docs/index.rst` (+1 / -1)\n\nDocs-only change, no code impact."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/0d221fae3279816181a045dd5935c290fa41bb2f...ca8343c0b53eee7a948f5b525e9082f2408820b2",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
+  }
+]

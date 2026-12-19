@@ -1,0 +1,42 @@
+[
+  {
+    "sample_id": "pr3700-dev30",
+    "pull_request_number": 3700,
+    "base_commit_sha": "5913ffcb32c4a5f8444706646d41696c72c800c9",
+    "head_commit_sha": "df19785638bb0eea11ed5a0cfe4b477cb94efca7",
+    "review_cutoff_time": "2026-11-08T23:43:25Z",
+    "split": "calibration",
+    "title": "[Docs] Add ASR Model Usage and focus the Qwen3-ASR cookbook on model behavior",
+    "merged_at": "2026-11-09T06:42:00Z",
+    "labeled_defects": [
+      {
+        "defect_id": "p3700",
+        "rule_id": null,
+        "file_path": "docs/basic_usage/asr.md",
+        "line_start": 283,
+        "line_end": 283,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "dev30 probe from the #5331 evaluation by fengxiaohu: Uncertain: Whisper and ARK do not pass repetition_penalty, but the table already says support differs by model.",
+        "source": "https://github.com/sgl-project/sglang-omni/compare/5913ffcb32c4a5f8444706646d41696c72c800c9...df19785638bb0eea11ed5a0cfe4b477cb94efca7"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-08T23:43:25Z",
+        "body": "## Motivation\n\nASR now covers eight checkpoints \u2014 Qwen3-ASR, Ming-3.0-ASR, Fun-ASR-Nano, ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize and Whisper ASR \u2014 and each cookbook re-derives the same transport contract on its own: the multipart `/v1/audio/transcriptions` call, the `response_format` and streaming shapes, a parameter table, the long-audio split path, `/v1/audio/translations` routing, and the SeedTTS benchmark command. There is no ASR entry on the General Usage side of the docs at all, so a reader has no single place to learn the interface; they read one cookbook and hope the others agree. TTS already has this shape in TTS Model Usage (#3674), and ASR should match it.\n\nThe split this PR draws: the shared guide owns only what every ASR pipeline does identically, and anything whose meaning, default or limit differs per checkpoint stays in that model's cookbook. That matters because the differences are not cosmetic. `repetition_penalty` exists on Qwen3-ASR (and as a MOSS form field) but on no other ASR pipeline; `max_new_tokens` is a stage limit on Qwen3-ASR, `1..200`-or-duration-scaled on Fun-ASR-Nano, a fixed 16384-token budget on Nemotron Transcribe, and `max(512, 10 tokens per audio second)` on MOSS-Transcribe-Diarize; `prompt` means vocabulary biasing, hotword context, previous-text conditioning, an instruction override, or a rejected field depending on the model; `language` ranges from 30 codes to two, from selecting the output language to being recorded and ignored. Realtime is the sharpest case: `session.update`, server VAD, manual commit, full-replacement partials and non-idempotent append belong to the `?intent=transcription` path that Qwen3-ASR and Hy-SimulMT share, while Nemotron 3.5 ASR serves `?model=` with no VAD or commit, and Nemotron Transcribe has no realtime endpoint at all. Documenting those as common would teach readers a contract that most of the pipelines do not implement.\n\n## Modifications\n\n- Add `docs/basic_usage/asr.md`: the endpoint and response formats, curl and Python for buffered and SSE streaming, the request fields every pipeline accepts, long-audio chunking for the pipelines that share the splitting path, the translation route, and the benchmark entry point.\n- Register the page in `docs/index.rst` after `basic_usage/tts.md`, so it appears under General Usage next to TTS Model Usage.\n- Reduce `docs/cookbook/qwen3_asr.md` to model behaviour and link the rest: the request-parameter table collapses into the shared field list, while `prompt` vocabulary biasing, `repetition_penalty` (including the DFlash draft rejecting anything but `1.0`), `max_new_tokens`, the 50 ms streaming batch, chunk-granular `verbose_json`, and the full live-PCM session semantics and WebSocket client stay in the cookbook.\n- Preserve the `## Transcribe Audio` and `## Stream Transcription` headings, which `get_started/examples.md` and `get_started/apiserver_quickstart.md` link to by anchor.\n- Docs only: no runtime, config or benchmark code changes.\n\nOther ASR cookbooks still repeat the transport material; they are out of scope here and can follow the same pattern in separate PRs, as the TTS pair did.\n\n## Related Issues\n\nRefs #2839 and #1630. Companion to the TTS work in #3674 and #3675, and shares the streaming-documentation boundary with #3143.\n\n## Accuracy Test\n\nNot applicable: documentation only.\n\n## Benchmark & Profiling\n\nNot applicable: documentation only.\n\n## Validation\n\n- `cd docs && make compile && make html` with Sphinx 9.2.0 (myst-parser, sphinx-book-theme): build succeeds, and the warning count stays at the 54 pre-existing ones from `developer_reference/*` and `get_started/*`, with zero new warnings from the touched pages.\n- Relative links and anchors in both changed pages resolve to existing files and headings.\n- Docs Check on the fork's PR passed with this content.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [x] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/5913ffcb32c4a5f8444706646d41696c72c800c9...df19785638bb0eea11ed5a0cfe4b477cb94efca7",
+    "tags": [
+      "dev30",
+      "dev30-original:holdout",
+      "dev30:DOC_CONTRACT_MISMATCH"
+    ]
+  }
+]

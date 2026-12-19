@@ -37,7 +37,8 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/2278#discussion_r4237041488"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2278#discussion_r4237041488",
+    "tags": []
   },
   {
     "sample_id": "pr2278-r2",
@@ -59,6 +60,28 @@
         "kind": "defect",
         "note": "Broken link: ../get_started/installation_npu.md#prerequisites points at a file that moved to other_platforms/. [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/2278#discussion_r4548176101"
+      },
+      {
+        "defect_id": "f53ef07120a",
+        "rule_id": "OTHER",
+        "file_path": "docs/cookbook/moss_tts.md",
+        "line_start": 48,
+        "line_end": 60,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The NPU section's config and launch command use local absolute paths (/models/...) instead of the Hugging Face repo id.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      },
+      {
+        "defect_id": "f8f77ae262b",
+        "rule_id": "NO_DUPLICATED_SHARED_CONTENT",
+        "file_path": "docs/cookbook/moss_tts.md",
+        "line_start": 50,
+        "line_end": 66,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The NPU section has readers create npu-moss.yaml from YAML pasted into the page; the repository already has checked-in *_npu.yaml configs, and NPU cookbooks reference those instead of pasting one.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
       }
     ],
     "materials": [
@@ -82,7 +105,8 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/2278#discussion_r4548176101"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2278#discussion_r4548176101",
+    "tags": []
   },
   {
     "sample_id": "pr2278-r3",
@@ -154,6 +178,7 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/2278#discussion_r4573900693"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2278#discussion_r4573900693",
+    "tags": []
   }
 ]

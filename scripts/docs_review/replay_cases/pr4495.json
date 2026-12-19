@@ -8,7 +8,30 @@
     "split": "held_out",
     "title": "[Cascade] Make Inkling-2-Mini the default LLM with DSpark and calibrate its FDB CI",
     "merged_at": "2026-11-25T21:27:39Z",
-    "labeled_defects": [],
+    "labeled_defects": [
+      {
+        "defect_id": "f64be44f9c8",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 347,
+        "line_end": 347,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The page documents a parameter that does not exist.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      },
+      {
+        "defect_id": "f3edc62b4dc",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 347,
+        "line_end": 347,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: This PR overwrote the Qwen3.8-27B measurements, but the page still says the file holds them.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      }
+    ],
     "materials": [
       {
         "kind": "pull_request",
@@ -20,6 +43,7 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4495"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4495",
+    "tags": []
   }
 ]

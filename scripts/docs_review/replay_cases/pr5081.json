@@ -32,6 +32,35 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/5081#discussion_r4837296211"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5081#discussion_r4837296211",
+    "tags": []
+  },
+  {
+    "sample_id": "pr5081-dev30",
+    "pull_request_number": 5081,
+    "base_commit_sha": "4c9e486a1d1b0e5811d0a4024864bdcff4b6b7a5",
+    "head_commit_sha": "e92eedf1f9a89e276358458bc46f74676b58e247",
+    "review_cutoff_time": "2026-12-07T11:41:29Z",
+    "split": "calibration",
+    "title": "[Docs][NPU] Add Ascend launch instructions to eight model cookbooks",
+    "merged_at": "2026-12-08T07:36:13Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-07T11:41:29Z",
+        "body": "## Motivation\n\nUsers who open a model cookbook on Ascend need to find the launch command and device settings on that page. Nine supported models lacked an Ascend NPU heading in the cookbook table of contents. For example, Qwen3-TTS kept its NPU recipe on a platform subpage, and MiniCPM-o linked to the installation guide.\n\n## Modifications\n\n- Add an `Ascend NPU` section with installation links and launch commands to the Qwen3-TTS, Qwen3-Omni, Higgs TTS, Fish Audio S2-Pro, Ming-Omni, Voxtral TTS and MiniCPM-o cookbooks.\n- Promote the existing MOSS-Transcribe-Diarize NPU instructions to a heading and keep the shared readiness notes in their own section.\n- Add a SenseNova-U1.5 cookbook under Other with a single-NPU launch command and a Python example that generates an image and then edits it.\n\n## Related Issues\n\nRelated to #1597.\n\n## Validation\n\nThe HTML build produced an `#ascend-npu` section on all 21 supported model landing pages. I checked the nine new table-of-contents entries, section links, shell syntax, referenced configuration files, and the SenseNova navigation entry.\n\nI ran the nine launch commands through the Omni CLI with the NPU platform selected, using local checkpoint metadata for model discovery and mocking `launch_server` before worker startup. Configuration resolution and stage placement passed for all nine models and for the Ming-Omni text-only variant. The SenseNova Python example passed with mocked HTTP responses.\n\n## Contributor checklist\n\n- Purpose: Put Ascend launch instructions on each supported model's cookbook page.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files <changed Markdown files>` and `git diff --cached --check` passed. `python -m pytest tests/unit_test/scripts/test_check_doc_style*.py -q` passed all 141 tests. `make -C docs html SPHINXOPTS=\"-E -a\"` succeeded with the same 38 warnings as the base commit.\n- Untested: Model loading, live inference and end-to-end requests on Ascend hardware.\n- Performance: not applicable\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/4c9e486a1d1b0e5811d0a4024864bdcff4b6b7a5...e92eedf1f9a89e276358458bc46f74676b58e247",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOCS_GUIDE"
+    ]
   }
 ]

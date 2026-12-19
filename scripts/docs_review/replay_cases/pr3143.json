@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3143-dev30",
+    "pull_request_number": 3143,
+    "base_commit_sha": "d388a3392d4daa259bf36d51a960f1c6833167be",
+    "head_commit_sha": "9beee3384f94f1509315e41b485bf62c9168764a",
+    "review_cutoff_time": "2026-10-24T21:07:46Z",
+    "split": "calibration",
+    "title": "[Docs][D8] Reuse shared streaming examples in Higgs and Voxtral",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-24T21:07:46Z",
+        "body": "## Motivation\n\nTTS users currently find shared streaming behavior under Fish voice cloning or in the Higgs cookbook. Give HTTP speech streaming one entry point in the general TTS guide and direct model cookbooks there.\n\nPart of D8 in #2839, following the Fish example deduplication in #3023. Follows the D0 style requirements in #2839: one H1 per page, maximum H3, no decorative emoji, and links to shared content.\n\n## Modifications\n\n- Organize raw PCM, SSE, and first-chunk controls under a shared Streaming section, retaining existing anchors and linking to the WebSocket guide.\n- Keep one curl example and one standalone Python PCM-to-WAV example. The Python consumer reads audio metadata from response headers and writes chunks incrementally.\n- Replace duplicated Higgs and Voxtral streaming tutorials with links and model-specific adaptation instructions. Preserve Higgs chunk settings, point Fish and Qwen3-TTS at the shared guide, and include the media-domain flags needed by Fish's linked remote-reference examples.\n\n## Related Issues\n\nRefs #2839 (TTS streaming portion of D8). Other duplicate Developer Reference pages remain outside this PR. Model/API owner review is needed before merge, as required by D8.\n\n## Validation\n\n- `git diff --check` and `pre-commit run --all-files`: passed.\n- `python -m sphinx -b html -n --keep-going docs /tmp/sglang-omni-d8-html`: passed. The 29 warnings match an unmodified build of base commit `d388a339`; no new warnings.\n- Checked rendered internal links across all five changed pages and confirmed existing anchors remain. Visually inspected the shared section and followed the Voxtral link in the browser.\n- Parsed all fenced Python and Bash examples in the five pages (10 Python, 67 Bash).\n- Executed the shared curl and Python examples against a local chunked HTTP fixture. Verified exact PCM bytes and WAV metadata at 24, 44.1, and 48 kHz, including odd-sized transport chunks; Python raises on HTTP 400 before creating a WAV file. These checks validate the clients, not model inference.\n\n## Accuracy Test\n\nGPU/model end-to-end execution was not run on this macOS environment. Runtime and model code are unchanged.\n\n## Benchmark & Profiling\n\nNot applicable: documentation consolidation and client examples only.\n\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/d388a3392d4daa259bf36d51a960f1c6833167be...9beee3384f94f1509315e41b485bf62c9168764a",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DROPPED_REQUIREMENT"
+    ]
+  }
+]

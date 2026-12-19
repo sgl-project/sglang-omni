@@ -19,6 +19,17 @@
         "kind": "defect",
         "note": "Convention: an NPU section keeps the layout of its sibling cookbooks (PersonaPlex); reviewers ask for it on every NPU PR and authors comply. (This dataset first labeled it nit: Formatting alignment with the PersonaPlex cookbook.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3295#discussion_r4409929756"
+      },
+      {
+        "defect_id": "fbf4f0ac677",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_npu.md",
+        "line_start": 252,
+        "line_end": 263,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The page is right; the checked-in config it references has the bug (stages pinned to device 1).",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
       }
     ],
     "materials": [
@@ -32,7 +43,8 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/3295#discussion_r4409929756"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3295#discussion_r4409929756",
+    "tags": []
   },
   {
     "sample_id": "pr3295-r2",
@@ -72,6 +84,7 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/3295#discussion_r4521699399"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3295#discussion_r4521699399",
+    "tags": []
   }
 ]

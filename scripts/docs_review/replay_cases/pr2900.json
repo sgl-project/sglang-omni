@@ -1,0 +1,60 @@
+[
+  {
+    "sample_id": "pr2900-dev30",
+    "pull_request_number": 2900,
+    "base_commit_sha": "d72c563647b9fd32bf263d90168ee46782c0fb35",
+    "head_commit_sha": "a50b3c6d313e7a671b0cd32fa2484b2f9a320994",
+    "review_cutoff_time": "2026-10-19T04:03:05Z",
+    "split": "calibration",
+    "title": "[Docs] Split Apple Silicon installation and align Torch/MPS guidance",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-17T13:10:25Z",
+        "body": "**Since we now keep mlx as a seperate path,The installation page outdated .** \nBuilds on draft #2885 by stevejake007. Refs #2839 (D4). Preserves the Torch/MPS changes from #2725.\n\n\n\n\n- Split Apple Silicon installation into its own page while keeping the complete CUDA guide in `installation.md`, preserving its URL and section anchors. Order Get Started as CUDA \u2192 Apple Silicon \u2192 other hardware, and place other platform links after the full CUDA installation flow.\n- Clarify Python Torch/MPS support for Qwen3-ASR and Fun-ASR, with separate links to native C++ MLX and Voxt.\n- Update README and cookbook links, add model usage links, and remove emoji prefixes from installation-page titles and CUDA option headings.\n- Preserve the Troubleshooting page and navigation from main, with its installation link before Other platforms.\n\nThe branch includes main at 7bc59cdc. The installer, dependencies, and Python runtime match that main revision; the removed legacy MLX backend and its selection instructions are not restored.\n\n## Validation\n\n- Document heading lint and git diff whitespace checks pass.\n- Sphinx HTML builds successfully. Branch and main each produce the same 32 existing warnings, with no new warnings.\n- Generated HTML checks pass for 58 local links and anchors across README, CUDA, Apple, Troubleshooting, Qwen3-ASR, and Fun-ASR. The installation and Troubleshooting links work in both directions. CUDA commands, original section anchors, and both Qwen3-ASR Apple Silicon anchors are preserved; the sidebar and other platform link order were also checked.\n- Full `pre-commit run --all-files` passes, including the document heading hook.\n\n## Follow-up\n\nD5 covers the top-level MLX navigation move. D6 covers executing installation and serving commands for CUDA, Python Torch/MPS, and native MLX. This documentation change does not claim installation or serving verification.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-17T15:14:19Z",
+        "body": "stevejake007 commented on docs/get_started/installation.md:13:\n\n```suggestion\n##  Option A: Docker (recommended)\n```\nRemove emoji prefixes"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-17T15:14:45Z",
+        "body": "stevejake007 commented on docs/get_started/installation.md:52:\n\n```suggestion\n##  Option B: Manual install\n```\nRemove emoji prefixes"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-17T15:16:25Z",
+        "body": "stevejake007 commented on docs/index.rst:97:\n\n```suggestion\n   get_started/installation_CUDA.md\n```\nAdd CUDA suffix for distinction."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-17T15:19:21Z",
+        "body": "stevejake007 commented on docs/get_started/installation.md:11:\n\nThese modules should all be moved to appear after the CUDA description(Like after Option A and Option B)."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-17T15:47:11Z",
+        "body": "stevejake007 commented on docs/cookbook/qwen3_asr.md:22:\n\n```suggestion\n### Apple Silicon \n```\nAlign with fun_asr.md\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-17T23:05:54Z",
+        "body": "stevejake007 commented on docs/get_started/installation.md:84:\n\n```suggestion\nFor installation problems, see [Troubleshooting](./troubleshooting.md).\n```\n\nThe link to [Troubleshooting] for installation problems is missing. Please double-check.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/d72c563647b9fd32bf263d90168ee46782c0fb35...a50b3c6d313e7a671b0cd32fa2484b2f9a320994",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOCS_GUIDE"
+    ]
+  }
+]

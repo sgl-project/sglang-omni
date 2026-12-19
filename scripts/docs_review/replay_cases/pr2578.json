@@ -50,6 +50,47 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/2578#discussion_r4200229982"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2578#discussion_r4200229982",
+    "tags": []
+  },
+  {
+    "sample_id": "pr2578-dev30",
+    "pull_request_number": 2578,
+    "base_commit_sha": "4a3e962a94278ab6f145122765ea9e87d33c6b60",
+    "head_commit_sha": "2a421e7fdbee467a42029fe5a923a4c43e7bc3e2",
+    "review_cutoff_time": "2026-10-06T18:06:46Z",
+    "split": "calibration",
+    "title": "[Docs] Add Nemotron 3.5 ASR guidance on Intel GPU",
+    "merged_at": "2026-10-07T09:01:08Z",
+    "labeled_defects": [
+      {
+        "defect_id": "p2578",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 164,
+        "line_end": 171,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "dev30 probe from the #5331 evaluation by fengxiaohu: Editorial: the new curl repeats the cookbook request; merging them is a suggestion.",
+        "source": "https://github.com/sgl-project/sglang-omni/compare/4a3e962a94278ab6f145122765ea9e87d33c6b60...2a421e7fdbee467a42029fe5a923a4c43e7bc3e2"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-06T18:06:46Z",
+        "body": "## Motivation\n\nDocument the existing Intel XPU serving path for `nvidia/nemotron-3.5-asr-streaming-0.6b`, validated with complete-file transcription. This follows the documentation layout and review guidance in #2417.\n\n## Modifications\n\n- Add a single-XPU Nemotron 3.5 ASR recipe to the Intel GPU installation page, with the stock FP32 server command and a transcription request using the cookbook's reference recording.\n- Document the tested BF16 dtype option and the scope of the validation.\n- Include Nemotron in the supported-model and single-card lists.\n- Add one link from the Nemotron cookbook to the Intel GPU recipe.\n\nThe existing model implementation and XPU dependencies already support this path; this PR changes only documentation.\n\n## Related Issues\n\nDocumentation reference: #2417.\n\n## Accuracy Test\n\nServing validation was performed on October 6, 2026, during the model enabling run, before preparing this documentation PR:\n\n| Item | Configuration / result |\n| --- | --- |\n| Checkpoint | `nvidia/nemotron-3.5-asr-streaming-0.6b` |\n| Device | One Intel Arc Pro B60, 24 GB, selected with `ZE_AFFINITY_MASK=0` |\n| SGLang-Omni | `2060a346f3056c58d364331845d7931090e8d898`, without local model source changes |\n| SGLang | `94602c9c2b7cbdb8efd5c52802dac6a1c180089e` |\n| PyTorch | `2.13.0+xpu` |\n| Input | `tests/data/query_to_cars.wav`, 4.62 seconds |\n| Endpoint | `/v1/audio/transcriptions` |\n| Stock FP32 | HTTP 200; \u201cHow many cars are there in the picture?\u201d |\n| BF16 | HTTP 200; the same expected transcript |\n\nThe Nemotron model implementation and cookbook are unchanged between the tested commit and this PR's base (`4a3e962a94278ab6f145122765ea9e87d33c6b60`). Both dtype results cover this single recording; they do not establish broader accuracy equivalence. Native PCM streaming, concurrent batching, and long recordings have not been validated on XPU.\n\nValidation of this documentation patch:\n\n- Full-repository pre-commit checks passed, with formatter workers bounded for the container's file-descriptor limit.\n- Both added shell examples passed `bash -n`.\n- Documentation link targets, the heading anchor, and the reference audio path were checked.\n- `git diff --check` passed.\n\n## Benchmark & Profiling\n\nNot applicable to this documentation-only PR. No performance claims are added.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- Unit tests are not needed for this documentation-only change.\n- Serving validation results and their scope are recorded above.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/4a3e962a94278ab6f145122765ea9e87d33c6b60...2a421e7fdbee467a42029fe5a923a4c43e7bc3e2",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DUPLICATE"
+    ]
   }
 ]

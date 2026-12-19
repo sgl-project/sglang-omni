@@ -8,7 +8,19 @@
     "split": "calibration",
     "title": "[Docs] Fix Zonos3-Mini Hugging Face link",
     "merged_at": "2026-11-09T22:21:36Z",
-    "labeled_defects": [],
+    "labeled_defects": [
+      {
+        "defect_id": "f2396744d02",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/zonos3.md",
+        "line_start": 3,
+        "line_end": 3,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The same page gives two different model ids.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      }
+    ],
     "materials": [
       {
         "kind": "pull_request",
@@ -20,6 +32,11 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/3752"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3752",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
   }
 ]

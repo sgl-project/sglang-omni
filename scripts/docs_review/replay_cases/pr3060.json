@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3060-dev30",
+    "pull_request_number": 3060,
+    "base_commit_sha": "ca9e8789fcd84ed6f7272276cb99447eec751787",
+    "head_commit_sha": "2a645c0377de97cfb92ff20f7a563604c91baa02",
+    "review_cutoff_time": "2026-10-22T16:03:20Z",
+    "split": "calibration",
+    "title": "[Docs] List websockets among the forced-alignment worker's dependencies",
+    "merged_at": "2026-10-24T20:18:17Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-22T16:03:20Z",
+        "body": "## Motivation\n\nFollowing the forced-alignment worker setup in `full_duplex_interactive_model.md`, the worker fails at startup:\n\n```\nModuleNotFoundError: No module named 'websockets'\n```\n\n`alignment_worker.py` imports `streaming_cascade.alignment`, which imports `recognizers.py`, which imports `websockets.asyncio.client`. The worker's separate virtual environment does not list `websockets`.\n\n## Modifications\n\nAdd `websockets` to the worker's dependency list in `docs/developer_reference/full_duplex_interactive_model.md`. I checked the worker's full import chain; no other package is missing.\n\n## Checklist\n\n- [x] Docs only, one line.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/ca9e8789fcd84ed6f7272276cb99447eec751787...2a645c0377de97cfb92ff20f7a563604c91baa02",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
+  }
+]

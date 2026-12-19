@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3772-dev30",
+    "pull_request_number": 3772,
+    "base_commit_sha": "54a73268f16523cf4bb6530c65a671b60bf96d99",
+    "head_commit_sha": "41ddf671f367a22abef700c737c5d165d3702458",
+    "review_cutoff_time": "2026-11-10T04:48:16Z",
+    "split": "calibration",
+    "title": "[Docs] Link the Voxt install page to the releases page",
+    "merged_at": "2026-11-10T05:00:03Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-10T04:48:16Z",
+        "body": "## Motivation\n\n`docs/get_started/voxt.md` is the published Install Voxt page, and it is part of the download path the Voxt app itself shares with the READMEs: the `Install guide` link at the top of `Voxt/README.md` and `Voxt/README.zh-CN.md` points here. So the download it names has to be the one the READMEs give. It currently is not.\n\n- **The READMEs moved, the page did not.** The `Download Voxt for Mac` badge and the Install section of both READMEs now send readers to the releases page, `https://github.com/sgl-project/sglang-omni/releases`. The install page still links `releases?q=voxt-v&expanded=true`.\n- **That filtered link costs readers a step.** It drops them on a pre-filtered search result where no installer is visible until they expand the list, and it depends on the query syntax of the releases page rather than on a stable destination.\n- **Net effect: two answers.** Someone who arrives from the README and someone who arrives from the guide are told two different places to download the same app.\n\nLinking the page to the releases page gives both entry points one answer, with the Homebrew command staying as the second install path.\n\n## Modifications\n\n`docs/get_started/voxt.md` (published as https://sgl-project.github.io/sglang-omni/get_started/voxt.html):\n\n```diff\n-**Download:** the newest `Voxt-X.Y.Z-arm64.dmg` from [the Voxt releases](https://github.com/sgl-project/sglang-omni/releases?q=voxt-v&expanded=true).\n+**Download:** the newest `Voxt-X.Y.Z-arm64.dmg` from [the Voxt releases](https://github.com/sgl-project/sglang-omni/releases).\n```\n\n- Only the URL inside the Download line changes. The `Voxt-X.Y.Z-arm64.dmg` wording stays version-agnostic on purpose, so this page needs no follow-up edit when a new Voxt release ships.\n- The Homebrew path, the requirements, the `What is new in Voxt 2` section, and the Voxt 1.x upgrade steps are untouched.\n\n## Related Issues\n\nNo issue. Follow-up to the README rewrite in #3757, which moved the README download entry point to the releases page.\n\n## Accuracy Test\n\nNot applicable: documentation only, no model-side code.\n\n## Benchmark & Profiling\n\nNot applicable: documentation only, no runtime change.\n\n## Checklist\n\n- [x] Format your code according with pre-commit. The two hooks that cover this file pass locally: `scripts/check_doc_headings.py docs/get_started/voxt.md` and `scripts/check_doc_style.py`.\n- [ ] Add unit tests. Not applicable: a link change in a Markdown page.\n- [x] Update documentation / docstrings / example tutorials as needed. This PR is that update.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed. Not applicable.\n\n## CI\n\nOnly `docs/` changes, so Docs Check (and lint) cover it and no stage label is needed.\n\n---\n\nSame wording as stevejake007/sglang-test-omni#58, where the version-agnostic filename was settled."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/54a73268f16523cf4bb6530c65a671b60bf96d99...41ddf671f367a22abef700c737c5d165d3702458",
+    "tags": [
+      "dev30",
+      "dev30-original:holdout",
+      "dev30:CLEAN"
+    ]
+  }
+]

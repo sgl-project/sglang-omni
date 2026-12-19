@@ -5,7 +5,7 @@
     "base_commit_sha": "3c0de2adaf3a3e2c3d3c4de0b8bcb13d0a9c484d",
     "head_commit_sha": "bd0f12b5f55ac85040b1ecfd25dc9a40311544de",
     "review_cutoff_time": "2026-11-19T07:27:00Z",
-    "split": "held_out",
+    "split": "calibration",
     "title": "",
     "merged_at": null,
     "labeled_defects": [],
@@ -20,6 +20,11 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/3920"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3920",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
   }
 ]

@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3309-dev30",
+    "pull_request_number": 3309,
+    "base_commit_sha": "61a23967f010de309e65e6f1b1c3819be4b51e86",
+    "head_commit_sha": "8300f849dfc3320092a6cd6ad890d4f5c6048847",
+    "review_cutoff_time": "2026-10-28T19:21:25Z",
+    "split": "calibration",
+    "title": "[Docs] Correct profiler context propagation and first-audio semantics",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-28T19:21:25Z",
+        "body": "## Motivation\n\nThe profiler reference incorrectly says that direct `loop.run_in_executor()` calls propagate ContextVars and that `code2wav_first_audio` is emitted for every decoded or flushed window. Correct these descriptions to match Python behavior and the recorder/scheduler implementation.\n\n## Modifications\n\n- Explain automatic ContextVar propagation in `asyncio.to_thread()`, explicit propagation or worker binding for direct executor calls and manually created threads, explicit-stage precedence, and default-stage fallback. Correct the scheduler binding location to the scheduler-thread function inside `Stage.start()`.\n- Describe `code2wav_first_audio` as emitted once per request, on the first nonempty decoded or flushed audio window.\n\nOnly `docs/developer_reference/profiler.md` changes. Runtime behavior is unchanged.\n\n## Related Issues\n\nRelated to #3298 (profiler reference review).\n\n## Evidence\n\n- `pre-commit run --all-files --show-diff-on-failure`: passed with pre-commit 4.7.0 and rustup Cargo 1.96.0.\n- `git diff --check`: passed.\n- Clean Sphinx HTML builds before and after the change: both passed with 53 identical existing warnings; no new warning messages.\n- Generated profiler HTML was checked for the corrected wording.\n\n## Accuracy Test\n\nNot applicable to this documentation-only change. No model implementation or numerical behavior changes.\n\n## Benchmark & Profiling\n\nBehavior verification was performed at PR3298 head `d1428e93a7128e932ef000f895e3323b11572e56`, using one H200, Python 3.12.15, PyTorch 2.14.1+cu130, SGLang 0.5.22, and `examples/configs/qwen3_omni_colocated_h200.yaml` in speech mode.\n\nThe actual recorder was exercised with process default stage `thinker` and caller active stage `talker_ar`. `same_context`, `copied_context`, `explicit_stage`, and `to_thread` recorded `talker_ar`; `plain_executor` and `after_context_exit` recorded `thinker`. All six branches completed a CUDA matrix multiplication with checksum `32768.0`. The executor fallback was intentional; reuse of the same worker confirmed that the copied context did not remain active after `context.run()` returned.\n\nAfter warmup, three successful streaming speech requests were recorded under run ID `first-audio-1648dca84b5b`:\n\n| Request suffix | Nonempty decode windows | First-audio events | First-audio stage | Audio SSE chunks |\n|---|---:|---:|---|---:|\n| `-0` | 65 | 1 | `code2wav` | 65 |\n| `-1` | 65 | 1 | `code2wav` | 65 |\n| `-2` | 65 | 1 | `code2wav` | 65 |\n\nWindows were counted from `code2wav_decode_end` events with `metadata.audio_samples > 0`; SSE chunks were counted independently. All requested responses completed, and matching profiler start/stop confirmations were recorded. Raw JSONL events, SSE streams, timelines, and environment/launch metadata were retained locally; evidence archive SHA256: `fb1b851dc2c4d3a3f4eaf9fb9ef152fd2446868944aa59d545c9eb62bb113448`.\n\nThese observations are scoped to that commit, the controlled context experiment, and those three speech requests. They do not establish widespread executor-path misattribution or justify a blanket executor rewrite. The empty-audio early return was checked in source rather than separately GPU-tested. This is an event-behavior check, not a throughput or audio-quality benchmark.\n\n## Merge Danger\n\n**Door:** two-way.\n\n**Blast Radius:** profiler documentation only.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests. Not applicable to this documentation-only change.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed. Not applicable; behavior verification is recorded above.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nLocal validation is recorded above. No remote CI result is claimed.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/61a23967f010de309e65e6f1b1c3819be4b51e86...8300f849dfc3320092a6cd6ad890d4f5c6048847",
+    "tags": [
+      "dev30",
+      "dev30-original:holdout",
+      "dev30:CLEAN"
+    ]
+  }
+]

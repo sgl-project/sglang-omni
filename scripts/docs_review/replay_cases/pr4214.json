@@ -45,6 +45,35 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4214"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4214",
+    "tags": []
+  },
+  {
+    "sample_id": "pr4214-dev30",
+    "pull_request_number": 4214,
+    "base_commit_sha": "a385eac6d9b3464fe6711f3aac7f0f118a46a11e",
+    "head_commit_sha": "37b1a9c7f6800e0ab6ad2a895bd79889050592ff",
+    "review_cutoff_time": "2026-11-18T06:27:21Z",
+    "split": "calibration",
+    "title": "[docs]extract shared Omni usage from Qwen3 cookbook",
+    "merged_at": "2026-11-24T03:28:31Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-18T06:27:21Z",
+        "body": "Move shared memory-budget configuration and server-readiness behavior into the general Omni usage guide, and link to the existing shared request reference instead of repeating common parameter rows in the Qwen3 cookbook. Keep Qwen3 sampling defaults, speech tuning, deployment profiles, video constraints, and speculative decoding details with the model.\n\nAll Bash code blocks are preserved verbatim across the two documents (the two general memory examples are moved intact). The complete Server Configuration selector section and Compatibility Matrix section are unchanged.\n\nValidation:\n- All checks for the two modified documents pass via pre-commit.\n- HTML documentation build succeeds with 22 warnings; none name either modified document.\n- Verified the Bash-block multiset and both protected sections against the base commit.\n- Full-repository pre-commit was also run: rustfmt could not run because cargo is missing in the WSL environment; end-of-file-fixer touched the Windows symlink placeholder CLAUDE.md, which was restored and excluded from this commit. Other hooks passed.\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/a385eac6d9b3464fe6711f3aac7f0f118a46a11e...37b1a9c7f6800e0ab6ad2a895bd79889050592ff",
+    "tags": [
+      "dev30",
+      "dev30-original:holdout",
+      "dev30:DOC_DUPLICATE"
+    ]
   }
 ]

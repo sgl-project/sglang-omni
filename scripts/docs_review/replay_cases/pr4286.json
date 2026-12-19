@@ -5,7 +5,7 @@
     "base_commit_sha": "a89843c45d69432fa3478d1dfb9d75a77bd1a257",
     "head_commit_sha": "e7446c1337a265cc4cfce653145f3456e5746c1a",
     "review_cutoff_time": "2026-11-22T15:20:39Z",
-    "split": "held_out",
+    "split": "calibration",
     "title": "",
     "merged_at": null,
     "labeled_defects": [
@@ -35,6 +35,11 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4286#issuecomment-7081230244"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4286#issuecomment-7081230244",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_CONTRACT_MISMATCH"
+    ]
   }
 ]

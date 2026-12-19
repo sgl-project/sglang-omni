@@ -8,7 +8,19 @@
     "split": "calibration",
     "title": "[Docs] Add the Qwen3-ASR architecture diagram",
     "merged_at": "2026-11-24T04:34:42Z",
-    "labeled_defects": [],
+    "labeled_defects": [
+      {
+        "defect_id": "p4561",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 7,
+        "line_end": 7,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "dev30 probe from the #5331 evaluation by fengxiaohu: Uncertain: no call error found statically; the external image content is unverified.",
+        "source": "https://github.com/sgl-project/sglang-omni/compare/8cc9c883af1691f5089486899169269f24d29c33...adbf158f2be319d196418e933bf74b1c4ff3918f"
+      }
+    ],
     "materials": [
       {
         "kind": "pull_request",
@@ -20,6 +32,11 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4561"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4561",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
   }
 ]

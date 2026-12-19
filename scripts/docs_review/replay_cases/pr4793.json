@@ -8,7 +8,19 @@
     "split": "held_out",
     "title": "[MPS-DP] Measure the ASR profiles with distinct audio; MOSS-Transcribe-Diarize keeps its own config on an H100",
     "merged_at": "2026-11-30T18:05:22Z",
-    "labeled_defects": [],
+    "labeled_defects": [
+      {
+        "defect_id": "f4d3413b691",
+        "rule_id": null,
+        "file_path": "docs/cookbook/moss_transcribe_diarize.md",
+        "line_start": 240,
+        "line_end": 240,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Reviewer finding judged not a defect: Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
+      }
+    ],
     "materials": [
       {
         "kind": "pull_request",
@@ -25,6 +37,7 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4793"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4793",
+    "tags": []
   }
 ]

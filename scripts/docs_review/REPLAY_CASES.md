@@ -182,18 +182,81 @@ python -m scripts.review_docs split --cases scripts/docs_review/replay_cases \
   --calibration 4381 4938 5081
 ```
 
-The calibration split doubles as the development set for regression
-runs; a list of pull requests already used in experiments goes to it
-with the same command, and the held-out split stays untouched by tuning.
+The calibration split is the **dev set** for regression runs and tuning;
+`held_out` is the **holdout**. Isolation is per pull request: every
+revision of a pull request used in an experiment is dev, so the holdout
+never saw one.
+
+The 30 pull requests fengxiaohu ran on #5331 (commit c065619ca) are dev
+and tagged `dev30`, with `dev30:<group>` for the problem each probes and
+`dev30-original:dev|holdout` for the grouping of that run. Each is pinned
+to the exact base and head of that run: six match an existing case, and
+24 are `pr<number>-dev30` cases at that revision. A test fails if any
+revision of these pull requests, or of #4381, #4938 and #5081, is in the
+holdout.
+
+## Where labels come from
+
+The id of a label says who found it, so a figure can be traced back:
+
+| id | source |
+| --- | --- |
+| `c<comment id>` | an inline human review comment on the pull request, adjudicated under the criteria above |
+| `f<finding id>` | a reviewer finding no human had commented on, confirmed by a person through `apply-findings`; 12 of the 15 findings adjudicated by estellaliu233 for #5254 are defects, one a nit and two rejected |
+| `p<number>` | a regression probe recorded before the #5331 run: the problem a person expected the reviewer to find, read from the code at the pinned revision |
+| `wheel-lacks-launch-yaml` | the original trial finding on #4286 |
+
+A label on another revision of the same pull request is carried to a
+`-dev30` case when its lines appear there unchanged and exactly once; the
+note says where it came from. Where a probe and a human comment describe
+the same defect, they are one label backed by the comment, which keeps a
+single finding from counting twice. Probes on #3031, #3092, #3658, #4286
+and #4938 each match a human review comment on the same lines.
+
+## Evaluation protocol
+
+A run is reproducible from what it records:
+
+- **Revisions.** Every case pins `base_commit_sha` and `head_commit_sha`;
+  the reviewer reads the repository at the head through `git` only.
+- **Inputs.** The reviewer sees the pull request title and the
+  description as it stood at `review_cutoff_time`, plus comments written
+  before it; a case's own labels are never inputs.
+- **Model and prompt.** `baseline.json` records the model name, endpoint,
+  output token limit, reasoning effort, tool rounds and every other
+  setting except the API key, and the prompt and policy versions of the
+  reviewer that ran.
+- **Matching.** A finding catches a labeled defect when it is on the same
+  file and overlapping lines. The rule it cites is not required, because
+  labelers disagree on rules more often than reviewers miss defects; the
+  share of caught defects reported under the labeled rule is printed as
+  rule agreement, and `--require-rule` restores the strict match. One
+  finding catches at most one defect, and a second finding on a caught
+  defect is not counted again. A finding on a nit counts neither way;
+  every other finding is a false positive until a person reviews it.
+- **Figures.** Precision, recall and false positives per pull request
+  with Wilson 95% intervals, per split and in total; cost in model
+  requests, wall time and request counts per case. Quote the holdout.
+- **Judge.** Judged figures, when a judge ran, are reported next to the
+  strict ones and never replace them.
+- **Eval gate.** Compare a change with the baseline on the same case
+  files and model settings (`compare`); a change that lowers holdout
+  recall or raises holdout false positives per pull request beyond the
+  intervals is a regression.
 
 ## Running
 
 ```
 python -m scripts.review_docs replay --repository . \
   --cases scripts/docs_review/replay_cases \
-  --model-file model.json --budget-file budget.json --ledger replay.sqlite \
-  --output-directory replay-out --precision-minimum 0.5 --recall-minimum 0.5
+  --model-file model.json --budget-file budget.json --ledger replay-ledgers \
+  --workers 6 --output-directory replay-out --precision-minimum 0.5 --recall-minimum 0.5
 ```
+
+`--ledger` is a directory with one ledger per case, so every review
+round of a pull request runs and unchanged reviews are served from cache
+when the directory is reused. `--workers` reviews that many cases in
+parallel.
 
 The output directory holds `replay.md` (baseline, figures by split, one
 row per case with cost, seconds and model requests), `baseline.json`

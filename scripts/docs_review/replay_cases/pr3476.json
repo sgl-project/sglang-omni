@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr3476-dev30",
+    "pull_request_number": 3476,
+    "base_commit_sha": "8da1c6c0d20ce96f85b2e0a92a2be61b25a8e7e2",
+    "head_commit_sha": "b5bd9509ea087523e456a0c8e2260a57c4fa59c9",
+    "review_cutoff_time": "2026-11-04T03:15:00Z",
+    "split": "calibration",
+    "title": "[RFC] Reorganize the Get Started docs",
+    "merged_at": "2026-11-04T03:30:27Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-03T15:45:17Z",
+        "body": "The Get Started sidebar now follows **Welcome \u2192 Quickstart \u2192 Installation \u2192 Examples \u2192 Troubleshooting**. Welcome puts the first steps before the architecture and model table. Quickstart starts Qwen3-ASR-1.7B on one CUDA GPU and transcribes a downloadable clip; Examples follows with SSE transcription, CustomVoice speech synthesis, and audio-input chat.\n\nWelcome also includes a manually scrollable News and latest blogs row immediately after Get Started. Five cards link directly to their release notes or articles. The row uses CSS scroll snap and stays entirely in `docs/index.rst`.\n\nThe CUDA guide makes Docker, pip/uv, and source installation easy to compare. Non-CUDA guides sit under **Other Platforms**, with Native MLX / Voxt nested under Apple Silicon. The CUDA guide links to the other platforms before the install commands. The platform guides use the same prerequisites \u2192 install \u2192 verify flow where applicable. Existing URLs, README links, and published anchors remain valid.\n\n**Validated:** pre-commit, `make compile`, and `make html` passed. The HTML check compared 81 existing anchor IDs across the published and baseline pages, resolved relative links, and checked the sidebar order and code blocks. Also followed Welcome \u2192 Quickstart \u2192 streaming in a browser and checked the sample WAV against the Cookbook asset. Checked the News cover URLs and destinations, and scrolled the rendered row at desktop and 390 px mobile widths.\n\n**Before marking ready:** run the normal and streaming requests on a clean Linux/NVIDIA installation. The TTS and audio chat examples also need runtime verification.\n\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/8da1c6c0d20ce96f85b2e0a92a2be61b25a8e7e2...b5bd9509ea087523e456a0c8e2260a57c4fa59c9",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DUPLICATE"
+    ]
+  }
+]

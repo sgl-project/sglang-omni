@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr4802-dev30",
+    "pull_request_number": 4802,
+    "base_commit_sha": "7ac7e3f22bb73ad3e50e9cbe4e6ae343d9c463d6",
+    "head_commit_sha": "ef7a08fe60ba71a1396fae2e00bde54a0da97213",
+    "review_cutoff_time": "2026-11-28T20:32:14Z",
+    "split": "calibration",
+    "title": "[Docs][MLX] Fix stale paths and a truncated sentence in the MLX guide",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-28T20:32:14Z",
+        "body": "## Motivation\n\nThe MLX guide (`docs/developer_reference/mlx/index.md`) points contributors to folders, a library and a directory that do not exist on `main` (checked at 7ac7e3f22), and its last bullet stops mid-sentence.\n\n## Modifications\n\n- Layout table and \"Placement and reuse\": `asr_service`, `worker`, `speech_service`, `qwen3_decoder` and `transcription` are in `src/common/`, not `src/qwen3_asr/`. Qwen3-ASR's `realtime` stays in `src/qwen3_asr/`.\n- Layout table: add `qwen3_tts_server` and `cosyvoice3_server` to the servers that share `speech_service`.\n- Layout table: remove the `sglang_omni_mlx/<model>/` row for Python servers. `native/` is the only directory under `sglang_omni_mlx/`.\n- \"Placement and reuse\": the HTTP helpers are built into the `omni_service` library. `common_http` is not a target.\n- \"Tests\": the shared protocol files are `common/asr_service.cpp`, `common/speech_service.cpp` and `common/realtime_connection.cpp`. This changes which realtime file the rule names: it was `realtime.cpp`, but `tests/stub_server.cpp` exercises `common/realtime_connection.h` and does not include `qwen3_asr/realtime.h`.\n- \"CI and style\": restore the #2689 link, removed by e573eea1b (#3560) while editing a nearby bullet.\n\n## Related Issues\n\n#4549 and #3860 edit some of the same lines or paragraphs. Whichever merges second should keep the corrected paths.\n\n## Accuracy Test\n\nNot applicable, documentation only.\n\n## Benchmark & Profiling\n\nNot applicable, documentation only.\n\n## Contributor checklist\n\n- Purpose: Fix stale paths, a stale library name and a truncated sentence in the MLX guide.\n- Reviewed the final diff: not yet\n- Checks: `pre-commit run --all-files` passed before the `omni_service` rename; `pre-commit run --files docs/developer_reference/mlx/index.md` passed on the final diff.\n- Untested: local Sphinx build and native build.\n- Performance: not applicable\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/7ac7e3f22bb73ad3e50e9cbe4e6ae343d9c463d6...ef7a08fe60ba71a1396fae2e00bde54a0da97213",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:CLEAN"
+    ]
+  }
+]

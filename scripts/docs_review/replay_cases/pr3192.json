@@ -1,0 +1,42 @@
+[
+  {
+    "sample_id": "pr3192-dev30",
+    "pull_request_number": 3192,
+    "base_commit_sha": "4b96ca7f0f279d053f4e12f513719adbc4a969e0",
+    "head_commit_sha": "850993e205e4f54402b7e9bba18ca4c8a0c759ea",
+    "review_cutoff_time": "2026-10-26T02:33:19Z",
+    "split": "calibration",
+    "title": "[Docs] Restore the original Qwen3-TTS cookbook content",
+    "merged_at": "2026-10-26T03:16:21Z",
+    "labeled_defects": [
+      {
+        "defect_id": "p3192",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_tts.md",
+        "line_start": 443,
+        "line_end": 443,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "dev30 probe from the #5331 evaluation by fengxiaohu: Editorial: PCM was the shared requirement at the time and similar examples already existed.",
+        "source": "https://github.com/sgl-project/sglang-omni/compare/4b96ca7f0f279d053f4e12f513719adbc4a969e0...850993e205e4f54402b7e9bba18ca4c8a0c759ea"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-26T00:15:33Z",
+        "body": "PR #3031 rewrote docs/cookbook/qwen3_tts.md and removed the \"Ascend NPU baseline\" section while altering several Bash command blocks. The review comments on #3031 asked to keep all Bash code blocks identical to the PR base and to limit the PR to prose changes.\n\nThis PR restores docs/cookbook/qwen3_tts.md to the content it had before #3031 was merged. The diff is the exact inverse of #3031 (+307 / -131 in a single file), so every Bash command block and config example is intact again."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/compare/4b96ca7f0f279d053f4e12f513719adbc4a969e0...850993e205e4f54402b7e9bba18ca4c8a0c759ea",
+    "tags": [
+      "dev30",
+      "dev30-original:dev",
+      "dev30:DOC_DUPLICATE"
+    ]
+  }
+]

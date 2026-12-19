@@ -21,6 +21,17 @@
         "kind": "nit",
         "note": "Borderline, nit: the table's default 0 is right on one card; on several cards the default becomes 512 MiB per card, which the reviewer wanted aligned with the XPU guide. (This dataset first labeled it defect: The settings table (line 38) gives mm_embedding_cache_size_bytes a default of 0, but the code default is None, resolving to 512 MiB per rank above one rank, as ) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/4057#discussion_r4690639436"
+      },
+      {
+        "defect_id": "f4a270db67e",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/other_platforms/installation_xpu.md",
+        "line_start": 273,
+        "line_end": 300,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Reviewer finding from the #5254 evaluation, adjudicated by estellaliu233: The model list was not updated for the new model. Recent similar PRs also missed it and a later docs-only PR fixed it; the written rule overrides that recent practice.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5229#issuecomment-7857917555"
       }
     ],
     "materials": [
@@ -34,6 +45,7 @@
       "CONTRIBUTOR_CHECKLIST"
     ],
     "include_paths": [],
-    "source": "https://github.com/sgl-project/sglang-omni/pull/4057#discussion_r4690639436"
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4057#discussion_r4690639436",
+    "tags": []
   }
 ]
