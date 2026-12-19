@@ -163,10 +163,16 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python .github/scripts/pr_ci_gate.py
 
+  # note (zhaochenyang20): Dispatch skips the PR-only secbot gate, so implicit success() would skip Metal tests.
   mac-metal:
     name: native MLX Metal (API + golden)
     needs: [preflight]
-    if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac_metal == 'true' && needs.preflight.outputs.has_mlx_changes == 'true'
+    if: >-
+      (success() || github.event_name == 'workflow_dispatch') &&
+      !cancelled() && needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_mac_metal == 'true' &&
+      needs.preflight.outputs.has_mlx_changes == 'true'
     # Serialize GPU runs on the Apple Silicon host so concurrent PRs do not contend for unified memory.
     concurrency:
       group: mac-metal-runner-serial
@@ -202,9 +208,13 @@ jobs:
           developer_dir="$(xcode-select -p 2>/dev/null || true)"
           echo "Active developer dir: ${developer_dir:-<unset>}"
           if ! metal_version="$(xcrun -sdk macosx metal --version 2>&1)"; then
-            echo "::error::Metal shader compiler (xcrun -sdk macosx metal) is unavailable (developer dir: ${developer_dir:-unset}). Install Xcode and the Metal Toolchain on this runner."
             echo "${metal_version}"
-            exit 1
+            if [[ "${metal_version}" != *"-downloadComponent MetalToolchain"* ]]; then
+              echo "::error::Metal shader compiler unavailable (developer dir: ${developer_dir:-unset})."
+              exit 1
+            fi
+            xcodebuild -downloadComponent MetalToolchain
+            metal_version="$(xcrun -sdk macosx metal --version)"
           fi
           sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
           echo "macOS SDK version: ${sdk_version}"
