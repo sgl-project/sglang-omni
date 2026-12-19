@@ -222,7 +222,9 @@ def compose_trial(
     return samples.astype(np.int16)
 
 
-def write_inputs(clips_dir: Path, inputs_dir: Path) -> list[TrialInput]:
+def write_inputs(
+    clips_dir: Path, inputs_dir: Path, *, soft_hi_offsets_ms: tuple[int, ...] = ()
+) -> list[TrialInput]:
     """Write every trial's input WAV and the trial list that record and report read."""
     clip_samples_by_name: dict[str, npt.NDArray[np.int16]] = {}
     for clip_name in CLIPS:
@@ -239,7 +241,23 @@ def write_inputs(clips_dir: Path, inputs_dir: Path) -> list[TrialInput]:
             clip_samples_by_name[clip_name] = clip_samples
     trial_inputs: list[TrialInput] = []
     trial_samples: list[npt.NDArray[np.int16]] = []
-    for trial in TRIALS:
+    if len(set(soft_hi_offsets_ms)) != len(soft_hi_offsets_ms) or any(
+        not 0 < offset_ms < 1000 for offset_ms in soft_hi_offsets_ms
+    ):
+        raise ValueError("soft Hi offsets must be distinct milliseconds from 1 to 999")
+    shifted_trials = tuple(
+        greeting_trial(
+            f"cold_soft_hi_offset_{offset_ms:03d}",
+            greeting="hi",
+            greeting_gain=SOFT_GAIN,
+            greetings_s=tuple(
+                start_s + offset_ms / 1000 for start_s in COLD_GREETINGS_S
+            ),
+            question_s=COLD_QUESTION_S + offset_ms / 1000,
+        )
+        for offset_ms in soft_hi_offsets_ms
+    )
+    for trial in (*TRIALS, *shifted_trials):
         events = [
             SpokenEvent(
                 role=placement.role,
