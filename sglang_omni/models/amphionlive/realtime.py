@@ -8,12 +8,13 @@ import base64
 import io
 import wave
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
+import soundfile as sf
 import torch
 from pydantic import JsonValue
 
@@ -28,8 +29,12 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     PCM16_AMPLITUDE_SCALE,
     PCM16_BYTES_PER_SAMPLE,
     InsertPayload,
+    TalkerStepPayload,
 )
 from sglang_omni.models.amphionlive.frontend_contract import FrontendContract
+from sglang_omni.models.amphionlive.prompt_layout import (
+    MAX_SESSION_INSTRUCTION_CHARACTERS,
+)
 from sglang_omni.models.amphionlive.realtime_events import AmphionLiveOutputConverter
 from sglang_omni.models.amphionlive.realtime_feedback import (
     AmphionLiveControlProxyClient,
@@ -38,9 +43,9 @@ from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 from sglang_omni.models.amphionlive.talker_utils import (
     VOICE_FILENAME_SUFFIXES,
     decode_voice_clone_pcm16,
+    resolve_voice_path,
     waveform_to_pcm16_bytes,
 )
-from sglang_omni.models.amphionlive.thinker_state import DEFAULT_REPLAY_MAX_FRAMES
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
@@ -59,7 +64,6 @@ from sglang_omni.serve.realtime.types import (
 )
 
 MAX_CALL_OUTPUT_CHARACTERS = 3000
-REFERENCE_AUDIO_WORKER_COUNT = 2
 AMPHIONLIVE_MAX_OUTPUT_CHUNKS = 1024
 AMPHIONLIVE_MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 WARMUP_UNITS_PER_SESSION = 4
@@ -127,6 +131,18 @@ def build_session_request(
     session_config: SessionConfiguration,
 ) -> OmniRequest:
     """Translate a realtime SessionConfiguration into an AmphionLive open request."""
+    instructions = session_config.get("instructions")
+    if (
+        isinstance(instructions, str)
+        and len(instructions) > MAX_SESSION_INSTRUCTION_CHARACTERS
+    ):
+        raise ProtocolError(
+            "invalid_request",
+            f"instructions exceed {MAX_SESSION_INSTRUCTION_CHARACTERS} characters",
+            "session.instructions",
+        )
+    else:
+        pass
     extension = session_config.get("sglang", {})
     selected_voice = extension.get("voice") or pipeline_config.default_voice
     reference_field = (
@@ -137,6 +153,23 @@ def build_session_request(
     reference_audio = extension.get(reference_field)
     if reference_audio is None:
         voice_sample_pcm16 = None
+        voices_directory = Path(pipeline_config.model_path).expanduser() / "voices"
+        try:
+            voice_path = resolve_voice_path(selected_voice, voices_directory)
+            reference_audio_metadata = sf.info(str(voice_path))
+            if (
+                reference_audio_metadata.frames <= 0
+                or reference_audio_metadata.samplerate <= 0
+            ):
+                raise ValueError(f"Invalid reference audio {voice_path}")
+            else:
+                pass
+        except (sf.LibsndfileError, OSError, ValueError) as exc:
+            raise ProtocolError(
+                "invalid_request",
+                f"Voice {selected_voice!r} is unavailable. Configure packaged voices or supply session.sglang.reference_audio.",
+                "session.sglang.voice",
+            ) from exc
     else:
         try:
             voice_sample_pcm16 = decode_reference_wav_to_pcm16(reference_audio.data)
@@ -148,7 +181,7 @@ def build_session_request(
     session_parameters: dict[str, JsonValue | bytes] = {
         "mode": pipeline_config.default_mode,
         "prompt_language": pipeline_config.default_prompt_language,
-        "instructions": session_config.get("instructions"),
+        "instructions": instructions,
         "voice": "clone" if voice_sample_pcm16 is not None else selected_voice,
         "voice_sample_pcm16": voice_sample_pcm16,
         "decode": pipeline_config.decode.model_dump(mode="json", exclude_none=True),
@@ -167,8 +200,6 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
         client: AmphionLiveControlProxyClient,
         pipeline_config: AmphionLivePipelineConfig,
         limits: SessionLimits,
-        *,
-        reference_audio_workers: ThreadPoolExecutor | None = None,
     ) -> None:
         super().__init__(
             client,
@@ -178,11 +209,7 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
             output_converter=AmphionLiveOutputConverter(),
             input_sample_rate_hz=INPUT_SAMPLE_RATE_HZ,
             atomic_consumption=True,
-            stream_eos_outputs=True,
             limits=limits,
-        )
-        self.reference_audio_workers: ThreadPoolExecutor | None = (
-            reference_audio_workers
         )
         client.publish = self.publish_speech
         self.input_lock: asyncio.Lock = asyncio.Lock()
@@ -193,14 +220,16 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
 
     async def publish_speech(self, output: OutputChunk) -> None:
         assert self.output_sink is not None
+        payload: TalkerStepPayload = output.payload
+        source_sequence = payload["source_seq"]
         # note (bianyutong): Late speech can arrive after input_done clears active_unit.
         while (
             self.delivery_units
-            and self.delivery_units[0].pipeline_sequence < output.input_seq
+            and self.delivery_units[0].pipeline_sequence < source_sequence
         ):
             self.delivery_units.popleft()
         unit = self.delivery_units[0] if self.delivery_units else None
-        if unit is not None and unit.pipeline_sequence != output.input_seq:
+        if unit is not None and unit.pipeline_sequence != source_sequence:
             unit = None
         else:
             pass
@@ -208,13 +237,7 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
             await self.output_sink(event, unit)
 
     async def build_open_request(self, config: SessionConfiguration) -> OmniRequest:
-        extension = config.get("sglang", {})
-        if extension.get("tts_reference_audio") or extension.get("reference_audio"):
-            return await asyncio.get_running_loop().run_in_executor(
-                self.reference_audio_workers, self.request_builder, config
-            )
-        else:
-            return self.request_builder(config)
+        return await asyncio.to_thread(self.request_builder, config)
 
     async def process(self, unit: Unit) -> int:
         async with self.input_lock:
@@ -278,12 +301,16 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
                     self.output_converter.unanswered_call_ids.remove(call_id)
 
 
+class WarmupAdapterFactory(Protocol):
+    def __call__(self, limits: SessionLimits) -> AmphionLiveRealtimeAdapter: ...
+
+
 async def warm_up(
-    client: Client,
-    pipeline_config: AmphionLivePipelineConfig,
+    create_adapter: WarmupAdapterFactory,
+    max_sessions: int,
     timeout_seconds: float,
 ) -> None:
-    """Open and step 1 to max_sessions silent sessions together, and extend the 9B Thinker by every barge-in replay width, before admission."""
+    """Open and step 1 to max_sessions silent sessions and run one text-insert extend before admission."""
 
     async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
         if isinstance(event, TurnFailure):
@@ -291,7 +318,7 @@ async def warm_up(
         else:
             pass
 
-    # note (bianyutong): A bundle may package no voice, so every warmup session clones two seconds of a full-band tone.
+    # note (bianyutong): A bundle may package no voice, so every warmup session clones two seconds of an 8 kHz Nyquist tone.
     reference = io.BytesIO()
     with wave.open(reference, "wb") as reference_wav:
         reference_wav.setnchannels(1)
@@ -326,40 +353,45 @@ async def warm_up(
             )
         )
 
-    for batch_size in range(1, pipeline_config.max_sessions + 1):
-        adapters = [
-            AmphionLiveRealtimeAdapter(client, pipeline_config, limits)
-            for _ in range(batch_size)
-        ]
+    for batch_size in range(1, max_sessions + 1):
+        adapters = [create_adapter(limits) for _ in range(batch_size)]
         try:
-            await asyncio.gather(
-                *(
-                    adapter.open(
-                        f"amphionlive-warmup-{batch_size}-{index}",
-                        session,
-                        discard_output,
+            async with asyncio.TaskGroup() as tasks:
+                for index, adapter in enumerate(adapters):
+                    tasks.create_task(
+                        adapter.open(
+                            f"amphionlive-warmup-{batch_size}-{index}",
+                            session,
+                            discard_output,
+                        )
                     )
-                    for index, adapter in enumerate(adapters)
-                )
-            )
             for unit_index in range(WARMUP_UNITS_PER_SESSION):
-                await asyncio.gather(
-                    *(step_unit(adapter, unit_index) for adapter in adapters)
-                )
+                async with asyncio.TaskGroup() as tasks:
+                    for adapter in adapters:
+                        tasks.create_task(step_unit(adapter, unit_index))
             if batch_size == 1:
-                # note (bianyutong): Silence never triggers a barge-in replay or a reply, so the first real call would pay their one-time startup cost.
-                for word_count in range(1, DEFAULT_REPLAY_MAX_FRAMES):
-                    await adapters[0].insert_message(
-                        {"role": "user", "text": " a" * word_count, "spoken": None}
-                    )
-                    await step_unit(
-                        adapters[0], WARMUP_UNITS_PER_SESSION + word_count - 1
-                    )
+                # note (bianyutong): Silent audio alone never exercises a text insert.
+                await adapters[0].insert_message(
+                    {"role": "user", "text": "a", "spoken": None}
+                )
+                await step_unit(adapters[0], WARMUP_UNITS_PER_SESSION)
             else:
                 pass
+        except ExceptionGroup as exc:
+            raise RuntimeError(
+                f"AmphionLive warmup failed at batch size {batch_size}"
+            ) from exc
         finally:
-            for adapter in adapters:
-                await adapter.close()
+            close_results = await asyncio.gather(
+                *(adapter.close() for adapter in adapters), return_exceptions=True
+            )
+        for close_result in close_results:
+            if isinstance(close_result, Exception):
+                raise RuntimeError(
+                    "Failed to close AmphionLive warmup session"
+                ) from close_result
+            else:
+                pass
 
 
 def create_realtime_deployment(
@@ -388,16 +420,14 @@ def create_realtime_deployment(
     contract = FrontendContract.from_file(
         spec.frontend_contract_path, expected_sha256=spec.frontend_contract_sha256
     )
-    reference_audio_workers = ThreadPoolExecutor(
-        max_workers=REFERENCE_AUDIO_WORKER_COUNT, thread_name_prefix="reference-audio"
-    )
 
-    def create_adapter() -> AmphionLiveRealtimeAdapter:
+    def create_adapter(
+        limits: SessionLimits = resolved_limits,
+    ) -> AmphionLiveRealtimeAdapter:
         return AmphionLiveRealtimeAdapter(
             AmphionLiveControlProxyClient(client),
             pipeline_config,
-            resolved_limits,
-            reference_audio_workers=reference_audio_workers,
+            limits,
         )
 
     return RealtimeDeployment(
@@ -421,7 +451,7 @@ def create_realtime_deployment(
         ),
         session_limits=resolved_limits,
         max_connections=pipeline_config.max_sessions,
-        warmup=partial(warm_up, client, pipeline_config),
+        warmup=partial(warm_up, create_adapter, pipeline_config.max_sessions),
     )
 
 

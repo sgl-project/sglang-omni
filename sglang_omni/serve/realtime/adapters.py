@@ -75,7 +75,6 @@ class CoordinatorAdapter(InteractionAdapter):
         output_converter: OutputConverter,
         input_sample_rate_hz: int | None = None,
         atomic_consumption: bool = False,
-        stream_eos_outputs: bool = False,
         deliver_partial_audio: bool = False,
         defer_output_conversion: bool = False,
         limits: SessionLimits | None = None,
@@ -103,7 +102,6 @@ class CoordinatorAdapter(InteractionAdapter):
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
         self.unit_output_count = 0
-        self.stream_eos_outputs: bool = stream_eos_outputs
         self.deliver_partial_audio = deliver_partial_audio
         self.defer_output_conversion = defer_output_conversion
         self.deferred_outputs: list[OutputChunk] = []
@@ -213,16 +211,7 @@ class CoordinatorAdapter(InteractionAdapter):
                     self.deferred_output_bytes += output_size_bytes
                 else:
                     audio_prefix_count = self.queue_output_events(output)
-                    if (
-                        self.stream_eos_outputs
-                        and self.active_unit is not None
-                        and self.active_unit.eos
-                    ):
-                        eos_events = list(self.unit_output_events)
-                        self.unit_output_events.clear()
-                        for event in eos_events:
-                            await self.output_sink(event, self.active_unit)
-                    elif audio_prefix_count:
+                    if audio_prefix_count:
                         audio_prefix = self.unit_output_events[:audio_prefix_count]
                         del self.unit_output_events[:audio_prefix_count]
                         for event in audio_prefix:
