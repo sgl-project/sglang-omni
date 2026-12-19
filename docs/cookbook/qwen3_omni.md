@@ -311,7 +311,7 @@ sgl-omni serve \
 
 On Intel XPU our draft is opt-in and needs four Arc Pro B60 cards, with the image and audio encoders moved off the first one. Against the same launch without it, it served MMMU 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU 0.77-0.92x at 4 to 16. At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on the first card, with plain decoding at `mem_fraction_static` 0.80 and the draft at 0.80 and 0.68. The [XPU guide](../other_platforms/installation_xpu.md#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel) has the launch. The draft decodes synchronously and verifies greedily there, so a request that samples more than one token returns HTTP 400.
 
-DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (`python -m benchmarks.eval.speculative_sweep` with `examples/configs/qwen3_omni_dflash.yaml` before it set `max_concurrency: 4`). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of `zhaochenyang20/mmsu-ci-2000`. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets `enable_async_decode: false`, the overlap row `enable_async_decode: true`, and the default row also `prefill_drain_below_batch_size: 4096`, which drains every prefill at these loads.
+DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (`python -m benchmarks ab` with `examples/configs/qwen3_omni_dflash.yaml` before it set `max_concurrency: 4`). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of `zhaochenyang20/mmsu-ci-2000`. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets `enable_async_decode: false`, the overlap row `enable_async_decode: true`, and the default row also `prefill_drain_below_batch_size: 4096`, which drains every prefill at these loads.
 
 | Dataset | Scheduling | Concurrency 1 | 4 | 8 | 16 |
 |---|---|---:|---:|---:|---:|
@@ -347,17 +347,17 @@ The three drafts side by side, each on one H100 with the same settings: the thin
 
 On MMMU, p95 latency is 47–60% lower with our draft, 39–56% lower with SpeechSpec's DFlash and 32–75% higher with EAGLE3. Accuracy matched for every draft (MMMU 58.50–64.50%, MMSU 71.70–72.70%) and no request failed. Use `qwen3_omni_eagle3.yaml` to benchmark EAGLE3.
 
-The shared speculative sweep supports `omni-mmmu` (image input) and `omni-mmsu` (audio input), both with streamed text output. Use `examples/configs/qwen3_omni_dflash.yaml` or `examples/configs/qwen3_omni_eagle3.yaml`; the sweep derives the matching no-draft configuration. For a small functional check:
+The shared speculative sweep, `python -m benchmarks ab`, supports `omni/mmmu` (image input) and `omni/mmsu` (audio input), both with streamed text output. Use `examples/configs/qwen3_omni_dflash.yaml` or `examples/configs/qwen3_omni_eagle3.yaml`; the sweep derives the matching no-draft configuration. For a small functional check:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.speculative_sweep \
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks ab omni/mmmu \
   --draft-config examples/configs/qwen3_omni_dflash.yaml \
-  --workload omni-mmmu --output-dir results/sweep/qwen3_omni_dflash_smoke \
-  --concurrencies 1,2 --repeats 1 --max-samples 4 --order AB \
+  --output-dir results/sweep/qwen3_omni_dflash_smoke \
+  --concurrency 1,2 --repeats 1 --max-samples 4 --order AB \
   --skip-gpu-cleanup -- --dataset-source zhaochenyang20/mmmu-ci-50 --max-tokens 128
 ```
 
-`--skip-gpu-cleanup` stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove `--max-samples`, `--concurrencies`, `--repeats`, `--order` and the client arguments after `--`. Use `-- --dataset-source PATH` to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add `--prefix-cache` before `--`. Check the cached prompt token share in the report to verify reuse.
+`--skip-gpu-cleanup` stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove `--max-samples`, `--concurrency`, `--repeats`, `--order` and the client arguments after `--`. Use `-- --dataset-source PATH` to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add `--prefix-cache` before `--`. Check the cached prompt token share in the report to verify reuse.
 
 The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.
 
