@@ -48,6 +48,8 @@ from sglang_omni.utils.device import resolve_concrete_device
 
 DEFAULT_CONTEXT_LENGTH = 16384
 DEFAULT_OPENING_SYSTEM_TOKENS = 24
+# note (bianyutong): Cover 25 replay frames plus yield and the current frame.
+PREFILL_TOKENS_PER_SESSION = 28
 KV_TOKENS_PER_SESSION = 4096
 EngineOverrideValue = str | int | float | bool | list[int] | list[str] | None
 
@@ -58,12 +60,14 @@ def capped_buckets(candidates: tuple[int, ...], capacity: int) -> list[int]:
 
 def build_prefill_token_buckets(max_open_sessions: int) -> list[int]:
     """Cover continuation batches and one or two concurrent opening prefills."""
-    target_cap = max(1, int(max_open_sessions))
-    candidates = (1, 2, 4, 8, 12, 16, 24, 32, 48, 64)
-    buckets = capped_buckets(candidates, target_cap)
+    session_count = max(1, max_open_sessions)
+    token_cap = PREFILL_TOKENS_PER_SESSION * session_count
+    candidates = tuple(1 << i for i in range(token_cap.bit_length()))
+    buckets = capped_buckets(candidates, token_cap)
     opening_positions = DEFAULT_OPENING_SYSTEM_TOKENS + 1
     return sorted(
-        set(buckets) | {opening_positions * n for n in range(1, min(2, target_cap) + 1)}
+        set(buckets)
+        | {opening_positions * n for n in range(1, min(2, session_count) + 1)}
     )
 
 

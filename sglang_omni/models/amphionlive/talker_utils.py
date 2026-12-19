@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
-from pydantic import BaseModel, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, StrictBool, StrictInt
 
 from sglang_omni.models.amphionlive.frame_payloads import (
     PCM16_AMPLITUDE_SCALE,
@@ -26,7 +26,6 @@ from sglang_omni.utils.audio import (
 MAX_SINC_KERNEL_BYTES = 4 * 1024 * 1024
 
 TTS_INTERLEAVE_PREFIX = "[\u6d41\u5f0f\u8bed\u97f3\u5408\u6210]"
-DOTS_YIELD_TOKEN = "<|audio_gen_yield|>"
 TEXT_COND_END_TOKEN = "<|text_cond_end|>"
 AUDIO_GEN_START_TOKEN = "<|audio_gen_start|>"
 DOTS_SAMPLE_RATE_HZ = 48000
@@ -105,22 +104,6 @@ def waveform_to_pcm16_bytes(
 class TalkerManifest(BaseModel):
     talker_number_words: StrictBool = True
     speech_delay_frames: StrictInt = AmphionLiveSpec.speech_delay_frames
-    dots_yield_token: StrictStr = DOTS_YIELD_TOKEN
-
-
-def load_talker_manifest_flags(
-    manifest_path: Path | None,
-) -> tuple[bool, int, str]:
-    """Read Talker settings from the bundle or use the manifest defaults."""
-    if manifest_path is None or not manifest_path.is_file():
-        manifest = TalkerManifest()
-    else:
-        manifest = TalkerManifest.model_validate_json(manifest_path.read_bytes())
-    return (
-        manifest.talker_number_words,
-        manifest.speech_delay_frames,
-        manifest.dots_yield_token,
-    )
 
 
 def resolve_amphionlive_talker_assets(
@@ -179,9 +162,12 @@ def resolve_voice_path(voice_name_or_path: str, voices_dir: Path | None) -> Path
 
 
 def load_reference_waveform_16k(audio_path: Path) -> torch.Tensor:
-    audio_array, sample_rate_hz = sf.read(
-        str(audio_path), dtype="float32", always_2d=True
-    )
+    try:
+        audio_array, sample_rate_hz = sf.read(
+            str(audio_path), dtype="float32", always_2d=True
+        )
+    except (sf.LibsndfileError, OSError) as exc:
+        raise ValueError(f"Failed to read reference audio {audio_path}: {exc}") from exc
     mono = torch.from_numpy(audio_array.mean(axis=1)).contiguous()
     return high_quality_resample(
         mono.unsqueeze(0), int(sample_rate_hz), SPEAKER_SAMPLE_RATE_HZ

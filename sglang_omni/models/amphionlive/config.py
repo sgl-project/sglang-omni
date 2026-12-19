@@ -26,11 +26,7 @@ from sglang_omni.models.amphionlive.frame_payloads import (
 )
 from sglang_omni.models.amphionlive.prompt_layout import SessionMode
 from sglang_omni.models.amphionlive.prompt_profiles import PromptLanguage
-from sglang_omni.models.amphionlive.spec import (
-    DEFAULT_MAX_PATCHES,
-    DecodePresetSpec,
-    YieldReadoutMode,
-)
+from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES, YieldReadoutMode
 from sglang_omni.proto.streams import INTERRUPT
 
 AMPHIONLIVE_ARCHITECTURE = "AmphionLiveForConditionalGeneration"
@@ -71,7 +67,7 @@ OutputSampleRateHz = Literal[48000]
 
 
 def thinker_server_defaults(
-    max_open_sessions: int, quantization: QuantizationKind | None
+    max_open_sessions: int, quantization: QuantizationKind | None = None
 ) -> dict[str, str | int | bool]:
     defaults: dict[str, str | int | bool] = {
         "max_running_requests": max_open_sessions + EXTRA_THINKER_REQUEST_SLOTS,
@@ -265,9 +261,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "enable_cuda_graph": self.enable_cuda_graph,
             }
         elif stage_name == THINKER_STAGE:
-            server_args_overrides = thinker_server_defaults(
-                self.max_sessions, self.quantization
-            )
+            server_args_overrides = thinker_server_defaults(self.max_sessions)
             server_args_overrides["max_queued_requests"] = max(
                 MIN_THINKER_MAX_QUEUED_REQUESTS,
                 self.max_sessions * QUEUED_REQUESTS_PER_SESSION,
@@ -297,11 +291,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "dit_patch_capacity": self.dit_patch_capacity,
                 "default_voice": self.default_voice,
                 "enable_cuda_graph": self.enable_cuda_graph,
-                "eos_threshold": (
-                    self.decode.eos_threshold
-                    if self.decode.eos_threshold is not None
-                    else DecodePresetSpec.eos_threshold
-                ),
+                "eos_threshold": self.decode.eos_threshold,
             }
         else:
             return dict(super().stage_factory_kwargs(stage_name))
