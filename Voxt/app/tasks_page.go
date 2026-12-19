@@ -23,6 +23,7 @@ type tasksActions interface {
 	dropTaskSelection()
 	chooseTaskExample(text string)
 	fixTask(id, action string)
+	chooseTaskModel(id string)
 	// A task.
 	stopTask(id string)
 	continueTask(id string)
@@ -272,6 +273,13 @@ func taskFixLine(c *ui.Context, key, task string, fix *taskFixViewState, actions
 		ic, col = icons.DangerTriangle, k.Warning
 	}
 	trailing := func() {
+		if len(fix.Models) > 0 {
+			choice := fix.Button
+			if ui.Select(c.Key("task-model"), &choice, settingsLanguageLabels(fix.Models)).Label(fix.Button).Width(px(t, 228)).Changed() {
+				actions.chooseTaskModel(settingsLanguageCode(choice, fix.Models))
+			}
+			return
+		}
 		if fix.Detail != "" {
 			infoTip(c.Key("detail"), fix.Detail)
 		}

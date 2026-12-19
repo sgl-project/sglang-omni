@@ -79,8 +79,7 @@ func blockTexts(view tasksViewState) []string {
 func TestTasksFirstRun(t *testing.T) {
 	a, r := newFirstRunApp(t)
 	view := a.tasksPageModel(time.Now())
-	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]",
-		"Tasks can read files, use the web and send what they read to DeepSeek. They can change or delete files in the task and temporary folders without asking. Other changes need your approval. [Got it]"}; !slices.Equal(blockTexts(view), want) {
+	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
 	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "No shortcut · ~/Voxt Tasks · Asks before changing other files" {
@@ -119,9 +118,9 @@ func TestTasksFirstRun(t *testing.T) {
 	if dir != filepath.Join(a.homeDir, "Applications") {
 		t.Errorf("set up in %q", dir)
 	}
-	// Then the key, which the first run of DeepSeek Harness would ask for.
+	// Choose the destination before showing the file access notice.
 	view = a.tasksPageModel(time.Now())
-	if b := blockTexts(view); len(b) != 2 || b[0] != "Add a DeepSeek API key or choose another model in Settings → Tasks. [Add the key]" {
+	if b := blockTexts(view); len(b) != 1 || b[0] != "Choose a model to run tasks. You can use one you’ve already set up. [Choose task model]" {
 		t.Fatalf("after the setup: %q", b)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}

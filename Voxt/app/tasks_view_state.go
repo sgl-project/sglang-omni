@@ -74,6 +74,7 @@ type taskDayViewState struct {
 type tasksViewStateInput struct {
 	Model        string
 	ModelProblem *taskFixViewState
+	Models       []settingsLanguageViewState
 	// What keeps a draft from going, and the download of DeepSeek Harness.
 	Missing, NoKey, Told, Sending bool
 	Setup                         taskSetup

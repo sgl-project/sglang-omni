@@ -547,12 +547,12 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	f := a.prefs.Features
 	input := tasksViewStateInput{
 		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
-		Model: a.taskDestination(), ModelProblem: a.taskModelProblem(a.task(a.tasks.to)), Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
-		Sending: a.tasks.sending, Problem: a.tasks.problem,
+		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
+		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
-		Now: now,
 	}
+	a.taskModelInput(&input)
 	if input.To != "" && a.task(input.To) == nil {
 		input.To = "" // Keep the draft visible until its card exists.
 	}

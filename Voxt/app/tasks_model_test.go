@@ -154,3 +154,56 @@ func TestTaskModelKeyChange(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskModelFromDraft(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	a.keys = &memKeys{m: map[string]string{"llm.custom": "saved-key"}}
+	p := settings.Provider{ID: "custom", Endpoint: "https://one.example/v1", Model: "example/chat"}
+	a.updateSettings(func(s *settings.Settings) { providers.Put(s, p); s.Features.TaskTold = false })
+	a.tasksShown()
+	a.tasksUI.draft = "read notes"
+	click(t, tt, "Choose task model")
+	click(t, tt, "example/chat · Configured")
+	if a.prefs.Features.TaskModel.Provider != p.ID || a.tasks.noKey || a.provDlg.open || !has(tt, p.Endpoint) || !has(tt, "Got it") || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+		t.Fatal("selecting a configured model should keep the draft and ask before sending")
+	}
+}
+
+func TestTaskModelAddFromDraft(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	a.keys = &memKeys{m: map[string]string{}}
+	a.tasksShown()
+	a.tasksUI.draft = "read notes"
+	open := func() {
+		click(t, tt, "Choose task model")
+		click(t, tt, "Add another model…")
+		if !a.provDlg.open || !has(tt, "Model ID") || !has(tt, "Address") || !has(tt, "API key") || !has(tt, "streaming and tool calls") {
+			t.Fatalf("missing task model setup: %q", tt.Texts())
+		}
+	}
+	open()
+	a.provDlg.key = "discard"
+	click(t, tt, "Cancel")
+	if a.shownPath() != tasksPath || a.tasksUI.draft != "read notes" || len(a.prefs.Providers.LLM) != 0 {
+		t.Fatal("cancel changed the draft or saved a service")
+	}
+	open()
+	d := &a.provDlg
+	id := d.id
+	d.endpoint, d.customModel, d.key = "http://example.org/v1", "example/chat", "new-key"
+	click(t, tt, "Save")
+	if !d.open || d.err == "" || a.taskKey(settings.TaskModel{Provider: id}) == "new-key" {
+		t.Fatal("unsafe address accepted")
+	}
+	d.endpoint = "https://example.org/v1"
+	click(t, tt, "Save")
+	m := a.prefs.Features.TaskModel
+	if d.open || a.shownPath() != tasksPath || m.Provider != id || m.Model != "example/chat" || a.taskKey(m) != "new-key" || a.prefs.Features.TaskTold || !has(tt, "Got it") || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+		t.Fatalf("saved model or draft: %v %q", m, tt.Texts())
+	}
+	click(t, tt, "Got it")
+	click(t, tt, "Send")
+	if len(*runs) != 1 || (*runs)[0].cfg.BaseURL != "https://example.org/v1" || !slices.Equal((*runs)[0].cfg.Env, []string{harness.CompatibleKeyEnv + "=new-key"}) {
+		t.Fatal("first task used the wrong service or key")
+	}
+}

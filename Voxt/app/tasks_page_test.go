@@ -605,11 +605,12 @@ func TestTasksNeedTheKeyOfModels(t *testing.T) {
 	a.tasksUI.draft = "look"
 	a.sendTask()
 	frames(tt)
-	if len(*runs) != 0 || a.tasksUI.draft != "look" || !has(tt, "Add a DeepSeek API key or choose another model in Settings → Tasks.") {
+	if len(*runs) != 0 || a.tasksUI.draft != "look" || !has(tt, "Choose task model") {
 		t.Fatalf("without a key: %d sent, draft %q, %q", len(*runs), a.tasksUI.draft, tt.Texts())
 	}
-	click(t, tt, "Add the key")
-	if a.shownPath() != remotePath || !a.provDlg.open || a.provDlg.id != "deepseek" {
+	click(t, tt, "Choose task model")
+	click(t, tt, "DeepSeek · Add API key…")
+	if a.shownPath() != tasksPath || !a.provDlg.open || a.provDlg.id != "deepseek" {
 		t.Errorf("Add the key: on %s, dialog %+v", a.shownPath(), a.provDlg.providerDialogLocalUI)
 	}
 }

@@ -56,7 +56,7 @@ func (a *app) tasksSettingsModel() settingsTasksViewState {
 	state.Busy = a.tasksBusy()
 	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL
-	state.Models = a.taskModelOptions()
+	state.Models = a.taskModelOptions(false)
 	return state
 }
 

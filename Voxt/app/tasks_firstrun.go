@@ -57,14 +57,8 @@ func (a *app) fixTask(id, action string) {
 		a.navigate(remotePath)
 	case taskFixKey:
 		a.panelOpenMain()
-		a.navigate(remotePath)
 		a.openProviderDialog(local.LLM, taskKeyProvider)
-		a.provDlg.onKeySaved = func() {
-			a.tasks.checkID++
-			a.tasks.noKey = false
-			a.tasksUI.focusDraft = true
-			a.navigate(tasksPath)
-		}
+		a.provDlg.forTasks = true
 	case taskFixTold:
 		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
 	case taskFixFolder:

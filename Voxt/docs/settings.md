@@ -235,7 +235,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Transcribe → Cancel recording |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
 | `features.task` | shortcut | absent (tap only; off) | Tasks |
-| `features.taskModel.provider` | string | absent (official DeepSeek) | Settings → Tasks → Task model. Choose a service configured in Language models. Its Chat Completions API must support streaming and tool calls. Voxt reads only that service’s key from the Keychain. |
+| `features.taskModel.provider` | string | absent (official DeepSeek) | Choose a configured model or add one directly on the Tasks page when the default key is missing. Change it later in Settings → Tasks → Task model. Its Chat Completions API must support streaming and tool calls. Voxt reads only that service’s key from the Keychain. |
 | `features.taskModel.baseURL` | string | absent (official endpoint) | The selected API root. Use HTTPS or a loopback HTTP server. If the service is removed or its address changes, select a model again before sending. |
 | `features.taskModel.model` | string | absent (`deepseek-v4-flash`) | The model ID selected for tasks. Follow-ups require the same service, address and model as the original task. |
 | `features.taskDir` | string | absent (`~/Voxt Tasks`) | Settings → Tasks → Task folder |

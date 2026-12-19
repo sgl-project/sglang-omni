@@ -41,8 +41,8 @@ type providerDialog struct {
 	served []string // the models the server says it has (listModels); nil: the preset's list
 	// was is the setup the dialog opened with: a click beside the dialog,
 	// or Escape, does not close it while the form differs (unsaved).
-	was        settings.Provider
-	onKeySaved func()
+	was      settings.Provider
+	forTasks bool
 }
 
 // unsaved says whether the form holds what Save has not kept: a key typed
@@ -180,6 +180,11 @@ func (d *providerDialog) check(p settings.Provider) (msg, more string) {
 	if err := checkSetup(d.kind, p); err != nil {
 		return uitext.ModelErrorText(err)
 	}
+	if d.forTasks {
+		if _, ok := taskModelOf(p); !ok {
+			return i18n.T("Use an HTTPS address or a local HTTP address without a query or fragment."), ""
+		}
+	}
 	if d.kind == local.LLM {
 		if _, bad := d.gen.settings(); bad != "" {
 			return i18n.T("%s is not a number.", bad), ""
@@ -236,8 +241,9 @@ func (a *app) saveProviderDialog() {
 	}
 	p := d.setup()
 	key, _ := secrets.Clean(d.key)
-	onKeySaved := d.onKeySaved
-	if onKeySaved != nil {
+	forTasks := d.forTasks
+	taskKeyOnly := forTasks && p.ID == taskKeyProvider
+	if taskKeyOnly {
 		if key == "" {
 			d.err, d.errMore = i18n.T("Enter a DeepSeek API key."), ""
 			return
@@ -276,14 +282,13 @@ func (a *app) saveProviderDialog() {
 			if key != "" || remove {
 				a.taskKeyChanged(acct)
 			}
-			// A task shares the key, not the provider setup. Do not register
-			// a new language model for Automatic or rewrite a saved one.
-			if onKeySaved != nil {
+			// Entering only the DeepSeek key must leave Language models unchanged.
+			if taskKeyOnly {
 				a.syncRemote()
 				a.provDlg = providerDialog{}
-				if a.shownPath() == remotePath {
-					onKeySaved()
-				}
+				a.tasks.checkID++
+				a.tasks.noKey = false
+				a.tasksUI.focusDraft = true
 				a.toast(i18n.T("DeepSeek API key saved"))
 				return
 			}
@@ -296,6 +301,10 @@ func (a *app) saveProviderDialog() {
 			})
 			a.syncRemote() // a new key: the settings may not have changed
 			a.provDlg = providerDialog{}
+			if forTasks {
+				a.setTaskModel(p.ID)
+				a.tasksUI.focusDraft = true
+			}
 			a.toast(i18n.T("%s saved", setupName(kind, p)))
 		})
 	})

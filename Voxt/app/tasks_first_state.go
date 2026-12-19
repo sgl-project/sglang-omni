@@ -32,9 +32,10 @@ const (
 // taskFixViewState is a problem, or a step the user still has to take, in
 // one sentence, with the button that solves it ("" Action: none).
 type taskFixViewState struct {
-	Text   string `json:"text"`
-	Button string `json:"button"`
-	Action string `json:"action"`
+	Models []settingsLanguageViewState `json:"models,omitempty"`
+	Text   string                      `json:"text"`
+	Button string                      `json:"button"`
+	Action string                      `json:"action"`
 	// Warn: something went wrong; else a step of the first use.
 	Warn bool `json:"warn"`
 	// Detail is what went wrong in the program's words, behind an ⓘ.
@@ -81,19 +82,21 @@ func taskExampleSelection(translator *i18n.Translator, text string) (int, int) {
 // taskBlocks are what keeps a draft from being sent, in the order to do
 // them; none when it can go. The floating draft shows the same lines.
 func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFixViewState {
-	var blocks []taskFixViewState
 	if input.Missing || input.Setup.busy {
-		blocks = append(blocks, taskSetupBlock(translator, input.Setup))
+		return []taskFixViewState{taskSetupBlock(translator, input.Setup)}
 	}
 	if input.ModelProblem != nil {
-		return append(blocks, *input.ModelProblem)
+		return []taskFixViewState{*input.ModelProblem}
 	}
+	var blocks []taskFixViewState
 	if input.NoKey && input.Model != "" {
 		blocks = append(blocks, taskFixViewState{Text: translator.T("Check the API key for %s.", input.Model), Button: translator.T("Language models"), Action: taskFixService, Progress: -1})
+	} else if len(input.Models) > 0 {
+		blocks = append(blocks, taskFixViewState{Text: translator.T("Choose a model to run tasks. You can use one you’ve already set up."), Button: translator.T("Choose task model"), Action: taskFixModel, Models: input.Models, Progress: -1})
 	} else if input.NoKey {
-		blocks = append(blocks, taskFixViewState{Text: translator.T("Add a DeepSeek API key or choose another model in Settings → Tasks."), Button: translator.T("Add the key"), Action: taskFixKey, Progress: -1})
+		blocks = append(blocks, taskFixViewState{Text: translator.T("This task uses DeepSeek."), Button: translator.T("Add the key"), Action: taskFixKey, Progress: -1})
 	}
-	if !input.Told {
+	if !input.NoKey && !input.Told {
 		destination := input.Model
 		if destination == "" {
 			destination = "DeepSeek"
