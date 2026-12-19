@@ -38,17 +38,6 @@ class ThinkerPhasesMixin:
     ) -> None:
         """Apply multi-frame header fallback, yield stop, and next-frame token carry."""
         spec = self.spec
-        if not self.header_tail:
-            if final_token_id == spec.im_start_token_id:
-                state.in_header = True
-            elif state.in_header and final_token_id == self.header_last_token_id:
-                state.in_header = False
-                self.open_new_reply(unit_data, state)
-            else:
-                pass
-        else:
-            pass
-
         if unit_data.yield_fired:
             state.pending_barge_frames = state.collect_barge_frames(
                 unit_data.frame_index, spec.user_frame_lag, state.active_reply
@@ -65,13 +54,18 @@ class ThinkerPhasesMixin:
                 state.talker_speaking = False
             else:
                 pass
+        elif not self.header_tail:
+            if final_token_id == spec.im_start_token_id:
+                state.in_header = True
+            elif state.in_header and final_token_id == self.header_last_token_id:
+                state.in_header = False
+                self.open_new_reply(unit_data, state)
+            else:
+                pass
         else:
             pass
 
-        if unit_data.yield_fired:
-            state.previous_token_id = spec.pad_token_id
-        else:
-            state.previous_token_id = final_token_id
+        state.previous_token_id = final_token_id
         state.yield_consumed = unit_data.yield_fired
         state.frame_index += 1
         unit_data.is_unit_done = True
@@ -140,6 +134,11 @@ class ThinkerPhasesMixin:
             consumed=unit_data.yield_consumed,
             user_run=user_run,
         )
+        if unit_data.yield_fired:
+            self.finalize_frame_transition(unit_data, state, spec.pad_token_id)
+            return spec.pad_token_id
+        else:
+            pass
 
         if (
             state.active_reply is not None

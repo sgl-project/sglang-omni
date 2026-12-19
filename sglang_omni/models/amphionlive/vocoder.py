@@ -63,6 +63,7 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
     output_sample_rate_hz: int
     parked: dict[SessionIdentity, ReplyAudio]
     playout: dict[SessionIdentity, int]
+    capped_reply_ids: dict[SessionIdentity, int]
 
     def discard(self, identity: SessionIdentity) -> None:
         self.playout.pop(identity, None)
@@ -78,7 +79,10 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
         operation = find_session_operation(message.data.request.metadata)
         identity = operation.session_identity
         state = self.parked.get(identity)
-        if operation.operation == "close" or (
+        if operation.operation == "close":
+            self.capped_reply_ids.pop(identity, None)
+            self.discard(identity)
+        elif (
             operation.operation == "control"
             and control_type(operation.chunk) == INTERRUPT
             and state is not None
@@ -93,6 +97,7 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
         for identity in list(self.parked):
             self.discard(identity)
         self.playout.clear()
+        self.capped_reply_ids.clear()
         super().on_serving_stop()
 
     def create_stream_state(self, request_id: str) -> ReplyAudio:
@@ -170,8 +175,22 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
         frame = chunk.payload
         state: ReplyAudio = self.stream_states[request_id]
         index = frame["frame_index"]
-        reason = state.reason
         identity = operation.session_identity
+        capped_reply_id = self.capped_reply_ids.get(identity)
+        if frame["reply_started"] and state.reply_id != capped_reply_id:
+            self.capped_reply_ids.pop(identity, None)
+        elif state.reply_id is not None and state.reply_id == capped_reply_id:
+            state.reply_id = None
+            state.text = ""
+            state.reason = None
+            pcm = b""
+        else:
+            pass
+        reason = state.reason
+        if reason == "max_patches" and state.reply_id is not None:
+            self.capped_reply_ids[identity] = state.reply_id
+        else:
+            pass
         if pcm:
             self.playout[identity] = (
                 max(index, self.playout.get(identity, 0)) + FRAMES_PER_PATCH
@@ -186,7 +205,7 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
             and reason != "yield"
             and (
                 (state.reply_id is not None and reason is None)
-                or index < self.playout.get(identity, 0)
+                or (index >= 0 and index < self.playout.get(identity, 0))
             )
         )
         offset = self.session_unit_audio_ms[request_id]
@@ -203,13 +222,12 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
             talker_speaking=speaking,
             pcm_patches=[pcm] if pcm else [],
         )
+        if offset or state.reply_id is None:
+            packet.update(reply_started=False, reply_text_delta="")
+        else:
+            pass
         if offset:
-            packet.update(
-                reply_started=False,
-                reply_text_delta="",
-                previous_reply_finished=False,
-                tool_calls=[],
-            )
+            packet.update(previous_reply_finished=False, tool_calls=[])
         else:
             pass
         output = TimedChunk(
@@ -290,4 +308,5 @@ def create_speech_vocoder(
     vocoder.output_sample_rate_hz = output_sample_rate_hz
     vocoder.parked = {}
     vocoder.playout = {}
+    vocoder.capped_reply_ids = {}
     return vocoder

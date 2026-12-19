@@ -42,6 +42,16 @@ class FrameOutput(SessionHooks):
         if "tool_output_rejected" in frame:
             context.emit(replace(chunk, format=TOOL_REJECTION_FORMAT, payload=frame))
             return payload
+        elif (
+            not chunk.eos
+            and frame["frame_index"] < 0
+            and not frame["reply_started"]
+            and not frame["reply_finished"]
+            and not frame["previous_reply_finished"]
+            and not frame["yield_fired"]
+            and not frame["tool_calls"]
+        ):
+            return payload
         else:
             pass
         identity = context.session_identity
