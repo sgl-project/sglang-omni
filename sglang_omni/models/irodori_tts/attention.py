@@ -19,8 +19,6 @@ from sglang.kernels.ops.attention.flash_attention import (
 from sglang.kernels.ops.attention.flash_attention import (
     flash_attn_with_kvcache as fa3_paged,
 )
-from torch import nn
-from transformers import AttentionInterface
 
 from sglang_omni.platforms import current_platform
 
@@ -47,8 +45,6 @@ FA4_SM120_MAJOR = 12
 # note (XXXXRT666): FA4 compiles each split-KV layout it picks by shape separately (about a second each on RTX 5090); one split keeps every shape on one compiled kernel at the same speed. FA3 is compiled ahead of time and keeps its own choice
 FA3_SPLITS = 0
 FA4_SPLITS = 1
-# note (XXXXRT666): the name the packed attention is registered under with transformers, for the ModernBERT backbones
-PACKED_TEXT_ATTENTION = "irodori_packed"
 
 
 @dataclass(frozen=True)
@@ -325,32 +321,3 @@ def varlen_attention_reference(
         scale=scale,
     )
     return attended[0].transpose(0, 1)
-
-
-def packed_text_attention(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float | None = None,
-    sliding_window: int | None = None,
-    varlen: VarlenLayout | None = None,
-    **kwargs: object,
-) -> tuple[torch.Tensor, None]:
-    """A transformers attention function for a backbone run on one packed sequence: query, key and value (1, H, N, D), rows from varlen; returns (1, N, H, D)."""
-    assert varlen is not None, "the packed text attention needs the rows' layout"
-    # note (XXXXRT666): transformers passes ModernBERT's half window plus one, since flash attention windows are inclusive
-    window = None if sliding_window is None else sliding_window - 1
-    attended = varlen_attention(
-        query[0].transpose(0, 1),
-        key[0].transpose(0, 1),
-        value[0].transpose(0, 1),
-        varlen,
-        window,
-        scaling,
-    )
-    return attended[None], None
-
-
-AttentionInterface.register(PACKED_TEXT_ATTENTION, packed_text_attention)

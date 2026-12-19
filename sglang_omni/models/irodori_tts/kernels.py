@@ -6,6 +6,7 @@ Every kernel reads its input once and writes its output once, computing in float
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -22,14 +23,17 @@ except ImportError:
     HAS_TRITON = False
 
 try:
+    from sgl_kernel import gelu_and_mul as sgl_gelu_and_mul
     from sgl_kernel import silu_and_mul as sgl_silu_and_mul
 except ImportError:
+    sgl_gelu_and_mul = None
     sgl_silu_and_mul = None
 
 SNAKE_BLOCK = 1024
 ELEMENTWISE_BLOCK = 1024
-# note (XXXXRT666): sgl_kernel silu_and_mul loads 16-byte vectors per half, so each half must hold a multiple of 8 bf16 values; the speaker encoder's 1996 does not
-SILU_AND_MUL_ALIGNMENT = 16
+# note (XXXXRT666): sgl_kernel silu_and_mul and gelu_and_mul load 16-byte vectors per half, so each half must hold a multiple of 8 bf16 values; the speaker encoder's 1996 does not
+GATED_ACTIVATION_ALIGNMENT = 16
+TWO_PI = 6.283185307179586
 SNAKE_EPSILON = 1e-9
 
 
@@ -243,6 +247,50 @@ if HAS_TRITON:
             mask=mask,
         )
 
+    @triton.jit
+    def half_rotary_kernel(
+        projection_ptr,
+        positions_ptr,
+        projection_row_stride,
+        log2_theta,
+        turn,
+        HEADS: tl.constexpr,
+        HEAD_DIM: tl.constexpr,
+        BLOCK_HEADS: tl.constexpr,
+    ):
+        token = tl.program_id(0).to(tl.int64)
+        position = tl.load(positions_ptr + token).to(tl.float32)
+        heads = tl.arange(0, BLOCK_HEADS)[:, None]
+        pairs = tl.arange(0, HEAD_DIM // 2)[None, :]
+        mask = heads < HEADS
+        frequency = tl.exp2(pairs.to(tl.float32) * (-2.0 / HEAD_DIM) * log2_theta)
+        angle = position * frequency
+        # note (XXXXRT666): reduced to one turn first, since the hardware sine and cosine lose accuracy far from zero
+        angle = angle - turn * tl.floor(angle / turn + 0.5)
+        cos = tl.cos(angle)
+        sin = tl.sin(angle)
+        first = heads * HEAD_DIM + pairs
+        for which in tl.static_range(2):
+            states_ptr = (
+                projection_ptr
+                + token * projection_row_stride
+                + which * HEADS * HEAD_DIM
+            )
+            low = tl.load(states_ptr + first, mask=mask, other=0.0).to(tl.float32)
+            high = tl.load(states_ptr + first + HEAD_DIM // 2, mask=mask, other=0.0).to(
+                tl.float32
+            )
+            tl.store(
+                states_ptr + first,
+                (low * cos - high * sin).to(projection_ptr.dtype.element_ty),
+                mask=mask,
+            )
+            tl.store(
+                states_ptr + first + HEAD_DIM // 2,
+                (high * cos + low * sin).to(projection_ptr.dtype.element_ty),
+                mask=mask,
+            )
+
 else:
     pass
 
@@ -419,12 +467,65 @@ def silu_and_mul(gate_and_up: torch.Tensor) -> torch.Tensor:
         sgl_silu_and_mul is not None
         and gate_and_up.is_cuda
         and gate_and_up.is_contiguous()
-        and gate_and_up.shape[-1] % SILU_AND_MUL_ALIGNMENT == 0
+        and gate_and_up.shape[-1] % GATED_ACTIVATION_ALIGNMENT == 0
     ):
         return sgl_silu_and_mul(gate_and_up)
     else:
         gate, up = gate_and_up.chunk(2, dim=-1)
         return F.silu(gate) * up
+
+
+def gelu_and_mul(input_and_gate: torch.Tensor) -> torch.Tensor:
+    """gelu(input) * gate, with the exact GELU, for a (..., 2 * hidden) tensor holding input then gate."""
+    if (
+        sgl_gelu_and_mul is not None
+        and input_and_gate.is_cuda
+        and input_and_gate.is_contiguous()
+        and input_and_gate.shape[-1] % GATED_ACTIVATION_ALIGNMENT == 0
+    ):
+        return sgl_gelu_and_mul(input_and_gate)
+    else:
+        states, gate = input_and_gate.chunk(2, dim=-1)
+        return F.gelu(states) * gate
+
+
+def half_rotary_(
+    projection: torch.Tensor,
+    positions: torch.Tensor,
+    heads: int,
+    head_dim: int,
+    theta: float,
+) -> None:
+    """Rotate the queries and keys of a packed (N, 3 * heads * head_dim) query/key/value projection in place, pairing each head's first half with its second half."""
+    if not use_triton(projection) or projection.stride(-1) != 1:
+        exponents = torch.arange(
+            0, head_dim, 2, dtype=torch.float32, device=projection.device
+        )
+        angles = positions.float()[:, None] * theta ** (-exponents / head_dim)
+        cos = torch.cat((angles.cos(), angles.cos()), dim=-1)[:, None]
+        sin = torch.cat((angles.sin(), angles.sin()), dim=-1)[:, None]
+        dim = heads * head_dim
+        for offset in (0, dim):
+            states = projection[:, offset : offset + dim].unflatten(
+                -1, (heads, head_dim)
+            )
+            low, high = states.float().chunk(2, dim=-1)
+            rotated = torch.cat((-high, low), dim=-1)
+            states.copy_(states.float() * cos + rotated * sin)
+        return
+    else:
+        pass
+    half_rotary_kernel[(projection.shape[0],)](
+        projection,
+        positions,
+        projection.stride(0),
+        math.log2(theta),
+        TWO_PI,
+        HEADS=heads,
+        HEAD_DIM=head_dim,
+        BLOCK_HEADS=triton.next_power_of_2(heads),
+        num_warps=4,
+    )
 
 
 def snake(hidden_states: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:

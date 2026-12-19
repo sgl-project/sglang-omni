@@ -12,10 +12,9 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import AutoConfig, AutoModel
+from transformers import AutoConfig, PretrainedConfig
 
 from sglang_omni.models.irodori_tts.attention import (
-    PACKED_TEXT_ATTENTION,
     VarlenLayout,
     flash_kernels,
     pack_rows,
@@ -23,6 +22,7 @@ from sglang_omni.models.irodori_tts.attention import (
     varlen_attention,
 )
 from sglang_omni.models.irodori_tts.checkpoint import TextEncoderConfig
+from sglang_omni.models.irodori_tts.kernels import gelu_and_mul, half_rotary_
 from sglang_omni.models.irodori_tts.layers import RMSNorm, SwiGLU, rotary_angles, rotate
 
 # note (XXXXRT666): the latent encoders scale their input projection down by 6, as in training
@@ -149,36 +149,152 @@ class PackedEncoderGraphs:
             return self.run(inputs, layout)
 
 
+class ModernBertEmbeddings(nn.Module):
+    def __init__(self, vocab_size: int, dim: int, eps: float) -> None:
+        super().__init__()
+        self.tok_embeddings = nn.Embedding(vocab_size, dim)
+        self.norm = nn.LayerNorm(dim, eps=eps, bias=False)
+
+    def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
+        return self.norm(self.tok_embeddings(token_ids))
+
+
+class ModernBertAttention(nn.Module):
+    """Self-attention of packed rows; the rotary pairs each head's first half with its second half."""
+
+    def __init__(self, dim: int, heads: int, window: int | None, theta: float) -> None:
+        super().__init__()
+        self.Wqkv = nn.Linear(dim, 3 * dim, bias=False)
+        self.Wo = nn.Linear(dim, dim, bias=False)
+        self.heads = heads
+        self.head_dim = dim // heads
+        self.window = window
+        self.theta = theta
+
+    def forward(
+        self, normed: torch.Tensor, residual: torch.Tensor, layout: VarlenLayout
+    ) -> torch.Tensor:
+        """residual + the attention output, for packed (N, dim) normed states."""
+        projection = self.Wqkv(normed)
+        half_rotary_(
+            projection, layout.positions, self.heads, self.head_dim, self.theta
+        )
+        queries, keys, values = projection.unflatten(
+            -1, (3, self.heads, self.head_dim)
+        ).unbind(dim=1)
+        attended = varlen_attention(
+            queries, keys, values, layout, self.window, self.head_dim**-0.5
+        )
+        # note (XXXXRT666): the residual goes in as the matrix multiplication's addend, so no separate add runs
+        return torch.addmm(residual, attended.flatten(1), self.Wo.weight.t())
+
+
+class ModernBertMLP(nn.Module):
+    def __init__(self, dim: int, hidden_dim: int) -> None:
+        super().__init__()
+        self.Wi = nn.Linear(dim, 2 * hidden_dim, bias=False)
+        self.Wo = nn.Linear(hidden_dim, dim, bias=False)
+
+    def forward(self, normed: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
+        """residual + the gated GELU MLP of packed (N, dim) normed states."""
+        return torch.addmm(residual, gelu_and_mul(self.Wi(normed)), self.Wo.weight.t())
+
+
+class ModernBertLayer(nn.Module):
+    def __init__(
+        self, config: PretrainedConfig, index: int, window: int | None, theta: float
+    ) -> None:
+        super().__init__()
+        dim = int(config.hidden_size)
+        eps = float(config.norm_eps)
+        # note (XXXXRT666): the first layer reads the normed embeddings without a norm of its own
+        self.attn_norm = (
+            nn.Identity() if index == 0 else nn.LayerNorm(dim, eps=eps, bias=False)
+        )
+        self.attn = ModernBertAttention(
+            dim, int(config.num_attention_heads), window, theta
+        )
+        self.mlp_norm = nn.LayerNorm(dim, eps=eps, bias=False)
+        self.mlp = ModernBertMLP(dim, int(config.intermediate_size))
+
+    def forward(
+        self, hidden_states: torch.Tensor, layout: VarlenLayout
+    ) -> torch.Tensor:
+        hidden_states = self.attn(self.attn_norm(hidden_states), hidden_states, layout)
+        return self.mlp(self.mlp_norm(hidden_states), hidden_states)
+
+
+class ModernBert(nn.Module):
+    """ModernBERT over packed rows, with the module names of the transformers model, so the checkpoint's weights load as they are.
+
+    The transformers model ran about 750 kernels per pass (a third of its time in the matrix multiplications and attention); this one runs nine per layer.
+    """
+
+    def __init__(self, config: PretrainedConfig) -> None:
+        super().__init__()
+        if (
+            config.hidden_activation != "gelu"
+            or config.norm_bias
+            or config.attention_bias
+            or config.mlp_bias
+        ):
+            raise ValueError(
+                "Irodori-TTS text backbone expects ModernBERT with GELU and no biases"
+            )
+        else:
+            pass
+        dim = int(config.hidden_size)
+        self.embeddings = ModernBertEmbeddings(
+            int(config.vocab_size), dim, float(config.norm_eps)
+        )
+        # note (XXXXRT666): transformers keeps the half window, which flash attention windows count the same way
+        windows = {
+            "full_attention": None,
+            "sliding_attention": int(config.sliding_window),
+        }
+        self.layers = nn.ModuleList(
+            ModernBertLayer(
+                config,
+                index,
+                windows[layer_type],
+                float(config.rope_parameters[layer_type]["rope_theta"]),
+            )
+            for index, layer_type in enumerate(config.layer_types)
+        )
+        self.final_norm = nn.LayerNorm(dim, eps=float(config.norm_eps), bias=False)
+
+    def forward(self, token_ids: torch.Tensor, layout: VarlenLayout) -> torch.Tensor:
+        """States (N, dim) of packed (N,) token ids."""
+        hidden_states = self.embeddings(token_ids)
+        for layer in self.layers:
+            hidden_states = layer(hidden_states, layout)
+        return self.final_norm(hidden_states)
+
+
 class TextBackbone(nn.Module):
-    """A transformers encoder built from the config stored in the checkpoint; its weights come from the checkpoint."""
+    """The ModernBERT encoder described by the config stored in the checkpoint; its weights come from the checkpoint."""
 
     def __init__(self, text_encoder_config: TextEncoderConfig) -> None:
         super().__init__()
         config_fields = dict(text_encoder_config)
         model_type = config_fields.pop("model_type")
-        assert isinstance(model_type, str)
-        config = AutoConfig.for_model(model_type, **config_fields)
-        self.backbone = AutoModel.from_config(
-            config, attn_implementation=PACKED_TEXT_ATTENTION
-        )
-        self.hidden_size = int(config.hidden_size)
+        assert model_type == "modernbert", model_type
+        self.backbone = ModernBert(AutoConfig.for_model(model_type, **config_fields))
+        self.hidden_size = self.backbone.embeddings.norm.normalized_shape[0]
         self.graphs = PackedEncoderGraphs(self.packed_forward)
 
     def packed_forward(
         self, token_ids: torch.Tensor, layout: VarlenLayout
     ) -> torch.Tensor:
         """States (N, hidden) of packed (N,) token ids."""
-        return self.backbone(
-            input_ids=token_ids[None],
-            position_ids=layout.positions[None],
-            varlen=layout,
-            return_dict=True,
-        ).last_hidden_state[0]
+        return self.backbone(token_ids, layout)
 
     def forward(self, token_ids: torch.Tensor, layout: VarlenLayout) -> torch.Tensor:
         """States (B, L, hidden) of right-padded token rows (B, L), zero at padding."""
         hidden_states = self.graphs(
-            pack_rows(token_ids, layout), layout, self.backbone.dtype
+            pack_rows(token_ids, layout),
+            layout,
+            self.backbone.embeddings.tok_embeddings.weight.dtype,
         )
         return unpack_rows(hidden_states, layout, token_ids.shape[0])
 

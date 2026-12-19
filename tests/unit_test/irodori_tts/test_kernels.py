@@ -145,6 +145,31 @@ def test_silu_and_mul_at_aligned_and_unaligned_widths() -> None:
         )
 
 
+def test_gelu_and_mul() -> None:
+    input_and_gate = torch.randn(37, 2 * 3072, device="cuda", dtype=torch.bfloat16)
+    expected = F.gelu(input_and_gate[:, :3072]) * input_and_gate[:, 3072:]
+    torch.testing.assert_close(
+        kernels.gelu_and_mul(input_and_gate), expected, atol=0.07, rtol=0.02
+    )
+
+
+def test_half_rotary_matches_its_fallback_on_a_projection_view() -> None:
+    heads, head_dim = 12, 64
+    dim = heads * head_dim
+    # note (XXXXRT666): the positions reach past 128, where the angles wrap many turns
+    positions = torch.cat((torch.arange(300), torch.arange(57))).cuda()
+    for theta in (10000.0, 160000.0):
+        projection = torch.randn(
+            positions.shape[0], 3 * dim, device="cuda", dtype=torch.bfloat16
+        )
+        expected = projection.clone().cpu().float()
+        kernels.half_rotary_(expected, positions.cpu(), heads, head_dim, theta)
+        kernels.half_rotary_(projection, positions, heads, head_dim, theta)
+        torch.testing.assert_close(
+            projection.float().cpu(), expected, atol=0.02, rtol=0.01
+        )
+
+
 def test_snake() -> None:
     hidden = torch.randn(2, 96, 5000, device="cuda")
     alpha = torch.rand(1, 96, 1, device="cuda") + 0.5
