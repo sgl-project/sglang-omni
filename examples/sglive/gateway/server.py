@@ -25,6 +25,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
 from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, instant, route_request
 from playwright.async_api import async_playwright
@@ -139,6 +140,8 @@ class Gateway:
             "cached_tokens": [],
             "context_characters": [],
         }
+        self.listen_ahead = ListenAhead(self) if LISTEN_AHEAD else None
+        self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
 
     async def broadcast(self, event: dict) -> None:
         text = json.dumps(event, ensure_ascii=False, default=str)
@@ -243,6 +246,8 @@ class Gateway:
             self.speech.clear()
             self.preroll.clear()
             self.silence_s = 0.0
+            if self.listen_ahead:
+                self.listen_ahead.reset()
         if self.executor:
             self.executor.stopped.set()
         if self.pending_confirm and not self.pending_confirm.done():
@@ -300,6 +305,8 @@ class Gateway:
         self.speech.clear()
         self.preroll.clear()
         self.silence_s = 0.0
+        if self.listen_ahead:
+            self.listen_ahead.reset()
         final = asyncio.Event()
         final.set()
         self.pending = asyncio.create_task(self.handle_utterance(text, received, final))
@@ -311,6 +318,7 @@ class Gateway:
         *,
         vision: bool,
         executor: Executor | None = None,
+        draft=None,
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
@@ -318,6 +326,8 @@ class Gateway:
             await self.stop("superseded", since)
             if self.pending is not asyncio.current_task():
                 raise asyncio.CancelledError
+        if self.listen_ahead:
+            self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
         self.task_target = self.input_target, self.input_focus
         self.pending = None
@@ -401,7 +411,7 @@ class Gateway:
                 )
                 run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
-                route = await route_request(
+                routing = route_request(
                     self.http,
                     EXECUTOR_URL,
                     EXECUTOR_MODEL,
@@ -410,6 +420,11 @@ class Gateway:
                     await self.tabs.describe(),
                     VOCABULARY,
                 )
+                draft = None
+                if self.listen_ahead:
+                    draft, route = await self.listen_ahead.route(text, routing)
+                else:
+                    route = await routing
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
@@ -421,8 +436,18 @@ class Gateway:
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
+                # Note (Jiaxin Deng): the speculative step was planned on the screen before the draft's action.
+                if draft is not None and run:
+                    executor.stopped.set()
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+                    executor = run = None
                 await self.begin_task(
-                    text, since, vision=look, executor=executor if look else None
+                    text,
+                    since,
+                    vision=look,
+                    executor=executor if look else None,
+                    draft=draft,
                 )
                 if not run:
                     task = self.look_task(text)
@@ -431,6 +456,8 @@ class Gateway:
                     {"type": "task", "text": text, "route": route["action"]}
                 )
                 if look:
+                    if draft is not None:
+                        task += await self.listen_ahead.perform(self.executor, draft)
                     if run:
                         adopted.set()
                     if await (run or self.executor.run(task)) == IGNORED:
@@ -536,7 +563,7 @@ class Gateway:
             }
         )
 
-    async def transcribe(self, pcm: bytes) -> str:
+    async def transcribe(self, pcm: bytes, sample: str = "asr_ms") -> str:
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
             wav.setnchannels(1)
@@ -550,7 +577,7 @@ class Gateway:
             data={"model": ASR_MODEL},
         )
         text = reply.raise_for_status().json().get("text", "").strip()
-        self.record("asr_ms", (time.perf_counter() - started) * 1000)
+        self.record(sample, (time.perf_counter() - started) * 1000)
         return text
 
     async def on_mic(self, pcm: bytes) -> None:
@@ -580,6 +607,10 @@ class Gateway:
                 self.pending = None
             self.speech.append(pcm)
             self.silence_s = 0.0
+            if self.partials:
+                if starting:
+                    self.listen_ahead.reset()
+                self.partials.feed(self.speech, len(self.speech) * seconds)
             if starting:
                 await self.broadcast({"type": "speech_started"})
         elif not self.speech:
