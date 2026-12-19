@@ -76,7 +76,7 @@ One generation covers at most 60 s. A text with more than `--preprocessing.facto
 
 The chunks are generated side by side and returned as one waveform, each chunk's trailing silence trimmed and 0.3 s of silence put between chunks. Every chunk keeps the request's reference audio and captions. Without reference audio (a free voice or a Voice caption), the first chunk is generated first and the others take its voice as their reference, so the voice does not change partway through; the request then takes about one chunk's time longer.
 
-On an H200, a 998-character Japanese story sent as one request came back in 0.86 to 0.92 s as 211 to 230 s of audio, in 12 chunks (0.94 to 1.08 s the first time, when the CUDA graphs for its sizes were captured). Its Whisper character error rate, chunk by chunk, was 4.4% when cloned, 4.2% with a Voice caption and 4.5% with a free voice. The original implementation, given the whole story, stops at 60 s (75% to 89% character error rate against the full text). Given the same 12 chunks, it took 7.1 to 13.3 s one after another and 3.1 to 3.5 s as one batch, with 4.4%, 3.7% and 4.3%.
+On an H200, a 998-character Japanese story sent as one request came back in 0.54 to 0.62 s as 211 to 228 s of audio, in 12 chunks (0.58 to 0.68 s the first time, when the CUDA graphs for its sizes were captured). Its Whisper character error rate, chunk by chunk, was 4.4% when cloned, 4.3% to 4.4% with a Voice caption and 4.5% to 4.8% with a free voice. The original implementation, given the whole story, stops at 60 s (75% to 89% character error rate against the full text). Given the same 12 chunks, it took 7.1 to 13.3 s one after another and 3.1 to 3.5 s as one batch, with 4.4%, 3.7% and 4.3%.
 
 The first 121 and 221 characters of the story (24 to 51 s of audio) were generated in one pass. Over the three voice modes, their Whisper character error rate was 5.2% on average, against 6.1% when the same texts were split. Without reference audio the request no longer waits for a first chunk, so it took 0.13 to 0.22 s against 0.16 to 0.26 s; cloned, it took 0.14 and 0.22 s against 0.13 and 0.21 s. At concurrency 8 on 200-character texts, throughput was the same either way (6.1 requests per second). Texts whose predicted length exceeds 60 s, such as the first 340 or 407 characters or the whole story, are split as before; the whole text is encoded once to get its estimate, which added about 0.01 to 0.02 s to the story.
 
@@ -109,18 +109,18 @@ Requests join and leave the running batch between any two Euler steps, so a new 
 
 ## Performance
 
-80 Japanese texts drawn from the Common Voice 8.0 and JSUT basic5000 test sets (6 to 71 characters, 4.6 s of audio on average), a third each as free voice, Voice and Style captions, and cloning from eight Common Voice clips, on one H200. SGLang-Omni ran on a fresh server with closed-loop HTTP clients; at each concurrency, one untimed pass over the set came before the timed requests (80, or four per client when that is more). The original implementation ([Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS) at `aeff593`) has no server, so it ran in process, without HTTP: one request at a time, or with the texts grouped by its batch compatibility key into batches of at most the concurrency, each batch once untimed first. Its latency is the time of the batch a request was in. Both ran the transformer in bfloat16; the original's codec ran in float32, which is faster for it than bfloat16.
+80 Japanese texts drawn from the Common Voice 8.0 and JSUT basic5000 test sets (6 to 71 characters, 4.6 s of audio on average), a third each as free voice, Voice and Style captions, and cloning from eight Common Voice clips, on one H200. SGLang-Omni ran with its defaults (the fast decoder and FP8 projections from 1024 packed frames) on two fresh servers with closed-loop HTTP clients, and the table gives their mean; at each concurrency, one untimed pass over the set came before the timed requests (80, or four per client when that is more). The original implementation ([Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS) at `aeff593`) has no server, so it ran in process, without HTTP: one request at a time, or with the texts grouped by its batch compatibility key into batches of at most the concurrency, each batch once untimed first. Its latency is the time of the batch a request was in. It ran the transformer in bfloat16 and the DACVAE decoder in float32, which is faster for it than bfloat16.
 
 | Concurrency | SGLang-Omni requests per second | SGLang-Omni mean / P95 latency | Original requests per second | Original mean latency |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 23.1 | 0.042 / 0.053 s | 2.41 (1.33 without its CUDA graph option) | 0.41 s (0.75 s) |
-| 4 | 41.1 | 0.096 / 0.138 s | 5.73 | 0.65 s |
-| 16 | 55.5 | 0.27 / 0.37 s | 7.75 | 1.74 s |
-| 32 | 66.3 | 0.46 / 0.52 s | 8.14 | 2.62 s |
-| 64 | 70.7 | 0.85 / 1.07 s | – | – |
+| 1 | 24.6 | 0.039 / 0.048 s | 2.41 (1.33 without its CUDA graph option) | 0.41 s (0.75 s) |
+| 4 | 52.3 | 0.074 / 0.106 s | 5.73 | 0.65 s |
+| 16 | 77.9 | 0.20 / 0.25 s | 7.75 | 1.74 s |
+| 32 | 99.3 | 0.31 / 0.34 s | 8.14 | 2.62 s |
+| 64 | 104.3 | 0.58 / 0.67 s | – | – |
 
-At concurrency 64, half the requests wait for one of the 32 running slots. The original's largest compatible group in this set has 27 texts, so its batches of 64 would be those of 32. The Whisper character error rate was 9.68% for SGLang-Omni and 9.99% for the original run one request at a time, with the same mean length.
+At concurrency 64, half the requests wait for one of the 32 running slots. The original's largest compatible group in this set has 27 texts, so its batches of 64 would be those of 32. The Whisper character error rate was 9.5% for SGLang-Omni (9.2% and 9.8% on the two servers) and 9.99% for the original run one request at a time, with the same mean length.
 
-With `Aratako/Irodori-TTS-v5-Small-MF` on 16 longer texts (8.2 s of audio on average, free voice and cloning), SGLang-Omni served 28.8 requests per second at concurrency 1 (0.033 s mean latency) and 94.4 at concurrency 16 (0.15 s); the original served 5.41 one at a time (0.18 s) and 10.5 in batches of up to 16 (0.42 s).
+With `Aratako/Irodori-TTS-v5-Small-MF` on 16 longer texts (8.2 s of audio on average, free voice and cloning), SGLang-Omni served 36.0 requests per second at concurrency 1 (0.025 s mean latency) and 153 at concurrency 16 (0.095 s), with a Whisper character error rate of 3.4% and 4.1%; the original served 5.41 one at a time (0.18 s) and 10.5 in batches of up to 16 (0.42 s).
 
 On an RTX 5090, an earlier version (before the encoder CUDA graphs, the fused residual and decoder kernels, the channels-last decoder, the bfloat16 decoder default and the packed batching) served 10.0 requests per second at concurrency 1 with every text new to the server (0.10 s mean latency) and 15.0 at concurrency 32 (2.07 s).
