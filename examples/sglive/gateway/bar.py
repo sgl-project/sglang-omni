@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import signal
 import subprocess
@@ -18,6 +19,9 @@ LINE_CHARACTERS = 120
 QUEUED_LINES = 256
 EXIT_SECONDS = 2.0
 READY = "Ready"
+LOOKING = "Looking at the screen…"
+# Each step of a screen task on its own line; with STATUS_BAR_STEPS=0 the bar holds one line until the task ends.
+SHOW_STEPS = os.environ.get("STATUS_BAR_STEPS") != "0"
 VOICE_TITLE = "LIVE VOICE"
 # The look both windows draw, in points: a card for the voice above a capsule for the agent.
 WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
@@ -101,10 +105,14 @@ class Bar:
             self.is_hearing = False
         elif kind == "task":
             self.is_looking = event["route"] == "look"
-            self.phase, self.status = Phase.WORKING, "Looking at the screen…"
+            self.phase, self.status = Phase.WORKING, LOOKING
         elif kind == "action" and self.is_looking:
             self.phase = Phase.WORKING
-            self.status = f"Step {event['step'] + 1} · {describe(event['action'])}"
+            self.status = (
+                f"Step {event['step'] + 1} · {describe(event['action'])}"
+                if SHOW_STEPS
+                else LOOKING
+            )
         elif kind == "action":
             self.phase, self.status = Phase.IDLE, f"✓ {describe(event['action'])}"
         elif kind == "confirm_request":
