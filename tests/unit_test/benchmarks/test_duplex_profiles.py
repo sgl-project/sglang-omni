@@ -14,6 +14,7 @@ import websockets
 from websockets.asyncio.server import ServerConnection
 
 from benchmarks.duplex.artifacts import replay_run
+from benchmarks.duplex.matched_replay import replay_peer
 from benchmarks.duplex.oracle import evaluate_trace
 from benchmarks.duplex.v15_audio import reconstruct_output
 from benchmarks.duplex.v15_runner import run_samples
@@ -412,3 +413,62 @@ def test_minicpmo_pair_capture_and_replay(tmp_path: Path) -> None:
     assert samples == [320, 320]
     assert all(v["status"] == "transcribed" for v in result["variants"])
     assert result["run"]["kind"] == "full-duplex-bench-v1.5-paired"
+
+
+@pytest.mark.parametrize("mode", ["healthy", "cancelled", "missing", "text"])
+def test_peer_must_send_partial_input_through_one_audio_unit(
+    tmp_path: Path, mode: str
+) -> None:
+    pcm = bytes([42, 0]) * 1281
+    session = {
+        "model": "mini",
+        "output_modalities": ["audio"],
+        "audio": {
+            "input": {"format": {"type": "audio/pcm", "rate": 16000}},
+            "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+        },
+        "turn_detection": None,
+        "playback_commit_policy": "ack_only",
+        "overlap_policy": "listen_only",
+    }
+    sent = []
+
+    async def handler(ws: ServerConnection) -> None:
+        grant = json.loads(await ws.recv())["session"]
+        grant["modalities"] = ["text" if mode == "text" else "audio"]
+        await ws.send(json.dumps({"type": "session.updated", "session": grant}))
+        async for frame in ws:
+            event = json.loads(frame)
+            if event["type"] == "session.close":
+                await ws.send(
+                    json.dumps({"type": "session.closed", "reason": "client_close"})
+                )
+                return
+            else:
+                sent.append(base64.b64decode(event["audio"]))
+            end_ms = sum(map(len, sent)) // 32
+            completed = end_ms == 1000 and mode != "missing"
+            decision = "cancelled" if mode == "cancelled" else "listen"
+            receipt = {
+                "type": "input_audio_buffer.processed",
+                "trigger": "input_audio_buffer.append",
+                "input_index": len(sent),
+                "audio_end_ms": end_ms,
+                "unit_end_ms": 1000 if completed else 0,
+                "units": [{"decision": decision, "end_ms": 1000}] if completed else [],
+            }
+            await ws.send(json.dumps(receipt))
+
+    async def exercise() -> None:
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            await replay_peer(f"ws://127.0.0.1:{port}", tmp_path, pcm, session, 5)
+
+    if mode == "healthy":
+        asyncio.run(exercise())
+        assert sent == [pcm[:2560], pcm[2560:], bytes(32000 - len(pcm))]
+        receipts = json.loads((tmp_path / "input-send-receipts.json").read_text())
+        assert len(receipts["appends"]) == 2
+    else:
+        with pytest.raises(ValueError, match="grant|processing failed"):
+            asyncio.run(exercise())
