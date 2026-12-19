@@ -27,7 +27,7 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
-from typing import Any, Callable, Generic, Literal
+from typing import Any, Callable, Generic, Literal, cast
 
 import sglang.srt.runtime_context as runtime_context
 import torch
@@ -5410,10 +5410,10 @@ class OmniScheduler(Generic[RequestDataT]):
                 if abort_all_requests:
                     num_paused = len(self.abort_all_requests())
                 else:
-                    active_request_ids = self.active_request_ids()
-                    if active_request_ids and not self.can_update_active_requests(
+                    active_request_ids = self.weight_update_blockers(
                         previous_pause_state
-                    ):
+                    )
+                    if active_request_ids:
                         if not keep_pause and not previous_pause_state:
                             self.pause_state.resume()
                         else:
@@ -5650,6 +5650,19 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
         return sorted(request_ids)
+
+    def weight_update_blockers(self, previously_paused: bool) -> list[str]:
+        """All TP ranks must agree before any rank starts updating weights."""
+        if self.can_update_active_requests(previously_paused):
+            local: list[str] = []
+        else:
+            local = self.active_request_ids()
+        if self.tp_size == 1:
+            return local
+        else:
+            # note (zhumengzhiren): Only the entry rank owns deferred results. Even an idle follower participates.
+            gathered = cast(list[list[str]], self.tp_all_gather_objects(local))
+            return sorted({rid for requests in gathered for rid in requests})
 
     def can_update_active_requests(self, previously_paused: bool | None = None) -> bool:
         engine_paused = (
