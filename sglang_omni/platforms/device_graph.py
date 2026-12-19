@@ -287,8 +287,8 @@ class XpuDeviceGraphBackend:
 def freeze_gc_for_capture() -> Iterator[None]:
     """Suspend automatic cyclic GC during graph capture.
 
-    Preserve the caller's GC state and leave the permanent
-    generation unchanged.
+    Preserve the caller's GC state without explicitly freezing
+    or unfreezing the heap.
     """
     if not gc.isenabled():
         yield
