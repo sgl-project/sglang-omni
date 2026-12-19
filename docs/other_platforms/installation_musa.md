@@ -149,3 +149,64 @@ PY
 ```
 
 Check that `devices` is greater than zero and that both SGLang packages import.
+
+<a id="sglive"></a>
+
+## SGLive (voice computer use, two S5000s)
+
+SGLive's default cascade runs on MUSA without MUSA-specific SGLive code. Serve
+Qwen3-ASR-1.7B and Qwen3.8-27B on separate 80 GiB MTT S5000 cards, then run the
+CPU gateway from the [SGLive cookbook](../cookbook/sglive.md). The optional
+MiniCPM-o full-duplex front is not covered by this recipe.
+
+This recipe requires an SGLang-Omni build with Python 3.10 and Qwen3-ASR MUSA
+support, and an SGLang MUSA base image with the vision-attention and Qwen3.8
+Gated DeltaNet fixes. The SGLang `v1.0.0` image built above does not include
+those fixes yet.
+
+Start one container per model so each service sees one MUSA device. Run these
+in two terminals on the same host. Both containers use host networking so a
+gateway on the same host can reach their loopback ports.
+
+```bash
+docker run --rm \
+  --runtime=mthreads \
+  --network=host \
+  --env MTHREADS_VISIBLE_DEVICES=0 \
+  --env MTHREADS_DRIVER_CAPABILITIES=all \
+  --env HF_HOME=/cache/huggingface \
+  -v ~/.cache/huggingface:/cache/huggingface \
+  --shm-size=32g \
+  sglang-omni:main-musa520-s5000 \
+  sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B \
+  --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25
+
+docker run --rm \
+  --runtime=mthreads \
+  --network=host \
+  --env MTHREADS_VISIBLE_DEVICES=1 \
+  --env MTHREADS_DRIVER_CAPABILITIES=all \
+  --env HF_HOME=/cache/huggingface \
+  -v ~/.cache/huggingface:/cache/huggingface \
+  --shm-size=32g \
+  sglang-omni:main-musa520-s5000 \
+  python3 -m sglang.launch_server --model-path Qwen/Qwen3.8-27B \
+  --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85
+```
+
+Wait for both services before starting the gateway:
+
+```bash
+curl -fsS http://127.0.0.1:28902/health -o /dev/null
+curl -fsS http://127.0.0.1:28903/health -o /dev/null
+```
+
+Then follow the [gateway instructions](../cookbook/sglive.md#start-the-gateway)
+and use the SSH tunnel to open `http://127.0.0.1:8900/`. The gateway runs on
+CPU and needs no MUSA changes. Leave `FRONT_WS` unset for the two-model cascade.
+
+Validated on two 80 GiB MTT S5000 cards with MUSA 5.2 and PyTorch
+2.11.0.post1+musa5.2.0 using the fixes above. Qwen3-ASR-1.7B transcribed two
+SGLive test clips, Qwen3.8-27B returned an expected chat completion, and the
+gateway served its page and accepted a WebSocket connection. The MiniCPM-o
+front, `DESKTOP=1`, and tensor-parallel Qwen3.8 were not validated.
