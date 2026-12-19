@@ -21,6 +21,8 @@ asr/openai asr
 asr/openai core
 compose lang
 compose snippet
+datadir settings
+datadir store
 datadir store/sqlitestore
 deliver helper/proto
 dict store
@@ -31,6 +33,8 @@ dsp vad
 fileasr asr
 fileasr historyapi
 fileasr meeting
+harness appbundle
+harness foldersnap
 helper core
 helper helper/proto
 helper/helpertest helper/proto
@@ -130,3 +134,13 @@ local speaker
 meeting speaker
 providers speaker
 speakerrt speaker
+transfer appctx
+transfer datadir
+transfer dict
+transfer hotkey
+transfer llm
+transfer providers
+transfer settings
+transfer snippet
+transfer store
+transfer store/sqlitestore

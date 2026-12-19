@@ -526,7 +526,8 @@ def serve(
     ] = "0.0.0.0",
     port: Annotated[int, typer.Option(help="Server bind port (default: 8000).")] = 8000,
     model_name: Annotated[
-        str, typer.Option(help="Model name for /v1/models (default: pipeline name).")
+        str | None,
+        typer.Option(help="Model name for /v1/models (default: pipeline name)."),
     ] = None,
     allowed_local_media_path: Annotated[
         str | None,

@@ -179,8 +179,10 @@ class Settings:
         cache_root = self.fdb_work / "cache" / f"gpu-{self.gpu}"
         assignments = {
             "SGLANG_CACHE_DIR": cache_root / "sglang",
+            "SGLANG_JIT_CACHE_DIR": cache_root / "sglang" / "jit",
             "TRITON_CACHE_DIR": cache_root / "triton",
             "TORCHINDUCTOR_CACHE_DIR": cache_root / "inductor",
+            "FLASHINFER_WORKSPACE_BASE": cache_root / "sglang",
             "CUDA_CACHE_PATH": cache_root / "nv",
             "HF_MODULES_CACHE": cache_root / "hf-modules",
             "NEMO_CACHE_DIR": cache_root / "nemo",

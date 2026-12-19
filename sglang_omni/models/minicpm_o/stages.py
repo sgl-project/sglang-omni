@@ -64,7 +64,11 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.scheduling.stage_cache import (
+    PROCESS_STAGE_CACHES,
+    StageOutputCache,
+    stage_cache_scope,
+)
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -84,11 +88,13 @@ def encoder_output_cache(
     stage_name: str,
 ) -> StageOutputCache[dict[str, torch.Tensor]]:
     """Return the process-wide encoder cache, so every stage sees the same entries."""
-    return StageOutputCache(
-        max_size=ENCODER_CACHE_MAX_ENTRIES,
-        max_bytes=ENCODER_CACHE_MAX_BYTES,
-        cache_device="cpu",
-    )
+    with stage_cache_scope(PROCESS_STAGE_CACHES):
+        return StageOutputCache(
+            max_size=ENCODER_CACHE_MAX_ENTRIES,
+            max_bytes=ENCODER_CACHE_MAX_BYTES,
+            cache_device="cpu",
+            name=f"{stage_name}_outputs",
+        )
 
 
 def create_preprocessing_executor(
@@ -307,8 +313,6 @@ def prepare_talker_draft(
     Returns the KV tokens each request reserves past its own for verify windows, and the
     copy, which the caller removes once the talker has loaded the draft.
     """
-    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
-
     algorithm = SpeculativeAlgorithm.from_string(overrides["speculative_algorithm"])
     draft_model_path = overrides.get("speculative_draft_model_path")
     if not algorithm.is_dspark():
