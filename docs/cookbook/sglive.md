@@ -32,6 +32,8 @@ screen should be operated:
 ssh -N -L 28902:127.0.0.1:28902 -L 28903:127.0.0.1:28903 <gpu-box>
 ```
 
+For Intel GPUs, follow the [SGLive XPU recipe](../other_platforms/installation_xpu.md#sglive-voice-computer-use-six-xpus): 24 GB cards need six of them.
+
 ## Start the gateway
 
 On the machine whose screen should be operated:
