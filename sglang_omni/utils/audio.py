@@ -318,6 +318,22 @@ def audio_request_timeout() -> int:
     return timeout
 
 
+def load_audio_with_sample_rate(
+    source: bytes | str, *, source_name: str = "audio", mono: bool = True
+) -> tuple[torch.Tensor, int]:
+    """Decode bytes or a local file to channels by samples at the native rate."""
+    audio, sample_rate = load_with_torchaudio(source, source_name=source_name)
+    if audio.ndim == 1:
+        audio = audio.unsqueeze(0)
+    else:
+        pass
+    if mono and audio.ndim == 2 and audio.shape[0] > 1:
+        audio = audio.mean(dim=0, keepdim=True)
+    else:
+        pass
+    return audio.to(torch.float32), int(sample_rate)
+
+
 def load_audio(
     source: object,
     source_name: str = "audio",
@@ -364,23 +380,16 @@ def load_audio(
                 pass
         else:
             pass
-        audio, sample_rate = load_with_torchaudio(source, source_name=source_name)
-    elif isinstance(source, str):
-        audio, sample_rate = load_with_torchaudio(source, source_name=source_name)
-    else:
+    elif not isinstance(source, str):
         raise ValueError(
             f"Unsupported {source_name} audio input: {type(source).__name__}"
         )
+    else:
+        pass
 
-    if audio.ndim == 1:
-        audio = audio.unsqueeze(0)
-    else:
-        pass
-    if mono and audio.ndim == 2 and audio.shape[0] > 1:
-        audio = audio.mean(dim=0, keepdim=True)
-    else:
-        pass
-    audio = audio.to(torch.float32)
+    audio, sample_rate = load_audio_with_sample_rate(
+        source, source_name=source_name, mono=mono
+    )
     if trim_top_db is not None:
         import librosa
 
