@@ -52,6 +52,14 @@ class PinnedDraft:
 
 DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
     PinnedDraft(
+        model_path="Zyphra/ZONOS3-Small",
+        stage="tts_engine",
+        algorithm="DFLASH",
+        draft_model_path="wilsonzheng0327/Zonos3-Small-DFlash2-draft",
+        draft_model_revision="f576061e9e490446af5a94b2ee04cb9061f77f20",
+        license=None,
+    ),
+    PinnedDraft(
         model_path="inclusionAI/Ming-3.0-asr-tiny",
         stage="thinker",
         algorithm="NEXTN",

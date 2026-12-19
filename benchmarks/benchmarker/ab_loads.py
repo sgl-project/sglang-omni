@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The workloads a speculative sweep can run, and how each client's results become load measurements."""
+"""How each benchmark family runs as one side of an ab comparison, and how its results become load measurements."""
 
 from __future__ import annotations
 
@@ -9,8 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.results import read_results
 from benchmarks.metrics.speculative import AccuracyMetric, LoadMeasurement
+from benchmarks.tasks.asr import CHARACTER_ERROR_LANGUAGES
+from benchmarks.tasks.omni_understanding import VIDEO_LOADERS
 
 HOST = "127.0.0.1"
 
@@ -33,9 +36,11 @@ class TranscribeDiarizeWorkload:
 
 @dataclass(frozen=True, kw_only=True)
 class OmniWorkload:
-    """A registered omni benchmark, streamed so first text is timed; run once per concurrency like transcribe-diarize."""
+    """A registered omni benchmark, run once per concurrency like transcribe-diarize, and streamed to time first text where its request can stream."""
 
     benchmark: str
+    # note (wilsonzheng0327): the video requests have no streamed form, so their comparison has no first-output column.
+    stream: bool = True
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -46,54 +51,45 @@ class TtsWorkload:
     error_rate: Literal["WER", "CER"]
 
 
-WORKLOADS: dict[
-    str, AsrWorkload | TranscribeDiarizeWorkload | TtsWorkload | OmniWorkload
-] = {
-    "omni-mmmu": OmniWorkload(benchmark="omni/mmmu"),
-    "omni-mmsu": OmniWorkload(benchmark="omni/mmsu"),
-    "tts-seedtts-en": TtsWorkload(
-        benchmark="tts/seedtts-en",
-        error_rate="WER",
-    ),
-    "tts-seedtts-zh": TtsWorkload(
-        benchmark="tts/seedtts-zh",
-        error_rate="CER",
-    ),
-    # note (wilsonzheng0327): two copies of one clip sent together are prefilled as one batch, which hides the wait of a request that arrives alone. The names keep these runs apart from earlier ones over every SeedTTS row.
-    "seedtts-en-unique-clips": AsrWorkload(
-        benchmark="asr/seedtts-en",
-        client_arguments=("--inputs", "unique"),
-        error_rate="WER",
-    ),
-    "seedtts-zh-unique-clips": AsrWorkload(
-        benchmark="asr/seedtts-zh",
-        client_arguments=("--inputs", "unique"),
-        error_rate="CER",
-    ),
-    "longlibriheavy-30": AsrWorkload(
-        benchmark="asr/longlibriheavy-30",
-        client_arguments=(),
-        error_rate="WER",
-    ),
-    "longlibriheavy-60": AsrWorkload(
-        benchmark="asr/longlibriheavy-60",
-        client_arguments=(),
-        error_rate="WER",
-    ),
-    "meanwhile": AsrWorkload(
-        benchmark="asr/meanwhile",
-        client_arguments=(),
-        error_rate="WER",
-    ),
-    "pipecat-stt": AsrWorkload(
-        benchmark="asr/pipecat-stt",
-        client_arguments=(),
-        error_rate="WER",
-    ),
-    "movies800times": TranscribeDiarizeWorkload(benchmark="asr/movies800times"),
-    "aishell4-long": TranscribeDiarizeWorkload(benchmark="asr/aishell4-long"),
-    "googletime": TranscribeDiarizeWorkload(benchmark="asr/googletime"),
-}
+Workload = AsrWorkload | TranscribeDiarizeWorkload | TtsWorkload | OmniWorkload
+
+
+def workload_for(benchmark_id: str, *, inputs: str | None = None) -> Workload:
+    """How a registered benchmark is run and read as one side of a comparison."""
+    benchmark = BENCHMARKS[benchmark_id]
+    language = benchmark.dataset.language
+    is_character_scored = language in CHARACTER_ERROR_LANGUAGES
+    is_transcribe_diarize = benchmark.dataset.loader == "transcribe_diarize"
+    if inputs is not None and (benchmark.family != "asr" or is_transcribe_diarize):
+        raise ValueError(
+            f"--inputs applies to the single-speaker ASR benchmarks, not {benchmark_id}"
+        )
+    elif benchmark.family == "tts":
+        return TtsWorkload(
+            benchmark=benchmark_id, error_rate="CER" if is_character_scored else "WER"
+        )
+    elif benchmark.family == "talker":
+        raise ValueError(
+            f"{benchmark_id} has no comparison yet; the TTS and understanding benchmarks do"
+        )
+    elif benchmark.family == "omni":
+        return OmniWorkload(
+            benchmark=benchmark_id,
+            stream=benchmark.dataset.loader not in VIDEO_LOADERS,
+        )
+    elif is_transcribe_diarize:
+        return TranscribeDiarizeWorkload(benchmark=benchmark_id)
+    elif language is None:
+        raise ValueError(
+            f"{benchmark_id} needs a language per run, which a comparison cannot set"
+        )
+    else:
+        # note (wilsonzheng0327): two copies of one clip sent together are prefilled as one batch, which hides the wait of a request that arrives alone; --inputs unique sends each clip once.
+        return AsrWorkload(
+            benchmark=benchmark_id,
+            client_arguments=("--inputs", inputs) if inputs is not None else (),
+            error_rate="CER" if is_character_scored else "WER",
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -221,7 +217,11 @@ def measure_each_concurrency(
                 "--warmup",
                 str(concurrency if settings.warmup else 0),
                 # note (wilsonzheng0327): omni loads are streamed for first text and sample GPU memory, as their sweep always did.
-                *(["--stream", "--monitor"] if is_omni else ["--no-monitor"]),
+                *(
+                    [*(["--stream"] if workload.stream else []), "--monitor"]
+                    if is_omni
+                    else ["--no-monitor"]
+                ),
                 *(
                     ["--max-samples", str(settings.max_samples)]
                     if settings.max_samples is not None
@@ -276,8 +276,8 @@ def measure_each_concurrency(
                         or first_output_p95.n < len(load.repeats)
                         else []
                     )
-                    if is_omni
-                    else []
+                    if is_omni and workload.stream
+                    else (["No scored samples"] if is_omni and load.scored == 0 else [])
                 ),
             )
         )
