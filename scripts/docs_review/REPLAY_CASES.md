@@ -68,7 +68,10 @@ A comment is a defect when its own text asserts one of these:
    support list names every model the page documents; links resolve after
    the merge; a platform section keeps the layout of its siblings. Treat
    the violation as a defect under the rule it breaks; the convention is
-   what the reviewer's skill or memory has to learn.
+   what the reviewer's skill or memory has to learn. A support list that
+   says which models serve end to end does not have to name a model that
+   was validated only as a stage or offline. A new page missing from every
+   toctree is a nit, because the build only warns.
 
 Everything else the reviewer asked for, such as extra rationale, another
 measurement or a wording preference, is a nit or a skip. When unsure
@@ -137,7 +140,9 @@ evidence, and the judge's verdict when the run had one. A person sets
 `decision` to `defect` (a real defect: it joins the case as a labeled
 defect and counts as caught from then on), `nit` (counts neither way) or
 `reject` (recorded as a `skip`, so the same finding is a known false
-positive and is not asked again), and then
+positive and is not asked again) or `duplicate` with `duplicate_of` set to
+a defect of the same case (its lines become another anchor of that label),
+and then
 
 ```
 python -m scripts.review_docs apply-findings --cases scripts/docs_review/replay_cases \
@@ -201,10 +206,17 @@ The id of a label says who found it, so a figure can be traced back:
 
 | id | source |
 | --- | --- |
-| `c<comment id>` | an inline human review comment on the pull request, adjudicated under the criteria above |
+| `c<comment id>` | an inline review comment on the pull request, adjudicated under the criteria above; `origin` says whether a person, an automated reviewer or a reply raised it |
 | `f<finding id>` | a reviewer finding no human had commented on, confirmed by a person through `apply-findings`; 12 of the 15 findings adjudicated by estellaliu233 for #5254 are defects, one a nit and two rejected |
 | `p<number>` | a regression probe recorded before the #5331 run: the problem a person expected the reviewer to find, read from the code at the pinned revision |
+| `k<number>` | from v1.2: a problem found while checking a candidate control case against the code |
+| `g<name>` | from v1.2: a gap found by the ground-truth integrity review, such as the same defect in a row no one commented on |
 | `wheel-lacks-launch-yaml` | the original trial finding on #4286 |
+
+The `f`, `k` and `g` labels added after v1 were decided by a person after
+an AI-assisted check of the code at the pinned revision. They are not
+independent blind reviews. Comments by automated reviewers were held to
+the same standard as human ones.
 
 A label on another revision of the same pull request is carried to a
 `-dev30` case when its lines appear there unchanged and exactly once; the
@@ -234,6 +246,28 @@ A run is reproducible from what it records:
   finding catches at most one defect, and a second finding on a caught
   defect is not counted again. A finding on a nit counts neither way;
   every other finding is a false positive until a person reviews it.
+- **Duplicates.** A defect that shows in several places is one label with
+  `additional_anchors`. A finding on any of them catches the defect, and
+  the defect counts once. Anchors belong to one case: the same defect at
+  another revision needs its own label there. A model missing from the
+  supported-model lists is one defect with up to three places: the recipe
+  the pull request adds, the Support status note and the README row.
+- **Tolerance.** Lines must overlap; the tolerance is 0. Figures at plus or
+  minus 5 lines may be reported as an aid and are never the official ones.
+- **Scope (from v1.2).** What counts is whether the pull
+  request caused the problem, not whether the lines are in its diff.
+  Documentation that its code or configuration change made outdated is a
+  defect, also in a file it did not change. A problem that was already
+  there at base and whose cause the pull request did not touch is a `nit`
+  whose note says it predates the pull request, also when the text was
+  moved or reformatted; it counts neither way. When base and head do not
+  show which of the two it is, the label is a `nit` whose note says
+  pending verification. This rule was adopted for v1.2 by the benchmark
+  owner; the team has not confirmed it yet. The v1 labels in this
+  repository were decided before it.
+- **Failures.** A case whose review failed is incomplete, is left out of
+  the figures and is listed with its cause. Report how many cases
+  completed next to every figure.
 - **Figures.** Precision, recall and false positives per pull request
   with Wilson 95% intervals, per split and in total; cost in model
   requests, wall time and request counts per case. Quote the holdout.
@@ -288,18 +322,24 @@ edited in place: corrections and new cases go into the next version,
 frozen with
 
 ```
-python -m scripts.review_docs freeze --cases scripts/docs_review/replay_cases --version v2
+python -m scripts.review_docs freeze --cases scripts/docs_review/replay_cases --version v1.2 \
+  --annotation-protocol <name> --scoring-protocol <name> --previous-revision <git revision>
 ```
 
-**v1, frozen 2026-12-19.** 193 cases from 162 pull requests: dev 124
-cases, holdout 69 cases from 63 pull requests. Fingerprint
-`46debc065142`.
+The manifest also names the annotation and scoring protocol the version
+follows, and the version it replaced with the git revision that still
+holds it. Only one version is active: `replay_cases/`.
 
-**v2, in preparation.** 56 candidates from fengxiaohu's Benchmark v2
-pool, deduplicated against v1: 24 defect leads, 4 other review versions
-of v1 pull requests and 28 controls. They join after their labels are
-verified and the first blind review round is done, so the blind
-reviewer cannot see their answers in the repository.
+**v1, active in this repository, frozen 2026-12-19.** 193 cases from 162
+pull requests: dev 124 cases, holdout 69 cases from 63 pull requests.
+Fingerprint `46debc065142`.
+
+**v1.2, frozen 2026-12-20, not published yet.** 243 cases from 207 pull
+requests: dev 162 cases, holdout 81 cases, 209 defects. Fingerprint
+`47e635bd0f95`. It corrects v1 and takes in the candidates that were
+planned as a separate v2. Its case files and baseline record join this
+repository once the blind reviews are done, so that no blind reviewer can
+see the answers here.
 
 ## Baselines
 
@@ -341,7 +381,13 @@ python -m scripts.review_docs rescore --cases scripts/docs_review/replay_cases \
 ```
 
 `--latency-from` keeps the latencies of an earlier run for cases a rerun
-served from the ledger cache.
+served from the ledger cache. `coverage.json` lists the cases the run has
+no output for, which a rescore cannot score.
+
+Two more commands read results without calling a model. `export-xlsx`
+writes the frozen dataset as a workbook (it needs `openpyxl`), and
+`judge-agreement` compares the judge with a person's decisions, keeping
+the decisions made without seeing a draft apart from the others.
 
 ## Growing the dataset
 
