@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import torch
 from safetensors.torch import save_file
 
+from sglang_omni.models.personaplex.architecture import MIMI, MimiSpec
 from sglang_omni.models.personaplex.components.mimi import MimiCodec
 
 
-def create_random_codec() -> MimiCodec:
+def create_random_codec(spec: MimiSpec = MIMI) -> MimiCodec:
     """A full-size Mimi with small random weights and every codebook entry in use."""
     torch.manual_seed(0)
-    codec = MimiCodec().eval()
+    codec = MimiCodec(spec).eval()
     with torch.no_grad():
         for parameter in codec.parameters():
             parameter.normal_(std=0.05)
@@ -25,6 +27,12 @@ def create_random_codec() -> MimiCodec:
 @pytest.fixture
 def random_codec() -> MimiCodec:
     return create_random_codec()
+
+
+@pytest.fixture
+def small_context_codec() -> MimiCodec:
+    """Random-weight Mimi whose attention rings wrap after a few frames."""
+    return create_random_codec(replace(MIMI, context=8))
 
 
 @pytest.fixture(scope="session")
