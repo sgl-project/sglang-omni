@@ -231,6 +231,12 @@ mx::array LeakyRelu(const mx::array &x, float negative_slope) {
   return mx::maximum(x, mx::multiply(x, Scalar(negative_slope, x)));
 }
 
+mx::array SplitHeads(const mx::array &x, int head_count) {
+  return mx::transpose(mx::reshape(x, {x.shape(0), x.shape(1), head_count,
+                                       x.shape(2) / head_count}),
+                       {0, 2, 1, 3});
+}
+
 mx::array ModulatedLayerNorm(const mx::array &x, const mx::array &shift,
                              const mx::array &scale, float eps) {
   return mx::fast::layer_norm(

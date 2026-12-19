@@ -442,7 +442,7 @@ def validate_generation_batch_policy(
     )
 
     torch_compile_enabled = bool(cfg.enable_torch_compile)
-    torch_compile_max_bs = validate_positive_int(
+    validate_positive_int(
         "torch_compile_max_bs",
         cfg.torch_compile_max_bs,
         errors,

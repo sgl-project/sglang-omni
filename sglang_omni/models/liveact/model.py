@@ -156,7 +156,9 @@ class LiveActModel:
             state.update(
                 {
                     key: value.to(torch.bfloat16)
-                    for key, value in load_file(shard, device=str(device)).items()
+                    for key, value in load_file(
+                        shard, device="cpu" if device.type == "xpu" else str(device)
+                    ).items()
                     if key in expected
                 }
             )
@@ -164,11 +166,13 @@ class LiveActModel:
         del state
         self.transformer.freqs = self.transformer.freqs.to(device)
         self.transformer.eval().requires_grad_(False)
+        # note (siju): The bf16 checkpoint is 38 GB, more than a 24 GB card holds, so the blocks reach the device one at a time and are quantized there.
         if fp8 and supports_fp8(device):
             for block in self.transformer.blocks:
-                quantize_linears(block)
+                quantize_linears(block.to(device))
         else:
             pass
+        self.transformer.to(device)
         self.forward = self.transformer
         self.vae = AutoencoderKLWan()
         self.vae.load_state_dict(
@@ -401,7 +405,7 @@ class LiveActModel:
         self.generator.manual_seed(seed)
         # Note (Junnan Li): Primed, block 0 runs here on silence, so the Session's first chunk runs one block; the authors run it on a task's first speech.
         if self.prime:
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast(self.device.type, dtype=torch.bfloat16):
                 self.run_block(
                     0,
                     self.audio_features(np.zeros(WINDOW_SAMPLES, dtype=np.float32)),
@@ -421,7 +425,7 @@ class LiveActModel:
     ) -> tuple[LiveActState, torch.Tensor | None]:
         self.generator.set_state(state.generator_state)
         audio = self.audio_features(speech)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast(self.device.type, dtype=torch.bfloat16):
             # Note (Junnan Li): Block 0 reads the portrait, and none of its frames are shown.
             if state.is_first and not self.prime:
                 self.run_block(0, audio, update_cache=False)

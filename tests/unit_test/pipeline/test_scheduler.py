@@ -5411,6 +5411,11 @@ def construct_omni_scheduler(
         lambda: parallel_context,
     )
     monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_parallel",
+        lambda: parallel_context,
+    )
+    monkeypatch.setattr(
         "sglang.srt.runtime_context.get_context",
         lambda: runtime_context,
     )
@@ -5530,9 +5535,10 @@ def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
 
 def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:
     """Upstream requeue helpers read max_queued_requests on OmniScheduler."""
-    scheduler, runtime_context = construct_omni_scheduler(
-        monkeypatch, return_runtime_context=True
-    )
+    with get_parallel().override(pp_max_micro_batch_size=8):
+        scheduler, runtime_context = construct_omni_scheduler(
+            monkeypatch, return_runtime_context=True
+        )
 
     assert (
         scheduler._pending_chunked_abort_req is None
@@ -5635,9 +5641,11 @@ def test_request_build_backlog_honors_configured_queue_limit(monkeypatch) -> Non
 
 
 @pytest.mark.parametrize("bind_late", [False, True])
+@pytest.mark.parametrize("blocking_completion", [False, True])
 def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
     monkeypatch,
     bind_late,
+    blocking_completion,
 ) -> None:
     """Initial and late runners receive the same execution bridge contract."""
     monkeypatch.setattr(
@@ -5684,6 +5692,11 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         lambda: bridge_parallel,
     )
     monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_parallel",
+        lambda: bridge_parallel,
+    )
+    monkeypatch.setattr(
         "sglang.srt.runtime_context.get_context",
         lambda: SimpleNamespace(override=override),
     )
@@ -5693,13 +5706,15 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
     class ExecutionBridge:
         def __init__(self, **kwargs):
             self.future_map = kwargs["future_map"]
+            self.blocking_completion = kwargs["blocking_completion"]
 
     monkeypatch.setattr(
         "sglang_omni.model_runner.sglang_execution.SGLangExecutionBridge",
         ExecutionBridge,
     )
     model_runner = SimpleNamespace(
-        bind_execution_bridge=lambda bridge: observed.append(bridge)
+        blocking_completion=blocking_completion,
+        bind_execution_bridge=lambda bridge: observed.append(bridge),
     )
     tp_worker = SimpleNamespace(
         gpu_id=0,
@@ -5787,6 +5802,10 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         scheduler.bind_model_runner(model_runner)
 
     assert observed == [scheduler.execution_bridge]
+    assert (
+        scheduler.execution_bridge.blocking_completion
+        == model_runner.blocking_completion
+    )
     assert scheduler.future_map is future_map
     assert scheduler.execution_bridge.future_map is future_map
     assert scheduler.beam_coordinator.future_map is future_map

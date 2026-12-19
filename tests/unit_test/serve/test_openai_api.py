@@ -827,6 +827,11 @@ def test_non_streaming_queue_full_returns_503(endpoint: str) -> None:
     [
         (QueueFullError.MESSAGE, "server_error", 503),
         (
+            "Zonos3 request: top_logprobs must be an integer in [0, 100]",
+            "invalid_request_error",
+            400,
+        ),
+        (
             "Media URL returned HTTP 404: https://example.com/missing.png",
             "invalid_request_error",
             400,
@@ -1256,9 +1261,11 @@ class TextDeltaCoordinator:
         self,
         deltas: list[str | None],
         spec_tokens_details: SpecTokensDetailsDict | None = None,
+        text_logprobs: list[dict[str, object]] | None = None,
     ) -> None:
         self.deltas = deltas
         self.spec_tokens_details = spec_tokens_details
+        self.text_logprobs = text_logprobs
 
     async def submit(self, request_id: str, omni_request: OmniRequest) -> object:
         text = "".join(delta for delta in self.deltas if delta is not None)
@@ -1266,6 +1273,7 @@ class TextDeltaCoordinator:
             "text": text,
             "finish_reason": "stop",
             "spec_tokens_details": self.spec_tokens_details,
+            "text_logprobs": self.text_logprobs,
         }
 
     async def stream(
@@ -1437,6 +1445,31 @@ def test_responses_without_sglext_serialize_with_exclude_none() -> None:
     assert "sglext" not in outcome.model_dump(exclude_none=True)
 
 
+def test_chat_returns_token_logprobs_in_message_order() -> None:
+    entries = [
+        {
+            "token": token,
+            "logprob": -0.1,
+            "top_logprobs": [{"token": token, "logprob": -0.1}],
+        }
+        for token in ("Hello", "!", "")
+    ]
+    coordinator = TextDeltaCoordinator(["Hello", "!"], text_logprobs=entries)
+    app = create_app(Client(coordinator), model_name="tts")
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Say hello"}],
+            "stage_params": {"preprocessing": {"top_logprobs": 1}},
+        },
+    )
+
+    assert response.status_code == 200
+    choice = response.json()["choices"][0]
+    assert choice["message"]["content"] == "Hello!"
+    assert choice["logprobs"] == {"content": entries}
+
+
 def test_chat_answer_excludes_the_matched_stop_string() -> None:
     coordinator = TextDeltaCoordinator(["1, 2", ", 3"])
     app = create_app(Client(coordinator), model_name="qwen3-omni")
@@ -1446,6 +1479,7 @@ def test_chat_answer_excludes_the_matched_stop_string() -> None:
 
     assert response.status_code == 200
     assert response.json()["choices"][0]["message"]["content"] == "1, 2"
+    assert response.json()["choices"][0].get("logprobs") is None
 
 
 @pytest.mark.parametrize(
