@@ -41,7 +41,7 @@ VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
-DUMP_COUNTER = itertools.count(1)
+DUMP_COUNTER = itertools.count(int(time.time()) % 100000 * 100)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -70,7 +70,8 @@ tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+Do only what the user asked, then done. In a game make the move asked for, or one move when none was named, then done;
+keep playing only when the user explicitly asks you to keep playing or to finish something."""
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -82,15 +83,19 @@ type TEXT            types at the cursor of the focused window
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
-wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
+wait                 only while the screen is busy (the opponent's turn, a page loading); after a click you look again anyway
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
-Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
-Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
-write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
-until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
-Card games that show a number key above each card in hand (Slay the Spire) are the exception to looking after each card:
-plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
+A header with an arrow (Sort by ⌄) opens a section on one click; its options may sit below the visible part, so
+scroll to them rather than clicking the header again. Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
+Work one step at a time: do what the user just asked, then done. Previous actions are what you already did for this
+request: once they cover it (asked for two cards, two were played), write done. When the screen does not offer exactly
+what was asked (a sort with no high-to-low choice), do the closest it offers and say so in done; never search on and on. Asked to open a game, opening it is the whole request.
+Asked for a move (play a card, attack, go to the next level), make that move, then done. Never play on your own: only
+when the user explicitly says to keep playing or to finish something (a fight, a level, the game) do you go on, and then
+write done only once the screenshot shows it over; on the opponent's turn, wait.
+In card games that show a number key above each card in hand (Slay the Spire), play the cards asked for in one reply;
+when asked to play the turn, plan the whole turn. Play cards by number, highest number first, so the lower numbers stay where they
 are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
 can afford, key e ends the turn; then wait."""
 IGNORED = "ignored"
@@ -147,8 +152,9 @@ TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
     + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
-    "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
-    "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
+    "finished, with what to tell the user (the full text when asked to read something). A request "
+    "such as playing a game, is done one move at a time: finish after the move asked for, and keep playing only when "
+    "the user explicitly asks you to. Call ignore when the user's words are not a request for "
     "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
 )
 DESKTOP_PROMPT = (
@@ -160,8 +166,9 @@ DESKTOP_PROMPT = (
         else "To open an application press the Win key, type its name and press Enter. "
     )
     + "Typing goes to the focused window. Call answer "
-    "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
-    "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
+    "when the request is finished, with one short sentence for the user. A request such as playing "
+    "a game, is done one move at a time: finish after the move asked for, and keep playing only when the user "
+    "explicitly asks you to. Call ignore when the user's words are not a request for the computer: a "
     "remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
 )
 XY = {
@@ -424,6 +431,12 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     return ImageStat.Stat(difference).mean[0] < limit
 
 
+SAME_SPOT_NOTE = (
+    "   ok, but the same spot as the click before: if that changed nothing, the target is not there; aim at the center "
+    "of its label"
+)
+
+
 def no_effect(
     sample: ScreenSample, previous: ScreenSample | None, history: list[str]
 ) -> str:
@@ -432,7 +445,7 @@ def no_effect(
         previous is not None
         and previous.data
         and history
-        and "   " not in history[-1]
+        and "   " not in history[-1].removesuffix(SAME_SPOT_NOTE)
         and looks_same(sample, previous)
     ):
         return ""
@@ -679,6 +692,21 @@ class StepMetric:
     prefilled: bool | None = None
 
 
+def same_spot(action: dict, last: dict | None) -> bool:
+    """A coordinate click within 1.5% of the previous one, which an animated screen hides from the change check."""
+    return bool(
+        last
+        and action["action"] in ("click", "double_click")
+        and "x" in action
+        and abs(action["x"] - last["x"]) <= 15
+        and abs(action["y"] - last["y"]) <= 15
+    )
+
+
+def clicked_kind(action: dict) -> bool:
+    return action["action"] in ("click", "double_click")
+
+
 @dataclass
 class Executor:
     base_url: str
@@ -867,6 +895,9 @@ class Executor:
                 yield action, call
             return
         text = await self.step_text(task, history)
+        if DUMP_DIR:
+            with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
+                log.write(f"---- request\n{text}\n----\n")
         pending, yielded, done = "", 0, None
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
@@ -1155,6 +1186,9 @@ class Executor:
             and tuple(self.page.hit(target, entry) for entry in hit_actions) != hits
         ):
             raise PlaywrightError("The confirmation target changed")
+        # Opening an app does not depend on which window or field is in front.
+        if action["action"] == "open_app":
+            return True
         if DESKTOP and self.page.foreground() != target:
             raise PlaywrightError("Foreground window changed; action cancelled")
         if (
@@ -1170,6 +1204,14 @@ class Executor:
         if sensitive and not action.get("disabled"):
             self.irreversible.append(action)
         return True
+
+    async def finish(self, answer: str | None) -> str | None:
+        """Ends the task, once speech that started meanwhile is routed; a stop ends it without a report."""
+        await self.may_act.wait()
+        if self.stopped.is_set():
+            return None
+        await self.emit({"type": "done", "answer": answer or ""})
+        return answer
 
     def pixel(self, action: dict) -> tuple[float, float]:
         return (
@@ -1331,6 +1373,10 @@ class Executor:
             client_context = httpx.AsyncClient(timeout=60)
         async with client_context as client, self.prefilling(client):
             clicked = False
+            last_click: dict | None = None
+            repeats = 0
+            # Clicks per listed control name in this request; a game lists no controls, so its attacks are not counted.
+            pressed: collections.Counter[str] = collections.Counter()
             for step in range(MAX_STEPS):
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
@@ -1469,9 +1515,15 @@ class Executor:
                             and action["action"] == "ignore"
                         ):
                             return IGNORED
-                        if action["action"] == "done" and results:
+                        if (
+                            action["action"] == "done"
+                            and results
+                            and not all(result.endswith("   ok") for result in results)
+                        ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
-                            # again first; without this history line the model restarted the request.
+                            # again first when one of them did not go through; without this history line the model restarted
+                            # the request. When all went through, looking again only invited a repeat: asked for the
+                            # rightmost card, it played the new rightmost card on every look.
                             history.append(
                                 "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
                             )
@@ -1481,10 +1533,7 @@ class Executor:
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
                             action["answer"] = guessed
                         if action["action"] in ("done", "ignore"):
-                            await self.emit(
-                                {"type": "done", "answer": action.get("answer", "")}
-                            )
-                            return action.get("answer")
+                            return await self.finish(action.get("answer"))
                         if DESKTOP and self.page.foreground() != fence:
                             history.append(
                                 f"{line}   SKIPPED: the active window changed, look again"
@@ -1499,8 +1548,67 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
-                        if not await self.allowed(action, fence, focus):
-                            return None
+                        # The guards come before allowed(), so the user is never asked to confirm a click they refuse.
+                        listed = {item["name"] for item in self.table}
+                        if (
+                            clicked_kind(action)
+                            and not action.get("element")
+                            and action.get("x", 100) < 20
+                            and action.get("y", 100) < 20
+                        ):
+                            # Note (Jiaxin Deng): asked for one ticket, the model wrote "click 1 1" for the button "1", which
+                            # clicked the screen's top left corner.
+                            history.append(
+                                f"{line}   FAILED: that is the corner of the screen. To click a button labelled 1, write its "
+                                "position and name: click X Y 1"
+                            )
+                            results.append(history[-1])
+                            break
+                        target = action.get("element")
+                        if (
+                            clicked_kind(action)
+                            and target in listed
+                            and pressed[target] >= 3
+                        ):
+                            if pressed[target] >= 4:
+                                # It ignored the refusal; ending here beats running to the step cap.
+                                answer = f"Stopped: '{target}' was clicked again and again without getting there."
+                                return await self.finish(answer)
+                            pressed[target] += 1
+                            # Note (Jiaxin Deng): the panel scrolled between clicks, so the same-spot check missed a
+                            # "Sort by" header clicked seventeen times while hunting for a high-to-low option.
+                            history.append(
+                                f'{line}   REFUSED: "{target}" was already clicked 3 times for this request. What you want '
+                                "is not behind it: use what the screen offers, or write done saying what is missing"
+                            )
+                            results.append(history[-1])
+                            break
+                        if same_spot(action, last_click) and repeats >= 2:
+                            if repeats >= 3:
+                                # Note (Jiaxin Deng): with "2 tickets" already ticked it kept clicking the menu through every
+                                # refusal until the user spoke again; it was done, so it ends here.
+                                answer = f"Stopped: '{action.get('element') or 'that spot'}' was clicked again and again."
+                                return await self.finish(answer)
+                            repeats += 1
+                            # Note (Jiaxin Deng): the model clicked a collapsible "Sort by" header open and shut a dozen
+                            # times; the note on the second click did not stop it, so the third is refused.
+                            history.append(
+                                f"{line}   REFUSED: third click on the same spot. It toggles a section open and shut or does "
+                                "nothing; an opened section can continue below the visible part, so scroll, or pick another target"
+                            )
+                            results.append(history[-1])
+                            break
+                        try:
+                            if not await self.allowed(action, fence, focus):
+                                return None
+                        except PlaywrightError as exc:
+                            # Note (Jiaxin Deng): the window or focus moved while the model was thinking, for example an app
+                            # still opening; that calls for a new look, not the end of the task.
+                            history.append(
+                                f"{line}   SKIPPED: {str(exc).splitlines()[0][:200]}, look again"
+                            )
+                            results.append(history[-1])
+                            break
                         started = time.perf_counter()
                         clicked_at = None
                         try:
@@ -1522,7 +1630,26 @@ class Executor:
                                 line += SENT_NOTE
                             if clicked and not DESKTOP:
                                 clicked_at = self.pixel(action)
-                            history.append(line)
+                            repeated = same_spot(action, last_click)
+                            history.append(
+                                line + SAME_SPOT_NOTE
+                                if repeated and not line.endswith(SENT_NOTE)
+                                else line
+                            )
+                            if clicked_kind(action) and action.get("element") in listed:
+                                pressed[action["element"]] += 1
+                            if clicked_kind(action) and "x" in action:
+                                repeats = repeats + 1 if repeated else 1
+                                last_click = action
+                            elif action["action"] in (
+                                "drag",
+                                "scroll",
+                                "key",
+                                "type",
+                                "goto",
+                                "tab",
+                            ):
+                                last_click, repeats = None, 0
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:
                             if self.irreversible and self.irreversible[-1] is action:
