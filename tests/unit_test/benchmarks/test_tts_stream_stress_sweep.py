@@ -151,6 +151,7 @@ def test_max_sustainable_qpm_ignores_a_pass_above_the_first_failure() -> None:
     steps = [
         StepResult(
             qpm=qpm,
+            text_offset=0,
             exit_code=0,
             passed=passed,
             reasons=[],
@@ -214,13 +215,21 @@ def test_sweep_stops_at_first_failure_and_writes_reports(tmp_path: Path) -> None
     assert [step["passed"] for step in report["steps"]] == [True, True, False]
     assert report["steps"][2]["reasons"] == ["broken_rate"]
     assert report["labels"] == {"model": "tiny"}
+    assert [call[call.index("--text-offset") + 1] for call in fake.calls] == [
+        "0",
+        "100",
+        "200",
+    ]
+    assert report["corpus_reused_from_qpm"] == 30.0
     summary_markdown = (sweep_dir / "summary.md").read_text()
     assert "Max sustainable QPM: 60" in summary_markdown
     assert "- labels: model=tiny" in summary_markdown
     assert "| 120 | 120.0 | 120.0 | 100 / 100 | 5 / 100 |" in summary_markdown
 
 
-@pytest.mark.parametrize("owned_flag", ["--qpm", "--output", "--summary-json=x.json"])
+@pytest.mark.parametrize(
+    "owned_flag", ["--qpm", "--output", "--summary-json=x.json", "--text-offset"]
+)
 def test_flags_the_sweep_sets_cannot_be_passed_through(
     tmp_path: Path, owned_flag: str
 ) -> None:

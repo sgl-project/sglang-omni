@@ -26,6 +26,7 @@ SWEEP_OWNED_FLAGS: tuple[str, ...] = (
     "--output",
     "--summary-json",
     "--save-audio-dir",
+    "--text-offset",
     "--run-id",
     "--dry-run",
     "--strict",
@@ -73,6 +74,7 @@ class StepMetrics:
 @dataclass(frozen=True, kw_only=True)
 class StepResult:
     qpm: float
+    text_offset: int
     exit_code: int
     passed: bool
     reasons: list[str]
@@ -93,6 +95,8 @@ class SweepReport:
     pass_rule: PassRule
     passthrough: list[str]
     labels: dict[str, str]
+    corpus_size: int
+    corpus_reused_from_qpm: float | None
     environment: dict[str, str | None]
     max_sustainable_qpm: float | None
     steps: list[StepResult] = field(default_factory=list)
@@ -218,11 +222,14 @@ def step_argv(
     step_dir: Path,
     run_id: str,
     save_audio: bool,
+    text_offset: int,
 ) -> list[str]:
     audio_flags = ["--save-audio-dir", str(step_dir / "audio")] if save_audio else []
     return [
         *passthrough,
         *audio_flags,
+        "--text-offset",
+        str(text_offset),
         "--qpm",
         format_qpm(qpm),
         "--output",
@@ -364,6 +371,7 @@ def run_step(
     sweep_id: str,
     rule: PassRule,
     save_audio: bool,
+    text_offset: int,
     runner: StepRunner,
 ) -> StepResult:
     step_dir = sweep_dir / f"qpm_{format_qpm(qpm)}"
@@ -375,6 +383,7 @@ def run_step(
             step_dir,
             f"{sweep_id}-qpm{format_qpm(qpm)}",
             save_audio,
+            text_offset,
         )
     )
     elapsed_s = time.perf_counter() - started_at
@@ -389,6 +398,7 @@ def run_step(
         reasons = [f"no_summary_exit_{exit_code}"]
     return StepResult(
         qpm=qpm,
+        text_offset=text_offset,
         exit_code=exit_code,
         passed=not reasons,
         reasons=reasons,
@@ -446,6 +456,13 @@ def render_markdown(report: SweepReport) -> str:
         "",
         "Planned QPM is the rate of the step's own arrival schedule. Every step reuses one arrival seed, so Poisson arrivals put it above or below the target by the same factor at every step.",
     ]
+    if report.corpus_reused_from_qpm is not None:
+        lines += [
+            "",
+            f"From QPM {format_qpm(report.corpus_reused_from_qpm)} on, steps reuse prompts of the {report.corpus_size}-line corpus that earlier steps sent, so the server's prefix cache may flatter them; confirm the maximum on a fresh server.",
+        ]
+    else:
+        pass
     if report.skipped_qpm:
         skipped = ", ".join(format_qpm(qpm) for qpm in report.skipped_qpm)
         lines += ["", f"Not run: QPM {skipped}."]
@@ -484,11 +501,18 @@ def main(
     )
 
     # Validate every step first so a bad flag fails before any load is sent.
+    # Each step starts where the previous step's measured requests ended, so no step replays prompts the server has already cached.
     labels: dict[str, str] = {}
+    text_offsets: dict[float, int] = {}
+    next_text_offset = 0
+    corpus_size = 0
+    corpus_reused_from_qpm: float | None = None
     for qpm in qpm_steps:
         try:
             step_config = parse_config(
-                step_argv(passthrough, qpm, sweep_dir, sweep_id, False)
+                step_argv(
+                    passthrough, qpm, sweep_dir, sweep_id, False, next_text_offset
+                )
             )
         except ValueError as exc:
             print(f"QPM {format_qpm(qpm)}: {exc}", file=sys.stderr)
@@ -498,6 +522,13 @@ def main(
             for name, value in step_config.labels.items()
             if name != "sweep_qpm"
         }
+        corpus_size = len(step_config.corpus)
+        text_offsets[qpm] = next_text_offset
+        next_text_offset += step_config.total_requests
+        if corpus_reused_from_qpm is None and next_text_offset > corpus_size:
+            corpus_reused_from_qpm = qpm
+        else:
+            pass
     if options.dry_run:
         print(f"sweep dir : {sweep_dir}\npass rule : {asdict(rule)}")
         for qpm in qpm_steps:
@@ -510,6 +541,7 @@ def main(
                         sweep_dir / f"qpm_{format_qpm(qpm)}",
                         f"{sweep_id}-qpm{format_qpm(qpm)}",
                         options.save_audio,
+                        text_offsets[qpm],
                     ),
                     "--dry-run",
                 ]
@@ -528,7 +560,14 @@ def main(
             f"sweep: QPM {format_qpm(qpm)} ({index + 1}/{len(qpm_steps)})", flush=True
         )
         step = run_step(
-            qpm, passthrough, sweep_dir, sweep_id, rule, options.save_audio, runner
+            qpm,
+            passthrough,
+            sweep_dir,
+            sweep_id,
+            rule,
+            options.save_audio,
+            text_offsets[qpm],
+            runner,
         )
         steps.append(step)
         failures = sum(not result.passed for result in steps)
@@ -550,6 +589,8 @@ def main(
         pass_rule=rule,
         passthrough=list(passthrough),
         labels=labels,
+        corpus_size=corpus_size,
+        corpus_reused_from_qpm=corpus_reused_from_qpm,
         environment={
             "git_commit": command_output(["git", "rev-parse", "HEAD"]),
             "gpu": command_output(

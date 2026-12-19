@@ -325,11 +325,11 @@ python -m benchmarks.tts_serving.stream_stress.sweep \
     --qpm-steps 30,60,120,240,480 --sweep-dir sweep_results/my_model \
     --max-ttfa-p95-s 1.5 \
     --port 8000 --text-jsonl stress_corpus/corpus.jsonl --ref-format references \
-    --arrival-mode poisson --warmup 10 --total-requests 200 \
+    --arrival-mode poisson --warmup 10 --total-requests 200 --max-concurrency 0 \
     --tag model=qwen3-tts-0.6b-customvoice --tag gpu=h100
 ```
 
-Use at least 200 requests per step: with 100, the default broken-rate line of 0.01 allows one broken stream, so a single unlucky request decides the step. `--tag` labels are written to every step's records and to the head of `summary.md`, so record the model and server config there when you share a result.
+Use at least 200 requests per step: with 100, the default broken-rate line of 0.01 allows one broken stream, so a single unlucky request decides the step. Pass `--max-concurrency 0`: the client's default cap of 32 in-flight requests can hold a failing step's load below its target, so the sweep would measure the client, not the server. `--tag` labels are written to every step's records and to the head of `summary.md`, so record the model and server config there when you share a result.
 
 A step passes when all of these hold:
 
@@ -344,7 +344,9 @@ A step passes when all of these hold:
 
 The last two checks catch a step that never delivered its load, for example because `--max-concurrency` capped the client; such a step says nothing about the server. The planned QPM comes from the step's own arrival plan, so Poisson spacing does not fail a step. Every step reuses one `--arrival-seed`, so a Poisson schedule runs above or below the target QPM by the same factor at every step; `summary.md` shows that planned QPM next to the target and the achieved QPM. The max sustainable QPM is the highest step of the unbroken run of passing steps from the lowest QPM; a pass above the first failure does not count.
 
-`--sweep-dir` holds one `qpm_<n>/` directory per step with that step's `records.jsonl` and `summary.json` (and `audio/` with `--save-audio`, for `score_wer`), plus `sweep.json` with every step's metrics, the pass rule, the git commit and the GPU, and `summary.md` with a table ready to paste into a pull request. `--dry-run` prints every step's plan without sending requests. `--min-sustainable-qpm` makes the sweep exit 1 when the result is below that value. The sweep sets `--qpm`, `--output`, `--summary-json`, `--save-audio-dir` and `--run-id` for each step and rejects them and `--strict` as pass-through flags.
+Each step starts at its own corpus row through `--text-offset`, where the previous step's measured requests ended, so a step does not replay prompts the server has already seen. Replayed prompts hit the server's prefix cache and make a step look better than real traffic: on one H100, CosyVoice3 and Higgs passed 1680 and 1920 QPM in a sweep with replayed prompts and failed 1440 on a fresh server. Once the steps have used up the corpus they reuse its rows, and `summary.md` notes the step where that starts, so give the sweep a corpus with at least as many lines as the steps send in total. Before you share a result, confirm the reported maximum on a fresh server: restart the server, warm it up, and run that one QPM again, for example with `--qpm-steps <max> --warmup 10`.
+
+`--sweep-dir` holds one `qpm_<n>/` directory per step with that step's `records.jsonl` and `summary.json` (and `audio/` with `--save-audio`, for `score_wer`), plus `sweep.json` with every step's metrics, the pass rule, the git commit and the GPU, and `summary.md` with a table ready to paste into a pull request. `--dry-run` prints every step's plan without sending requests. `--min-sustainable-qpm` makes the sweep exit 1 when the result is below that value. The sweep sets `--qpm`, `--output`, `--summary-json`, `--save-audio-dir`, `--text-offset` and `--run-id` for each step and rejects them and `--strict` as pass-through flags.
 
 ## Results
 

@@ -157,6 +157,20 @@ class TestConfig:
         with pytest.raises(ValueError, match="--qpm"):
             make_config(tmp_path, "--qpm", "0")
 
+    def test_text_offset_shifts_measured_and_warmup_rows_and_wraps(
+        self, tmp_path: Path
+    ) -> None:
+        """A sweep step must start at its own corpus row so it does not replay prompts an earlier step cached."""
+        config = make_config(tmp_path, "--text-offset", "2")
+        assert [config.entry_for(index).sample_id for index in (0, 1, -1)] == [
+            "s2",
+            "s0",
+            "s1",
+        ]
+        assert config.snapshot()["corpus"]["text_offset"] == 2
+        with pytest.raises(ValueError, match="--text-offset"):
+            make_config(tmp_path, "--text-offset", "-1")
+
     def test_stall_option_is_gone(self, tmp_path: Path) -> None:
         with pytest.raises(SystemExit):
             make_config(tmp_path, "--stall-broken-s", "2")
