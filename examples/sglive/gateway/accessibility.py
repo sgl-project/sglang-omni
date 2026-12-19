@@ -98,9 +98,12 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             return []
         left, top, right, bottom = display
         # The page is what a request is about, so its controls are visited before the browser's own.
+        # Note (Jiaxin Deng): the browser's controls fill a list of their own, so a toolbar met before the page cannot use up
+        # the page's places.
         page: deque = deque()
         queue = deque([window])
-        found = []
+        found: list[Control] = []
+        outside: list[Control] = []
         seen = set()
         deadline = time.monotonic() + TREE_BUDGET_SECONDS
         for _ in range(MAX_VISITS):
@@ -133,17 +136,18 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             if rect is None:
                 continue
             x1, y1, x2, y2 = rect
-            key = (role, name, round(x1), round(y1))
+            # Chromium exposes some controls twice, once in the page and once in its own tree.
+            key = (role, name, round(x1), round(y1), round(x2), round(y2))
             if key in seen:
                 continue
-            seen.add(key)
             if left <= (x1 + x2) / 2 < right and top <= (y1 + y2) / 2 < bottom:
+                seen.add(key)
                 state = ""
                 if role in {"checkbox", "radio"}:
                     state = {1: " [checked]", 0: " [unchecked]"}.get(
                         attribute(element, "AXValue"), ""
                     )
-                found.append(
+                (found if in_page or raw_role == "AXWebArea" else outside).append(
                     Control(
                         role=role,
                         name=name,
@@ -152,7 +156,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        return found
+        return found + outside[: MAX_CONTROLS - len(found)]
 
 
 def hit(x: float, y: float) -> AXUIElementRef | None:
@@ -168,26 +172,34 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
     chain = []
     actual = hit(x, y)
     for _ in range(6):
-        if actual is None:
+        if actual is None or actual == element:
             break
         chain.append(actual)
         actual = attribute(actual, "AXParent")
-    # Note (Jiaxin Deng): a styled web radio or checkbox hides its input behind the label it draws, so the point hits the
-    # label; the label sharing the control's own small parent still means nothing else covers it.
+    direct = actual is not None and actual == element
+    # Note (Jiaxin Deng): a styled web radio or checkbox hides its input behind the label it draws, so the point hits that
+    # label. It counts only when the hit, below the control's own small parent, carries the control's name.
     parent = attribute(element, "AXParent")
-    shared = (
-        parent is not None
+    labelled = (
+        not direct
+        and control["role"] in ("radio", "checkbox")
+        and parent is not None
         and parent in chain
         and attribute(parent, "AXRole") not in CONTAINERS
-        and control["role"] in ("radio", "checkbox")
+        and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
     )
     if (
-        (element not in chain and not shared)
+        not (direct or labelled)
         or label(element) != control["name"]
         or not attribute(element, "AXEnabled")
     ):
         raise PlaywrightError("Control changed or is covered; look again")
     error, actions = AX.AXUIElementCopyActionNames(element, None)
+    if labelled and (double or error or "AXPress" not in (actions or ())):
+        # A mouse click at the point would land on the label's element, not on the control that was checked.
+        raise PlaywrightError(
+            "Control is covered by its label and has no press action; look again"
+        )
     if (
         double
         or error == AX.kAXErrorNotImplemented
