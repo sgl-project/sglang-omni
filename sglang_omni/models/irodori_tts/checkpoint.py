@@ -18,7 +18,8 @@ from sglang_omni.utils.hf import (
 )
 
 TOKENIZER_DIRECTORY = "tokenizer"
-DEFAULT_CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim"
+# note (XXXXRT666): the fast decoder's file holds the codec encoder, bit-identical to the DACVAE one, beside a decoder that writes 24 kHz audio; one 140 MB file serves encoding and decoding. Aratako/Semantic-DACVAE-Japanese-32dim gives the DACVAE decoder at 48 kHz
+DEFAULT_CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder"
 # note (XXXXRT666): the original's fallback reference cap when a checkpoint stores none
 DEFAULT_MAX_REFERENCE_SECONDS = 30.0
 

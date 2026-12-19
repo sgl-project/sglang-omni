@@ -76,12 +76,6 @@ def load_clip_decoder(
         Path(resolve_checkpoint(codec_path)) / CODEC_WEIGHTS_FILE
     )
     if is_fast_decoder_file(checkpoint):
-        if dtype != torch.float32:
-            logger.info(
-                "Irodori-TTS fast decoder runs in float32; the decoder dtype applies to the DACVAE decoder only"
-            )
-        else:
-            pass
         return FastDecoder.from_payload(checkpoint).to(device)
     else:
         return DACVAECodec.from_checkpoint(checkpoint).to(device=device, dtype=dtype)
