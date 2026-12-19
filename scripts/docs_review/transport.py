@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -141,10 +142,26 @@ class HttpChatSender:
                         update={"billed_request_count": billed_request_count}
                     )
             if attempt == TOOL_REQUEST_ATTEMPTS:
-                raise ReviewerError("model request failed") from failure
+                raise ReviewerError(
+                    f"model request failed after {TOOL_REQUEST_ATTEMPTS} "
+                    f"transport attempts: {describe_failure(failure)}"
+                ) from failure
             else:
                 time.sleep(TOOL_REQUEST_RETRY_DELAY_SECONDS * attempt)
         raise AssertionError("retry loop always returns or raises")
+
+
+def describe_failure(failure: Exception) -> str:
+    """The failure's type and short message, with any URL removed so no endpoint is recorded."""
+    if isinstance(failure, urllib.error.HTTPError):
+        return f"HTTP {failure.code}"
+    else:
+        message = re.sub(r"https?://\S+", "<url>", str(failure))[:200]
+        return (
+            f"{type(failure).__name__}: {message}"
+            if message
+            else type(failure).__name__
+        )
 
 
 def post_chat(settings: ModelSettings, request: ChatRequest) -> bytes:

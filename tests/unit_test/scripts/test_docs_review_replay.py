@@ -1948,3 +1948,27 @@ def test_baseline_records_reviewer_commit_model_fingerprint_and_run_id(
     assert len(str(baseline["model_config_sha256"])) == 64
     assert str(baseline["run_id"]).endswith(str(baseline["model_config_sha256"])[:8])
     assert "reviewer_commit_sha" in baseline
+
+
+def test_a_failed_review_records_its_cause_and_attempts() -> None:
+    from scripts.docs_review.review import review_findings
+    from scripts.docs_review.transport import describe_failure
+
+    class Failing:
+        def review(self, review_input: str) -> str:
+            raise ReviewerError(
+                "model request failed after 3 transport attempts: HTTP 503"
+            )
+
+    findings, reason, attempts = review_findings(Failing(), "input", retry_count=1)  # type: ignore[arg-type]
+    assert findings == [] and attempts == 2
+    assert (
+        reason
+        == "model request failed after 2 attempt(s): after 3 transport attempts: HTTP 503"
+    )
+    assert "<url>" in describe_failure(
+        OSError("cannot reach https://models.example/v1/chat")
+    )
+    assert "models.example" not in describe_failure(
+        OSError("cannot reach https://models.example/v1/chat")
+    )
