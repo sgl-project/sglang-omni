@@ -219,7 +219,7 @@ export class Settings {
 
   turnDetection() {
     const { type, silenceMs, eagerness, threshold, minSpeechMs } = this.state.turn;
-    if (!this.turnTypes.length) return null;
+    if (!this.turnTypes.length) return undefined;
     const detection = this.turnTypes.includes(type) ? { type } : {};
     const silenceDurationMs = parseInt(silenceMs, 10);
     if (detection.type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
@@ -228,7 +228,7 @@ export class Settings {
     if (Number.isFinite(speechThreshold)) detection.threshold = speechThreshold;
     const minSpeechDurationMs = parseInt(minSpeechMs, 10);
     if (Number.isFinite(minSpeechDurationMs)) detection.min_speech_duration_ms = minSpeechDurationMs;
-    return Object.keys(detection).length ? detection : null;
+    return Object.keys(detection).length ? detection : undefined;
   }
 
   // What the next session sends: instructions, output modalities, turn detection and session.sglang.
