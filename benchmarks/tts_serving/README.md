@@ -307,6 +307,16 @@ python -m benchmarks.tts_serving.stream_stress.score_wer \
     --audio-dir stress_audio --lang en
 ```
 
+`stream_stress/sample.jsonl` holds 100 short prompts, 50 Chinese and 50
+English, each with its `language`. For a model that clones a voice, step 1 can
+give each of its lines a SeedTTS reference clip of the same language:
+
+```bash
+python -m benchmarks.tts_serving.stream_stress.export_seedtts_corpus \
+    --text-jsonl benchmarks/tts_serving/stream_stress/sample.jsonl \
+    --max-samples 20 --output-dir stress_corpus
+```
+
 Any jsonl file with a `text` field works as the corpus. A line may carry its
 own `language`, `ref_audio` and `ref_text`, which replace the run's. A relative
 `ref_audio` is read relative to the corpus and sent inline. `language` is sent

@@ -11,9 +11,11 @@ from pathlib import Path
 import pytest
 
 from benchmarks.benchmarker.data import RequestResult
+from benchmarks.dataset.seedtts import SampleInput
 from benchmarks.tts_serving.stream_stress import export_seedtts_corpus
 from benchmarks.tts_serving.stream_stress.builder import write_generated_metadata
 from benchmarks.tts_serving.stream_stress.config_parser import (
+    LANGUAGE_CODES,
     StressConfig,
     arrival_offsets,
     parse_config,
@@ -1239,3 +1241,86 @@ class TestExportSeedttsCorpus:
                 "ref_text": "first words",
             }
         ]
+
+    def test_a_prompt_file_gets_references_of_each_line_language(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A mixed prompt file needs a voice per line, and a Chinese line cloned from an English clip is not what a Chinese request sends."""
+        clips: dict[str, list[SampleInput]] = {}
+        for split, count in (("zh", 2), ("en", 1)):
+            clips[split] = []
+            for index in range(count):
+                wav = tmp_path / f"{split}{index}.wav"
+                wav.write_bytes(f"RIFF{split}{index}".encode())
+                clips[split].append(
+                    SampleInput(
+                        sample_id=f"{split}{index}",
+                        ref_text=f"{split} words {index}",
+                        ref_audio=str(wav),
+                        target_text="unused",
+                    )
+                )
+        monkeypatch.setattr(
+            export_seedtts_corpus,
+            "load_seedtts_samples",
+            lambda meta, max_samples, *, split, unique_audio: clips[split],
+        )
+        prompts = tmp_path / "prompts.jsonl"
+        prompts.write_text(
+            "\n".join(
+                json.dumps(row, ensure_ascii=False)
+                for row in (
+                    {"id": "zh-001", "language": "Chinese", "text": "一"},
+                    {"id": "en-001", "language": "English", "text": "one"},
+                    {"id": "zh-002", "language": "Chinese", "text": "二"},
+                    {"id": "zh-003", "language": "Chinese", "text": "三"},
+                )
+            ),
+            encoding="utf-8",
+        )
+        corpus_dir = tmp_path / "corpus"
+
+        export_seedtts_corpus.main(
+            ["--text-jsonl", str(prompts), "--output-dir", str(corpus_dir)]
+        )
+
+        config = parse_config(
+            [
+                "--text-jsonl",
+                str(corpus_dir / "corpus.jsonl"),
+                "--output",
+                str(tmp_path / "out.jsonl"),
+            ]
+        )
+        assert [
+            (entry.sample_id, entry.text, entry.language, entry.ref_text)
+            for entry in config.corpus
+        ] == [
+            ("zh-001", "一", "Chinese", "zh words 0"),
+            ("en-001", "one", "English", "en words 0"),
+            ("zh-002", "二", "Chinese", "zh words 1"),
+            ("zh-003", "三", "Chinese", "zh words 0"),
+        ]
+        assert config.corpus[2].ref_audio == (
+            "data:audio/wav;base64," + base64.b64encode(b"RIFFzh1").decode()
+        )
+
+        prompts.write_text(
+            json.dumps({"language": "French", "text": "un"}), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="language 'French'"):
+            export_seedtts_corpus.main(
+                ["--text-jsonl", str(prompts), "--output-dir", str(corpus_dir)]
+            )
+
+    def test_the_bundled_prompt_file_loads_with_a_language_seedtts_covers(
+        self, tmp_path: Path
+    ) -> None:
+        bundled = Path(export_seedtts_corpus.__file__).with_name("sample.jsonl")
+        config = parse_config(
+            ["--text-jsonl", str(bundled), "--output", str(tmp_path / "out.jsonl")]
+        )
+        assert len({entry.sample_id for entry in config.corpus}) == 100
+        assert {entry.language.lower() for entry in config.corpus} <= set(
+            LANGUAGE_CODES
+        )
