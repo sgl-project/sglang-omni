@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -155,16 +156,30 @@ def count_top_level_media(top_level: object) -> int:
         return 1
 
 
-def with_content_media(content_urls: list[str], top_level: object) -> object:
-    """Content-part media first, then the top-level field's: their placeholder order."""
+def last_user_index(messages: Sequence[Mapping[str, object]]) -> int:
+    """Return the last user turn or the insertion point for a new one."""
+    return next(
+        (
+            index
+            for index in reversed(range(len(messages)))
+            if messages[index].get("role", "user") == "user"
+        ),
+        len(messages),
+    )
+
+
+def with_content_media(
+    content_urls: list[str], top_level: object, trailing_count: int
+) -> object:
+    """Keep inline items in later turns after the top-level media."""
     if not content_urls:
         return top_level
-    elif isinstance(top_level, list):
-        return [*content_urls, *top_level]
-    elif top_level is not None:
-        return [*content_urls, top_level]
-    else:
+    elif top_level is None:
         return list(content_urls)
+    else:
+        items = top_level if isinstance(top_level, list) else [top_level]
+        insert_at = len(content_urls) - trailing_count
+        return [*content_urls[:insert_at], *items, *content_urls[insert_at:]]
 
 
 # Special-token attributes the HF Qwen3OmniMoeProcessor reads off the tokenizer.
@@ -479,33 +494,27 @@ class Qwen3OmniPreprocessor:
         """Convert simple messages to HF's structured multimodal format."""
         if num_images == 0 and num_audios == 0 and num_videos == 0:
             return messages
-        elif not messages:
-            messages = [{"role": "user", "content": []}]
+        else:
+            result = list(messages)
+
+        index = last_user_index(messages)
+        if index == len(messages):
+            result.append({"role": "user", "content": []})
         else:
             pass
-
-        result: list[Mapping[str, object]] = []
-        for i, msg in enumerate(messages):
-            role = msg.get("role", "user")
-            content = msg.get("content", "")
-
-            # Only inject placeholders into the last user message
-            if i == len(messages) - 1 and role == "user":
-                content_parts: list[MediaPlaceholderPart | TextContentPart] = []
-                for _ in range(num_images):
-                    content_parts.append({"type": "image"})
-                for _ in range(num_videos):
-                    content_parts.append({"type": "video"})
-                for _ in range(num_audios):
-                    content_parts.append({"type": "audio"})
-                if isinstance(content, list):
-                    content_parts = [*content, *content_parts]
-                else:
-                    content_parts.append({"type": "text", "text": content})
-                result.append({"role": role, "content": content_parts})
-            else:
-                result.append(msg)
-
+        content = result[index].get("content", "")
+        content_parts: list[MediaPlaceholderPart | TextContentPart] = []
+        for _ in range(num_images):
+            content_parts.append({"type": "image"})
+        for _ in range(num_videos):
+            content_parts.append({"type": "video"})
+        for _ in range(num_audios):
+            content_parts.append({"type": "audio"})
+        if isinstance(content, list):
+            content_parts = [*content, *content_parts]
+        else:
+            content_parts.append({"type": "text", "text": content})
+        result[index] = {"role": "user", "content": content_parts}
         return result
 
     async def __call__(self, payload: StagePayload) -> StagePayload:
@@ -812,9 +821,21 @@ class Qwen3OmniPreprocessor:
             else:
                 pass
 
-            request_images = with_content_media(content_media.images, raw_images)
-            request_videos = with_content_media(content_media.videos, raw_videos)
-            request_audios = with_content_media(content_media.audios, raw_audios)
+            trailing_media = Counter(
+                part["type"]
+                for message in messages_mm[last_user_index(messages_mm) + 1 :]
+                if isinstance(message["content"], list)
+                for part in message["content"]
+            )
+            request_images = with_content_media(
+                content_media.images, raw_images, trailing_media["image"]
+            )
+            request_videos = with_content_media(
+                content_media.videos, raw_videos, trailing_media["video"]
+            )
+            request_audios = with_content_media(
+                content_media.audios, raw_audios, trailing_media["audio"]
+            )
 
             if request_videos is not None:
                 check_caller_video_budget(
