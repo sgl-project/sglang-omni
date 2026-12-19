@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import scripts.docs_review.replay as replay_module
 from scripts.docs_review.adjudicate import (
     LabelRow,
     apply_findings,
@@ -1553,3 +1554,41 @@ def test_every_round_of_one_pull_request_is_reviewed_in_parallel(
     assert sorted(p.name for p in (tmp_path / "ledgers").iterdir()) == [
         f"pr7-r{index}.sqlite" for index in range(1, 5)
     ]
+
+
+def test_a_case_that_cannot_be_collected_is_incomplete_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    good = make_case(base, head, sample_id="good")
+    bad = make_case(
+        base,
+        head,
+        sample_id="bad",
+        materials=[
+            ReplayMaterial(
+                kind="pull_request",
+                available_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
+                body="## Motivation\n\nToo many files.\n",
+            )
+        ],
+    )
+    real = replay_module.replay_case
+
+    def flaky(case, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if case.sample_id == "bad":
+            raise OSError(206, "The filename or extension is too long")
+        else:
+            return real(case, *args, **kwargs)
+
+    monkeypatch.setattr("scripts.docs_review.replay.replay_case", flaky)
+    hit = make_finding(DOCS_MATCH_CODE, 5, 7, "sgl-omni serve")
+
+    output, run = replay(tmp_path, [good, bad], ScriptedReviewer([findings_json(hit)]))
+
+    assert [r.report.execution for r in run.results] == ["complete", "incomplete"]
+    assert "too long" in run.results[1].report.incomplete_reason
+    assert run.evaluation.sample_count == 1
+    assert "1 of 2 replays completed" in (output / "replay.md").read_text(
+        encoding="utf-8"
+    )

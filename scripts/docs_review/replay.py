@@ -572,6 +572,41 @@ def judge_finding(
     return judge_one(judge, case, finding)
 
 
+def failed_case(case: ReplayCase, reason: str) -> CaseResult:
+    """An incomplete result for a case the replay could not review."""
+    report = Report(
+        advisory=True,
+        execution="incomplete",
+        outcome="incomplete",
+        review_input_sha256="",
+        policy_version="",
+        prompt_version="",
+        repository_identity="",
+        base_commit_sha=case.base_commit_sha,
+        head_commit_sha=case.head_commit_sha,
+        merge_base_commit_sha="",
+        reviewed_paths=[],
+        findings=[],
+        check_results=[],
+        author_confirmation="",
+        usage_cost_cents=0,
+        incomplete_reason=reason[:500],
+    )
+    sample = EvaluationSample(
+        sample_id=case.sample_id,
+        review_cutoff_time=case.review_cutoff_time,
+        labeled_defects=[defect.labeled() for defect in case.defects],
+        predicted_defects=[],
+        materials=[],
+    )
+    return CaseResult(
+        case=case,
+        report=report,
+        sample=sample,
+        missed=[d.defect_id for d in case.defects],
+    )
+
+
 def request_count_of(reviewer: object) -> int | None:
     count = getattr(reviewer, "request_count", None)
     if isinstance(count, int):
@@ -610,16 +645,21 @@ def run_replay(
         ensure_commits(repository, case, remote)
 
     def run_one(case: ReplayCase) -> CaseResult:
-        result = replay_case(
-            case,
-            repository,
-            ledger_path / f"{case.sample_id}.sqlite",
-            model_settings,
-            budget,
-            reviewer,
-            clock,
-            require_rule,
-        )
+        try:
+            result = replay_case(
+                case,
+                repository,
+                ledger_path / f"{case.sample_id}.sqlite",
+                model_settings,
+                budget,
+                reviewer,
+                clock,
+                require_rule,
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            # One case that cannot be collected (for example a command line
+            # longer than the platform allows) must not stop the run.
+            result = failed_case(case, f"replay error: {type(error).__name__}: {error}")
         if judge is not None and result.complete:
             result.judgements = {
                 finding_key(finding): judge_finding(judge, case, finding)
