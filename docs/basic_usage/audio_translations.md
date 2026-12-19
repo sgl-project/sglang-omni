@@ -33,13 +33,10 @@ sgl-omni serve \
 curl -X POST http://localhost:8000/v1/audio/translations \
   -F model=openai/whisper-large-v3 \
   -F file=@tests/data/query_to_cars.wav \
-  -F language=fr \
   -F response_format=json
 ```
 
-`language` is an optional source-language hint and a SGLang-Omni extension;
-OpenAI's official audio translations schema does not define it, and the
-Whisper translation target is English in both APIs.
+Whisper detects the source language when `language` is omitted. This optional source-language hint is an SGLang-Omni extension to OpenAI's translations schema. Whisper translates speech to English in both SGLang-Omni and the OpenAI API. For Index-Translate Omni, use `language=en` to translate English to Chinese. Its default source language is Chinese.
 
 ## Model Support
 
@@ -63,12 +60,10 @@ See each model's cookbook for its transcription workflow.
 |---|---|
 | `json` | JSON object containing `text` |
 | `verbose_json` | JSON with `task="translate"`, text, duration, and segments |
-| `text` | Raw translated text with `text/plain` content type |
+| `text` | Translated text after model-specific cleanup, with `text/plain` content type |
 | `srt`, `vtt` | Whisper or Index-Echo S2TT subtitles with model-derived segment timestamps |
 
-For Whisper, `verbose_json` returns a single segment spanning the audio duration, matching
-`/v1/audio/transcriptions`. Subtitle formats require a model adapter with real
-segment timestamps; unsupported models return HTTP 400 before inference.
+For a Whisper clip with translated text, `verbose_json` returns a segment spanning the clip and reports the source language by name when available. See [No-Speech and Language Probabilities](../cookbook/whisper_asr.md#no-speech-and-language-probabilities) for the optional confidence fields. Subtitle formats require a model adapter with real segment timestamps. An unsupported model returns HTTP 400 before inference.
 
 Streaming is available with `stream=true` for `json` and `text`, using the same
 SSE lifecycle as transcriptions: `transcript.text.delta` events, one
@@ -76,4 +71,4 @@ SSE lifecycle as transcriptions: `transcript.text.delta` events, one
 
 Set the form field `return_spec_tokens_details=true` to include speculative decoding statistics in `sglext.spec_tokens_details` when the backend reports them. Buffered `json` and `verbose_json` responses include the field in the response body. Streams include it in the `transcript.text.done` event.
 
-Set `return_no_speech_prob=true` and `return_language_probability=true` to include `sglext.no_speech_prob`, `sglext.language_probability`, and `sglext.language` when the backend reports them, on buffered `json` and `verbose_json` responses and on the streamed `transcript.text.done` event.
+For Whisper, `return_no_speech_prob=true` requests `sglext.no_speech_prob`. `return_language_probability=true` requests `sglext.language_probability` and `sglext.language`. Available fields appear in buffered `json` and `verbose_json` responses or in the terminal `transcript.text.done` event for `json` and `text` streams.
