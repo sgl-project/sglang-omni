@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -225,3 +226,80 @@ def test_sglangs_moe_kernel_lookup_serves_the_tuned_tile_for_the_fp8_experts(
     )
 
     assert config == moe_configs.TUNED_CONFIGS[token_count]
+
+
+@pytest.fixture
+def rtx_4090_lookup(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Isolate the process-wide lookup from the host GPU and local config files."""
+    fallback = Mock(return_value=None)
+    monkeypatch.setattr(moe_configs, "SGLANG_GET_MOE_CONFIGS", fallback)
+    monkeypatch.setattr(fused_moe_triton_config, "get_moe_configs", fallback)
+    monkeypatch.setattr(
+        fused_moe_triton_config, "get_device_name", lambda: "NVIDIA GeForce RTX 4090"
+    )
+    monkeypatch.setattr(moe_configs.triton, "__version__", "3.8.0")
+    monkeypatch.delenv("SGLANG_MOE_CONFIG_DIR", raising=False)
+    execution = SimpleNamespace(
+        deterministic=SimpleNamespace(enable_deterministic_inference=False)
+    )
+    monkeypatch.setattr(fused_moe_triton_config, "get_exec", lambda: execution)
+    return fallback
+
+
+@pytest.mark.usefixtures("rtx_4090_lookup")
+@pytest.mark.parametrize("token_count", [1, 16, 17, 512])
+def test_rtx_4090_tp2_projection_tiles(token_count: int) -> None:
+    """The two projections must share a row tile and stop tuning above 16 tokens."""
+    moe_configs.install_tuned_moe_configs()
+    up, (down, _) = fused_moe_triton_config.try_get_optimal_moe_config(
+        (256, 512, 2048),
+        (256, 2048, 256),
+        8,
+        "fp8_w8a8",
+        token_count,
+        block_shape=EXPERT_WEIGHT_BLOCK_SIZE,
+        return_down_config=True,
+    )
+    if token_count <= 16:
+        assert down is not None
+        assert up["BLOCK_SIZE_M"] == down["BLOCK_SIZE_M"] == 16
+        assert up["BLOCK_SIZE_K"] == down["BLOCK_SIZE_K"] == 128
+        assert (up["num_stages"], down["num_stages"]) == (4, 2)
+    else:
+        default_tile = fused_moe_triton_config.get_default_config(
+            token_count, 256, 256, 2048, 8, "fp8_w8a8", False, EXPERT_WEIGHT_BLOCK_SIZE
+        )
+        assert up == default_tile
+        assert down is None or down == default_tile
+
+
+@pytest.mark.parametrize(
+    "case", ["tp1", "per_channel", "deterministic", "custom_directory", "triton"]
+)
+def test_rtx_4090_keeps_unsupported_lookups(
+    monkeypatch: pytest.MonkeyPatch, rtx_4090_lookup: Mock, case: str
+) -> None:
+    """The TP2 tiles must not supersede a user profile or another execution mode."""
+    if case == "custom_directory":
+        monkeypatch.setenv("SGLANG_MOE_CONFIG_DIR", "custom")
+    elif case == "triton":
+        monkeypatch.setattr(moe_configs.triton, "__version__", "3.7.0")
+    elif case == "deterministic":
+        fused_moe_triton_config.get_exec().deterministic.enable_deterministic_inference = (
+            True
+        )
+    else:
+        pass
+    moe_configs.install_tuned_moe_configs()
+    intermediate_size = 512 if case == "tp1" else 256
+    for down_projection in (False, True):
+        result = fused_moe_triton_config.get_moe_configs(
+            256,
+            intermediate_size,
+            "fp8_w8a8",
+            128,
+            128,
+            per_channel_quant=case == "per_channel",
+            down_moe=down_projection,
+        )
+        assert result is rtx_4090_lookup.return_value
