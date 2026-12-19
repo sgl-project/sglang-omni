@@ -29,6 +29,14 @@ from playwright.async_api import Error as PlaywrightError
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
 if LISTEN_AHEAD and DESKTOP:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
+# Commit after this much silence instead of the usual wait, once a settled draft is revocable and the sentence ended.
+SHORT_SILENCE = os.environ.get("SHORT_SILENCE", "0") == "1"
+SHORT_SILENCE_S = (
+    float(os.environ.get("SHORT_SILENCE_S", "0.3")) if SHORT_SILENCE else 0.3
+)
+if SHORT_SILENCE and not LISTEN_AHEAD:
+    raise RuntimeError("SHORT_SILENCE=1 requires LISTEN_AHEAD=1")
+SENTENCE_END = re.compile(r"[.!?。！？]\s*$")
 # A new partial transcript every this much speech.
 PARTIAL_EVERY_S = (
     float(os.environ.get("PARTIAL_EVERY_S", "1.0")) if LISTEN_AHEAD else 1.0
@@ -116,6 +124,9 @@ class ListenAhead:
         self.sources: list[AsrPartials] = []
         # A draft is performed only within the utterance it was drafted for.
         self.generation = 0
+        # The utterance whose transcript ended a sentence with a settled draft, and the one committed early.
+        self.short: tuple[asyncio.Task, Draft] | None = None
+        self.early: asyncio.Task | None = None
         gateway.samples.update(draft_ms=[], partial_asr_ms=[])
 
     def reset(self, keep: Draft | None = None) -> None:
@@ -124,7 +135,7 @@ class ListenAhead:
             self.job.cancel()
         for source in self.sources:
             source.reset()
-        self.job, self.drafts = None, []
+        self.job, self.drafts, self.short = None, [], None
         self.generation += 1
         if keep is not None and keep.generation == self.generation - 1:
             keep.generation = self.generation
@@ -404,10 +415,48 @@ class ListenAhead:
         try:
             draft = await self.hear(text, True)
             if draft is not None:
+                if SENTENCE_END.search(text):
+                    self.short = (asyncio.current_task(), draft)
                 return draft, {"action": "look"}
             return None, await routed
         finally:
             routed.cancel()
+
+    async def commits_early(
+        self, pending: asyncio.Task | None, silence_s: float
+    ) -> bool:
+        """Whether the utterance can be committed before the usual silence: its draft passes every check right now."""
+        from gateway import server
+
+        if not (
+            SHORT_SILENCE
+            and pending is not None
+            and self.short is not None
+            and self.short[0] is pending
+            and silence_s >= SHORT_SILENCE_S
+        ):
+            return False
+        draft = self.short[1]
+        checker = Executor(
+            server.EXECUTOR_URL,
+            server.VISION_MODEL,
+            self.gateway.tabs,
+            no_events,
+            never,
+        )
+        if await self.recheck(checker, draft) or draft.generation != self.generation:
+            return False
+        self.early = pending
+        return True
+
+    async def hold_back(self, since: float | None, silence_s: float) -> bool:
+        """After an early commit whose draft was dropped, waits out the rest of the usual silence; False if the user
+        spoke again, so the newer words supersede the truncated request."""
+        if self.early is not asyncio.current_task() or since is None:
+            return True
+        generation = self.generation
+        await asyncio.sleep(max(0.0, since + silence_s - time.perf_counter()))
+        return generation == self.generation
 
 
 class AsrPartials:

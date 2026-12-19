@@ -34,7 +34,9 @@ class Session:
         self.asr_text = ""
         self.verdict = "yes"
         self.router_delay_s = 0.0
+        self.route = "look"
         self.approve = False
+        self.chunk_times: list[float] = []
         self.calls = {"asr": 0, "router": 0, "verify": 0}
         self.router_texts: list[str] = []
         self.events: list[dict] = []
@@ -60,7 +62,7 @@ class Session:
             self.calls["router"] += 1
             self.router_texts.append(body["messages"][-1]["content"])
             await asyncio.sleep(self.router_delay_s)
-            content = "<function=look></function>"
+            content = f"<function={self.route}></function>"
         else:
             self.calls["verify"] += 1
             content = self.verdict
@@ -654,6 +656,139 @@ def test_typed_literal_keeps_its_punctuation() -> None:
 def test_bad_partial_interval_is_ignored_when_the_flag_is_off() -> None:
     env = {k: v for k, v in os.environ.items() if k != "LISTEN_AHEAD"}
     env["PARTIAL_EVERY_S"] = "soon"
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway.listen_ahead"],
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+async def silent_chunks_to_commit(
+    session: Session, pace_s: float = 0.4, before=None
+) -> int:
+    """Silence after the speech; how many 128 ms chunks pass before the utterance is committed (0 if it is not)."""
+    for count in range(1, 9):
+        if before:
+            await before(count)
+        session.chunk_times.append(time.perf_counter())
+        await session.gateway.on_mic(QUIET)
+        if session.of("speech_stopped"):
+            return count
+        await asyncio.sleep(pace_s)
+    return 0
+
+
+@pytest.mark.parametrize(
+    "short,heard,target,expected",
+    [
+        (True, "Fill the name.", "#name", 3),
+        (True, "Fill the name", "#name", 5),
+        (True, "Send it.", "#send", 5),
+        (False, "Fill the name.", "#name", 5),
+    ],
+    ids=["sentence-end-revocable", "no-sentence-end", "risky-draft", "flag-off"],
+)
+def test_short_silence_only_after_a_revocable_draft_at_sentence_end(
+    short: bool, heard: str, target: str, expected: int
+) -> None:
+    state: dict = {}
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid(target)
+        state["line"] = f"click {x} {y} {target[1:]}"
+        session.asr_text = heard
+        with patch.object(listen_ahead, "SHORT_SILENCE", short):
+            await speak(session, 12)
+            await asyncio.wait_for(session.gateway.listen_ahead.job, 10)
+            # 2048-sample chunks: the first check at or past 0.3 s of silence is the third, at 384 ms.
+            assert await silent_chunks_to_commit(session) == expected
+
+    run(check, lambda text: state["line"])
+
+
+def test_short_silence_off_keeps_the_normal_wait() -> None:
+    async def check(session: Session) -> None:
+        session.asr_text = "Fill the name."
+        await speak(session, 12)
+        assert await silent_chunks_to_commit(session) == 5
+
+    run(check, lambda text: "done ok", listen_ahead=False)
+
+
+def test_short_silence_rechecks_the_draft_before_committing() -> None:
+    state: dict = {}
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        state["line"] = f"click {x} {y} Name"
+        session.asr_text = "Fill the name."
+
+        async def navigate(count: int) -> None:
+            if count == 3:
+                await session.page.evaluate("history.pushState(null, '', '#other')")
+
+        with patch.object(listen_ahead, "SHORT_SILENCE", True):
+            await speak(session, 12)
+            await asyncio.wait_for(session.gateway.listen_ahead.job, 10)
+            assert await silent_chunks_to_commit(session, before=navigate) == 5
+
+    run(check, lambda text: state["line"])
+
+
+def test_early_commit_with_a_dropped_draft_waits_for_more_words() -> None:
+    state: dict = {"calls": 0}
+    real = Executor.is_risky
+
+    async def changing(self, action: dict) -> bool:
+        state["calls"] += 1
+        if state["calls"] == 3:
+            # Settled, rechecked at the early commit, then the page changes before the draft runs.
+            await self.page.evaluate("history.pushState(null, '', '#other')")
+        return await real(self, action)
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        state["line"] = f"click {x} {y} Name"
+        session.asr_text = "Fill the name."
+        with (
+            patch.object(listen_ahead, "SHORT_SILENCE", True),
+            patch.object(Executor, "is_risky", changing),
+        ):
+            await speak(session, 12)
+            await asyncio.wait_for(session.gateway.listen_ahead.job, 10)
+            assert 0 < await silent_chunks_to_commit(session, pace_s=0.128) < 5
+            # The gateway dates the end of speech 256 ms before the second silent chunk.
+            speech_end = session.chunk_times[1] - 0.256
+            await asyncio.sleep(max(0.0, speech_end + 0.5 - time.perf_counter()))
+            assert session.of("draft_dropped")
+            # The user goes on within the normal 0.6 s with words the router ignores; the truncated request must not act.
+            session.asr_text, session.route = "um", "ignore"
+            for _ in range(4):
+                await session.gateway.on_mic(LOUD)
+                await asyncio.sleep(0.128)
+            await pause(session)
+            await asyncio.sleep(1)
+            assert session.of("ignored")
+        print(
+            "EVENTS",
+            [(e["type"], e.get("why")) for e in session.events if e["type"] != "draft"],
+        )
+        assert session.of("draft_dropped")
+        assert not session.of("action")
+
+    run(check, lambda text: state["line"])
+
+
+def test_bad_short_silence_value_is_ignored_when_the_flag_is_off() -> None:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("LISTEN_AHEAD", "SHORT_SILENCE")
+    }
+    env["SHORT_SILENCE_S"] = "soon"
     result = subprocess.run(
         [sys.executable, "-c", "import gateway.listen_ahead"],
         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

@@ -457,6 +457,10 @@ class Gateway:
                         note = await self.listen_ahead.perform(
                             self.executor, draft, settle=not run
                         )
+                        if not note and not await self.listen_ahead.hold_back(
+                            since, VAD_SILENCE_S
+                        ):
+                            return
                         task += note
                     if run:
                         adopted.set()
@@ -645,7 +649,12 @@ class Gateway:
                         self.utterance_final,
                     )
                 )
-            if self.silence_s >= VAD_SILENCE_S:
+            early = (
+                self.listen_ahead is not None
+                and self.silence_s < VAD_SILENCE_S
+                and await self.listen_ahead.commits_early(self.pending, self.silence_s)
+            )
+            if self.silence_s >= VAD_SILENCE_S or early:
                 self.speech = []
                 self.preroll.clear()
                 if self.pending:
