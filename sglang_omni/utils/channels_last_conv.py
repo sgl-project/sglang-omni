@@ -78,7 +78,12 @@ def channels_last_conv1d(
             bias,
             groups=conv.groups,
         )
-        return output.squeeze(2).transpose(1, 2)
+        output = output.squeeze(2).transpose(1, 2)
+        if current_platform.is_musa():
+            # muDNN may return NCHW, but BLC consumers need unit channel stride.
+            return output.contiguous()
+        else:
+            return output
     else:
         # note (ratish): cuDNN has no fast channels-last engine for some dilated
         # shapes; viewed as (B, C, L / d, d) the conv is undilated along L / d, one

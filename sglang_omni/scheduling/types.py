@@ -10,14 +10,13 @@ from typing import (
     TYPE_CHECKING,
     Generic,
     Literal,
-    NotRequired,
     Protocol,
     SupportsIndex,
     SupportsInt,
     TypedDict,
 )
 
-from typing_extensions import TypeVar
+from typing_extensions import NotRequired, TypeVar
 
 from sglang_omni.scheduling.message import OutgoingMessage
 

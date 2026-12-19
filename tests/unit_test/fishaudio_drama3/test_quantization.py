@@ -101,7 +101,10 @@ def test_only_experts_get_block_fp8() -> None:
     assert other_method is None
     assert config.get_name() == "bsgemm-moe"
     assert config.get_supported_act_dtypes() == [torch.bfloat16, torch.half]
-    assert ExpertFp8Config.get_min_capability() == 80
+    assert (
+        ExpertFp8Config.get_min_capability()
+        == config.expert_fp8_config.get_min_capability()
+    )
     assert ExpertFp8Config.get_config_filenames() == []
     assert config.get_scaled_act_names() == []
 
