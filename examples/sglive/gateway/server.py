@@ -114,6 +114,8 @@ class Gateway:
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
         self.speech_end: float | None = None
+        self.transcript_ready: float | None = None
+        self.first_action_sample = "speech_end_to_first_fast_action_ms"
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = SessionMemory(
             recent_events=MEMORY_RECENT_EVENTS,
@@ -125,6 +127,9 @@ class Gateway:
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
             "speech_end_to_first_action_ms": [],
+            "speech_end_to_first_fast_action_ms": [],
+            "speech_end_to_first_screen_action_ms": [],
+            "speech_end_to_transcript_ms": [],
             "action_interval_ms": [],
             "interrupt_to_stop_ms": [],
             "asr_ms": [],
@@ -167,6 +172,9 @@ class Gateway:
                 "p90": round(
                     ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))], 1
                 ),
+                "p95": round(
+                    ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 1
+                ),
             }
 
         return {name: stats(values) for name, values in self.samples.items()}
@@ -175,9 +183,9 @@ class Gateway:
         if event["type"] == "action":
             now = time.perf_counter()
             if self.speech_end is not None:
-                self.record(
-                    "speech_end_to_first_action_ms", (now - self.speech_end) * 1000
-                )
+                first_action_ms = (now - self.speech_end) * 1000
+                self.record("speech_end_to_first_action_ms", first_action_ms)
+                self.record(self.first_action_sample, first_action_ms)
                 self.speech_end = None
             if self.last_action_t is not None:
                 self.record("action_interval_ms", (now - self.last_action_t) * 1000)
@@ -294,6 +302,22 @@ class Gateway:
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.speech_end, self.last_action_t = since, None
+        # A typed request has no transcript, and the one left from an earlier utterance is older than it.
+        if (
+            since is not None
+            and self.transcript_ready is not None
+            and self.transcript_ready > since
+        ):
+            self.record(
+                "speech_end_to_transcript_ms", (self.transcript_ready - since) * 1000
+            )
+        else:
+            pass
+        self.first_action_sample = (
+            "speech_end_to_first_screen_action_ms"
+            if vision
+            else "speech_end_to_first_fast_action_ms"
+        )
         self.executor = Executor(
             EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
@@ -307,11 +331,11 @@ class Gateway:
         self, utterance: str | bytes, since: float | None, final: asyncio.Event
     ) -> None:
         try:
-            text = (
-                await self.transcribe(utterance)
-                if isinstance(utterance, bytes)
-                else utterance
-            )
+            if isinstance(utterance, bytes):
+                text = await self.transcribe(utterance)
+                self.transcript_ready = time.perf_counter()
+            else:
+                text = utterance
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(text, since, final)
         except asyncio.CancelledError:
