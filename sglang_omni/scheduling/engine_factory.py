@@ -350,6 +350,10 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
 
         self.compile_model(model, server_args)
 
+        from sglang_omni.model_runner import shared_prefix_decode
+
+        shared_prefix_decode.install(model_worker.model_runner)
+
         if want_cuda_graph:
             scheduling_bootstrap.init_sglang_cuda_graphs(model_worker)
             self.post_cuda_graph_setup(model, server_args)
