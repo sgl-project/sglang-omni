@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
-import gc
 import inspect
 import runpy
+import subprocess
+import sys
 from contextlib import contextmanager, nullcontext
+from textwrap import dedent
 from types import SimpleNamespace, TracebackType
 from typing import Literal
 
@@ -424,39 +426,49 @@ def test_a_non_reclaiming_capture_replays_and_leaves_later_captures_working() ->
     assert float(streamless) == pytest.approx(float(eager), abs=1e-4)
 
 
-def test_freeze_gc_for_capture_reuses_sglang_and_preserves_outer_freeze(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    if gc.get_freeze_count() > 0:
-        pytest.skip("Test requires an unfrozen Python GC heap")
+def test_freeze_gc_for_capture_reuses_sglang_and_preserves_outer_freeze() -> None:
+    """Nested capture scopes must preserve the outer GC freeze until exit."""
+    script = dedent(
+        """
+        import gc
+        from contextlib import contextmanager
 
-    sglang_calls: list[bool] = []
+        import sglang.srt.model_executor.runner.base_cuda_graph_runner as runner_mod
 
-    @contextmanager
-    def fake_sglang_freeze_gc(*, enable_cudagraph_gc: bool):
-        sglang_calls.append(enable_cudagraph_gc)
+        from sglang_omni.platforms.device_graph import freeze_gc_for_capture
+
+        gc.unfreeze()
         gc.collect()
-        gc.freeze()
-        try:
-            yield
-        finally:
-            gc.unfreeze()
+        assert gc.get_freeze_count() == 0
+        sglang_calls = []
+
+        @contextmanager
+        def fake_sglang_freeze_gc(*, enable_cudagraph_gc: bool):
+            sglang_calls.append(enable_cudagraph_gc)
             gc.collect()
+            gc.freeze()
+            try:
+                yield
+            finally:
+                gc.unfreeze()
+                gc.collect()
 
-    import sglang.srt.model_executor.runner.base_cuda_graph_runner as runner_mod
-
-    monkeypatch.setattr(runner_mod, "freeze_gc", fake_sglang_freeze_gc)
-
-    with freeze_gc_for_capture():
-        frozen_inside_outer = gc.get_freeze_count()
-        assert frozen_inside_outer > 0
+        runner_mod.freeze_gc = fake_sglang_freeze_gc
         with freeze_gc_for_capture():
+            frozen_inside_outer = gc.get_freeze_count()
+            assert frozen_inside_outer > 0
+            with freeze_gc_for_capture():
+                assert gc.get_freeze_count() == frozen_inside_outer
             assert gc.get_freeze_count() == frozen_inside_outer
-        # Exiting the nested guard must keep the outer freeze intact.
-        assert gc.get_freeze_count() == frozen_inside_outer
 
-    assert gc.get_freeze_count() == 0
-    assert sglang_calls == [False]
+        assert sglang_calls == [False]
+        assert gc.get_freeze_count() == 0
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_batch_capture_centralizes_stream_pool_and_explicit_flush(
