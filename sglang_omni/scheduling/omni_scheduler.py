@@ -170,6 +170,12 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stream_ingress_budget import (
+    StreamIngressByteBudget,
+    StreamIngressStats,
+    StreamPayloadBytes,
+    measure_stream_item_bytes,
+)
 from sglang_omni.scheduling.types import (
     ARRequestData,
     CompletionFuture,
@@ -270,11 +276,13 @@ class PendingDecode:
 class PendingStreamIngress:
     """Stream input buffered for a request the scheduler has not admitted."""
 
-    __slots__ = ("chunks", "done")
+    __slots__ = ("chunks", "done", "host_bytes", "device_bytes")
 
     def __init__(self) -> None:
         self.chunks: list[StreamItem] = []
         self.done = False
+        self.host_bytes: int = 0
+        self.device_bytes: int = 0
 
 
 def compact_decode_input_history(data: ARRequestData) -> None:
@@ -560,6 +568,8 @@ class OmniScheduler(Generic[RequestDataT]):
         wake_on_admission_ready: bool = False,
         mixed_prefill_decode: bool = False,
         skip_prefill_batch_log: bool = False,
+        max_pending_stream_host_bytes: int | None = None,
+        max_pending_stream_device_bytes: int | None = None,
     ) -> None:
         # note (0xjeffro): while requests wait on pending builds or deferred admissions, the idle loop blocks on this event, set by an inbox put or a pending future's completion, instead of polling every 0.1 ms.
         self.admission_wake_event: threading.Event | None = (
@@ -1085,6 +1095,10 @@ class OmniScheduler(Generic[RequestDataT]):
         # Keyed by first-touch arrival: dict order lets the overload eviction
         # drop oldest-first.
         self.pending_stream_ingress: dict[str, PendingStreamIngress] = {}
+        self.pending_stream_budget = StreamIngressByteBudget(
+            max_host_bytes=max_pending_stream_host_bytes,
+            max_device_bytes=max_pending_stream_device_bytes,
+        )
         self.deferred_request_payloads: dict[str, StagePayload] = {}
         self.dirty_deferred_request_ids: set[str] = set()
         self.first_emit_done: set[str] = set()
@@ -1890,8 +1904,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 # Move chunks onto the payload; the entry (and its done flag)
                 # stays until the built request consumes it, so a deferred
                 # recheck re-derives prefetched_stream_done from the same spot.
-                buffered_chunks = ingress.chunks
-                ingress.chunks = []
+                buffered_chunks = self.drain_pending_stream_chunks(req_id, ingress)
             else:
                 pass
             existing_chunks = list(payload.prefetched_chunks)
@@ -1913,7 +1926,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
             result = self.complete_without_generation(payload, session_unit)
             if result is not None:
-                self.pending_stream_ingress.pop(req_id, None)
+                self.pop_pending_stream_ingress(req_id)
                 if session_unit is not None:
                     self.session_bridge.complete(req_id)
                 else:
@@ -2563,7 +2576,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         self.initialize_request_stream_state(req_data, payload)
-        ingress = self.pending_stream_ingress.pop(req_id, None)
+        ingress = self.pop_pending_stream_ingress(req_id)
         if ingress is not None:
             for chunk in ingress.chunks:
                 self.append_stream_chunk(req_data, chunk)
@@ -4318,9 +4331,18 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         self.reserve_pending_stream_request(request_id)
-        self.pending_stream_ingress.setdefault(
+        ingress = self.pending_stream_ingress.setdefault(
             request_id, PendingStreamIngress()
-        ).chunks.append(chunk)
+        )
+        chunk_bytes = measure_stream_item_bytes(chunk)
+        ingress.chunks.append(chunk)
+        ingress.host_bytes += chunk_bytes.host_bytes
+        ingress.device_bytes += chunk_bytes.device_bytes
+        self.get_pending_stream_budget().record(request_id, chunk_bytes)
+        if not self.enforce_pending_stream_byte_budget(request_id):
+            return
+        else:
+            pass
         if (
             request_id in self.deferred_request_payloads
             and self.should_recheck_deferred_request_on_stream_chunk(request_id, chunk)
@@ -4623,7 +4645,7 @@ class OmniScheduler(Generic[RequestDataT]):
             self.run_abort_callback(request_id)
         else:
             pass
-        self.pending_stream_ingress.pop(request_id, None)
+        self.pop_pending_stream_ingress(request_id)
         self.deferred_request_payloads.pop(request_id, None)
         self.dirty_deferred_request_ids.discard(request_id)
         self.first_emit_done.discard(request_id)
@@ -6289,7 +6311,139 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         self.completed_request_ids[request_id] = None
-        self.pending_stream_ingress.pop(request_id, None)
+        self.pop_pending_stream_ingress(request_id)
+
+    def get_pending_stream_budget(self) -> StreamIngressByteBudget:
+        budget = getattr(self, "pending_stream_budget", None)
+        if budget is None:
+            budget = StreamIngressByteBudget()
+            self.pending_stream_budget = budget
+        else:
+            pass
+        return budget
+
+    def set_pending_stream_byte_budget(
+        self,
+        *,
+        max_host_bytes: int | None = None,
+        max_device_bytes: int | None = None,
+    ) -> None:
+        budget = StreamIngressByteBudget(
+            max_host_bytes=max_host_bytes,
+            max_device_bytes=max_device_bytes,
+        )
+        for request_id, ingress in self.pending_stream_ingress.items():
+            for chunk in ingress.chunks:
+                budget.record(request_id, measure_stream_item_bytes(chunk))
+        self.pending_stream_budget = budget
+
+    def pending_stream_ingress_stats(self) -> StreamIngressStats:
+        return self.get_pending_stream_budget().snapshot()
+
+    def drain_pending_stream_chunks(
+        self, request_id: str, ingress: PendingStreamIngress
+    ) -> list[StreamItem]:
+        buffered_chunks = ingress.chunks
+        released = StreamPayloadBytes(
+            host_bytes=ingress.host_bytes,
+            device_bytes=ingress.device_bytes,
+        )
+        ingress.chunks = []
+        ingress.host_bytes = 0
+        ingress.device_bytes = 0
+        self.get_pending_stream_budget().release_chunks(
+            request_id, released, chunk_count=len(buffered_chunks)
+        )
+        return buffered_chunks
+
+    def pop_pending_stream_ingress(
+        self, request_id: str, *, evicted: bool = False
+    ) -> PendingStreamIngress | None:
+        ingress = self.pending_stream_ingress.pop(request_id, None)
+        self.get_pending_stream_budget().release_request(request_id, evicted=evicted)
+        return ingress
+
+    def evict_pending_stream_request(self, request_id: str, reason: str) -> None:
+        self.pop_pending_stream_ingress(request_id, evicted=True)
+        deferred_payload = self.deferred_request_payloads.pop(request_id, None)
+        self.dirty_deferred_request_ids.discard(request_id)
+        if deferred_payload is not None:
+            deferred_payload.prefetched_chunks = []
+        else:
+            pass
+        self.remember_completed_request(request_id)
+        if hasattr(self, "outbox"):
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="error",
+                    data=RuntimeError(reason),
+                )
+            )
+        else:
+            pass
+
+    def enforce_pending_stream_byte_budget(self, incoming_request_id: str) -> bool:
+        """Enforce host/device byte limits on pending pre-admission stream chunks.
+
+        Evicts oldest other pending requests first. If the incoming request
+        alone exceeds the configured budget, evicts and fails it so a single
+        stalled request cannot exhaust host or GPU memory. Returns False if
+        incoming_request_id was itself evicted.
+        """
+        budget = self.get_pending_stream_budget()
+        if not budget.is_over_budget():
+            return True
+        else:
+            pass
+
+        evicted_ids: list[str] = []
+        while budget.is_over_budget():
+            victim_id = next(
+                (
+                    rid
+                    for rid in self.pending_stream_ingress
+                    if rid != incoming_request_id
+                ),
+                None,
+            )
+            if victim_id is None:
+                break
+            else:
+                pass
+            evicted_ids.append(victim_id)
+            self.evict_pending_stream_request(
+                victim_id,
+                "Pending stream ingress exceeded byte budget; oldest buffered request evicted",
+            )
+
+        if evicted_ids:
+            logger.warning(
+                "OmniScheduler evicted %d pending stream request(s) to enforce byte budget "
+                "(host_bytes=%d/%s device_bytes=%d/%s)",
+                len(evicted_ids),
+                budget.host_bytes,
+                budget.max_host_bytes,
+                budget.device_bytes,
+                budget.max_device_bytes,
+            )
+        else:
+            pass
+
+        if (
+            budget.is_over_budget()
+            and incoming_request_id in self.pending_stream_ingress
+        ):
+            reason = (
+                f"Pending stream ingress for {incoming_request_id} exceeded byte budget "
+                f"(host_bytes={budget.host_bytes}/{budget.max_host_bytes}, "
+                f"device_bytes={budget.device_bytes}/{budget.max_device_bytes})"
+            )
+            logger.warning(reason)
+            self.evict_pending_stream_request(incoming_request_id, reason)
+            return False
+        else:
+            return True
 
     def reserve_pending_stream_request(self, request_id: str) -> None:
         pending = self.pending_stream_ingress
@@ -6306,7 +6460,7 @@ class OmniScheduler(Generic[RequestDataT]):
         # admitted.
         evict_count = len(pending) - _PENDING_STREAM_REQUEST_RETAINED + 1
         for stale_request_id in list(islice(pending, evict_count)):
-            del pending[stale_request_id]
+            self.pop_pending_stream_ingress(stale_request_id, evicted=True)
         logger.warning(
             "OmniScheduler evicted %d pending stream request(s) after reaching "
             "the %d-request limit",
