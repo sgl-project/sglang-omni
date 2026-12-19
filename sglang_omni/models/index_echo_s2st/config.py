@@ -11,6 +11,7 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.models.index_translate import MAX_DUBBING_SPEECH_TOKENS
 from sglang_omni.models.index_translate.config import echo_checkpoint, kv_pool_defaults
 
 DUBBING = "sglang_omni.models.index_translate.dubbing"
@@ -64,6 +65,7 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
             factory=FactoryArgs(
                 dtype="bfloat16",
                 max_batch_size=8,
+                max_new_tokens=MAX_DUBBING_SPEECH_TOKENS,
                 load_vocoder_only=True,
                 enable_dit_torch_compile=False,
                 enable_flow_cuda_graph=False,
@@ -89,9 +91,19 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
             path = echo_checkpoint(self) / "cosyvoice3"
         else:
             return {}
+        stage = self.stage_named(stage_name)
+        limit = stage.factory.max_new_tokens
+        if (
+            stage_name == "vocoder"
+            and limit is not None
+            and limit < MAX_DUBBING_SPEECH_TOKENS
+        ):
+            raise ValueError("Vocoder calibration must cover the dubbing speech budget")
+        else:
+            pass
         return {
             "model_path": str(path),
-            **kv_pool_defaults(self.stage_named(stage_name), 16384),
+            **kv_pool_defaults(stage, 16384),
         }
 
 
