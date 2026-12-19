@@ -801,6 +801,7 @@ class PipelineConfig(BaseModel):
     condition_on_previous_text: ClassVar[bool] = False
     probe_wav_flac_duration_on_event_loop: ClassVar[bool] = False
     max_speech_input_chars: ClassVar[int | None] = MAX_SPEECH_INPUT_CHARS
+    max_speech_generation_steps: ClassVar[int | None] = None
     # None accepts every speech request field and ignores unknown ones.
     supported_speech_fields: ClassVar[frozenset[str] | None] = None
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {}
