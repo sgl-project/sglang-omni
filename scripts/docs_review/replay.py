@@ -35,7 +35,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from scripts.docs_review.evaluate import (
     EvaluationDefect,
@@ -64,6 +70,15 @@ MaterialKind = Literal["pull_request", "comment", "evidence"]
 Split = Literal["calibration", "held_out"]
 SPLITS: tuple[Split, ...] = ("calibration", "held_out")
 DefectKind = Literal["defect", "nit", "skip", "unadjudicated"]
+LabelOrigin = Literal[
+    "human_review",
+    "automated_review",
+    "review_reply",
+    "adjudicated_finding",
+    "regression_probe",
+    "control_verification",
+    "integrity_review",
+]
 ANY_RULE = "ANY"
 # The rule ids the review skill lets a finding cite; a labeled defect names
 # one of them so a finding can be matched by rule.
@@ -90,12 +105,38 @@ class ReplayMaterial(BaseModel):
     body: str
 
 
+class AnchorRange(BaseModel):
+    """Another place where the same defect is visible."""
+
+    file_path: str
+    line_start: int = Field(ge=1)
+    line_end: int = Field(ge=1)
+    source: str = ""
+
+    @model_validator(mode="after")
+    def check_line_order(self) -> AnchorRange:
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must not precede line_start")
+        else:
+            return self
+
+    def overlaps(self, finding: Finding) -> bool:
+        return (
+            finding.file_path == self.file_path
+            and finding.line_start <= self.line_end
+            and finding.line_end >= self.line_start
+        )
+
+
 class ReplayDefect(BaseModel):
     """A human review comment, anchored to lines of one file.
 
-    ``rule_id`` names the rule a matching finding should cite; ``None``
-    accepts a finding under any rule on the same lines. ``kind`` is what
-    the adjudication decided the comment was.
+    rule_id names the rule a matching finding should cite; None
+    accepts a finding under any rule on the same lines. kind is what
+    the adjudication decided the comment was. additional_anchors are
+    other places where the same defect shows: a finding on any of them
+    catches this label, and the label still counts once. origin says
+    where the label came from.
     """
 
     defect_id: str = Field(min_length=1, pattern=r"\S")
@@ -107,6 +148,24 @@ class ReplayDefect(BaseModel):
     kind: DefectKind = "defect"
     note: str = ""
     source: str = ""
+    additional_anchors: list[AnchorRange] = Field(default_factory=list)
+    origin: LabelOrigin | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_extensions(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        """Labels without anchors or origin serialize as they did in v1."""
+        data: dict[str, object] = handler(self)
+        if not data.get("additional_anchors"):
+            data.pop("additional_anchors", None)
+        else:
+            pass
+        if data.get("origin") is None:
+            data.pop("origin", None)
+        else:
+            pass
+        return data
 
     @model_validator(mode="after")
     def check_line_order(self) -> ReplayDefect:
@@ -128,7 +187,7 @@ class ReplayDefect(BaseModel):
             finding.file_path == self.file_path
             and finding.line_start <= self.line_end
             and finding.line_end >= self.line_start
-        )
+        ) or any(anchor.overlaps(finding) for anchor in self.additional_anchors)
         if require_rule and not self.rule_agrees(finding):
             return False
         else:

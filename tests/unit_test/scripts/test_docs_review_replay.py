@@ -1677,3 +1677,201 @@ def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
     assert dataset_fingerprint(cases) == manifest["cases_sha256"], manifest["version"]
     for split, ids in manifest["splits"].items():
         assert sorted(c.sample_id for c in cases if c.split == split) == ids
+
+
+# --------------------------------------------------- additional anchors (v1.1)
+
+from scripts.docs_review.adjudicate import (  # noqa: E402
+    FindingRow,
+)
+from scripts.docs_review.replay import AnchorRange  # noqa: E402
+
+BASE_SHA = "a" * 40
+HEAD_SHA = "b" * 40
+
+
+def anchored_defect() -> ReplayDefect:
+    return ReplayDefect(
+        defect_id="c1",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=3,
+        line_end=7,
+        additional_anchors=[
+            AnchorRange(file_path=GUIDE, line_start=20, line_end=21, source="c2")
+        ],
+    )
+
+
+def test_a_finding_on_an_additional_anchor_catches_the_defect() -> None:
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[anchored_defect()])
+    _, matched, missed, extra, _, _ = match_findings(
+        case, [make_finding(DOCS_MATCH_CODE, 20, 20, "x")]
+    )
+    assert matched == ["c1"] and missed == [] and extra == []
+
+
+def test_findings_on_the_primary_and_an_anchor_count_the_defect_once() -> None:
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[anchored_defect()])
+    predicted, matched, _, extra, neutral, _ = match_findings(
+        case,
+        [
+            make_finding(DOCS_MATCH_CODE, 4, 4, "a"),
+            make_finding(DOCS_MATCH_CODE, 21, 21, "b"),
+        ],
+    )
+    assert matched == ["c1"]
+    assert [p.defect_id for p in predicted] == ["c1"]
+    assert extra == [] and neutral == []
+
+
+def test_anchors_do_not_widen_matching_beyond_their_lines() -> None:
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[anchored_defect()])
+    _, matched, missed, extra, _, _ = match_findings(
+        case,
+        [
+            make_finding(DOCS_MATCH_CODE, 10, 19, "between"),
+            make_finding(DOCS_MATCH_CODE, 22, 30, "after"),
+        ],
+    )
+    assert matched == [] and missed == ["c1"] and len(extra) == 2
+
+
+def test_an_anchor_in_another_file_matches_only_that_file() -> None:
+    other = "docs/other.md"
+    defect = ReplayDefect(
+        defect_id="c1",
+        rule_id=None,
+        file_path=GUIDE,
+        line_start=3,
+        line_end=7,
+        additional_anchors=[AnchorRange(file_path=other, line_start=3, line_end=7)],
+    )
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[defect])
+    finding = make_finding(DOCS_MATCH_CODE, 5, 5, "x").model_copy(
+        update={"file_path": other}
+    )
+    assert match_findings(case, [finding])[1] == ["c1"]
+
+
+def test_labels_without_extensions_serialize_as_in_v1() -> None:
+    plain = ReplayDefect(defect_id="c1", file_path=GUIDE, line_start=1, line_end=1)
+    assert "additional_anchors" not in plain.model_dump(mode="json")
+    assert "origin" not in plain.model_dump(mode="json")
+    extended = anchored_defect().model_copy(update={"origin": "human_review"})
+    dumped = extended.model_dump(mode="json")
+    assert (
+        dumped["origin"] == "human_review"
+        and dumped["additional_anchors"][0]["line_start"] == 20
+    )
+    assert ReplayDefect.model_validate(dumped) == extended
+
+
+def finding_row(
+    sample_id: str, decision: str, duplicate_of: str | None, line: int = 20
+) -> FindingRow:
+    return FindingRow(
+        sample_id=sample_id,
+        pull_request_number=7,
+        head_commit_sha=HEAD_SHA,
+        finding_id="abc123",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=line,
+        line_end=line,
+        quote="q",
+        claim="c",
+        evidence_file_path=GUIDE,
+        evidence_line_start=1,
+        evidence_line_end=1,
+        evidence_quote="e",
+        impact="i",
+        judge_verdict="same_defect",
+        decision=decision,
+        duplicate_of=duplicate_of,
+    )
+
+
+def test_apply_findings_duplicate_adds_an_anchor_once_and_agrees_with_same_defect() -> (
+    None
+):
+    defect = ReplayDefect(
+        defect_id="c1",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=3,
+        line_end=7,
+    )
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[defect])
+    calibration = apply_findings(
+        [case], [finding_row("guide", "duplicate", "c1")], "source"
+    )
+    apply_findings([case], [finding_row("guide", "duplicate", "c1")], "source")
+    (label,) = case.labeled_defects
+    assert [(a.line_start, a.line_end) for a in label.additional_anchors] == [(20, 20)]
+    assert label.additional_anchors[0].source == "fabc123"
+    assert calibration.agreed == 1 and calibration.judged == 1
+
+
+def test_apply_findings_refuses_a_duplicate_of_a_label_in_another_revision() -> None:
+    first = make_case(
+        BASE_SHA,
+        HEAD_SHA,
+        sample_id="pr7-r1",
+        defects=[
+            ReplayDefect(
+                defect_id="c1", rule_id=None, file_path=GUIDE, line_start=3, line_end=7
+            )
+        ],
+    )
+    second = make_case(BASE_SHA, HEAD_SHA, sample_id="pr7-r2", defects=[])
+    with pytest.raises(ValueError, match="not a label of pr7-r2"):
+        apply_findings(
+            [first, second], [finding_row("pr7-r2", "duplicate", "c1")], "source"
+        )
+
+
+def test_apply_findings_refuses_a_duplicate_of_a_nit() -> None:
+    nit = ReplayDefect(
+        defect_id="c1", file_path=GUIDE, line_start=3, line_end=7, kind="nit"
+    )
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[nit])
+    with pytest.raises(ValueError, match="not a defect"):
+        apply_findings([case], [finding_row("guide", "duplicate", "c1")], "source")
+
+
+def test_apply_labels_duplicate_turns_the_comment_into_an_anchor() -> None:
+    kept = ReplayDefect(
+        defect_id="c1",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=3,
+        line_end=7,
+    )
+    repeat = ReplayDefect(
+        defect_id="c2",
+        file_path=GUIDE,
+        line_start=20,
+        line_end=21,
+        kind="unadjudicated",
+        source="url2",
+    )
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[kept, repeat])
+    row = LabelRow(
+        sample_id="guide",
+        defect_id="c2",
+        file_path=GUIDE,
+        line_start=20,
+        line_end=21,
+        comment="same",
+        source="url2",
+        evidence="",
+        decision="duplicate",
+        duplicate_of="c1",
+    )
+    assert apply_labels([case], [row]) == 1
+    (label,) = case.labeled_defects
+    assert label.defect_id == "c1"
+    assert [(a.line_start, a.line_end, a.source) for a in label.additional_anchors] == [
+        (20, 21, "url2")
+    ]

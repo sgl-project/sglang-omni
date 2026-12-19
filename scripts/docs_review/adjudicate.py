@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field, ValidationError
 from scripts.docs_review.models import Finding
 from scripts.docs_review.replay import (
     RULE_IDS,
+    AnchorRange,
     DefectKind,
     ReplayCase,
     ReplayDefect,
@@ -48,7 +49,7 @@ from scripts.docs_review.transport import ChatMessage, ReviewerError
 
 CRITERIA_PATH = Path(__file__).resolve().parent / "REPLAY_CASES.md"
 Verdict = Literal["same_defect", "real_defect", "not_a_defect"]
-Decision = Literal["defect", "nit", "reject", ""]
+Decision = Literal["defect", "nit", "reject", "duplicate", ""]
 
 
 class TextModel(Protocol):
@@ -232,9 +233,10 @@ class LabelRow(BaseModel):
     source: str
     evidence: str
     proposal: LabelProposal = Field(default_factory=LabelProposal)
-    decision: Literal["defect", "nit", "skip", "accept", ""] = ""
+    decision: Literal["defect", "nit", "skip", "accept", "duplicate", ""] = ""
     rule_id: str | None = None
     note: str = ""
+    duplicate_of: str | None = None
 
 
 def propose_label(model: TextModel, evidence: LabelEvidence) -> LabelProposal:
@@ -291,16 +293,51 @@ def draft_labels(
     return rows
 
 
+def add_duplicate_anchor(
+    case: ReplayCase, duplicate_of: str | None, anchor: AnchorRange, row_id: str
+) -> None:
+    """Record anchor as another place of an existing defect label of the same case."""
+    target = next(
+        (d for d in case.labeled_defects if d.defect_id == duplicate_of), None
+    )
+    if target is None:
+        raise ValueError(
+            f"{row_id}: duplicate_of {duplicate_of!r} is not a label of {case.sample_id}"
+        )
+    elif target.kind != "defect":
+        raise ValueError(f"{row_id}: duplicate_of {duplicate_of} is not a defect")
+    else:
+        pass
+    places = [(target.file_path, target.line_start, target.line_end)] + [
+        (a.file_path, a.line_start, a.line_end) for a in target.additional_anchors
+    ]
+    if (anchor.file_path, anchor.line_start, anchor.line_end) not in places:
+        target.additional_anchors.append(anchor)
+    else:
+        pass
+
+
 def apply_labels(cases: list[ReplayCase], rows: list[LabelRow]) -> int:
-    """Set the decided kind, rule and note; blank decisions are left alone."""
+    """Set the decided kind, rule and note; blank decisions are left alone.
+
+    duplicate removes the comment's label and keeps its lines as an
+    additional anchor of the duplicate_of label, so the defect counts once.
+    """
     decided = {(row.sample_id, row.defect_id): row for row in rows if row.decision}
     applied = 0
     for case in cases:
         updated: list[ReplayDefect] = []
+        duplicates: list[tuple[LabelRow, ReplayDefect]] = []
         for defect in case.labeled_defects:
             row = decided.get((case.sample_id, defect.defect_id))
             if row is None:
                 updated.append(defect)
+                continue
+            else:
+                pass
+            if row.decision == "duplicate":
+                duplicates.append((row, defect))
+                applied += 1
                 continue
             else:
                 pass
@@ -331,6 +368,18 @@ def apply_labels(cases: list[ReplayCase], rows: list[LabelRow]) -> int:
             )
             applied += 1
         case.labeled_defects = updated
+        for row, defect in duplicates:
+            add_duplicate_anchor(
+                case,
+                row.duplicate_of,
+                AnchorRange(
+                    file_path=defect.file_path,
+                    line_start=defect.line_start,
+                    line_end=defect.line_end,
+                    source=defect.source or defect.defect_id,
+                ),
+                row.defect_id,
+            )
     return applied
 
 
@@ -414,6 +463,7 @@ class FindingRow(BaseModel):
     decision: Decision = ""
     rule_id_override: str | None = None
     note: str = ""
+    duplicate_of: str | None = None
 
 
 def covered(case: ReplayCase, finding: Finding) -> bool:
@@ -487,6 +537,19 @@ class Calibration:
     agreed: int = 0
     disagreements: list[tuple[str, str, str, str]] = field(default_factory=list)
 
+    def record(self, row: FindingRow) -> None:
+        """Compare the person's decision with the judge's verdict, when there is one."""
+        if row.judge_verdict is not None:
+            self.judged += 1
+            if JUDGE_TO_DECISION.get(row.judge_verdict) == row.decision:
+                self.agreed += 1
+            else:
+                self.disagreements.append(
+                    (row.sample_id, row.finding_id, row.judge_verdict, row.decision)
+                )
+        else:
+            pass
+
     def summary(self) -> str:
         if not self.judged:
             return f"{self.decided} decisions applied; no judge verdicts to compare."
@@ -497,7 +560,11 @@ class Calibration:
             )
 
 
-JUDGE_TO_DECISION = {"real_defect": "defect", "not_a_defect": "reject"}
+JUDGE_TO_DECISION = {
+    "real_defect": "defect",
+    "not_a_defect": "reject",
+    "same_defect": "duplicate",
+}
 
 
 def apply_findings(
@@ -514,6 +581,23 @@ def apply_findings(
         case = by_id.get(row.sample_id)
         if case is None:
             raise ValueError(f"{row.sample_id}: not in the case files")
+        else:
+            pass
+        if row.decision == "duplicate":
+            add_duplicate_anchor(
+                case,
+                row.duplicate_of,
+                AnchorRange(
+                    file_path=row.file_path,
+                    line_start=row.line_start,
+                    line_end=row.line_end,
+                    source=f"f{row.finding_id}",
+                ),
+                row.finding_id,
+            )
+            calibration.decided += 1
+            calibration.record(row)
+            continue
         else:
             pass
         rule = row.rule_id_override or row.rule_id
@@ -547,17 +631,7 @@ def apply_findings(
             )
         )
         calibration.decided += 1
-        if row.judge_verdict is not None:
-            calibration.judged += 1
-            expected = JUDGE_TO_DECISION.get(row.judge_verdict, "same")
-            if expected == row.decision:
-                calibration.agreed += 1
-            else:
-                calibration.disagreements.append(
-                    (row.sample_id, row.finding_id, row.judge_verdict, row.decision)
-                )
-        else:
-            pass
+        calibration.record(row)
     return calibration
 
 
