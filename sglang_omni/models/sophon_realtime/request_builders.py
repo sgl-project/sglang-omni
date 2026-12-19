@@ -168,7 +168,10 @@ class SophonThinkerRequestBuilder:
             )
 
     def conversation_prompt(
-        self, messages: list[ChatMessage], params: dict[str, object]
+        self,
+        messages: list[ChatMessage],
+        params: dict[str, object],
+        payload: StagePayload,
     ) -> RenderedPrompt:
         """The whole conversation, each input_audio part one audio placeholder where it stands."""
         rendered: list[dict[str, str]] = []
@@ -195,6 +198,23 @@ class SophonThinkerRequestBuilder:
                 else:
                     pass
             rendered.append({"role": str(role), "content": content})
+        inputs = payload.request.inputs
+        if isinstance(inputs, dict) and inputs.get("audios"):
+            clip = prepare_audio(
+                payload,
+                source_name=AUDIO_SOURCE_NAME,
+                target_sample_rate=INPUT_SAMPLE_RATE_HZ,
+                source_resolver=sophon_audio_source,
+                max_duration_s=MAX_CLIP_SECONDS,
+            ).waveform
+            for rendered_message in reversed(rendered):
+                if rendered_message["role"] == "user":
+                    rendered_message["content"] += AUDIO_PLACEHOLDER
+                    break
+            else:
+                raise ValueError("top-level audios require a user message")
+            clips.append(clip)
+
         conversation_samples = sum(len(clip) for clip in clips)
         if conversation_samples > MAX_CONVERSATION_SECONDS * INPUT_SAMPLE_RATE_HZ:
             raise ValueError(
@@ -217,7 +237,7 @@ class SophonThinkerRequestBuilder:
         params = thinker_params(payload)
         messages = chat_messages(payload)
         if messages and not params.get("turn_question"):
-            prompt = self.conversation_prompt(messages, params)
+            prompt = self.conversation_prompt(messages, params, payload)
         else:
             prompt = self.single_clip_prompt(payload, params)
         pieces = prompt.text.split(AUDIO_PLACEHOLDER)
