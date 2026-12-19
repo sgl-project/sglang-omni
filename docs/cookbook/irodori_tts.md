@@ -1,0 +1,111 @@
+# Irodori-TTS
+
+[Irodori-TTS](https://github.com/Aratako/Irodori-TTS) v5 is a Japanese text-to-speech model by Aratako. A Rectified Flow diffusion transformer generates 32-dimensional latents of the [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim) codec at 25 frames per second, which the codec decodes to 48 kHz audio. The voice comes from reference audio or from a written description (a Voice caption), the delivery from a Style caption and from tags inside the text, and a Duration Predictor sets the length. SGLang-Omni serves the v5 checkpoints `Aratako/Irodori-TTS-v5-Small` (40 Euler steps with classifier-free guidance) and `Aratako/Irodori-TTS-v5-Small-MF` (4 MeanFlow steps without guidance). Earlier versions (v4.1 and before) are not supported.
+
+The pipeline has three stages on one GPU: `preprocessing` normalizes and tokenizes the text and captions and loads the reference audio; `generation` encodes the conditions, predicts the length and runs the sampler; `decoder` turns the latents into audio.
+
+The checkpoints and the codec are released under the MIT license. The model card adds ethical restrictions: do not clone or impersonate a person's voice without their consent, and do not generate speech meant to mislead. The original implementation watermarks its output with [SilentCipher](https://github.com/sony/silentcipher) when that model is installed; SGLang-Omni does not watermark the audio it serves.
+
+## Launch
+
+No extra install is needed beyond [Installation](../get_started/installation.md). The first launch downloads the checkpoint (about 4.8 GB) and the codec (about 430 MB).
+
+```bash
+sgl-omni serve --model-path Aratako/Irodori-TTS-v5-Small --port 8000
+```
+
+On one H200 the server was ready 27 to 36 s after launch, and the GPU held at most 11.9 GiB from startup to the end of a run at concurrency 64; on one RTX 5090, an earlier version was ready in 15 s and held at most 7.0 GiB. The pipeline sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` unless you set it yourself, so that buffers of many different lengths do not fragment the allocator.
+
+## Request
+
+```bash
+curl -fS -X POST http://127.0.0.1:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{
+    "input": "[calm, measured narration]その夜、町には静かに雪が降りはじめた。",
+    "instructions": "落ち着いたナレーション。一定のペースで、明瞭に、淡々と語る。",
+    "stage_params": {"generation": {"voice_caption": "温かみのある響きと、滑らかで澄んだ低めの音域を持つ大人の男性の声。"}},
+    "seed": 1234
+  }' --output design.wav
+```
+
+| Field | Meaning |
+| --- | --- |
+| `input` | The text. Tags such as `[soft inhalation]` and `<whisper>...</whisper>` are kept; see the original [tag examples](https://github.com/Aratako/Irodori-TTS/blob/main/docs/tag_examples.md). |
+| `ref_audio` or `references` | Reference audio for the voice. Several clips are joined in order, up to the checkpoint's reference limit. No transcript is needed; `ref_text` is ignored. |
+| `instructions` | The Style caption: how the utterance is delivered. |
+| `stage_params.generation.voice_caption` | The Voice caption: who speaks. A request takes its voice from reference audio or a Voice caption, not both. The MeanFlow checkpoint does not accept Voice captions. |
+| `speed` | Divides the predicted duration. |
+| `seed` | Seed of the initial noise; a random one is used when it is missing. |
+
+With neither reference audio nor a Voice caption, the model picks a voice that suits the text, and it differs from seed to seed.
+
+`stage_params.generation` also takes `seconds` (a fixed length instead of the Duration Predictor), `duration_scale`, `num_steps`, `trim_tail` (cut trailing silence, on by default) and, for the rectified-flow checkpoint, the guidance scales `cfg_scale_text`, `cfg_scale_speaker`, `cfg_scale_voice`, `cfg_scale_style`, `cfg_scale_tag` with their start times `cfg_min_t`, `cfg_min_t_voice`, `cfg_min_t_style`, `cfg_min_t_tag` and `cfg_max_t`. The defaults are the original's.
+
+Not supported: LoRA adapters, Speaker Inversion, the alternating guidance mode and several candidates per request.
+
+### Continuation
+
+To continue existing speech, send its audio and transcript in `stage_params.generation`; `input` is then only the new text, and only the new speech comes back:
+
+```bash
+curl -fS -X POST http://127.0.0.1:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{
+    "input": "好機が二度訪れることは、めったにない。",
+    "stage_params": {"generation": {
+      "original_text": "環境が主体を包み、主体を形成するということは……",
+      "continuation_audio": "/path/to/previous.wav"
+    }},
+    "seed": 1234
+  }' --output next.wav
+```
+
+| Field | Meaning |
+| --- | --- |
+| `stage_params.generation.continuation_audio` | The preceding audio: a path, URL or data URI. Only its last 60 s are used. |
+| `stage_params.generation.original_text` | Its transcript. Both fields are required together. |
+
+As in the original, the model reads the transcript followed by the new text, while the Duration Predictor reads only the new text. The preceding audio and the new speech share one 60 s clip, so the new speech is at most 59 s long, and the preceding audio is cut to fit beside it. The new text is not split into chunks. The new speech is decoded after the last second of the preceding audio, and that second is dropped, so the seam has its left context. Reference audio, a Voice caption and a Style caption can be combined with a continuation.
+
+On an H200, 8 Common Voice clips (6.7 to 9.8 s) were each continued with a new JSUT sentence. Their Whisper character error rate was 11.7% against the original's 11.2%, both with the rectified-flow checkpoint; every length matched the original's. The MeanFlow checkpoint gave 18.3% against 13.7%: two of the 8 sentences came out with different wording. On one server with the same new texts, a continuation took 65 ms on average at concurrency 1 against 47 ms without one, and 52 requests/s at concurrency 32 against 66. About 14 ms of each continuation request is CPU work on the preceding audio: reading and resampling it, then normalizing its loudness.
+
+### Long text
+
+One generation covers at most 60 s, so a text with more than `--preprocessing.factory.max_chunk_characters` spoken characters (default 100; punctuation, whitespace and tags do not count) is split before generation. It is cut at sentence ends outside quotes and brackets first, then at any sentence end, then at commas, and only as a last resort at the limit itself; a tag stays with the text it marks and a `<whisper>...</whisper>` span is never cut. A slower `speed` lowers the limit in proportion, and a request with `seconds` is never split. `0` turns splitting off.
+
+The chunks are generated side by side and returned as one waveform, each chunk's trailing silence trimmed and 0.3 s of silence put between chunks. Every chunk keeps the request's reference audio and captions. Without reference audio (a free voice or a Voice caption), the first chunk is generated first and the others take its voice as their reference, so the voice does not change partway through; the request then takes about one chunk's time longer.
+
+On an H200, a 998-character Japanese story sent as one request came back in 0.86 to 0.92 s as 211 to 230 s of audio, in 12 chunks (0.94 to 1.08 s the first time, when the CUDA graphs for its sizes were captured). Its Whisper character error rate, chunk by chunk, was 4.4% when cloned, 4.2% with a Voice caption and 4.5% with a free voice. The original implementation, given the whole story, stops at 60 s (75% to 89% character error rate against the full text). Given the same 12 chunks, it took 7.1 to 13.3 s one after another and 3.1 to 3.5 s as one batch, with 4.4%, 3.7% and 4.3%.
+
+## Batching
+
+Requests join and leave the running batch between any two Euler steps, so a new request does not wait for others to finish. Each step runs every request's conditioned row and, for each guidance condition active at that request's flow time, a row without that condition. A row attends to its own frames and to the condition tokens its branch keeps through a FlashAttention page table, so condition tokens are stored once per request and no mask is built. The text and caption encoders and the reference encoder run the rows of an admission packed back to back through variable-length FlashAttention, so they compute nothing for padding, and replay a CUDA graph per size class of packed tokens and rows, captured the first time a size class is seen. FlashAttention 3 serves the GPUs the sgl-fa3 wheel supports (Ampere, Ada and Hopper) and FlashAttention 4 serves Blackwell; other GPUs use PyTorch attention with the same masks. FlashAttention 4 compiles its kernels the first time a server starts on a machine (3 s more on an RTX 5090) and loads them from its cache afterwards. The rows of all running requests are packed end to end into one sequence of frames, with no padding between them, and one weighted update applies the guidance and the Euler step together. A request's condition tokens are projected once when it joins and stay in a shared pool until it leaves. When a step is small enough to be launch-bound, it is replayed from a CUDA graph; such steps round their packed frames, rows, longest row and page-table width up, so that batches of similar size replay the same captured graph, and the 128 most recently used graphs are kept. The decoder decodes the clips of a batch one after another, since padding them to the longest clip costs more than batching saves. It keeps its activations channels-last, so cuDNN runs its NHWC convolutions without converting layouts, and adds each convolution's bias and each residual inside the Snake activation that follows. cuDNN builds new plans for every input length it has not seen, which in bfloat16 takes several times as long as decoding, so the decoder pads each clip with zeros to a multiple of 16 frames, cuts the audio back, and builds the plans for every padded length up to 20 s of audio at startup.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `--generation.factory.max_running_requests` | 32 | Requests sampled at once; more wait |
+| `--generation.factory.max_admit_requests` | 16 | Requests whose conditions are encoded together when they join |
+| `--generation.factory.cuda_graph_max_row_frames` | 4096 | Largest step, in rows times frames, replayed from a CUDA graph; `0` turns graphs off |
+| `--generation.factory.dtype` | `bfloat16` | Precision of the diffusion transformer and the condition encoders |
+| `--preprocessing.factory.max_chunk_characters` | 100 | Spoken characters per chunk of a long text; `0` never splits |
+| `--decoder.factory.dtype` | `bfloat16` | Precision of the codec decoder; `float32` is about 1.7 times slower per clip, with the same Whisper error rate |
+| `--decoder.factory.max_batch_frames` | 1500 | Latent frames per decoder batch (60 s of audio); its clips are decoded one after another and returned together |
+
+## Performance
+
+80 Japanese texts drawn from the Common Voice 8.0 and JSUT basic5000 test sets (6 to 71 characters, 4.6 s of audio on average), a third each as free voice, Voice and Style captions, and cloning from eight Common Voice clips, on one H200. SGLang-Omni ran on a fresh server with closed-loop HTTP clients; at each concurrency, one untimed pass over the set came before the timed requests (80, or four per client when that is more). The original implementation ([Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS) at `aeff593`) has no server, so it ran in process, without HTTP: one request at a time, or with the texts grouped by its batch compatibility key into batches of at most the concurrency, each batch once untimed first. Its latency is the time of the batch a request was in. Both ran the transformer in bfloat16; the original's codec ran in float32, which is faster for it than bfloat16.
+
+| Concurrency | SGLang-Omni requests per second | SGLang-Omni mean / P95 latency | Original requests per second | Original mean latency |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 23.1 | 0.042 / 0.053 s | 2.41 (1.33 without its CUDA graph option) | 0.41 s (0.75 s) |
+| 4 | 41.1 | 0.096 / 0.138 s | 5.73 | 0.65 s |
+| 16 | 55.5 | 0.27 / 0.37 s | 7.75 | 1.74 s |
+| 32 | 66.3 | 0.46 / 0.52 s | 8.14 | 2.62 s |
+| 64 | 70.7 | 0.85 / 1.07 s | – | – |
+
+At concurrency 64, half the requests wait for one of the 32 running slots. The original's largest compatible group in this set has 27 texts, so its batches of 64 would be those of 32. The Whisper character error rate was 9.68% for SGLang-Omni and 9.99% for the original run one request at a time, with the same mean length.
+
+With `Aratako/Irodori-TTS-v5-Small-MF` on 16 longer texts (8.2 s of audio on average, free voice and cloning), SGLang-Omni served 28.8 requests per second at concurrency 1 (0.033 s mean latency) and 94.4 at concurrency 16 (0.15 s); the original served 5.41 one at a time (0.18 s) and 10.5 in batches of up to 16 (0.42 s).
+
+On an RTX 5090, an earlier version (before the encoder CUDA graphs, the fused residual and decoder kernels, the channels-last decoder, the bfloat16 decoder default and the packed batching) served 10.0 requests per second at concurrency 1 with every text new to the server (0.10 s mean latency) and 15.0 at concurrency 32 (2.07 s).
