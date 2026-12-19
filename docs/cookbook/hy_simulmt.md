@@ -59,6 +59,35 @@ Each partial request retains earlier audio turns and their translations, includi
 
 Outputs are text. Speech synthesis requires a separate TTS stage. Interleave checkpoints and quantized checkpoints are outside this implementation.
 
+## Ascend NPU
+
+The BF16 checkpoint does not fit on one 64 GiB NPU, so the stage runs on two Ascend 910 chips with tensor parallelism. Install SGLang-Omni with the [NPU installation guide](../other_platforms/installation_npu.md), then start the server with the NPU configuration:
+
+```bash
+sgl-omni serve \
+  --model-path Tencent-Hunyuan/Hy-SimulMT-30B-A3B \
+  --config examples/configs/hy_simulmt_npu.yaml \
+  --enable-realtime \
+  --port 8000
+```
+
+The configuration runs eager. Decode graph capture intermittently aborts the process inside CANN Runtime before startup completes (SIGSEGV -11 / SIGABRT -6): startup succeeded 0 of 4 times at multi-bucket batch size 16 against 4 of 4 with graphs off, and 3 of 4 for a single bucket, so the shipped file sets `disable_cuda_graph: true` and no other graph keys. Prefill runs eagerly as well, because Hy-SimulMT prepares its audio embeddings inside the prefill forward and has not adopted the breakable prefill graph contract.
+
+Batch size one on one two-chip Ascend 910 and one two-chip A800-SXM4-80GB server, one warmup plus three measured calls per clip, greedy, radix caching off. The graph rows need `--asr.engine.disable_cuda_graph false`, and some launches abort during capture:
+
+| Hardware | Decode graphs | Chinese speech, 8.1 s | English speech, 21.0 s |
+| --- | --- | ---: | ---: |
+| 2x Ascend 910, the configuration shipped here | off | 2732 ms | 6769 ms |
+| 2x Ascend 910 | on | 452 ms | 877 ms |
+| 2x A800-SXM4-80GB | off | 332 ms | 703 ms |
+| 2x A800-SXM4-80GB | on | 331 ms | 702 ms |
+
+Decode graphs buy Ascend 6.0x and 7.7x but A800 under 0.4%, because both requests are prefill-dominated on A800; what survives with graphs on both sides, 8.2x and 9.6x eagerly against 1.37x and 1.25x, is per-step kernel time. Both NPU backends returned identical text, 0.17 s and 0.19 s to first delta; the clips differ from the H200 latency check above.
+
+### Concurrency check
+
+With the shipped `max_running_requests: 16`, sixteen simultaneous requests per clip served 2.34 req/s and 1.71 req/s, costing 2.5x and 1.4x the warm single-request latency for 6.4x and 11.6x throughput, with every response returning identical text. Sixteen realtime sessions streaming at wall-clock pace finished in 12.50 s and 40.76 s against 10.67 s and 28.46 s for one, or 10.4x and 8.2x realtime, so streaming saturates below sixteen sessions and the closing segment lags 1.8 s and 12.3 s.
+
 ## Reference validation
 
 Use identical 16 kHz waveforms, greedy decoding, and the checkpoint's audio-window boundaries when comparing with Transformers. In the SimulTrain reference at revision `918868feee81c290bb31ebe373d5c3e235a51959`, use `flash_attention_2` for the audio encoder: its SDPA path does not pass the block mask to attention, so clips spanning multiple windows can produce different translations. This integration preserves `n_window_infer=800`, consistent with the checkpoint and the SimulInfer serving encoder.

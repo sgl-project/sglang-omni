@@ -1,0 +1,33 @@
+# Ascend NPU. The 30B-A3B checkpoint is 56.6 GiB in bf16, so the stage spans
+# two 64 GiB chips with TP=2.
+#
+# Decode graphs stay off: capture intermittently kills the process inside CANN
+# Runtime (SIGSEGV -11 / SIGABRT -6), and startup succeeded 0 of 4 times at
+# batch size 16 against 4 of 4 with graphs off. Prefill also runs eagerly,
+# because Hy-SimulMT prepares its audio embeddings inside the prefill forward
+# and has not adopted the breakable prefill graph contract. No graph keys are
+# set here, so the file describes only what runs. Re-enabling graphs needs the
+# CANN fix, a single decode bucket, and PER_STREAM_QUEUE=1 in the stage
+# environment, which Qwen3-ASR and ArkASR set the same way.
+config_cls: HySimulMTPipelineConfig
+name: hy-simulmt-30b-a3b-npu
+model_path: Tencent-Hunyuan/Hy-SimulMT-30B-A3B
+
+stages:
+  asr:
+    gpu: [0, 1]
+    tp_size: 2
+    factory:
+      dtype: bfloat16
+      max_new_tokens: 256
+    engine:
+      attention_backend: ascend
+      disable_cuda_graph: true
+      enable_torch_compile: false
+      # 16 concurrent requests with graphs off: 2.34 / 1.71 req/s, median
+      # 6.84 / 9.37 s, identical transcripts, no OOM. The KV pool holds 371840
+      # tokens, about 45 requests at the full 8192-token context.
+      max_running_requests: 16
+      mem_fraction_static: 0.75
+      context_length: 8192
+      sampling_backend: pytorch
