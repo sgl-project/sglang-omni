@@ -30,6 +30,7 @@ TOCTREE_EXEMPTIONS = {
     "cookbook/qwen3_tts/platforms.md": "Linked from the Qwen3-TTS cookbook; intentionally omitted from sidebar navigation.",
     "cookbook/qwen3_tts/reference.md": "Linked from the Qwen3-TTS cookbook; intentionally omitted from sidebar navigation.",
     "cookbook/qwen3_tts/tuning.md": "Linked from the Qwen3-TTS cookbook; intentionally omitted from sidebar navigation.",
+    "design/amphionlive_1_0.md": "Internal design note, outside the user manual.",
     "design/gpu_radix_hash.md": "Internal design note, outside the user manual.",
     "design/refactor_rfc.md": "Internal refactoring proposal, outside the user manual.",
     "design/whisper_beam_search.md": "Internal design note, outside the user manual.",
