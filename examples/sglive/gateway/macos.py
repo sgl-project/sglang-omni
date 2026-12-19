@@ -28,6 +28,8 @@ APP_IDS = {
 IMAGE_WIDTH = 1280
 # Note (Jiaxin Deng): Chromium shows text set through accessibility in its address bar but does not take it as
 # input, so Return opens nothing; a paste goes through its own editing path.
+# How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
+PASTE_GRACE_S = 0.5
 PASTE_ONLY_PREFIXES = (
     "com.google.Chrome",
     "com.microsoft.edgemac",
@@ -312,7 +314,13 @@ class DesktopPage:
             if ax.focus(target.pid) != element:
                 raise PlaywrightError("Text focus changed before paste")
             keypress("Command+v")
-            await ax.wait_for_paste(element, before)
+            try:
+                await ax.wait_for_paste(element, before)
+            except asyncio.CancelledError:
+                # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
+                # once would have it paste the user's own clipboard into the page.
+                await asyncio.sleep(PASTE_GRACE_S)
+                raise
 
     async def act(
         self, target: Target, action: dict, control: ax.Control | None = None

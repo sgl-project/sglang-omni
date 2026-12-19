@@ -714,3 +714,78 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
                 {"action": "drag", "x": 200, "y": 250, "to_x": 700, "to_y": 500},
             )
         )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,actions,pressed",
+    [
+        ("label", ["AXPress"], True),  # a styled radio under its own label
+        ("other", ["AXPress"], None),  # an unrelated control in the same group
+        ("label", [], None),  # a mouse click would land on the label
+    ],
+)
+def test_a_radio_counts_as_uncovered_only_under_its_own_label(
+    monkeypatch: pytest.MonkeyPatch, point: str, actions: list[str], pressed
+) -> None:
+    parents = {"radio": "group", "label": "group", "other": "group", "group": "page"}
+    roles = {"group": "AXGroup", "page": "AXWebArea"}
+    names = {"radio": "Price", "label": "Price", "other": "Best deal"}
+
+    def attribute(element, key):
+        return {"AXParent": parents.get(element), "AXRole": roles.get(element)}.get(
+            key, True
+        )
+
+    done = []
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "label", lambda element: names.get(element, ""))
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, actions)
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: done.append(element) or ax.AX.kAXErrorSuccess,
+    )
+    control = ax.Control(
+        element="radio", name="Price", role="radio", rect=(0, 0, 10, 10), state=""
+    )
+    if pressed:
+        assert ax.press_control(control, 5, 5, False)
+        assert done == ["radio"]
+    else:
+        with pytest.raises(PlaywrightError, match="covered"):
+            ax.press_control(control, 5, 5, False)
+        assert done == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_page_controls_come_first_and_a_full_toolbar_cannot_crowd_them_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    toolbar = [f"tool{index}" for index in range(ax.MAX_CONTROLS + 10)]
+    children = {"window": [*toolbar, "web"], "web": ["buy", "buy twice"]}
+    roles = {"window": "AXWindow", "web": "AXWebArea"}
+
+    def attribute(element, key):
+        if key == "AXFocusedWindow":
+            return "window"
+        if key == "AXHidden":
+            return False
+        if key in ("AXVisibleChildren", "AXChildren"):
+            return children.get(element)
+        if key == "AXRole":
+            return roles.get(element, "AXButton")
+        return True
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", lambda *args: 0)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    # Chromium lists the page's button a second time under another element.
+    monkeypatch.setattr(ax, "label", lambda element: element.replace(" twice", ""))
+    monkeypatch.setattr(ax, "bounds", lambda element: (10, 10, 20, 20))
+    found = ax.controls(1, (0, 0, 100, 100))
+    assert [control["name"] for control in found][:2] == ["buy", "tool0"]
+    assert len(found) == ax.MAX_CONTROLS
