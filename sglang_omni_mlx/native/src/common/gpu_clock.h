@@ -11,6 +11,16 @@ namespace omni_common {
 // own, which keeps the clock up: the Final takes 12% less time.
 class GpuClockHold {
 public:
+  // Suspends the keep-alive kernel while MLX is executing on the GPU and waits
+  // for any in-flight keep-alive command buffers to drain before returning.
+  class Pause {
+  public:
+    Pause();
+    ~Pause();
+    Pause(const Pause &) = delete;
+    Pause &operator=(const Pause &) = delete;
+  };
+
   GpuClockHold();
   ~GpuClockHold();
   GpuClockHold(const GpuClockHold &) = delete;
