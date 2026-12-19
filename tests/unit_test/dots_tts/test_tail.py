@@ -32,6 +32,7 @@ from dots_tts.modules.backbone.layers import RotaryEmbedding
 
 from sglang_omni.models.dots_tts import tail
 from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
     cublas_flags,
@@ -1238,6 +1239,124 @@ def test_triton_skips_allocated_scratch_and_masked_slots(
 
 @pytest.mark.accelerator
 @torch.no_grad()
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_cached_rotary_matches_separate_fp32_products_exactly(
+    dtype: torch.dtype,
+) -> None:
+    require_cuda()
+    device = torch.device("cuda")
+    batch, heads, tokens, width = 3, 2, 6, 16
+    if not supports_cached_attention(device, dtype, (width, width), tokens):
+        pytest.skip("Requires Ampere or newer and Triton")
+    else:
+        pass
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        torch.manual_seed(73)
+        model = TailModel().eval().to(device=device, dtype=dtype)
+        attn = tail.fuse_dit_for_inference(model).blocks[0].attn
+        hidden = torch.randn(batch, tokens, heads * width, device=device, dtype=dtype)
+        angles = torch.randn(batch, tokens, width, device=device)
+    cos, sin = angles.cos(), angles.sin()
+    starts = torch.tensor([130, 0, 23], device=device)
+    slots = torch.tensor([1, 2, 0], device=device)
+    rows = CacheRows(slots, starts, slots != 2, real_slots=2, commit_tokens=3)
+    keys = torch.zeros(2, heads, 136, width, device=device, dtype=dtype)
+    qkv = attn.qkv_proj(hidden).view(batch, tokens, 3, heads, width)
+    query, key, _ = qkv.permute(2, 0, 3, 1, 4)
+    expected = []
+    for value in (attn.q_norm(query), attn.k_norm(key)):
+        left, right = value.chunk(2, dim=-1)
+        rotated = torch.cat((-right, left), dim=-1)
+        expected.append((value * cos[:, None] + rotated * sin[:, None]).to(dtype))
+
+    with (
+        patch.object(
+            tail, "cached_block_attention", wraps=cached_block_attention
+        ) as attend,
+        patch.object(
+            tail, "rotate_cached_query_key", wraps=tail.rotate_cached_query_key
+        ) as rotate,
+    ):
+        tail.project_attention(
+            attn,
+            hidden,
+            num_heads=heads,
+            head_dim=width,
+            rotary_cos=cos,
+            rotary_sin=sin,
+            kv_buffer=(keys, keys.clone()),
+            cache_rows=rows,
+        )
+
+    rotate.assert_called_once()
+    for actual, reference in zip(attend.call_args.args[:2], expected, strict=True):
+        torch.testing.assert_close(actual, reference, atol=0, rtol=0)
+    torch.testing.assert_close(
+        keys[1, :, 130:133], expected[1][0, :, :3], atol=0, rtol=0
+    )
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_fused_modulation_matches_eager_blocks_exactly(dtype: torch.dtype) -> None:
+    require_cuda()
+    device = torch.device("cuda")
+    if not supports_cached_attention(device, dtype, (16, 16), 6):
+        pytest.skip("Requires Ampere or newer and Triton")
+    else:
+        pass
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        torch.manual_seed(317)
+        model = TailModel("flow_matching").eval().to(device=device, dtype=dtype)
+        dit = tail.fuse_dit_for_inference(model)
+        hidden = torch.randn(3, 6, FM_HIDDEN, device=device, dtype=dtype)
+        mods = torch.randn(
+            5, dit.fused_adaln[-1].out_features, device=device, dtype=dtype
+        )[[3, 0, 2]]
+
+    def attention(
+        layer: int, block: torch.nn.Module, value: torch.Tensor
+    ) -> torch.Tensor:
+        return block.attn.o_proj(value)
+
+    expected = dit.run_modulated_blocks(x=hidden, all_mods=mods, attention=attention)
+    actual = tail.run_modulated_blocks(
+        dit, x=hidden, all_mods=mods, attention=attention
+    )
+    with patch.object(
+        tail, "run_modulated_blocks", wraps=tail.run_modulated_blocks
+    ) as modulated:
+        acoustic = build_tail(
+            model,
+            mode="flow_matching",
+            slots=1,
+            device=device,
+            dtype=dtype,
+            optimize=True,
+        )
+        slot = acoustic.acquire_slot()
+        acoustic.seed_fm_history(
+            slot,
+            fm_rows=torch.randn(
+                acoustic.spec.unit_len, FM_HIDDEN, device=device, dtype=dtype
+            ),
+            all_mods=acoustic.build_slot_modulations(
+                torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
+            ),
+        )
+        acoustic.initialize_slot_rng(slot, 7)
+        row = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
+        acoustic.sample_patches(
+            [slot], fm_hidden_rows=row, guidance_scales=row.new_ones(1)
+        )
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert modulated.call_count == acoustic.spec.nfe
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
 @pytest.mark.parametrize("capacity, live_rows", [(8, 5), (16, 9)])
 def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
     capacity: int, live_rows: int
@@ -1301,3 +1420,32 @@ def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
     torch.testing.assert_close(
         acoustic.window[2 * slots[0] + 1, 0], acoustic.null_hidden_row[0]
     )
+
+
+@pytest.mark.accelerator
+def test_pinned_metadata_survives_partial_batches_and_ring_reuse() -> None:
+    require_cuda()
+    device = torch.device("cuda")
+    indices = tail.PinnedHostRing(16, torch.long, device)
+    scalars = tail.PinnedHostRing(4, torch.bfloat16, device)
+    widths = (8, 4, 2, 12, 6)
+    batches = [torch.arange(2 * width).reshape(2, width) + width for width in widths]
+    targets = [torch.empty_like(batch, device=device) for batch in batches]
+    values = [[0.5, 1.5, 2.5], [3.0], [0.25, 0.75, 1.25, 1.75]]
+
+    for batch, target in zip(batches, targets, strict=True):
+        indices.upload(batch.tolist(), target)
+    results = [scalars.upload(row) for row in values]
+
+    for slot in indices.slots:
+        assert (
+            slot.view(slot.capacity).is_contiguous()
+            and slot.view(slot.capacity).is_pinned()
+        )
+    for batch, target in zip(batches, targets, strict=True):
+        assert torch.equal(target.cpu(), batch)
+    for row, result in zip(values, results, strict=True):
+        assert result.is_cuda and result.dtype == torch.bfloat16
+        torch.testing.assert_close(
+            result.float().cpu(), torch.tensor(row), atol=0, rtol=0
+        )
