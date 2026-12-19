@@ -997,10 +997,12 @@ def rescore_run(
     by_id = {str(entry["sample_id"]): entry for entry in summary}
     results: list[CaseResult] = []
     judged = False
+    without_output: list[str] = []
     for case in cases:
         entry = by_id.get(case.sample_id)
         report_path = run_directory / case.sample_id / "report.json"
         if entry is None or not report_path.exists():
+            without_output.append(case.sample_id)
             continue
         else:
             pass
@@ -1059,7 +1061,7 @@ def rescore_run(
     output_directory.mkdir(parents=True, exist_ok=True)
     settings = dict(baseline.get("model_settings") or {})
     unit = baseline.get("call_cost_cents")
-    return finish_run(
+    run = finish_run(
         results,
         output_directory,
         thresholds,
@@ -1069,6 +1071,18 @@ def rescore_run(
         call_cost_cents=unit if isinstance(unit, int) else None,
         dataset=dataset_version(cases_path, cases),
     )
+    known = {case.sample_id for case in cases}
+    coverage = {
+        "rescored_from": str(run_directory),
+        "case_count": len(cases),
+        "scored_case_count": len(results),
+        "without_output": without_output,
+        "not_in_cases": sorted(set(by_id) - known),
+    }
+    (output_directory / "coverage.json").write_text(
+        json.dumps(coverage, indent=2) + "\n", encoding="utf-8"
+    )
+    return run
 
 
 def reviewer_commit_sha() -> str | None:

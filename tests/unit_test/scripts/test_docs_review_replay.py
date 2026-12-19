@@ -1919,6 +1919,24 @@ def test_freeze_records_protocol_versions_and_the_version_it_replaces(
     }
 
 
+def test_rescore_reports_cases_without_output(tmp_path: Path) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    case = make_case(base, head)
+    output, _ = replay(tmp_path, [case], ScriptedReviewer([findings_json()]))
+    extra = make_case(base, head, sample_id="new-case")
+    rescore_run(
+        [case, extra],
+        output,
+        tmp_path / "rescored",
+        EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+    )
+    coverage = json.loads(
+        (tmp_path / "rescored" / "coverage.json").read_text(encoding="utf-8")
+    )
+    assert coverage["case_count"] == 2 and coverage["scored_case_count"] == 1
+    assert coverage["without_output"] == ["new-case"]
+
+
 def test_baseline_records_reviewer_commit_model_fingerprint_and_run_id(
     tmp_path: Path,
 ) -> None:

@@ -481,6 +481,13 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         latency_from=parsed.latency_from,
         cases_path=parsed.cases,
     )
+    coverage = json.loads(
+        (parsed.output_directory / "coverage.json").read_text(encoding="utf-8")
+    )
+    print(
+        f"{coverage['scored_case_count']} of {coverage['case_count']} cases rescored; "
+        f"{len(coverage['without_output'])} have no output in the run"
+    )
     print(parsed.output_directory / "replay.md")
     return 0
 
