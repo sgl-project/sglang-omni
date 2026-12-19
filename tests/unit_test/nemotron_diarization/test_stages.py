@@ -162,7 +162,7 @@ def test_unsupported_deployments_fail_before_loading(
         raise LookupError("loaded")
 
     for device, profile, message in [
-        (torch.device("cpu"), "offline", "CUDA or XPU device"),
+        (torch.device("cpu"), "offline", "CUDA, XPU or NPU device"),
         (torch.device("cuda:0"), "live", "Unknown diarization profile"),
     ]:
         with pytest.raises(ValueError, match=message):
@@ -302,7 +302,7 @@ def dispatch_probe(
     return module
 
 
-@pytest.mark.parametrize("device_type", ["cuda", "xpu"])
+@pytest.mark.parametrize("device_type", ["cuda", "xpu", "npu"])
 def test_single_stream_worker_settles_the_platform_stream(
     monkeypatch: pytest.MonkeyPatch, device_type: str
 ) -> None:
@@ -316,7 +316,7 @@ def test_single_stream_worker_settles_the_platform_stream(
     assert module.current.synchronized == 1
 
 
-@pytest.mark.parametrize("device_type", ["cuda", "xpu"])
+@pytest.mark.parametrize("device_type", ["cuda", "xpu", "npu"])
 def test_concurrent_worker_stream_waits_for_the_load_event(
     monkeypatch: pytest.MonkeyPatch, device_type: str
 ) -> None:
