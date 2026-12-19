@@ -11,6 +11,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+import torch
 from sglang.kernels.ops.mamba.triton_ops import (
     initialize_mamba_selective_state_update_backend,
 )
@@ -199,6 +200,28 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         algorithm = overrides.get("speculative_algorithm")
         if algorithm is None:
+            if (
+                self.device is not None
+                and self.device.split(":", 1)[0] == "npu"
+                and overrides.get("dtype") in ("bfloat16", "bf16")
+                and overrides.get("moe_runner_backend", "auto") == "auto"
+                and overrides.get("moe_a2a_backend", "none") == "none"
+                and overrides.get("quantization") is None
+                and self.hf_config is not None
+                and getattr(self.hf_config, "quantization_config", None) is None
+                and getattr(self.hf_config, "compression_config", None) is None
+                and not any(
+                    Path(self.checkpoint_dir, filename).is_file()
+                    for filename in (
+                        "hf_quant_config.json",
+                        "quant_model_description.json",
+                    )
+                )
+            ):
+                # note (Codex): NemotronH auto can select a CUDA runner on Ascend.
+                overrides["moe_runner_backend"] = "ascend"
+            else:
+                pass
             return
         elif not isinstance(algorithm, str) or algorithm.upper() not in MTP_ALGORITHMS:
             raise ValueError(
@@ -295,6 +318,38 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
             pass
         self.context_length = int(server_args.context_length)
         initialize_mamba_selective_state_update_backend(server_args)
+
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        if torch.device(device).type == "npu":
+            from sglang_omni.models.nemotron_transcribe.ascend_moe import (
+                configure_ascend_moe,
+            )
+
+            configure_ascend_moe(
+                model_worker.model_runner.model.language_model,
+                device=torch.device(device),
+            )
+            if (
+                server_args.disable_radix_cache
+                and not server_args.speculative_algorithm
+            ):
+                from sglang_omni.models.nemotron_transcribe.ascend_mamba import (
+                    install_ascend_mamba,
+                )
+
+                install_ascend_mamba(model_worker.model_runner)
+            else:
+                pass
+        else:
+            pass
 
     def setup_model_resources(
         self,
