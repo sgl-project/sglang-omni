@@ -278,6 +278,29 @@ python -m scripts.review_docs compare --run replay-out-a --run replay-out-b \
   --output comparison.md
 ```
 
+## Versions
+
+A version is a frozen set of cases. `replay_cases.manifest.json` records
+its name, a fingerprint of the cases' content and the case ids per
+split; every run records the version it scored, and a test fails if the
+checked-in cases no longer match the manifest. A frozen version is never
+edited in place: corrections and new cases go into the next version,
+frozen with
+
+```
+python -m scripts.review_docs freeze --cases scripts/docs_review/replay_cases --version v2
+```
+
+**v1, frozen 2026-12-19.** 193 cases from 162 pull requests: dev 124
+cases, holdout 69 cases from 63 pull requests. Fingerprint
+`46debc065142`.
+
+**v2, in preparation.** 56 candidates from fengxiaohu's Benchmark v2
+pool, deduplicated against v1: 24 defect leads, 4 other review versions
+of v1 pull requests and 28 controls. They join after their labels are
+verified and the first blind review round is done, so the blind
+reviewer cannot see their answers in the repository.
+
 ## Baselines
 
 `baselines/<date>-<reviewer>-<config>/` keeps the summary of a reference
