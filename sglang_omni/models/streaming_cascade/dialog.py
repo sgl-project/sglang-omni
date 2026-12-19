@@ -20,17 +20,22 @@ from sglang_omni.models.streaming_cascade.base import (
     FunctionCall,
     StreamComponent,
     control_chunk,
+    early_transcript_withdrawn_chunk,
     messages_chunk,
+    prefetch_chunk,
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     COMMIT,
+    EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MAX_HISTORY_CHARS,
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_RETIRED,
+    REPLY_SCREEN,
     REPLY_TRUNCATED,
     SPEECH_ERROR,
     SPEECH_ID,
@@ -74,7 +79,7 @@ logger = logging.getLogger(__name__)
 def heard_prefix(
     progress: list[tuple[int, float]], heard_ms: float, text: str
 ) -> tuple[int, bool]:
-    """The characters of `text` up to the last sentence boundary whose audio ends at or before heard_ms, and whether the listener heard past it into text the cut drops."""
+    """The characters of text up to the last sentence boundary whose audio ends at or before heard_ms, and whether the listener heard past it into text the cut drops."""
     text_end, audio_ms = max(
         (
             (boundary, boundary_ms)
@@ -158,6 +163,44 @@ def prompt_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
     return prompt
 
 
+def joined_around(
+    messages: list[ChatMessage], empty_reply_index: int
+) -> list[ChatMessage]:
+    joined = ChatMessage(
+        role="user",
+        content=f"{messages[empty_reply_index - 1].content} {messages[empty_reply_index + 1].content}",
+        image_url=messages[empty_reply_index + 1].image_url
+        or messages[empty_reply_index - 1].image_url,
+    )
+    return [
+        *messages[: empty_reply_index - 1],
+        joined,
+        *messages[empty_reply_index + 2 :],
+    ]
+
+
+def image_url_of(chunk: TimedChunk) -> str | None:
+    image = chunk.payload.get("image")
+    if image is None:
+        return None
+    else:
+        # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
+        media_type = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
+        return f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
+
+
+def without_images(messages: list[ChatMessage]) -> list[ChatMessage]:
+    # note (wenyao): Only the newest user message keeps its frame: an older view of the camera answers nothing now, and every frame kept would go into each later prompt.
+    return [
+        (
+            message.model_copy(update={"image_url": None})
+            if message.image_url is not None
+            else message
+        )
+        for message in messages
+    ]
+
+
 def message_chars(message: ChatMessage) -> int:
     """The characters an entry adds to the prompt: its text and the arguments of its calls, which hold the text of a speech."""
     return len(message.content) + sum(
@@ -187,14 +230,20 @@ def tool_message(
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class UtterancePrompt:
+    messages_chunk: TimedChunk
+    empty_reply_index: int | None
+    remembered_language: str | None
+
+
 @dataclass(kw_only=True)
 class Speech:
     """The text being spoken and the tool entry that answers its call."""
 
     text: str
     entry_index: int
-    # True while the model is still writing the call: text is what reached the synthesizer so far.
-    is_streaming: bool = False
+    is_text_complete: bool = False
 
 
 # The arguments of a call up to the opening quote of its text value, with any scalar arguments written before it.
@@ -213,13 +262,17 @@ class SpokenTextReader:
         self.read_end: int | None = None
         self.is_closed = False
 
-    def feed(self, fragment: str) -> None:
-        """Add the next piece of the arguments; text grows by what it completes."""
+    def feed(self, fragment: str) -> bool:
+        """Append decoded text and return true once, at the closing quote of its JSON value."""
+        if self.is_closed:
+            return False
+        else:
+            pass
         self.raw += fragment
         if self.read_end is None:
             match = TEXT_VALUE_START.match(self.raw)
             if match is None:
-                return
+                return False
             else:
                 self.read_end = match.end()
         else:
@@ -255,7 +308,9 @@ class SpokenTextReader:
             self.text += json.loads(f'"{self.raw[self.read_end:end]}"')
         except json.JSONDecodeError:
             self.is_closed = True
+            return False
         self.read_end = end
+        return self.is_closed
 
 
 class DialogConfig(ComponentConfig):
@@ -287,12 +342,12 @@ class Dialog(StreamComponent):
     Each final transcript opens the next turn with turn.queued. An utterance
     that arrives while a reply is running waits for the turn.done of that
     reply's turn, so history always alternates user and assistant. Speech
-    over a reply, or an `interrupt` control, ends the reply: the dialog
-    emits `interrupt` for the reply's turn to the nodes that take it as a
-    control and publishes `turn.interrupted`; `reply.progress` controls from
+    over a reply, or an interrupt control, ends the reply: the dialog
+    emits interrupt for the reply's turn to the nodes that take it as a
+    control and publishes turn.interrupted; reply.progress controls from
     the synthesizer tell it how much of the reply was spoken. The interrupted
     reply stays in the history only up to the last sentence whose audio the
-    graph delivered (`reply.delivered`), and a client `truncate` of that
+    graph delivered (reply.delivered), and a client truncate of that
     reply's turn moves the cut back to what the listener heard; from then on
     each cut is published as reply.heard. In a graph that sends audio, the
     next reply after an interrupted one begins once the delivered audio or a
@@ -333,13 +388,13 @@ class Dialog(StreamComponent):
     announced, only when a call was refused or its speech failed, unless the
     user is speaking or an utterance waits; the turn is announced only if the
     model then speaks. The speech starts with the first words of the call's
-    text while the model still writes the rest. Text the model writes without
-    a call is spoken and answered as a call of the speech tool, so the user
-    does not sit through a silent reply. A completion that stopped at its
-    token budget flags its speech's turn.done with REPLY_TRUNCATED and its
-    answer with "truncated". New instructions are repeated beside the next
-    utterance in its prompt only, since a long past speech otherwise
-    outweighs them.
+    text while the model still writes the rest. Text outside a call is not
+    spoken. A turn with no call ends silently. The closing quote of text
+    ends the synthesizer's input, even if the model is still writing screen.
+    Only a token budget that cuts the speech itself flags its turn.done with
+    REPLY_TRUNCATED and its answer with "truncated". New instructions are
+    repeated beside the next utterance in its prompt only, since a long past
+    speech otherwise outweighs them.
     """
 
     def __init__(self, config: DialogConfig) -> None:
@@ -360,7 +415,8 @@ class Dialog(StreamComponent):
         self.reply_style_starts: list[tuple[int, str]] = []
         self.reply_turn = 0
         self.turns = 0
-        # The speech the synthesizer holds: the TTS status of the Session, on while it is not None.
+        self.prefetched_turn: int | None = None
+        # note (Ying Zhou): The next prompt needs the full call even when its audio ends before its screen arrives.
         self.speech: Speech | None = None
         # The latest turn the client was told about; a prompt after a speech stays unannounced until the model speaks.
         self.announced_turn = 0
@@ -408,6 +464,7 @@ class Dialog(StreamComponent):
                 previous.last_consumed_automatic_final_id
             )
             self.turns = previous.turns
+            self.prefetched_turn = previous.prefetched_turn
             self.speech = previous.speech
             self.announced_turn = previous.announced_turn
             self.should_follow_up = previous.should_follow_up
@@ -485,26 +542,37 @@ class Dialog(StreamComponent):
     def handle(self, chunk: TimedChunk) -> None:
         assert self.emit is not None
         if chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
-            image = chunk.payload.get("image")
-            if image is not None:
-                # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
-                media_type = (
-                    "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
-                )
-                image_url = f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
-            else:
-                image_url = None
             if (
                 self.tentative_barge_in
                 and TENTATIVE_BARGE_IN_SPEECH_IDS in chunk.payload
             ):
-                self.handle_automatic_final(chunk, image_url)
+                self.handle_automatic_final(chunk, image_url_of(chunk))
             else:
                 self.queue_input(
                     str(chunk.payload["text"]).strip(),
                     chunk_language(chunk),
-                    image_url,
+                    image_url_of(chunk),
                 )
+        elif control_type(chunk) == EARLY_TRANSCRIPT:
+            text = str(chunk.payload["text"]).strip()
+            if (
+                self.can_start_reply
+                and not self.waiting
+                and text
+                and self.refusal(text) is None
+            ):
+                self.prefetched_turn = self.turns + 1
+                utterance = self.utterance_prompt(
+                    self.prefetched_turn,
+                    text,
+                    chunk_language(chunk),
+                    image_url_of(chunk),
+                )
+                self.emit(prefetch_chunk(utterance.messages_chunk))
+            else:
+                pass
+        elif control_type(chunk) == EARLY_TRANSCRIPT_WITHDRAWN:
+            self.emit(early_transcript_withdrawn_chunk())
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
             style = chunk_style(chunk)
             if style is not None and (
@@ -520,7 +588,11 @@ class Dialog(StreamComponent):
                 raise ValueError("reply exceeds max_text_chars")
             else:
                 pass
-        elif chunk.format == TOOL_CALL and self.is_reply(chunk):
+        elif (
+            chunk.format == TOOL_CALL
+            and chunk.turn == self.reply_turn
+            and (self.reply is not None or self.speech is not None)
+        ):
             if is_partial_call(chunk):
                 self.stream_speech(tool_calls_of(chunk)[0])
             else:
@@ -531,7 +603,7 @@ class Dialog(StreamComponent):
             if self.speech is not None:
                 self.end_speech(chunk)
             elif self.config.speech_tool is not None:
-                self.end_inference(chunk.payload.get(REPLY_TRUNCATED) is True)
+                self.end_silent_inference()
             else:
                 reply = "".join(self.reply)
                 self.messages.append(
@@ -690,13 +762,30 @@ class Dialog(StreamComponent):
 
     def start_speech(self, calls: list[ToolCall], is_truncated: bool) -> None:
         """Record the model's calls and speak the first one that can be; any other is answered at once, so the next prompt holds one answer per call."""
-        assert self.reply is not None
+        # note (Ying Zhou): A card we cannot display must not consume the next prompt's history budget.
+        for call in calls:
+            arguments = call.arguments
+            if call.name != self.config.speech_tool or not isinstance(arguments, dict):
+                continue
+            else:
+                screen = arguments.get("screen")
+            if "screen" in arguments and (
+                not isinstance(screen, str)
+                or len(screen) > self.config.max_text_chars
+                or not screen.strip()
+            ):
+                call.arguments = {
+                    key: value for key, value in arguments.items() if key != "screen"
+                }
+            else:
+                pass
         self.text_reader = None
-        if self.speech is not None and self.speech.is_streaming:
+        if self.speech is not None:
             self.finish_streamed_speech(calls, is_truncated)
             return
         else:
             pass
+        assert self.reply is not None
         self.messages.append(
             ChatMessage(
                 role="assistant",
@@ -743,29 +832,41 @@ class Dialog(StreamComponent):
             pass
 
     def speak(self, call: ToolCall, is_truncated: bool) -> None:
-        """Hand the call to the synthesizer, announcing a turn the client has not heard of."""
-        assert self.emit is not None
+        """Publish the call's optional screen card independently of its spoken text."""
+        assert self.emit is not None and self.speech is not None
         self.announce_turn()
+        screen = call.arguments.get("screen")
+        if screen is not None:
+            self.emit(control_chunk(REPLY_SCREEN, turn=self.reply_turn, text=screen))
+        else:
+            pass
+        if self.speech.is_text_complete:
+            return
+        else:
+            self.speech.is_text_complete = True
         self.emit(
             tool_call_chunk(
-                [call], self.reply_turn, self.language, is_truncated=is_truncated
+                [call.model_copy(update={"arguments": {"text": self.speech.text}})],
+                self.reply_turn,
+                self.language,
+                is_truncated=is_truncated,
             )
         )
 
     def stream_speech(self, call: ToolCall) -> None:
         """One more piece of the arguments of the call the model is writing. The speech starts with the first words of its text and each later piece follows them to the synthesizer, so the first sentence is spoken while the model writes the rest."""
-        assert self.emit is not None and self.reply is not None
+        assert self.emit is not None
         if call.name != self.config.speech_tool or not isinstance(call.arguments, str):
             return
-        elif self.speech is not None and not self.speech.is_streaming:
+        elif self.speech is not None and self.speech.is_text_complete:
             return
         else:
-            pass
+            assert self.reply is not None
         if self.text_reader is None:
             self.text_reader = SpokenTextReader()
         else:
             pass
-        self.text_reader.feed(call.arguments)
+        is_text_complete = self.text_reader.feed(call.arguments)
         text = self.text_reader.text[: self.config.max_text_chars]
         if self.speech is None and not text.strip():
             return
@@ -777,9 +878,7 @@ class Dialog(StreamComponent):
                 tool_message(call.id, {"status": "interrupted", "heard_prefix": ""})
             )
             self.reply = []
-            self.speech = Speech(
-                text="", entry_index=len(self.messages) - 1, is_streaming=True
-            )
+            self.speech = Speech(text="", entry_index=len(self.messages) - 1)
             self.announce_turn()
         else:
             pass
@@ -800,6 +899,13 @@ class Dialog(StreamComponent):
             )
         else:
             pass
+        if is_text_complete:
+            self.speak(
+                ToolCall(id=call.id, name=call.name, arguments={"text": text}),
+                is_truncated=False,
+            )
+        else:
+            pass
 
     def record_streamed_calls(self, calls: list[ToolCall]) -> None:
         """Show the calls of the speech being streamed in its assistant entry, which sits before the call's answer."""
@@ -810,13 +916,17 @@ class Dialog(StreamComponent):
         )
 
     def finish_streamed_speech(self, calls: list[ToolCall], is_truncated: bool) -> None:
-        """The model finished the call whose text is already being spoken: the synthesizer is told the text is complete, and any other call is answered at once. A call the token budget cut has no arguments to read, so what was spoken is its text."""
+        """Finish the model's call without repeating speech whose text already closed."""
         assert self.emit is not None and self.speech is not None
         speech = self.speech
         first = calls[0]
         arguments = first.arguments if isinstance(first.arguments, dict) else {}
         whole = arguments.get("text")
-        if isinstance(whole, str) and whole.startswith(speech.text):
+        if (
+            not speech.is_text_complete
+            and isinstance(whole, str)
+            and whole.startswith(speech.text)
+        ):
             text = whole[: self.config.max_text_chars]
         else:
             text = speech.text
@@ -832,7 +942,6 @@ class Dialog(StreamComponent):
                 tool_message(call.id, {"status": "failed", "error": error})
             )
         speech.text = text
-        speech.is_streaming = False
         if rest:
             self.emit(
                 tool_call_chunk(
@@ -844,11 +953,11 @@ class Dialog(StreamComponent):
             )
         else:
             pass
-        self.emit(
-            tool_call_chunk(
-                [spoken], self.reply_turn, self.language, is_truncated=is_truncated
-            )
-        )
+        self.speak(spoken, is_truncated)
+        if self.reply is None:
+            self.speech = None
+        else:
+            pass
 
     def end_speech(self, chunk: TimedChunk) -> None:
         """The speech's audio reached the client, or its synthesis failed; its call is answered."""
@@ -856,7 +965,10 @@ class Dialog(StreamComponent):
         speech = self.speech
         entry = self.messages[speech.entry_index]
         error = chunk.payload.get(SPEECH_ERROR)
-        self.speech = None
+        if error is not None or self.text_reader is None:
+            self.speech = None
+        else:
+            pass
         if error is None:
             result: dict[str, str | bool] = {"status": "completed"}
             if chunk.payload.get(REPLY_TRUNCATED) is True:
@@ -879,28 +991,6 @@ class Dialog(StreamComponent):
             self.progress = []
             self.reply = None
             self.should_follow_up = True
-
-    def end_inference(self, is_truncated: bool) -> None:
-        """The model ended a completion without calling anything, as a service that ignores tool_choice lets it: what it wrote is spoken as a call of the speech tool, so a failure is answered and followed up as any call's is, and writing nothing leaves the turn silent."""
-        assert self.reply is not None
-        text = "".join(self.reply).strip()
-        if text:
-            logger.warning(
-                f"turn {self.reply_turn}: the model wrote text without calling {self.config.speech_tool}; speaking it as a call"
-            )
-            self.reply = []
-            self.start_speech(
-                [
-                    ToolCall(
-                        id=f"call_{self.reply_turn}_text",
-                        name=str(self.config.speech_tool),
-                        arguments={"text": text},
-                    )
-                ],
-                is_truncated,
-            )
-        else:
-            self.end_silent_inference()
 
     def end_silent_inference(self) -> None:
         """The prompt led to no speech: a turn the client was told about ends empty, and the history shows the unanswered utterance as interrupt_reply does."""
@@ -978,19 +1068,26 @@ class Dialog(StreamComponent):
             self.emit(control_chunk(TURN_INTERRUPTED, turn=turn))
         else:
             pass
+        # note (wenyao): The interrupt goes out of band and can reach the llm before the turn's prefetch, which no fence drops since it carries no turn; the withdrawal follows the prefetch on the ordered path and closes it in either order.
+        for output in self.prefetch_withdrawal(turn):
+            self.emit(output)
 
-    def respond_to_waiting(self) -> None:
-        assert self.emit is not None
+    @property
+    def can_start_reply(self) -> bool:
         # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
-        while (
+        return (
             self.reply is None
-            and self.waiting
+            and self.speech is None
             and (
                 not self.awaits_delivery
                 or self.delivered_ms is not None
                 or self.heard_ms is not None
             )
-        ):
+        )
+
+    def respond_to_waiting(self) -> None:
+        assert self.emit is not None
+        while self.can_start_reply and self.waiting:
             turn, text, language, image_url, origin_group_id = self.waiting.popleft()
             for output in self.respond(
                 turn,
@@ -1089,17 +1186,94 @@ class Dialog(StreamComponent):
 
     def join_around(self, index: int) -> None:
         """Drop the reply at index, which the history keeps nothing of, and join the user messages around it: nothing of the reply was heard, so the user kept talking, and an empty assistant entry would only show the model an empty answer to copy."""
-        self.messages[index - 1] = ChatMessage(
-            role="user",
-            content=f"{self.messages[index - 1].content} {self.messages[index + 1].content}",
-            image_url=self.messages[index + 1].image_url
-            or self.messages[index - 1].image_url,
-        )
-        del self.messages[index : index + 2]
+        self.messages = joined_around(self.messages, index)
         if self.truncatable is not None and self.truncatable[1] == index:
             self.truncatable = None
         else:
             pass
+
+    def utterance_prompt(
+        self,
+        turn: int,
+        text: str,
+        language: str | None,
+        image_url: str | None,
+        *,
+        origin_group_id: int | None = None,
+    ) -> UtterancePrompt:
+        history = [
+            *self.messages,
+            ChatMessage(role="user", content=text, image_url=image_url),
+        ]
+        empty_reply_index = (
+            len(history) - 2
+            if history[-2].role == "assistant" and not history[-2].content
+            else None
+        )
+        if empty_reply_index is not None:
+            history = joined_around(history, empty_reply_index)
+        else:
+            pass
+        history = [*without_images(history[:-1]), history[-1]]
+        is_clear = (
+            len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
+            or len(text.split()) >= MIN_LANGUAGE_WORDS
+        )
+        remembered_language = (
+            language if language is not None and is_clear else self.language
+        )
+        short_utterance_language = self.config.language or remembered_language
+        is_short_switch = (
+            not is_clear
+            and short_utterance_language is not None
+            and language != short_utterance_language
+            and (language is not None or bool(self.config.language))
+        )
+        prompt = prompt_messages(history)
+        if is_short_switch:
+            note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
+            prompt[-1] = prompt[-1].model_copy(
+                update={"content": f"{prompt[-1].content}\n\n[{note}]"}
+            )
+        else:
+            pass
+        if self.has_new_instructions and self.config.speech_tool is not None:
+            prompt[-1] = prompt[-1].model_copy(
+                update={
+                    "content": f"{prompt[-1].content}\n\n[{self.config.system_prompt}]"
+                }
+            )
+        else:
+            pass
+        return UtterancePrompt(
+            messages_chunk=messages_chunk(
+                prompt,
+                turn,
+                remembered_language if is_clear else short_utterance_language,
+                (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
+                origin_group_id,
+            ),
+            empty_reply_index=empty_reply_index,
+            remembered_language=remembered_language,
+        )
+
+    def refusal(self, text: str) -> str | None:
+        """Why respond refuses a transcript of this text, or None."""
+        history_chars = sum(message_chars(message) for message in self.messages)
+        if len(text) > self.config.max_text_chars:
+            return "transcript exceeds max_text_chars"
+        elif (
+            history_chars + len(text) + self.config.max_text_chars
+            > self.config.max_history_chars
+        ):
+            return "conversation exceeds max_history_chars; open a new session"
+        else:
+            return None
+
+    def prefetch_withdrawal(self, turn: int) -> list[TimedChunk]:
+        return (
+            [early_transcript_withdrawn_chunk()] if self.prefetched_turn == turn else []
+        )
 
     def respond(
         self,
@@ -1110,66 +1284,27 @@ class Dialog(StreamComponent):
         *,
         origin_group_id: int | None = None,
     ) -> list[TimedChunk]:
-        history_chars = sum(message_chars(message) for message in self.messages)
+        refusal = self.refusal(text)
         if not text:
-            return [control_chunk(TURN_EMPTY, turn=turn)]
-        elif len(text) > self.config.max_text_chars:
-            raise ValueError("transcript exceeds max_text_chars")
-        elif (
-            history_chars + len(text) + self.config.max_text_chars
-            > self.config.max_history_chars
-        ):
-            raise ValueError(
-                "conversation exceeds max_history_chars; open a new session"
-            )
+            return [
+                control_chunk(TURN_EMPTY, turn=turn),
+                *self.prefetch_withdrawal(turn),
+            ]
+        elif refusal is not None:
+            raise ValueError(refusal)
         else:
+            utterance = self.utterance_prompt(
+                turn, text, language, image_url, origin_group_id=origin_group_id
+            )
             self.messages.append(
                 ChatMessage(role="user", content=text, image_url=image_url)
             )
-            if self.messages[-2].role == "assistant" and not self.messages[-2].content:
-                self.join_around(len(self.messages) - 2)
+            if utterance.empty_reply_index is not None:
+                self.join_around(utterance.empty_reply_index)
             else:
                 pass
-            # note (wenyao): Only the newest user message keeps its frame: an older view of the camera answers nothing now, and every frame kept would go into each later prompt.
-            for index, message in enumerate(self.messages[:-1]):
-                if message.image_url is not None:
-                    self.messages[index] = message.model_copy(
-                        update={"image_url": None}
-                    )
-                else:
-                    pass
-            is_clear = (
-                len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
-                or len(text.split()) >= MIN_LANGUAGE_WORDS
-            )
-            if language is not None and is_clear:
-                self.language = language
-            else:
-                pass
-            short_utterance_language = self.config.language or self.language
-            is_short_switch = (
-                not is_clear
-                and short_utterance_language is not None
-                and language != short_utterance_language
-                and (language is not None or bool(self.config.language))
-            )
-            prompt = prompt_messages(self.messages)
-            if is_short_switch:
-                note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
-                prompt[-1] = prompt[-1].model_copy(
-                    update={"content": f"{prompt[-1].content}\n\n[{note}]"}
-                )
-            else:
-                pass
-            reply_language = self.language if is_clear else short_utterance_language
-            if self.has_new_instructions and self.config.speech_tool is not None:
-                prompt[-1] = prompt[-1].model_copy(
-                    update={
-                        "content": f"{prompt[-1].content}\n\n[{self.config.system_prompt}]"
-                    }
-                )
-            else:
-                pass
+            self.messages = [*without_images(self.messages[:-1]), self.messages[-1]]
+            self.language = utterance.remembered_language
             self.has_new_instructions = False
             self.reply = []
             self.reply_style_starts = []
@@ -1187,11 +1322,5 @@ class Dialog(StreamComponent):
             )
             return [
                 control_chunk(TURN_STARTED, turn=turn, **fields),
-                messages_chunk(
-                    prompt,
-                    turn,
-                    reply_language,
-                    (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
-                    origin_group_id,
-                ),
+                utterance.messages_chunk,
             ]

@@ -355,7 +355,7 @@ func (a *app) overlayInkWant() ink.Want {
 	if a.prefs.Overlay.LiveLines {
 		w.Lines = true // the wide face: its lines are TestLiveLines' and the snapshots'
 	} else if text := liveLineText(a.sess); text != "" {
-		tw, _ := a.ovTextWidth(liveTextKey(text))
+		tw, _ := a.ovTextWidth(liveTextKey(text, settings.ResolveFont(a.prefs.Appearance.Font)))
 		w.Text, w.Scrolled = true, tw > layout.LiveTextW
 	}
 	return w

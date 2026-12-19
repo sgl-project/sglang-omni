@@ -18,6 +18,10 @@ from sglang_omni.config import (
     StageConfig,
 )
 from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
+from sglang_omni.config.topology import (
+    compile_logical_processes,
+    resolve_coordinator_max_in_flight,
+)
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS
 from sglang_omni.platforms import current_platform
 from sglang_omni.serve.protocol import ChatCompletionRequest, ChatMessage
@@ -315,6 +319,27 @@ SPEECH_DEFAULT_PROCESSES = {
 # of waiting for its own turn.
 COLOCATED_SPEECH_PROCESSES = {**SPEECH_DEFAULT_PROCESSES, "code2wav": "talker_ar"}
 
+
+def colocated_speech_stages() -> list[StageConfig]:
+    stages = speech_stages(
+        thinker_gpu=0,
+        talker_gpu=0,
+        process_by_stage=COLOCATED_SPEECH_PROCESSES,
+        # note (ratish): a talker row without its next text is excluded from the step, so the talker starts at the prompt's one-chunk minimum.
+        partial_start_min_chunks=TALKER_START_MIN_CHUNKS,
+    )
+    # note (ericligit05): under MPS an equal-priority thinker takes GPU time from the talker, which paces the audio; without MPS the variable has no effect.
+    thinker = next((stage for stage in stages if stage.name == "thinker"), None)
+    if thinker is None:
+        raise ValueError(
+            f"colocated speech stages have no 'thinker' stage: {[stage.name for stage in stages]}"
+        )
+    else:
+        pass
+    thinker.env["CUDA_MPS_CLIENT_PRIORITY"] = "1"
+    return stages
+
+
 WARMUP_IMAGE_PNG_BASE64 = (
     "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAA7EAAAOxAGVKw4bAAAA"
     "bUlEQVRYhe3VsQ2AMAxE0Y/lIgNQULD/OqyCMgCihCKSG4yRuKuiNH6JLsoEbMACOGBcua9HOR7Y"
@@ -449,7 +474,7 @@ class Qwen3OmniSpeechPipelineConfig(Qwen3OmniBasePipelineConfig):
         )
     )
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool | int]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool | int | None]:
         process_by_stage = {stage.name: stage.process for stage in self.stages}
         code2wav_shares_talker_process = (
             process_by_stage["code2wav"] == process_by_stage["talker_ar"]
@@ -466,11 +491,16 @@ class Qwen3OmniSpeechPipelineConfig(Qwen3OmniBasePipelineConfig):
         if stage_name == "code2wav":
             talker = self.stage_named("talker_ar")
             talker_process = self.processes.get(talker.process, ProcessConfig())
+            logical_process_plan, _ = compile_logical_processes(self)
             return {
                 "enable_cuda_graph": current_platform.enable_code2wav_graph(),
                 "talker_in_process": code2wav_shares_talker_process,
-                "codec_state_slots": self.talker_max_running_requests()
+                "default_codec_state_slots": self.talker_max_running_requests()
                 * talker_process.num_replicas,
+                "coordinator_max_in_flight": resolve_coordinator_max_in_flight(
+                    self,
+                    logical_process_plan=logical_process_plan,
+                ),
             }
         else:
             pass
@@ -508,15 +538,7 @@ class Qwen3OmniSpeechColocatedPipelineConfig(Qwen3OmniSpeechPipelineConfig):
         default_factory=lambda: dict(_COLOCATED_STAGE_ENV_DEFAULTS)
     )
 
-    stages: list[StageConfig] = Field(
-        default_factory=lambda: speech_stages(
-            thinker_gpu=0,
-            talker_gpu=0,
-            process_by_stage=COLOCATED_SPEECH_PROCESSES,
-            # note (ratish): a talker row without its next text is excluded from the step, so the talker starts at the prompt's one-chunk minimum.
-            partial_start_min_chunks=TALKER_START_MIN_CHUNKS,
-        )
-    )
+    stages: list[StageConfig] = Field(default_factory=colocated_speech_stages)
 
 
 def qwen_session_stages() -> list[StageConfig]:

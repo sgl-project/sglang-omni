@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Higgs TTS model runner — phase-aware AR base-runner subclass.
 
-Decode-mode hooks gather sampler-pool state into ``_cg_active_*`` shadow
+Decode-mode hooks gather sampler-pool state into _cg_active_* shadow
 buffers before the captured forward and scatter results back after, so
-the graph itself only ever does ``_cg_active_*[:bs]`` slicing — no
-``pool[row_indices]`` gather/scatter under capture (capture-time
-``row_indices`` are all-zero placeholders → duplicate-index UB).
+the graph itself only ever does _cg_active_*[:bs] slicing — no
+pool[row_indices] gather/scatter under capture (capture-time
+row_indices are all-zero placeholders → duplicate-index UB).
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def syncfree_launch_enabled() -> bool:
 
 
 class HiggsTTSModelRunner(ModelRunner):
-    """ModelRunner for :class:`HiggsTTSModel`."""
+    """ModelRunner for HiggsTTSModel."""
 
     model: HiggsTTSModel
 
@@ -166,7 +166,7 @@ class HiggsTTSModelRunner(ModelRunner):
         """Async-decode GPU half: scatter + pack (GPU->GPU), then a
         non-blocking copy of the staging snapshot into a pinned host staging buffer.
         Returns the buffer; the base runner records the event right after, so
-        ``event.query()`` then means "this snapshot is on the host".
+        event.query() then means "this snapshot is on the host".
         """
         if len(requests) == 0:
             return None
@@ -239,7 +239,7 @@ class HiggsTTSModelRunner(ModelRunner):
     ) -> None:
         """Async-decode host half: read the already-copied pinned snapshot and
         run the per-request collect loop. Mirrors the tail of
-        ``_collect_step_outputs_cg`` (shares ``_decode_collect_host``).
+        _collect_step_outputs_cg (shares _decode_collect_host).
         """
         del forward_batch, schedule_batch
         if len(requests) == 0:
@@ -265,7 +265,7 @@ class HiggsTTSModelRunner(ModelRunner):
     ) -> None:
         """Fill the model's CG buffers for one decode step.
 
-        Padding rows (``batch_size > len(requests)``) point at the
+        Padding rows (batch_size > len(requests)) point at the
         reserved padding row, which is reset every step so it can't
         leak state into real rows.
         """
@@ -368,11 +368,11 @@ class HiggsTTSModelRunner(ModelRunner):
     ) -> tuple[list[float], list[float], list[int | None]]:
         """Read per-row sampling parameters from request-side host state.
 
-        SGLang's ``sampling_info`` stores these values on CUDA. Copying its
+        SGLang's sampling_info stores these values on CUDA. Copying its
         three tensors back to Python on every decode step forces three stream
         synchronizations even though the values are immutable for a request.
-        ``top_k`` values outside ``(0, K_MAX)`` are normalized to ``None``;
-        the downstream buffer maps that to ``K_MAX`` = no-op filtering.
+        top_k values outside (0, K_MAX) are normalized to None;
+        the downstream buffer maps that to K_MAX = no-op filtering.
         """
         temps: list[float] = []
         top_ps: list[float] = []
@@ -396,8 +396,8 @@ class HiggsTTSModelRunner(ModelRunner):
         """Synchronous collect: scatter + pack (GPU->GPU), one blocking D2H,
         then the host collect loop. Used when async decode is off; behavior is
         identical to the pre-split implementation (now factored into
-        ``_decode_pack_gpu`` + ``_decode_collect_host``, which the async
-        ``post_decode_launch`` / ``post_decode_resolve`` also reuse).
+        _decode_pack_gpu + _decode_collect_host, which the async
+        post_decode_launch / post_decode_resolve also reuse).
         """
         if len(requests) == 0:
             return
@@ -455,13 +455,13 @@ class HiggsTTSModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> None:
         """Host-side collect loop over an already-D2H'd staging snapshot:
-        append per-request codes, mark finishes, build ``result.next_token_ids``.
+        append per-request codes, mark finishes, build result.next_token_ids.
         Skips already-done rows, making the one-step-lookahead
         overrun harmless.
 
         These are reporting tokens for CPU-side output processing. The next
         forward's GPU token rail is published separately by
-        :meth:`next_input_token_ids`.
+        next_input_token_ids.
         """
         model = self.model
         num_codebooks = model.cg_codes_BN.shape[1]
@@ -475,7 +475,7 @@ class HiggsTTSModelRunner(ModelRunner):
             # Already finished in an earlier step? Skip its append. Under async
             # lookahead the finished req gets one extra (wasted) forward before
             # being dropped; this prevents leaking that overrun token. Catches
-            # length finishes too (which `_cg_was_done`, an EOC-only flag, does
+            # length finishes too (which _cg_was_done, an EOC-only flag, does
             # not). No-op for the sync path: a req is never finished() at its
             # own collect (finish is set later, in process_batch_result).
             if req.finished():
@@ -572,7 +572,7 @@ class HiggsTTSModelRunner(ModelRunner):
         chunked_request: Req | None,
     ) -> None:
         """Pull per-request newly emitted codes from the model into
-        ``data.output_codes`` and overwrite ``result.next_token_ids``
+        data.output_codes and overwrite result.next_token_ids
         with codebook-0 so the base runner skips its text-vocab sampler.
         """
         batch_size = len(requests)

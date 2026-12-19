@@ -1,7 +1,7 @@
 import Foundation
 
 // What the helper does before it exits (helper.shutdown, stdin closed, a
-// signal): a paste puts the old clipboard back 150–500 ms after ⌘V, so an
+// signal): a paste can put the old clipboard back after its reply, so an
 // exit in between would leave the dictated text on the clipboard. The
 // rules are here, so that they are tested; the helper calls them.
 

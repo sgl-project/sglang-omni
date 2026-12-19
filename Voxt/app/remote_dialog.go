@@ -13,7 +13,7 @@ func remoteProviderDialogView(c *ui.Context, state *remoteDialogViewState, actio
 		return
 	}
 	t := c.Theme()
-	if dialogFrame(c, "remote-dialog", &local.open, state.Name, state.Subtitle, 560, func() {
+	dialog := dialogFrame(c, "remote-dialog", &local.open, state.Name, state.Subtitle, 560, func() {
 		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
 			caption(c, state.What).Grow(1).Basis(px(t, 240))
 			if state.HasKeyURL && remoteLink(c, "remote-keyurl", i18n.T("Get a key")) {
@@ -44,7 +44,7 @@ func remoteProviderDialogView(c *ui.Context, state *remoteDialogViewState, actio
 							local.showKey = !local.showKey
 						}
 					}
-					if state.Key.HasSaved && !local.removeKey && ghostButton(c.Key("remote-key-remove"), i18n.T("Remove")).Label(i18n.T("Remove saved key")).Clicked() {
+					if !state.TaskKey && state.Key.HasSaved && !local.removeKey && ghostButton(c.Key("remote-key-remove"), i18n.T("Remove")).Label(i18n.T("Remove saved key")).Clicked() {
 						local.removeKey, local.key = true, ""
 					}
 				})
@@ -58,12 +58,14 @@ func remoteProviderDialogView(c *ui.Context, state *remoteDialogViewState, actio
 				ui.TextInput(c.Key("remote-endpoint"), &local.endpoint).Placeholder(state.Endpoint.Placeholder).Label(i18n.T("Address"))
 			})
 		}
-		fieldInfo(c, i18n.T("Model"), "", func() {
-			ui.Select(c.Key("remote-model"), &local.model, state.ModelOptions).Label(i18n.T("Model")).Width(px(t, 320))
-			if local.model == state.OtherModel {
-				ui.TextInput(c.Key("remote-model-custom"), &local.customModel).Placeholder(i18n.T("Model ID")).Label(i18n.T("Model ID"))
-			}
-		})
+		if !state.TaskKey {
+			fieldInfo(c, i18n.T("Model"), "", func() {
+				ui.Select(c.Key("remote-model"), &local.model, state.ModelOptions).Label(i18n.T("Model")).Width(px(t, 320))
+				if local.model == state.OtherModel {
+					ui.TextInput(c.Key("remote-model-custom"), &local.customModel).Placeholder(i18n.T("Model ID")).Label(i18n.T("Model ID"))
+				}
+			})
+		}
 		if state.RecognitionPrompt {
 			fieldInfo(c, i18n.T("Recognition prompt"), i18n.T("Optional. Added after the speech context in Settings → Speech models. You can use {{USER_MAIN_LANGUAGE}}, {{USER_OTHER_LANGUAGES}} and {{DICTIONARY_TERMS}}."), func() {
 				ui.TextArea(c.Key("remote-asr-prompt"), &local.recognitionPrompt).Label(i18n.T("Recognition prompt")).
@@ -77,22 +79,25 @@ func remoteProviderDialogView(c *ui.Context, state *remoteDialogViewState, actio
 			notice(c, "remote-dlg-err", noticeError, local.err, local.errMore, nil, func() { local.err, local.errMore = "", "" })
 		}
 	}, func() {
-		if ui.Button(c.Key("remote-dlg-test"), i18n.T("Test connection")).Disabled(!state.CanTest).Shrink(0).Clicked() {
+		if !state.TaskKey && ui.Button(c.Key("remote-dlg-test"), i18n.T("Test connection")).Disabled(!state.CanTest).Shrink(0).Clicked() {
 			actions.testDialog()
 		}
 		ui.Row(c.Key("remote-dlg-status")).Gap(px(t, sp1)).AlignItems(ui.Center).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
-			remoteTestStatus(c, state.Test, true)
+			if !state.TaskKey {
+				remoteTestStatus(c, state.Test, true)
+			}
 		})
 		if state.ShowRemove && ghostButton(c.Key("remote-dlg-remove"), i18n.T("Remove")).Label(i18n.T("Remove %s", state.Name)).Disabled(state.Saving).Shrink(0).Clicked() {
 			actions.removeProvider()
 		}
-		if ghostButton(c.Key("remote-dlg-cancel"), i18n.T("Cancel")).Shrink(0).Clicked() {
+		if ghostButton(c.Key("remote-dlg-cancel"), i18n.T("Cancel")).Disabled(state.Saving).Shrink(0).Clicked() {
 			local.open = false
 		}
 		if primaryButton(c.Key("remote-dlg-save"), i18n.T("Save")).Disabled(state.Saving).Shrink(0).Clicked() {
 			actions.saveProviderDialog()
 		}
-	}).Dismissed() && state.Unsaved {
+	})
+	if (dialog.Dismissed() && state.Unsaved) || state.Saving {
 		local.open = true
 	}
 }
