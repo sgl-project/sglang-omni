@@ -52,9 +52,9 @@ class IrodoriGenerationStageConfig(StageConfig):
 
 
 class IrodoriDecoderFactoryArgs(FactoryArgs):
-    """DACVAE decoding of generated latents to 48 kHz audio."""
+    """Decoding of generated latents: the DACVAE decoder writes 48 kHz audio; a fast-decoder file (Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) selects its smaller decoder, which writes 24 kHz audio in float32."""
 
-    # note (XXXXRT666): bfloat16 decodes in 2.75 ms per clip against 4.75 ms in float32 on an H200 with the same Whisper error rate; the waveforms differ by a broadband floor about 44 dB below the speech
+    # note (XXXXRT666): bfloat16 decodes in 2.75 ms per clip against 4.75 ms in float32 on an H200 with the same Whisper error rate; the waveforms differ by a broadband floor about 44 dB below the speech. The fast decoder ignores it
     dtype: ModelDtype = "bfloat16"
     codec_path: str = DEFAULT_CODEC_REPO
     max_batch_size: int = Field(default=16, ge=1)

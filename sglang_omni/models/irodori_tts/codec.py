@@ -1,20 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """The DACVAE audio codec of Irodori-TTS: 48 kHz mono waveforms to 32-dim latents at 25 frames per second and back.
 
-Inference only. Weight norm is folded at load time and the codec's own watermark branch is left out, as Irodori-TTS was trained without it.
+Inference only. Weight norm is folded at load time and the codec's own watermark branch is left out, as Irodori-TTS was trained without it. A fast-decoder weights file holds the same encoder without the DACVAE decoder, and loads as an encoder-only codec.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import torch
 import torch.nn.functional as F
 import torchaudio
 from torch import nn
 
+from sglang_omni.models.irodori_tts.fast_decoder import FAST_DECODER_FORMAT
 from sglang_omni.models.irodori_tts.kernels import (
     channels_last_snake_,
     channels_last_sum_snake_,
@@ -32,6 +35,30 @@ TAIL_WINDOW_FRAMES = 20
 DECODE_FRAME_MULTIPLE = 16
 TAIL_STD_THRESHOLD = 0.05
 TAIL_MEAN_THRESHOLD = 0.1
+
+
+class ClipDecoder(Protocol):
+    """Decodes clips' latents (frames, latent_dim) to float32 audio (frames * hop_length,) at sample_rate."""
+
+    sample_rate: int
+    hop_length: int
+    latent_dim: int
+
+    def decode_clip(self, latents: torch.Tensor) -> torch.Tensor: ...
+
+    def decode_clips(self, clips: list[torch.Tensor]) -> list[torch.Tensor]: ...
+
+
+def read_codec_file(weights_file: Path) -> dict[str, object]:
+    checkpoint = torch.load(
+        weights_file, map_location="cpu", weights_only=True, mmap=True
+    )
+    assert isinstance(checkpoint, dict)
+    return checkpoint
+
+
+def is_fast_decoder_file(checkpoint: Mapping[str, object]) -> bool:
+    return checkpoint.get("format") == FAST_DECODER_FORMAT
 
 
 class Snake(nn.Module):
@@ -274,6 +301,7 @@ class DACVAECodec(nn.Module):
         decoder_rates: list[int],
         codebook_dim: int,
         sample_rate: int,
+        include_decoder: bool = True,
     ) -> None:
         super().__init__()
         self.sample_rate = sample_rate
@@ -289,7 +317,11 @@ class DACVAECodec(nn.Module):
         self.encoder.block = nn.Sequential(*encoder_layers)
         self.quantizer = nn.Module()
         self.quantizer.in_proj = same_padding_conv(latent_dim, codebook_dim * 2, 1)
-        self.quantizer.out_proj = same_padding_conv(codebook_dim, latent_dim, 1)
+        self.channels_last_decoder: ChannelsLastDecoder | None = None
+        if not include_decoder:
+            return
+        else:
+            self.quantizer.out_proj = same_padding_conv(codebook_dim, latent_dim, 1)
         decoder_layers: list[nn.Module] = [
             same_padding_conv(latent_dim, decoder_dim, 7)
         ]
@@ -307,12 +339,24 @@ class DACVAECodec(nn.Module):
         self.decoder.wm_model.encoder_block.pre = nn.Sequential(
             Snake(output_channels), same_padding_conv(output_channels, 1, 7), nn.Tanh()
         )
-        self.channels_last_decoder: ChannelsLastDecoder | None = None
 
     @classmethod
     def from_file(cls, weights_file: Path) -> DACVAECodec:
-        checkpoint = torch.load(weights_file, map_location="cpu", weights_only=True)
-        arguments = checkpoint["metadata"]["kwargs"]
+        return cls.from_checkpoint(read_codec_file(weights_file))
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint: Mapping[str, object]) -> DACVAECodec:
+        """The codec of a DACVAE weights file, or the encoder alone of a fast-decoder file."""
+        fast_decoder = is_fast_decoder_file(checkpoint)
+        if fast_decoder:
+            encoder = checkpoint["encoder"]
+            assert isinstance(encoder, Mapping)
+            arguments, state = encoder["kwargs"], encoder["state_dict"]
+        else:
+            metadata = checkpoint["metadata"]
+            assert isinstance(metadata, Mapping)
+            arguments, state = metadata["kwargs"], checkpoint["state_dict"]
+        assert isinstance(arguments, Mapping) and isinstance(state, Mapping)
         codec = cls(
             encoder_dim=arguments["encoder_dim"],
             encoder_rates=list(arguments["encoder_rates"]),
@@ -321,8 +365,8 @@ class DACVAECodec(nn.Module):
             decoder_rates=list(arguments["decoder_rates"]),
             codebook_dim=arguments["codebook_dim"],
             sample_rate=arguments["sample_rate"],
+            include_decoder=not fast_decoder,
         )
-        state = checkpoint["state_dict"]
         folded = {}
         for name, tensor in state.items():
             if name.endswith(".weight_v"):
@@ -374,6 +418,10 @@ class DACVAECodec(nn.Module):
         frames = latents.shape[0]
         padded = F.pad(latents, (0, 0, 0, -frames % DECODE_FRAME_MULTIPLE))
         return self.decode(padded[None])[0, : frames * self.hop_length]
+
+    def decode_clips(self, clips: list[torch.Tensor]) -> list[torch.Tensor]:
+        """Each clip decoded alone: the decoder is convolutional and gains nothing from batching on H200, while padding a batch to its longest clip nearly doubled its GPU time on mixed lengths."""
+        return [self.decode_clip(latents) for latents in clips]
 
     def decode_reference(self, latents: torch.Tensor) -> torch.Tensor:
         """decode through the modules in the checkpoint's channels-first layout."""

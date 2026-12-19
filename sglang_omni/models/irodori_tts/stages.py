@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stage factories for Irodori-TTS: host preprocessing, continuously batched latent generation and batched DACVAE decoding."""
+"""Stage factories for Irodori-TTS: host preprocessing, continuously batched latent generation and batched decoding with the DACVAE decoder or the fast decoder."""
 
 from __future__ import annotations
 
@@ -15,17 +15,24 @@ from sglang_omni.models.irodori_tts.checkpoint import TOKENIZER_DIRECTORY, read_
 from sglang_omni.models.irodori_tts.codec import (
     CODEC_WEIGHTS_FILE,
     DECODE_FRAME_MULTIPLE,
+    ClipDecoder,
     DACVAECodec,
+    is_fast_decoder_file,
+    read_codec_file,
     speech_end_frames,
 )
 from sglang_omni.models.irodori_tts.config import ModelDtype
+from sglang_omni.models.irodori_tts.fast_decoder import FastDecoder
 from sglang_omni.models.irodori_tts.generator import (
     GeneratedLatents,
     GeneratedSpeech,
     LatentGenerator,
 )
 from sglang_omni.models.irodori_tts.model import IrodoriModel
-from sglang_omni.models.irodori_tts.request import IrodoriPreprocessor
+from sglang_omni.models.irodori_tts.request import (
+    CODEC_SAMPLE_RATE,
+    IrodoriPreprocessor,
+)
 from sglang_omni.models.irodori_tts.sampler import FlowBatcher
 from sglang_omni.models.irodori_tts.scheduler import IrodoriGenerationScheduler
 from sglang_omni.models.irodori_tts.text import IrodoriTokenizer
@@ -55,9 +62,46 @@ TORCH_DTYPES: dict[ModelDtype, torch.dtype] = {
 def load_codec(
     codec_path: str, device: torch.device, dtype: torch.dtype
 ) -> DACVAECodec:
+    """The codec for encoding; a fast-decoder file gives its encoder alone."""
     return DACVAECodec.from_file(
         Path(resolve_checkpoint(codec_path)) / CODEC_WEIGHTS_FILE
     ).to(device=device, dtype=dtype)
+
+
+def load_clip_decoder(
+    codec_path: str, device: torch.device, dtype: torch.dtype
+) -> ClipDecoder:
+    """The DACVAE decoder in dtype, or the fast decoder of a fast-decoder file, always in float32."""
+    checkpoint = read_codec_file(
+        Path(resolve_checkpoint(codec_path)) / CODEC_WEIGHTS_FILE
+    )
+    if is_fast_decoder_file(checkpoint):
+        if dtype != torch.float32:
+            logger.info(
+                "Irodori-TTS fast decoder runs in float32; the decoder dtype applies to the DACVAE decoder only"
+            )
+        else:
+            pass
+        return FastDecoder.from_payload(checkpoint).to(device)
+    else:
+        return DACVAECodec.from_checkpoint(checkpoint).to(device=device, dtype=dtype)
+
+
+def warm_up_decoder(decoder: ClipDecoder, device: torch.device) -> None:
+    """Build the DACVAE decoder's cuDNN plans for every padded length up to DECODE_WARMUP_FRAMES, or capture the fast decoder's CUDA graphs."""
+    with torch.inference_mode():
+        if isinstance(decoder, FastDecoder):
+            if device.type == "cuda":
+                decoder.capture_graphs()
+            else:
+                pass
+        else:
+            for frames in range(
+                DECODE_FRAME_MULTIPLE, DECODE_WARMUP_FRAMES + 1, DECODE_FRAME_MULTIPLE
+            ):
+                decoder.decode_clip(
+                    torch.zeros(frames, decoder.latent_dim, device=device)
+                )
 
 
 def create_preprocessing_executor(
@@ -165,41 +209,46 @@ def create_decoder_executor(
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     resolved_device = resolve_concrete_device(device, gpu_id)
     with device_guard(resolved_device):
-        codec = load_codec(codec_path, resolved_device, TORCH_DTYPES[dtype])
-        with torch.inference_mode():
-            for frames in range(
-                DECODE_FRAME_MULTIPLE, DECODE_WARMUP_FRAMES + 1, DECODE_FRAME_MULTIPLE
-            ):
-                codec.decode_clip(
-                    torch.zeros(frames, codec.latent_dim, device=resolved_device)
-                )
+        decoder = load_clip_decoder(codec_path, resolved_device, TORCH_DTYPES[dtype])
+        warm_up_decoder(decoder, resolved_device)
         stream = (
             torch.cuda.Stream(resolved_device)
             if resolved_device.type == "cuda"
             else None
         )
-    hop_length = codec.hop_length
+    hop_length = decoder.hop_length
 
     def kept_samples(
         clip: GeneratedLatents, waveform: torch.Tensor, end_frame: int
     ) -> torch.Tensor:
-        """The clip's requested samples, cut at its speech end when trimming."""
-        kept = clip.target_samples
+        """The clip's requested samples at the decoder's rate, cut at its speech end when trimming."""
+        kept = clip.target_samples * decoder.sample_rate // CODEC_SAMPLE_RATE
         if clip.trim_tail and end_frame > 0:
             kept = min(kept, end_frame * hop_length)
         else:
             pass
         return waveform[:kept]
 
-    def clip_waveform(clip: GeneratedLatents) -> torch.Tensor:
-        """The clip's decoded audio; a continuation decodes after its context latents and drops their audio, as the original does."""
-        if clip.context is None:
-            return codec.decode_clip(clip.latents)
-        else:
-            context_samples = clip.context.shape[0] * hop_length
-            return codec.decode_clip(torch.cat((clip.context, clip.latents)))[
-                context_samples:
+    def clip_waveforms(clips: list[GeneratedLatents]) -> list[torch.Tensor]:
+        """The clips' decoded audio; a continuation decodes after its context latents and drops their audio, as the original does."""
+        waveforms = decoder.decode_clips(
+            [
+                (
+                    clip.latents
+                    if clip.context is None
+                    else torch.cat((clip.context, clip.latents))
+                )
+                for clip in clips
             ]
+        )
+        return [
+            (
+                waveform
+                if clip.context is None
+                else waveform[clip.context.shape[0] * hop_length :]
+            )
+            for clip, waveform in zip(clips, waveforms, strict=True)
+        ]
 
     @torch.inference_mode()
     def decode_batch(payloads: list[StagePayload]) -> list[StagePayload]:
@@ -237,8 +286,7 @@ def create_decoder_executor(
                 resolved_device, non_blocking=True
             )
             end_frames = speech_end_frames(latents, frame_counts)
-            # note (XXXXRT666): the decoder is convolutional and gains nothing from batching on H200, while padding a batch to its longest clip nearly doubled its GPU time on mixed lengths, so each clip decodes alone
-            waveforms = [clip_waveform(clip) for clip in clips]
+            waveforms = clip_waveforms(clips)
             joined = torch.cat(waveforms)
             if stream is not None:
                 host_joined = torch.empty_like(joined, device="cpu", pin_memory=True)
@@ -257,7 +305,7 @@ def create_decoder_executor(
                 clips, host_waveforms, end_frame_list, strict=True
             )
         )
-        pause = torch.zeros(round(CHUNK_PAUSE_SECONDS * codec.sample_rate))
+        pause = torch.zeros(round(CHUNK_PAUSE_SECONDS * decoder.sample_rate))
         for payload, speech in zip(payloads, speeches, strict=True):
             pieces = []
             for index, clip in enumerate(speech.clips):
@@ -267,7 +315,7 @@ def create_decoder_executor(
                 else:
                     pass
             payload.data = audio_waveform_payload(
-                torch.cat(pieces), sample_rate=codec.sample_rate, modality="audio"
+                torch.cat(pieces), sample_rate=decoder.sample_rate, modality="audio"
             )
         return payloads
 
