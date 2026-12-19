@@ -281,6 +281,12 @@ Use a torch_npu build that supports per-stream Host task queues. The feature is 
 
 ## Model notes
 
+### Hy-SimulMT speech translation
+
+For TP=2, expose two physical devices to the 910B container and pass both logical IDs to the translation stage. Starting from the 910B launch example above, expose two `/dev/davinci*` devices (for example `--device /dev/davinci1 --device /dev/davinci2`, adding `--runtime=runc` if your Docker daemon defaults to the `ascend` runtime), keep the manager and driver devices and mounts, and set `-e ASCEND_RT_VISIBLE_DEVICES=0,1` for the two-device container namespace. Verify that `python -c 'import torch, torch_npu; print(torch.npu.device_count())'` prints `2` before starting the server.
+
+The [Hy-SimulMT cookbook](../cookbook/hy_simulmt.md#ascend-npu) gives the server command and FP32 LM head runtime requirement.
+
 ### TorchCodec installation for TTS models
 
 Some TTS models use `torchcodec` for audio decoding. The NPU Docker images
