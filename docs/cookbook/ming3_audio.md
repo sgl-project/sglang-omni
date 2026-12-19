@@ -147,6 +147,10 @@ print(response.json()["choices"][0]["message"]["content"])
 
 The chat response keeps the generated answer. Set `modalities` to `["text", "audio"]` to synthesize that answer as well. The same recording can be sent inside a message as `input_audio` or `audio_url` instead of `audios`.
 
+## Intel CPU
+
+The same pipeline serves on an AMX-capable Intel Xeon CPU with no GPU. See [Installation — Intel CPU](../other_platforms/installation_cpu.md#ming-30-audio-transcription-audio-chat-and-speech-synthesis-intel-xeon-cpu) for the launch command and the platform's limits.
+
 ## Apple Silicon: native MLX
 
 The standalone `ming3_audio_server` serves `/v1/chat/completions` on an Apple Silicon Mac using [Ming-3.0-audio-tiny](https://huggingface.co/inclusionAI/Ming-3.0-audio-tiny). Inference runs in C++ with the native runtime's pinned MLX toolchain, without Python, PyTorch or CUDA.
