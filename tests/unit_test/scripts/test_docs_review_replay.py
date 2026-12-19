@@ -45,9 +45,12 @@ from scripts.docs_review.replay import (
     ReplayMaterial,
     build_request,
     compare_runs,
+    dataset_fingerprint,
     ensure_commits,
+    freeze_dataset,
     load_cases,
     load_run,
+    manifest_path,
     match_findings,
     rescore_run,
     run_replay,
@@ -1624,3 +1627,53 @@ def test_rescore_applies_new_labels_to_a_saved_run_without_the_model(
     assert result.latency_seconds == round(first.results[0].latency_seconds, 3)
     assert (tmp_path / "rescored" / "replay.md").exists()
     assert (tmp_path / "rescored" / "guide" / "report.json").exists()
+
+
+def test_a_frozen_dataset_is_recorded_in_every_run_and_edits_show(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    cases_dir = tmp_path / "cases"
+    write_cases(cases_dir, [make_case(base, head)])
+    manifest = freeze_dataset(
+        cases_dir, "v1", datetime(2026, 12, 19, tzinfo=timezone.utc)
+    )
+    assert manifest["version"] == "v1"
+    assert manifest["splits"] == {"calibration": [], "held_out": ["guide"]}
+    assert (tmp_path / "cases.manifest.json").exists()
+
+    def run(name: str) -> dict:
+        run_replay(
+            load_cases(cases_dir),
+            repository=tmp_path / "repo",
+            ledger_path=tmp_path / f"{name}-ledgers",
+            output_directory=tmp_path / name,
+            thresholds=EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+            model_settings=None,
+            budget=sample_budget(),
+            reviewer=ScriptedReviewer([findings_json()]),
+            clock=FixedClock(),
+            cases_path=cases_dir,
+        )
+        return json.loads((tmp_path / name / "baseline.json").read_text("utf-8"))
+
+    assert run("frozen")["dataset"]["version"] == "v1"
+    edited = load_cases(cases_dir)
+    edited[0].labeled_defects[0].line_end = 8
+    write_cases(cases_dir, edited)
+    assert run("edited")["dataset"]["version"] == "v1+modified"
+
+
+def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
+    manifest_file = manifest_path(CASES_PATH)
+    if not manifest_file.exists():
+        pytest.skip("the dataset has not been frozen yet")
+    else:
+        pass
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    cases = load_cases(CASES_PATH)
+
+    # A frozen version is never edited in place; changes go to a new version.
+    assert dataset_fingerprint(cases) == manifest["cases_sha256"], manifest["version"]
+    for split, ids in manifest["splits"].items():
+        assert sorted(c.sample_id for c in cases if c.split == split) == ids

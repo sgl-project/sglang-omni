@@ -25,6 +25,7 @@ with; ``compare_runs`` sets several such runs side by side.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import subprocess
 import time
@@ -331,6 +332,62 @@ def load_cases(path: Path, allow_unadjudicated: bool = False) -> list[ReplayCase
         return cases
 
 
+def dataset_fingerprint(cases: list[ReplayCase]) -> str:
+    """A hash of the cases' content, independent of file layout and line endings."""
+    canonical = json.dumps(
+        [c.model_dump(mode="json") for c in sorted(cases, key=lambda c: c.sample_id)],
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def manifest_path(cases_path: Path) -> Path:
+    """``replay_cases/`` is described by ``replay_cases.manifest.json`` next to it."""
+    return cases_path.with_name(cases_path.stem + ".manifest.json")
+
+
+def freeze_dataset(
+    cases_path: Path, version: str, frozen_at: datetime
+) -> dict[str, object]:
+    """Record a version of the dataset: its fingerprint and the cases per split."""
+    cases = load_cases(cases_path)
+    manifest: dict[str, object] = {
+        "version": version,
+        "frozen_at": frozen_at.isoformat(),
+        "cases_sha256": dataset_fingerprint(cases),
+        "case_count": len(cases),
+        "pull_request_count": len({c.pull_request_number for c in cases}),
+        "splits": {
+            split: sorted(c.sample_id for c in cases if c.split == split)
+            for split in SPLITS
+        },
+    }
+    manifest_path(cases_path).write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    return manifest
+
+
+def dataset_version(
+    cases_path: Path | None, cases: list[ReplayCase]
+) -> dict[str, object]:
+    """Which frozen version these cases are, or that they differ from it."""
+    fingerprint = dataset_fingerprint(cases)
+    manifest_file = manifest_path(cases_path) if cases_path else None
+    if manifest_file is None or not manifest_file.exists():
+        return {"version": "unversioned", "cases_sha256": fingerprint}
+    else:
+        pass
+    manifest: object = json.loads(manifest_file.read_text(encoding="utf-8"))
+    assert isinstance(manifest, dict)
+    if manifest.get("cases_sha256") == fingerprint:
+        version = str(manifest["version"])
+    else:
+        version = f"{manifest['version']}+modified"
+    return {"version": version, "cases_sha256": fingerprint}
+
+
 def commit_is_present(repository: Path, commit_sha: str) -> bool:
     completed = subprocess.run(
         ["git", "-C", str(repository), "cat-file", "-e", f"{commit_sha}^{{commit}}"],
@@ -629,6 +686,7 @@ def run_replay(
     judge: "TextModel | None" = None,
     workers: int = 1,
     require_rule: bool = False,
+    cases_path: Path | None = None,
 ) -> ReplayRun:
     """Replay every case and score it.
 
@@ -684,6 +742,7 @@ def run_replay(
         require_rule=require_rule,
         judged=judge is not None,
         call_cost_cents=budget.call_cost_cents if budget else None,
+        dataset=dataset_version(cases_path, cases),
     )
 
 
@@ -695,6 +754,7 @@ def finish_run(
     require_rule: bool,
     judged: bool,
     call_cost_cents: int | None = None,
+    dataset: dict[str, object] | None = None,
 ) -> ReplayRun:
     """Score the results and write every output file of a run."""
     complete = [result for result in results if result.complete]
@@ -755,6 +815,7 @@ def finish_run(
     baseline = describe_baseline(results, settings)
     baseline["matching"] = "file, lines and rule" if require_rule else "file and lines"
     baseline["call_cost_cents"] = call_cost_cents
+    baseline["dataset"] = dataset or {"version": "unversioned"}
     (output_directory / "baseline.json").write_text(
         json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
     )
@@ -781,6 +842,7 @@ def rescore_run(
     thresholds: EvaluationThresholds,
     latency_from: Path | None = None,
     require_rule: bool | None = None,
+    cases_path: Path | None = None,
 ) -> ReplayRun:
     """Score a finished run's reports against the current labels.
 
@@ -891,6 +953,7 @@ def rescore_run(
         require_rule,
         judged,
         call_cost_cents=unit if isinstance(unit, int) else None,
+        dataset=dataset_version(cases_path, cases),
     )
 
 
@@ -989,6 +1052,12 @@ def render_baseline(baseline: dict[str, object]) -> list[str]:
     )
     if baseline["mean_latency_seconds"] is not None:
         cost += f", {baseline['mean_latency_seconds']} s per complete case"
+    else:
+        pass
+    dataset = baseline.get("dataset")
+    if isinstance(dataset, dict):
+        sha = str(dataset.get("cases_sha256", ""))[:12]
+        versions.append(f"Dataset: `{dataset.get('version')}` ({sha})")
     else:
         pass
     return ["## Baseline", "", model, "", *versions, "", cost + "."]
