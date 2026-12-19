@@ -102,13 +102,13 @@ def host_token_rows(
     rows: list[list[int]], pad_id: int
 ) -> tuple[torch.Tensor, torch.Tensor, list[int]]:
     """Right-padded token ids and mask (B, L) on the host, with each row's length."""
-    width = max(len(row) for row in rows)
-    token_ids = torch.full((len(rows), width), pad_id, dtype=torch.long)
-    for index, row in enumerate(rows):
-        token_ids[index, : len(row)] = torch.tensor(row, dtype=torch.long)
     lengths = [len(row) for row in rows]
-    mask = torch.arange(width)[None] < torch.tensor(lengths)[:, None]
-    return token_ids, mask, lengths
+    width = max(lengths)
+    token_ids = np.full((len(rows), width), pad_id, dtype=np.int64)
+    for index, row in enumerate(rows):
+        token_ids[index, : len(row)] = row
+    mask = np.arange(width) < np.asarray(lengths)[:, None]
+    return torch.from_numpy(token_ids), torch.from_numpy(mask), lengths
 
 
 def pad_token_rows(

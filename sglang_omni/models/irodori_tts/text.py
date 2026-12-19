@@ -198,8 +198,11 @@ def split_text(text: str, max_characters: int) -> list[str]:
 
     A cut falls where CUT_LEVELS first allows one, never inside a tag or a scoped tag's span, so a chunk runs over only when such a span is longer than the limit. A tag stays with the text it is written beside.
     """
-    units = text_units(text)
-    if max_characters <= 0 or spoken_length(units) <= max_characters:
+    if max_characters <= 0 or len(text) <= max_characters:
+        return [text]
+    else:
+        units = text_units(text)
+    if spoken_length(units) <= max_characters:
         return [text]
     else:
         chunks: list[list[str]] = [[]]
@@ -230,6 +233,9 @@ class IrodoriTokenizer:
         self.prefix_ids = [int(self.tokenizer.bos_token_id)] if add_bos else []
 
     def encode(self, text: str) -> list[int]:
-        return self.prefix_ids + list(
-            self.tokenizer.encode(text, add_special_tokens=False)
+        return (
+            self.prefix_ids
+            + self.tokenizer.backend_tokenizer.encode(
+                text, add_special_tokens=False
+            ).ids
         )

@@ -52,6 +52,9 @@ from sglang_omni.models.irodori_tts.layers import (
 CONTEXT_NAMES = ("text", "speaker", "voice", "style", "latent")
 # note (XXXXRT666): longer than ModernBERT's 128-token local window, so the windowed kernel compiles at warmup too
 ATTENTION_WARMUP_TOKENS = 192
+# note (XXXXRT666): cover short Japanese prompts and the small admissions common on H200 without capturing every graph bucket at startup.
+DURATION_WARMUP_ROWS = (1, 2, 4)
+DURATION_WARMUP_TOKENS = (32, 64)
 
 
 @dataclass(kw_only=True)
@@ -485,13 +488,50 @@ class IrodoriModel(nn.Module):
 
     @torch.inference_mode()
     def warm_up_attention(self) -> None:
-        """Run every kind of attention once on tiny inputs, so kernels compiled on first use (FA4) compile at startup instead of inside a request."""
+        """Warm up attention kernels and capture common text and duration graphs before serving requests."""
         device = self.in_proj.weight.device
         dtype = self.in_proj.weight.dtype
         size = ATTENTION_WARMUP_TOKENS
         token_ids = torch.zeros(1, size, dtype=torch.long, device=device)
         token_mask = torch.ones(1, size, dtype=torch.bool, device=device)
         self.encode_text(token_ids, token_mask, [size])
+        if (
+            self.duration_predictor is not None
+            and device.type == "cuda"
+            and torch.version.cuda is not None
+        ):
+            # note (XXXXRT666): duration uses padded rows, while the text backbone packs the valid tokens across rows
+            self.duration_predictor.host_bracket_codes = (
+                self.duration_predictor.bracket_codes.cpu()
+            )
+            for rows in DURATION_WARMUP_ROWS:
+                speaker = torch.zeros(
+                    rows, self.config.speaker_dim, device=device, dtype=dtype
+                )
+                has_speaker = torch.zeros(rows, dtype=torch.bool, device=device)
+                caption = torch.zeros(
+                    rows, self.config.caption_dim, device=device, dtype=dtype
+                )
+                for tokens in DURATION_WARMUP_TOKENS:
+                    text = self.encode_text(
+                        token_ids[:, :tokens].expand(rows, -1),
+                        token_mask[:, :tokens].expand(rows, -1),
+                        [tokens] * rows,
+                    )
+                    self.duration_predictor.graphed_token_frames(
+                        text, speaker, has_speaker, caption, caption
+                    )
+                if rows > 1:
+                    width = DURATION_WARMUP_TOKENS[0] // rows
+                    self.encode_text(
+                        token_ids[:, :width].expand(rows, -1),
+                        token_mask[:, :width].expand(rows, -1),
+                        [width] * rows,
+                    )
+                else:
+                    pass
+        else:
+            pass
         self.encode_speaker(
             torch.zeros(1, size, self.config.latent_dim, device=device, dtype=dtype),
             token_mask,

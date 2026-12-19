@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -61,10 +62,6 @@ class TokenLayout:
     has_scope: bool
 
 
-def shift_right(values: torch.Tensor, fill: bool | int) -> torch.Tensor:
-    return F.pad(values[:, :-1], (1, 0), value=fill)
-
-
 def build_token_layout(
     token_ids: torch.Tensor,
     token_mask: torch.Tensor,
@@ -72,24 +69,14 @@ def build_token_layout(
     scope_pairs: list[tuple[int, int]],
 ) -> TokenLayout:
     """Layout of the valid tokens of right-padded token ids (B, S)."""
-    batch_size, length = token_ids.shape
-    positions = torch.arange(length, device=token_ids.device).expand(batch_size, length)
-    codes = bracket_codes.long()[token_ids.clamp(0, bracket_codes.numel() - 1)]
-    codes = torch.where(token_mask, codes, torch.zeros_like(codes))
-    has_bracket = codes != 0
-    scope_ids = sorted({token_id for pair in scope_pairs for token_id in pair})
-    valid_tokens = token_ids[token_mask]
-    has_any_scope_id = (
-        bool(scope_ids)
-        and valid_tokens.numel() > 0
-        and int(valid_tokens.max()) >= scope_ids[0]
-        and bool(
-            torch.isin(
-                valid_tokens, torch.tensor(scope_ids, dtype=token_ids.dtype)
-            ).any()
-        )
+    # note (XXXXRT666): ids and codes already live on the host. Only the few bracket tokens need a span lookup.
+    mask = token_mask.numpy()
+    ids = token_ids.numpy()[mask]
+    codes = bracket_codes.numpy()[ids.clip(0, bracket_codes.numel() - 1)]
+    first_scope = min(
+        (token for pair in scope_pairs for token in pair), default=bracket_codes.numel()
     )
-    if not bool(has_bracket.any()) and not has_any_scope_id:
+    if not codes.any() and (not ids.size or ids.max() < first_scope):
         return TokenLayout(
             silent=torch.empty(0, dtype=torch.bool),
             unit=torch.empty(0, dtype=torch.long),
@@ -100,65 +87,65 @@ def build_token_layout(
         )
     else:
         pass
-    opens = (codes & BRACKET_OPEN) != 0
-    close_first = (codes & BRACKET_CLOSE_FIRST) != 0
-    inside_after = (codes & BRACKET_INSIDE_AFTER) != 0
-    self_closed = (codes & BRACKET_SELF_CLOSED) != 0
-
-    last_bracket = torch.where(has_bracket, positions, -1).cummax(dim=1).values
-    state_after = inside_after.gather(1, last_bracket.clamp_min(0)) & (
-        last_bracket >= 0
-    )
-    inside_before = shift_right(state_after, False)
-    first_at_or_after = (
-        torch.where(has_bracket, positions, length).flip(1).cummin(dim=1).values.flip(1)
-    )
-    next_bracket = F.pad(first_at_or_after[:, 1:], (0, 1), value=length)
-    next_closes = close_first.gather(1, next_bracket.clamp_max(length - 1)) & (
-        next_bracket < length
-    )
-    closed_at_open = opens & torch.where(inside_after, next_closes, self_closed)
-    last_open = torch.where(opens, positions, -1).cummax(dim=1).values
-    unit_closed = closed_at_open.gather(1, last_open.clamp_min(0)) & (last_open >= 0)
-    member = token_mask & (inside_before | opens) & unit_closed
-    silent = member.clone()
-
-    flat_index = (token_mask.reshape(-1).long().cumsum(0) - 1).reshape(
-        batch_size, length
-    )
-    sources = []
-    for open_id, close_id in scope_pairs:
-        is_open = token_mask & (token_ids == open_id)
-        is_close = token_mask & (token_ids == close_id)
-        silent = silent | is_open | is_close
-        running = (is_open.long() - is_close.long()).cumsum(dim=1)
-        depth = running - running.cummin(dim=1).values.clamp_max(0)
-        inside = token_mask & (depth > 0) & ~is_open & ~is_close
-        source = torch.full_like(positions, -1)
-        for level in range(1, int(depth.max()) + 1):
-            last = (
-                torch.where(is_open & (depth == level), positions, -1)
-                .cummax(dim=1)
-                .values
-            )
-            at_level = inside & (depth == level) & (last >= 0)
-            source = torch.where(
-                at_level, flat_index.gather(1, last.clamp_min(0)), source
-            )
-        sources.append(source)
-
-    silent_flat = silent[token_mask]
-    flat_member = member[token_mask]
-    unit_index = (member & opens)[token_mask].long().cumsum(0) - 1
-    unit = torch.where(flat_member, unit_index, torch.full_like(unit_index, -1))
-    scope_source = torch.stack(sources, dim=-1)[token_mask]
+    unit = np.full(ids.size, -1, dtype=np.int64)
+    scope_source = np.full((ids.size, len(scope_pairs)), -1, dtype=np.int64)
+    silent = np.zeros(ids.size, dtype=np.bool_)
+    unit_count = 0
+    start = 0
+    for length in mask.sum(axis=1).tolist():
+        end = start + length
+        brackets = np.flatnonzero(codes[start:end]) + start
+        for index, position in enumerate(brackets):
+            code = int(codes[position])
+            if not (code & BRACKET_OPEN):
+                continue
+            elif code & BRACKET_INSIDE_AFTER:
+                if index + 1 == len(brackets):
+                    continue
+                else:
+                    closing = brackets[index + 1]
+                    closing_code = int(codes[closing])
+                if not (closing_code & BRACKET_CLOSE_FIRST):
+                    continue
+                else:
+                    # note (XXXXRT666): a token closing one span and opening another belongs to the new span
+                    stop = closing if closing_code & BRACKET_OPEN else closing + 1
+            elif code & BRACKET_SELF_CLOSED:
+                stop = position + 1
+            else:
+                continue
+            unit[position:stop] = unit_count
+            silent[position:stop] = True
+            unit_count += 1
+        row = ids[start:end]
+        if row.size and row.max() >= first_scope:
+            row_tokens = row.tolist()
+            for column, (open_id, close_id) in enumerate(scope_pairs):
+                stack = []
+                for position, token in enumerate(row_tokens, start):
+                    if token == open_id:
+                        stack.append(position)
+                        silent[position] = True
+                    elif token == close_id:
+                        silent[position] = True
+                        if stack:
+                            stack.pop()
+                        else:
+                            pass
+                    elif stack:
+                        scope_source[position, column] = stack[-1]
+                    else:
+                        pass
+        else:
+            pass
+        start = end
     return TokenLayout(
-        silent=silent_flat,
-        unit=unit,
-        scope_source=scope_source,
-        has_silent=bool(silent_flat.any()),
-        has_unit=bool(flat_member.any()),
-        has_scope=bool(scope_source.numel() > 0 and (scope_source >= 0).any()),
+        silent=torch.from_numpy(silent),
+        unit=torch.from_numpy(unit),
+        scope_source=torch.from_numpy(scope_source),
+        has_silent=bool(silent.any()),
+        has_unit=unit_count > 0,
+        has_scope=bool((scope_source >= 0).any()),
     )
 
 

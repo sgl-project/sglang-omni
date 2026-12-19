@@ -6,7 +6,13 @@ from __future__ import annotations
 import pytest
 import torch
 
-from sglang_omni.models.irodori_tts.duration import build_token_layout
+from sglang_omni.models.irodori_tts.duration import (
+    BRACKET_CLOSE_FIRST,
+    BRACKET_INSIDE_AFTER,
+    BRACKET_OPEN,
+    BRACKET_SELF_CLOSED,
+    build_token_layout,
+)
 from sglang_omni.models.irodori_tts.generator import host_token_rows
 from sglang_omni.models.irodori_tts.model import Conditions
 from tests.unit_test.irodori_tts.tiny import VOCAB_SIZE, tiny_model
@@ -54,6 +60,7 @@ def test_batched_prediction_matches_each_row_alone() -> None:
     assert (batched > 0).all()
 
 
+@pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_graphed_prediction_matches_the_eager_one() -> None:
     model = tiny_model().cuda()
@@ -90,3 +97,36 @@ def test_plain_text_skips_tag_and_unit_layout_flags() -> None:
         model.duration_predictor.scope_pairs,
     )
     assert not layout.has_silent and not layout.has_unit and not layout.has_scope
+
+
+def test_adjacent_bracket_units_and_unclosed_spans_stop_at_row_boundaries() -> None:
+    codes = torch.zeros(10, dtype=torch.int8)
+    codes[4] = BRACKET_OPEN | BRACKET_INSIDE_AFTER
+    codes[5] = BRACKET_CLOSE_FIRST
+    codes[6] = BRACKET_CLOSE_FIRST | BRACKET_OPEN | BRACKET_INSIDE_AFTER
+    codes[7] = BRACKET_OPEN | BRACKET_SELF_CLOSED
+    ids, mask, _ = host_token_rows([[4, 1, 6, 2, 5, 7, 4, 1], [5, 1]], pad_id=3)
+    layout = build_token_layout(ids, mask, codes, [])
+    assert layout.has_silent and layout.has_unit and not layout.has_scope
+    assert layout.unit.tolist() == [0, 0, 1, 1, 1, 2, -1, -1, -1, -1]
+    assert torch.equal(layout.silent, layout.unit >= 0)
+
+
+def test_nested_scopes_restore_the_enclosing_tag_and_reset_per_row() -> None:
+    ids, mask, _ = host_token_rows([[8, 1, 8, 2, 9, 1], [1, 9, 8, 2, 9]], pad_id=3)
+    layout = build_token_layout(ids, mask, torch.zeros(10, dtype=torch.int8), [(8, 9)])
+    assert layout.has_silent and layout.has_scope and not layout.has_unit
+    assert layout.scope_source[:, 0].tolist() == [
+        -1,
+        0,
+        -1,
+        2,
+        -1,
+        0,
+        -1,
+        -1,
+        -1,
+        8,
+        -1,
+    ]
+    assert layout.silent.nonzero().flatten().tolist() == [0, 2, 4, 7, 8, 10]

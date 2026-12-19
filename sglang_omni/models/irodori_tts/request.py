@@ -243,7 +243,9 @@ class IrodoriPreprocessor:
             raise ValueError(f"{REQUEST_ERROR_PREFIX} instructions must be a string")
         else:
             pass
-        original_text = normalize_text(parameters.original_text or "")
+        original_text = (
+            normalize_text(parameters.original_text) if parameters.original_text else ""
+        )
         continuation_source = parameters.continuation_audio or None
         if bool(original_text.strip()) != bool(continuation_source):
             raise ValueError(
@@ -309,7 +311,7 @@ class IrodoriPreprocessor:
         def generation(
             conditioning_text: str, seed_offset: int, duration_text: str | None
         ) -> IrodoriRequest:
-            untagged = untagged_text(conditioning_text)
+            untagged = None if config.is_meanflow else untagged_text(conditioning_text)
             return IrodoriRequest(
                 text_ids=encode_limited(
                     self.tokenizer,
@@ -321,7 +323,7 @@ class IrodoriPreprocessor:
                     encode_limited(
                         self.tokenizer, untagged, config.max_text_tokens, "text"
                     )
-                    if untagged is not None and not config.is_meanflow
+                    if untagged is not None
                     else None
                 ),
                 voice_ids=voice_ids,
