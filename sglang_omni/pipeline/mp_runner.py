@@ -800,7 +800,14 @@ class MultiProcessPipelineRunner:
                 tentative_barge_in_sources_resolver=(
                     self.config.tentative_barge_in_sources_resolver()
                 ),
+                replica_binding=self.config.replica_binding,
             )
+            if prep.logical_process_plan.has_replicas():
+                logger.info(
+                    f"Coordinator replica binding: {self.config.replica_binding}"
+                )
+            else:
+                pass
             logger.info(
                 f"Coordinator stream backlog cap: "
                 f"max_total_backlog_bytes={stream_delivery.max_total_backlog_bytes}"
