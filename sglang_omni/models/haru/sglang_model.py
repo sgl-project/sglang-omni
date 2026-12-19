@@ -15,6 +15,7 @@ from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.moe.topk import TopK, TopKOutputFormat
+from sglang.srt.layers.moe.utils import get_moe_runner_backend
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import (
@@ -24,8 +25,10 @@ from sglang.srt.layers.vocab_parallel_embedding import (
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen2_moe import Qwen2MoeSparseMoeBlock
 from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM
-from sglang.srt.runtime_context import get_schedule
+from sglang.srt.runtime_context import get_platform, get_schedule
 from torch import nn
+
+BLACKWELL_SM = 100
 
 
 def biased_topk(
@@ -50,6 +53,22 @@ class HaruSGLangModel(HaruModel):
     ) -> None:
         # note (BeiningWu): The Haru initializer allocates a Transformers backbone whose cache would be separate from SGLang's.
         nn.Module.__init__(self)
+        # note (YzXiao101): Check after the worker has had a chance to select Marlin on SM120.
+        quantization = config.haru_config.get("quantization_config") or {}
+        if (
+            quantization.get("quant_algo") == "NVFP4"
+            and "quantized_modules" in quantization
+            and get_moe_runner_backend().is_auto()
+            and (device_sm := get_platform().device_sm) >= BLACKWELL_SM
+        ):
+            raise ValueError(
+                "Haru NVFP4 could not resolve moe_runner_backend='auto' on "
+                f"Blackwell (sm_{device_sm}). Pass "
+                "--haru.engine.moe_runner_backend marlin or set "
+                "stages.haru.engine.moe_runner_backend: marlin in YAML"
+            )
+        else:
+            pass
         haru_config = HaruConfig.from_dict(config.haru_config)
         self.config: HaruConfig = haru_config
         lm_config = config.haru_config["lm"]
