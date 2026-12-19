@@ -657,3 +657,103 @@ async def test_closed_loop_worker_pool_caps_concurrency_and_preserves_order() ->
         True,
         True,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warmup, concurrency", [(2, 2), (0, 2), (0, 0)])
+async def test_raised_send_drains_siblings_before_return(
+    warmup: int, concurrency: int
+) -> None:
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    release = asyncio.Event()
+    attempts: list[str] = []
+
+    async def send(session: aiohttp.ClientSession, sample: str) -> RequestResult:
+        attempts.append(sample)
+        if len(attempts) == 2:
+            await started.wait()
+            raise RuntimeError("send failed")
+        else:
+            started.set()
+            try:
+                await release.wait()
+                return RequestResult(request_id=sample, is_success=True)
+            finally:
+                await asyncio.sleep(0)
+                stopped.set()
+
+    runner = BenchmarkRunner(
+        RunConfig(max_concurrency=concurrency, warmup=warmup, disable_tqdm=True)
+    )
+    async with aiohttp.ClientSession() as session:
+        try:
+            with pytest.raises(RuntimeError, match="send failed"):
+                await runner.run(["a", "b"], send, session=session)
+            assert stopped.is_set()
+            assert not session.closed
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
+async def test_raised_send_drains_pending_collection() -> None:
+    collecting = asyncio.Event()
+    stopped = asyncio.Event()
+    release = asyncio.Event()
+
+    async def collect(result: RequestResult) -> None:
+        collecting.set()
+        try:
+            await release.wait()
+        finally:
+            stopped.set()
+
+    async def send(session: aiohttp.ClientSession, sample: str) -> RequestResult:
+        if sample == "b":
+            await collecting.wait()
+            raise RuntimeError("send failed")
+        else:
+            return RequestResult(request_id=sample, is_success=True)
+
+    runner = BenchmarkRunner(RunConfig(max_concurrency=1, warmup=0, disable_tqdm=True))
+    try:
+        with pytest.raises(RuntimeError, match="send failed"):
+            await runner.run(["a", "b"], send, after_send=collect)
+        assert stopped.is_set()
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_arrival_gap_drains_in_flight_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    release = asyncio.Event()
+
+    class ArrivalGaps:
+        def exponential(self, scale: float, size: int) -> list[float]:
+            return [0.0, 3600.0]
+
+    monkeypatch.setattr(np.random, "default_rng", lambda seed: ArrivalGaps())
+
+    async def send(session: aiohttp.ClientSession, sample: str) -> RequestResult:
+        started.set()
+        try:
+            await release.wait()
+            return RequestResult(request_id=sample, is_success=True)
+        finally:
+            stopped.set()
+
+    runner = BenchmarkRunner(RunConfig(request_rate=1, warmup=0, disable_tqdm=True))
+    run = asyncio.create_task(runner.run(["a", "b"], send))
+    try:
+        await started.wait()
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        assert stopped.is_set()
+    finally:
+        release.set()
