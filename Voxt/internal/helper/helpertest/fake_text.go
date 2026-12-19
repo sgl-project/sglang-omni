@@ -169,6 +169,9 @@ func (f *fake) textio(m proto.Message) {
 		m.DecodeParams(&p)
 		appendLine(f.opts["selection-log"], p)
 		res := proto.SelectionResult{Via: proto.ViaNone, MS: 1, Steps: []string{"focus=AXTextArea"}}
+		if p.BindTaskField {
+			res.TaskField = "test-field"
+		}
 		// The AX reading: selection-file= when set, selection= otherwise.
 		// An empty selection file is no reading at all; a reading of only
 		// whitespace or U+FFFC is not text (the helper's
@@ -194,7 +197,7 @@ func (f *fake) textio(m proto.Message) {
 	case proto.MethodTextPaste:
 		var p proto.PasteParams
 		m.DecodeParams(&p)
-		if p.TargetPID != 0 && p.TargetPID != front.PID {
+		if (p.TargetOnly && p.TargetPID <= 0) || (p.TargetPID != 0 && p.TargetPID != front.PID) {
 			f.result(m.ID, proto.PasteResult{MS: 0.1, Front: &front})
 			return
 		}

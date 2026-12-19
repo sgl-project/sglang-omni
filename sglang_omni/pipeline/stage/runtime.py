@@ -379,8 +379,6 @@ class Stage:
                         # scheduler-thread descendants resolves to this stage.
                         _set_active_stage(self.name)
                         if self.gpu_id is not None and not self.allow_child_processes:
-                            from sglang_omni.platforms import current_platform
-
                             current_platform.set_device(
                                 current_platform.get_device(int(self.gpu_id))
                             )

@@ -597,7 +597,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.stop_requested: bool = False
         self.request_admission_lock = threading.RLock()
         self.prompt_cache_epoch = 0
-        from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
+        from sglang.srt.runtime_context import get_memory, get_schedule
 
         self.request_build_max_workers = max(1, int(request_build_max_workers))
         if self.request_build_max_workers > 1 and int(get_parallel().tp_size) > 1:
@@ -753,7 +753,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.enable_fpm = False
         self.enable_skip_finishing_decode = False
 
-        from sglang.srt.runtime_context import get_context, get_parallel
+        from sglang.srt.runtime_context import get_context
 
         if not get_parallel().pp_max_micro_batch_size:
             get_context().override(
@@ -1531,8 +1531,6 @@ class OmniScheduler(Generic[RequestDataT]):
         return attr
 
     def init_parallel_state(self, tp_worker: ModelWorker) -> None:
-        from sglang.srt.runtime_context import get_parallel
-
         self.attn_tp_rank = get_parallel().attn_tp_rank
         self.attn_tp_size = get_parallel().attn_tp_size
         self.attn_dp_rank = get_parallel().attn_dp_rank
@@ -2657,7 +2655,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self, request_data: RequestDataT | SGLangARRequestData
     ) -> tuple[RequestDataT | SGLangARRequestData, ...]:
         """Return the rows that must enter the waiting queue together."""
-        return (request_data,)
+        return (request_data, *getattr(request_data, "companion_rows", ()))
 
     def apply_prompt_cache_epoch(self, req: Req) -> None:
         cache_key = getattr(
@@ -3774,8 +3772,6 @@ class OmniScheduler(Generic[RequestDataT]):
     def build_sched_output(self, batch):
         """Wrap a ScheduleBatch into the SchedulerOutput the model runner
         expects. Shared by the sync and async (launch) paths."""
-        from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
-
         sched_reqs = [
             SchedulerRequest(
                 request_id=req.rid, data=req.omni_data
@@ -3810,6 +3806,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 rid in skip_rids
                 or rid in self.aborted_request_ids
                 or sched_req.data.req is chunked_request
+                or getattr(sched_req.data, "is_companion_row", False)
             ):
                 continue
             else:
@@ -3888,8 +3885,6 @@ class OmniScheduler(Generic[RequestDataT]):
     def make_batch_result(mr_output: ModelRunnerOutput) -> GenerationBatchResult:
         # process_batch_result reads reporting tokens. The next-forward GPU
         # token rail is independently published through FutureMap.
-        from sglang.srt.managers.scheduler import GenerationBatchResult
-
         # Note (wenyao): reuse the runner-staged pinned host copy so the mixin's
         # .tolist() is host-only. The GPU FutureMap relay independently drives
         # the next-forward input chain under the upstream execution contract.
@@ -4108,6 +4103,13 @@ class OmniScheduler(Generic[RequestDataT]):
                     req._omni_terminal_claimed = True  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
                 else:
                     pass
+
+            if not is_aborted and getattr(data, "is_companion_row", False):
+                # The request this row served carries the result.
+                self.close_completed_request(req)
+                continue
+            else:
+                pass
 
             if is_aborted:
                 # note (Gaokai): an abort landing mid-step finishes here via

@@ -287,11 +287,118 @@
       "tokenizer.json": "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506"
     }
   },
+  "XXXXRT/GPT-SoVITS-v2ProPlus": {
+    "revision": "d399d07a7cbea997676ac11ac237038ddb569bd3",
+    "files": {
+      "config.json": "7fca99183b4e74d77907ee4540c18ea1c1c6ad1e34cea36eb0b8b044e7b6d71b",
+      "sovits/config.json": "0a368bf94378473ea70774284a16abfb52e80a4764c1b8d2d6f67a284d14e2a0",
+      "sovits/model.safetensors": "576d1aba47ab59fc59cadc67071c3aab44307e0bb0ac8e0cef08930cc264de42"
+    },
+    "components": [
+      "XXXXRT/GPT-SoVITS-s1v3",
+      "XXXXRT/GPT-SoVITS-chinese-roberta-wwm-ext-large",
+      "XXXXRT/GPT-SoVITS-chinese-hubert-base",
+      "XXXXRT/GPT-SoVITS-G2PW",
+      "XXXXRT/GPT-SoVITS-frontend",
+      "XXXXRT/GPT-SoVITS-ERes2NetV2"
+    ]
+  },
+  "XXXXRT/GPT-SoVITS-v5turbo": {
+    "revision": "36725ed1711850295bcf3742417be27817d7e7be",
+    "files": {
+      "config.json": "3ad3cb20fe2498dcada416d1f0c485fafc95214da4988df4bffcb45d3668ea7b",
+      "sovits/config.json": "86848694de73e76e9fa8f4710fa97e2071dde5cf9f68955d0a6a471582a9698f",
+      "sovits/model.safetensors": "b40fdcc677364d346c344499a79672ffdd6d29f361ae743002171e3150d2c49e"
+    },
+    "components": [
+      "XXXXRT/GPT-SoVITS-s1v3",
+      "XXXXRT/GPT-SoVITS-chinese-roberta-wwm-ext-large",
+      "XXXXRT/GPT-SoVITS-chinese-hubert-base",
+      "XXXXRT/GPT-SoVITS-G2PW",
+      "XXXXRT/GPT-SoVITS-frontend",
+      "XXXXRT/GPT-SoVITS-v5-vocoder"
+    ]
+  },
+  "XXXXRT/GPT-SoVITS-s1v3": {
+    "revision": "deb8ff41a0be6eb23cde028e09dc0f2cfa1ad466",
+    "directory": "GPT-SoVITS-s1v3",
+    "files": {
+      "config.json": "66d142b7927f9b916d2e7c8e8675fdb7be33cf7253d138a2d9fbe654f338b7f4",
+      "model.safetensors": "d7b660639d8a7fc4c90e98dc1811374e3f9dad4b582399f555991b466a06c582"
+    }
+  },
+  "XXXXRT/GPT-SoVITS-chinese-roberta-wwm-ext-large": {
+    "revision": "7a35cece5e3e9c03b0f79ddb04128e72a53f5bbe",
+    "directory": "GPT-SoVITS-chinese-roberta-wwm-ext-large",
+    "files": {
+      "config.json": "9571b50aa859942a5774e8dd9d5986723d7249a053802a8cde31e0ef397c8536",
+      "model.safetensors": "cd8a1eac41379433e4aea9671c240bf29415586598fbe08c4bede405bafebf7a",
+      "tokenizer.json": "173796956820ea27bd14f76bf28162607ff4254807e2948253eb5b46f5bb643b"
+    }
+  },
+  "XXXXRT/GPT-SoVITS-chinese-hubert-base": {
+    "revision": "baacf79f5f82a55d82d0ba94f3f8a01647b3ab61",
+    "directory": "GPT-SoVITS-chinese-hubert-base",
+    "files": {
+      "config.json": "3b04ad089b73dbb3e40d5e1669988ab2f567f0d1b67318ef0c6ba2d92ab1168c",
+      "model.safetensors": "25adc31d1889ff5d3da262189433bdc755f0ddb9f194342583dbd17e447daefe"
+    }
+  },
+  "XXXXRT/GPT-SoVITS-G2PW": {
+    "revision": "1bf43233e638c804dc9e839f65cb6c21365c7f19",
+    "directory": "GPT-SoVITS-G2PW",
+    "files": {
+      "MONOPHONIC_CHARS.txt": "fe7ed53098648441a94f414ed5fd3395789d1dceb98dc1e584489c2d43036b69",
+      "POLYPHONIC_CHARS.txt": "cc7e5a3eb377e3289af5e3a6be7505ac11a0d21422f80cfbf161059798f8671b",
+      "bopomofo_to_pinyin_wo_tune_dict.json": "0fe90e26be7653023772b3ad2d08952961bbf295fb39ba685c7172d3d9769f52",
+      "config.json": "5b54d11ab5248c2791ff9a957bd8aedeecff692ae50cbaf1c356528a61d5f299",
+      "model.safetensors": "843fd773471a8cae675e7e36a2707dd5e326258208a3636506b52c1b07d56e43",
+      "tokenizer.json": "55c5edcfb8936895e019b2d8f97dcb547734f25b29f95009155f4c8c15649aae"
+    }
+  },
+  "XXXXRT/GPT-SoVITS-frontend": {
+    "revision": "9789a5151db456ec6110171070dd5a7fae6485a9",
+    "directory": "GPT-SoVITS-frontend",
+    "files": {
+      "chinese_pinyin_to_phones.json": "6e21427f220c27fc71f8170a7ac200b2324951c7a58cd101fa3b6d074962d91f",
+      "chinese_polyphonic_words.json": "a66ea71641d220a583ca5a94dea06a30f7c929808f605f67b1c380ce68449219",
+      "english_cmudict.json": "3a9c57611f849862ef09af7b2c2b93488f04afb5f070cc60bfa1c0f61f70a75f",
+      "english_homographs.json": "77b0b1a85d3b07b0bb066cc5bbdfe41fffa52ac58079b9460658476dccb9cc1c",
+      "english_names.json": "865cd89500401a9197c9fb84bb0193d2803e1ab7000cf28dff64cadbc1b9b14f",
+      "english_part_of_speech_tagger.json": "17a979fa00c7b26f657985e2897d96ce8a8e8af439831a56d0827014401a0518",
+      "english_phoneme_predictor.safetensors": "d012bad69ca57b0c825442ba04914b979fddda1337912621e6233230152e29d4",
+      "english_word_bigrams.txt": "3bd156ba9477842930c5609fc7113864e3c093a97880736fba522c7edb4ba799",
+      "english_word_unigrams.txt": "fd27e15b83ee7a55d8e17731a397eb4d389cbe2afd1c26afcba8ee2634c0a6d5"
+    }
+  },
+  "XXXXRT/GPT-SoVITS-ERes2NetV2": {
+    "revision": "d20a466f008eafca356442d30383340a8fe96864",
+    "directory": "GPT-SoVITS-ERes2NetV2",
+    "files": {
+      "config.json": "010fa2f1e1d029145751eb4320ee0fe159b0ec41517842a1d1002da1f8576589",
+      "model.safetensors": "c8e01b7b583ea2f363fb3c72ea6bfd4d0a33340dc9de288cf534fccba51489d6"
+    }
+  },
+  "XXXXRT/GPT-SoVITS-v5-vocoder": {
+    "revision": "5c022d04ad931cb87ead1f0eda7dbe8f87be8c51",
+    "directory": "GPT-SoVITS-v5-vocoder",
+    "files": {
+      "config.json": "1d125d951ab155aa4f77a3f1dc51bd977e204c441a4690d1f62f0ccdc7ba5de3",
+      "model.safetensors": "04b229401134939080c3371ee0441ddf051d447344ad0549392d47ed20ba34b6"
+    }
+  },
   "wilsonzheng0327/Fun-ASR-Nano-dflash": {
     "revision": "b3cb091f554c88274378d549d7e7d3c5a13052e6",
     "files": {
       "config.json": "a6b9f54c2b94f189ef751d79166775fec356d44b2ea224fcd76774b1c0fb78bc",
       "model.safetensors": "536aeb19f14222901767fe6d42d5779774fcbb61c282511b5f50e4415a0e10a1"
+    }
+  },
+  "wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark": {
+    "revision": "695fbc9d88a99389cbe70a26b81c5fc404dcc83a",
+    "files": {
+      "config.json": "02731757f3c3d5e0eddb0a32c2c11f017cc71cc109904d7227371677c9a43c58",
+      "model.safetensors": "4e90a65cad8fb894dbf1ab9f35f8094062928e40338f8a8fdd5f4fd9ebdf08dd"
     }
   }
 }

@@ -22,9 +22,8 @@ run-name: >-
 # workflow SHA, so it does not wait for those suites to finish.
 #
 # PR-scoped homes (/data/omni-ci/pr-<N>) persist on the runner for reuse across
-# pushes (runner TTL, e.g. 3 days). reconcile_omni_ci_env.sh validates fingerprint,
-# pins, and imports before reuse; otherwise rebuilds OMNI_CI_HOME.
-# cleanup-pr-ci-home-on-close.yaml removes the home when the PR closes.
+# pushes and are reclaimed by the runner TTL (e.g. 3 days). reconcile_omni_ci_env.sh
+# validates fingerprint, pins, and imports before reuse; otherwise rebuilds OMNI_CI_HOME.
 #
 # OMNI_CI_HOME must live under /data/omni-ci (a persistent host bind mount), NOT
 # under /github/home: the runner's TempDirectoryManager wipes /github/home

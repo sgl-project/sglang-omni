@@ -23,6 +23,7 @@
 - Jiaxuan Luo ([@luojiaxuan](https://github.com/luojiaxuan))
 - Ratish P ([@Ratish1](https://github.com/Ratish1))
 - Jintao Qu ([@0xjeffro](https://github.com/0xjeffro))
+- Jinyan Su ([@JinyanSu1](https://github.com/JinyanSu1))
 - Ao Sun ([@MayDomine](https://github.com/MayDomine))
 - Xuxiang Tian ([@db-ol](https://github.com/db-ol))
 - Richard Wang ([@rwang5203](https://github.com/rwang5203))
