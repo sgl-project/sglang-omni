@@ -960,6 +960,12 @@ class Executor:
                         }
                     )
                 outcome = "\n".join(results)
+        await self.emit(
+            {
+                "type": "done",
+                "answer": f"Reached the limit of {MAX_STEPS} steps before finishing.",
+            }
+        )
         return None
 
 
