@@ -285,30 +285,25 @@ class XpuDeviceGraphBackend:
 
 @contextmanager
 def freeze_gc_for_capture() -> Iterator[None]:
-    """Reuse SGLang's GC freeze across one or more graph capture batches.
+    """Suspend automatic cyclic GC during graph capture.
 
-    Imports SGLang's freeze_gc lazily so platform module import stays light.
-    Leaves an already-frozen heap intact so one outer GC scope can cover
-    multiple capture batches or coexist with post-startup GC freeze.
+    Preserve the caller's GC state without explicitly freezing
+    or unfreezing the heap.
     """
-    if gc.get_freeze_count() > 0:
+    if not gc.isenabled():
         yield
+        return
     else:
+        pass
+    gc.collect()
+    gc.disable()
+    try:
+        yield
+    finally:
         try:
-            from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
-                freeze_gc as sglang_freeze_gc,
-            )
-        except ImportError:
             gc.collect()
-            gc.freeze()
-            try:
-                yield
-            finally:
-                gc.unfreeze()
-                gc.collect()
-        else:
-            with sglang_freeze_gc(enable_cudagraph_gc=False):
-                yield
+        finally:
+            gc.enable()
 
 
 class DeviceGraphBatchCapture:
