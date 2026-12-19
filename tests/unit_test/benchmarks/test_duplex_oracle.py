@@ -625,6 +625,7 @@ def test_only_an_admission_rejection_of_a_sent_update_is_a_retry(
         ("completed", "client_closed", "contradicts reason"),
         ("cancelled", "stop", "contradicts reason"),
         ("completed", "disconnect", "unsupported response terminal reason"),
+        ("incomplete", "input_end", "unsupported response terminal reason"),
         ("cancelled", "client_cancelled", "unsupported response terminal reason"),
         ("completed", "max_output_tokens", "unsupported response terminal reason"),
     ],

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+from sglang.srt.hf_transformers import get_tokenizer
+
 from sglang_omni.models.qwen3_omni.components.talker_prefill import TalkerPrefillBuilder
 from sglang_omni.models.qwen3_omni.talker_session import QwenTalkerSessionAdapter
 from sglang_omni.models.qwen3_omni.thinker_session import QwenThinkerSessionAdapter
@@ -41,7 +43,6 @@ def create_thinker_scheduler(
     # Note (Junnan Li): The engine, runner and scheduler imports stay in the factory: this module is imported by the platform layer before a device exists.
     from sglang.srt.arg_groups.model_override_base import resolved_view
     from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
     from sglang_omni.models.qwen3_omni.request_builders import (
@@ -78,12 +79,10 @@ def create_thinker_scheduler(
     # note (ratish): a batch capturing hidden states cannot replay graphs captured at NULL, so a
     # capturing thinker captures its graphs at FULL with the talker's layer, as MiniCPM-o's does.
     resolved_server_args = resolved_view(server_args)
-    is_cuda_dflash = (
-        SpeculativeAlgorithm.from_string(
-            resolved_server_args.speculative_algorithm
-        ).is_dflash()
-        and current_platform.is_cuda()
-    )
+    is_dflash = SpeculativeAlgorithm.from_string(
+        resolved_server_args.speculative_algorithm
+    ).is_dflash()
+    is_cuda_dflash = is_dflash and current_platform.is_cuda()
     defer_cuda_graph_capture = (
         capture_prompt_hidden_states and not resolved_server_args.disable_cuda_graph
     )
@@ -166,12 +165,16 @@ def create_thinker_scheduler(
             output_proc,
             capture_prompt_hidden_states=capture_prompt_hidden_states,
         )
-    if is_cuda_dflash or (
-        current_platform.is_cuda()
-        and SpeculativeAlgorithm.from_string(
-            resolved_server_args.speculative_algorithm
-        ).is_eagle3()
-        and resolved_server_args.speculative_eagle_topk == 1
+    if (
+        is_cuda_dflash
+        or (is_dflash and current_platform.is_xpu())
+        or (
+            current_platform.is_cuda()
+            and SpeculativeAlgorithm.from_string(
+                resolved_server_args.speculative_algorithm
+            ).is_eagle3()
+            and resolved_server_args.speculative_eagle_topk == 1
+        )
     ):
         # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty, and its EAGLE3 verify applies it once per block; each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, so the shared verify rows apply it exactly. A wider EAGLE3 tree keeps refusing it.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
@@ -191,8 +194,8 @@ def create_thinker_scheduler(
         ).is_eagle3()
         and current_platform.is_cuda()
     ):
-        # note (wilsonzheng0327): SGLang 0.5.23's EAGLE verify ignores min_p; its main applies it
-        # since sgl-project/sglang#52184, so drop this mask when the pin moves past it.
+        # note (wilsonzheng0327): EAGLE verify does not apply min_p; drop this mask once
+        # eagle_sample filters by min_ps.
         model_runner.speculative_verify_masks_min_p = True
     else:
         pass
@@ -281,8 +284,6 @@ def create_talker_scheduler(
 ) -> "QwenTalkerScheduler":
     """Create the Qwen talker scheduler."""
     del speech_enabled
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
-
     from sglang_omni.models.qwen3_omni.request_builders import (
         make_talker_scheduler_adapters,
     )
@@ -325,16 +326,6 @@ def create_talker_scheduler(
         defer_cuda_graph_capture=want_cuda_graph,
         enable_prefill_input_embeds=prefill_graph_backend == CudaGraphBackend.BREAKABLE,
     )
-    # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
-    # the repetition-penalty orchestrator from model_config.vocab_size (the
-    # thinker text vocab), which mismatches the talker's codec-vocab logits.
-    _codec_vocab_size = model_config.hf_config.talker_config.text_config.vocab_size
-    model_config.vocab_size = _codec_vocab_size
-    _runner_cfg = model_worker.model_runner.model_config
-    if _runner_cfg is not model_config:
-        _runner_cfg.vocab_size = _codec_vocab_size
-    else:
-        pass
     model_worker.model_runner.model.sampler = model_worker.model_runner.sampler
     if want_cuda_graph:
         # note (ratish): capture after binding the sampler so decode graphs record it.

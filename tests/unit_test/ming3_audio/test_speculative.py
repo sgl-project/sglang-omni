@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 from pydantic import JsonValue
+from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 import sglang_omni.platforms as platforms
@@ -34,7 +35,7 @@ def isolate_model_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def write_dflash_checkpoint(directory: Path) -> None:
+def write_dflash_checkpoint(directory: Path, **config_fields: JsonValue) -> None:
     source_config = {
         "speculators_model_type": "dflash",
         "sample_from_anchor": False,
@@ -45,6 +46,7 @@ def write_dflash_checkpoint(directory: Path) -> None:
         "mask_token_id": 156910,
         "block_size": 16,
         "transformer_layer_config": {"hidden_size": 2560, "vocab_size": 157184},
+        **config_fields,
     }
     (directory / "config.json").write_text(json.dumps(source_config))
     (directory / "model.safetensors").touch()
@@ -59,8 +61,11 @@ def test_dflash_draft_is_served_synchronously_from_a_loadable_copy(
         "speculative_draft_model_path": str(tmp_path),
         "speculative_draft_model_revision": "unused-for-a-local-path",
     }
-    draft_checkpoint = stages.prepare_draft_checkpoint(overrides)
+    draft_checkpoint, speculative_worker_class = stages.prepare_draft_checkpoint(
+        overrides
+    )
     copy = Path(draft_checkpoint.name)
+    assert speculative_worker_class is ReducedVocabularyDFlashWorker
     config = json.loads((copy / "config.json").read_text())
     assert config["architectures"] == ["ReducedVocabularyDFlashDraftModel"]
     # note (wilsonzheng0327): speculators aux id i is the stream entering layer i, the output of layer i - 1.
@@ -76,13 +81,13 @@ def test_dflash_draft_is_served_synchronously_from_a_loadable_copy(
 @pytest.mark.parametrize(
     ("draft_overrides", "expected_replay", "expected_ring_length"),
     [
-        ({}, True, 32),
-        ({"speculative_num_draft_tokens": 12}, True, 32),
-        ({"speculative_num_draft_tokens": 8}, True, 16),
+        ({}, True, 16),
+        ({"speculative_num_draft_tokens": 12}, True, 16),
+        ({"speculative_num_draft_tokens": 8}, True, 8),
         (
             {"speculative_dflash_block_size": 32, "speculative_num_draft_tokens": 8},
             True,
-            64,
+            32,
         ),
         ({"enable_linear_replayssm_spec": False}, False, None),
     ],
@@ -100,16 +105,39 @@ def test_dflash_verify_replays_accepted_inputs_with_a_ring_that_fits_the_block(
     expected_replay: bool,
     expected_ring_length: int | None,
 ) -> None:
-    """DFlash defaults to ReplaySSM verify with a power-of-two ring covering twice the draft block, while honoring explicit overrides."""
+    """DFlash defaults to ReplaySSM verify with a power-of-two ring holding one verify window, while honoring explicit overrides."""
     write_dflash_checkpoint(tmp_path)
     overrides: dict[str, JsonValue] = {
         "speculative_algorithm": "DFLASH",
         "speculative_draft_model_path": str(tmp_path),
         **draft_overrides,
     }
-    stages.prepare_draft_checkpoint(overrides).cleanup()
+    draft_checkpoint, _ = stages.prepare_draft_checkpoint(overrides)
+    draft_checkpoint.cleanup()
     assert overrides["enable_linear_replayssm_spec"] is expected_replay
     assert overrides.get("linear_replayssm_cache_len") == expected_ring_length
+
+
+def test_a_selector_draft_runs_under_sglangs_dflash_worker(tmp_path: Path) -> None:
+    """A DFlash2 draft proposes through the target head, which the reduced-vocabulary worker does not have."""
+    write_dflash_checkpoint(
+        tmp_path,
+        speculators_model_type="dflash2",
+        draft_vocab_size=157184,
+        conv_kernel_size=2,
+        conv_group_size=16,
+        selector_rank=256,
+        selector_top_k=16,
+    )
+    overrides: dict[str, JsonValue] = {
+        "speculative_algorithm": "DFLASH",
+        "speculative_draft_model_path": str(tmp_path),
+    }
+    draft_checkpoint, speculative_worker_class = stages.prepare_draft_checkpoint(
+        overrides
+    )
+    draft_checkpoint.cleanup()
+    assert speculative_worker_class is DFlashWorkerV2
 
 
 def test_dflash_draft_keeps_its_own_architecture(

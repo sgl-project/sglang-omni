@@ -47,12 +47,14 @@ class DiarizationResult:
 
 @dataclass(frozen=True, kw_only=True)
 class TranscriptHypothesis:
-    """One beam search hypothesis, with its raw cumulative log-prob and length-normalized score."""
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
 
     text: str
     cum_logprob: float
     score: float
     finish_reason: str
+    token_ids: list[int] = field(default_factory=list)
+    token_logprobs: list[float] = field(default_factory=list)
 
 
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]
@@ -130,6 +132,8 @@ class SamplingParams:
     stop_token_ids: list[int] = field(default_factory=list)
     seed: int | None = None
     max_new_tokens: int | None = None
+    # note (zheyuan-lin): last, so a positional caller keeps the slots it already had.
+    presence_penalty: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         # note (ratish): a field the caller left unset stays out, so the stage
@@ -143,6 +147,7 @@ class SamplingParams:
             "repetition_penalty": self.repetition_penalty,
             "seed": self.seed,
             "max_new_tokens": self.max_new_tokens,
+            "presence_penalty": self.presence_penalty,
         }
         return {
             **{name: value for name, value in values.items() if value is not None},
@@ -174,6 +179,9 @@ class GenerateRequest:
 
     metadata: dict[str, object] = field(default_factory=dict)
 
+    # Replicas from Client.assign_replica_bindings, for requests that must share them.
+    replica_bindings: dict[str, int] | None = None
+
     def to_dict(self) -> dict[str, object]:
         return {
             "model": self.model,
@@ -193,6 +201,7 @@ class GenerateRequest:
             "output_modalities": self.output_modalities,
             "multimodal_train_inputs": self.multimodal_train_inputs,
             "metadata": dict(self.metadata),
+            "replica_bindings": self.replica_bindings,
         }
 
 
@@ -207,6 +216,8 @@ class GenerateChunk:
     logprobs: list[float] | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    # OpenAI-style per-token entries (token, token_id, logprob, top_logprobs) of a model that reports them in its result.
+    text_logprobs: list[dict[str, object]] | None = None
     finish_reason: str | None = None
     # note (Yucheng Hu): None preserves typed producers; empty marks a synthetic terminal reason.
     model_finish_reason: str | None = None
@@ -374,6 +385,7 @@ class CompletionResult:
     usage: UsageInfo | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    text_logprobs: list[dict[str, object]] | None = None
     weight_version: str | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
     language: str | None = None
@@ -424,6 +436,7 @@ class SpeechResult:
     mime_type: str
     format: str
     sample_rate: int | None = None
+    duration_seconds: float | None = None
     usage: UsageInfo | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
     finish_reason: str = UNKNOWN_FINISH_REASON

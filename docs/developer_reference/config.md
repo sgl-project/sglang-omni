@@ -221,12 +221,43 @@ or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
 labels, so two stages of one model stay apart. The launch adds it whether it
 starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
 are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+
+For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `stage` to select the logical stage and by `stage_replica` to select an individual replica.
+
 With a speculative draft, `sglang:spec_accept_length` is the mean number of
 tokens each verify step keeps and `sglang:spec_accept_rate` the share of
 proposed draft tokens accepted. SGLang updates these gauges each time it logs
 decode stats (every 40 decode steps by default), so a falling acceptance
 length shows a draft that has stopped paying off on the traffic it serves.
+
+To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace `generation` with the name of the stage in your pipeline.
+
+```yaml
+stages:
+  generation:
+    factory:
+      server_args_overrides:
+        enable_metrics: true
+```
+
+Scrape the same `/metrics` endpoint for the worker's `sglang:diffusion_*` series. For example, `sglang:diffusion_requests_total{status="success",is_warmup="false"}` counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The `sglang:diffusion_stage_host_latency_seconds` histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its `stage` label.
+
 Without `enable_metrics` on any stage, `/metrics` is not served.
+
+The same stage switch also enables Omni HTTP-process speech playback metrics on that `/metrics` scrape for `POST /v1/audio/speech`.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `sglang_omni:audio_ttfp_seconds` | Histogram | Request arrival to the first successful streamed audio payload send, in seconds. |
+| `sglang_omni:audio_rtf` | Histogram | Request arrival to final successful response send, divided by output audio duration after speed conversion and resampling. |
+| `sglang_omni:audio_e2e_latency_seconds` | Histogram | Request arrival to the final successful audio response send, excluding subsequent cleanup, in seconds. |
+| `sglang_omni:audio_duration_seconds` | Histogram | Generated audio duration after speed conversion and resampling, for responses the server finishes sending. |
+| `sglang_omni:audio_chunk_interval_seconds` | Histogram | Wall-clock interval between successful streamed audio payload sends, in seconds. |
+| `sglang_omni:audio_playback_underrun_seconds` | Histogram | Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds. |
+| `sglang_omni:audio_continuity_ok_total{threshold_ms}` | Counter | Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds. |
+
+The RTF and E2E latency histograms carry a `stream="true|false"` label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.
+
 
 ## `StageConfig` Reference
 
@@ -310,6 +341,23 @@ logical stage as a normal `Stage`; it does not create a synthetic scheduler.
 At runtime prep, each fused group adds a process-colocation constraint, and
 ordinary Stage routing can then use process-local dispatch for eligible hops.
 A group must be adjacent, linear, non-TP, and fit on at most one GPU.
+
+### Deployment-Level Cache Environment
+
+Setting `SGLANG_CACHE_DIR` in the launching process environment is an opt-in,
+deployment-level cache configuration. When `sgl-omni` starts with
+`SGLANG_CACHE_DIR` set and `SGLANG_JIT_CACHE_DIR` unset or empty,
+`sglang_omni.cli` populates `SGLANG_JIT_CACHE_DIR=<SGLANG_CACHE_DIR>/jit` in
+`os.environ` before CLI submodule and `sglang` imports. Because stage-level
+YAML `env_defaults` and `stages[].env` only fill keys absent from `os.environ`,
+that deployment-level `SGLANG_CACHE_DIR` and its derived `SGLANG_JIT_CACHE_DIR`
+take precedence over stage-level YAML cache settings. External
+`services[].env` entries in `launch.yaml` still override `os.environ`; when a
+service sets a different `SGLANG_CACHE_DIR`, `ServiceProcesses` recomputes
+`SGLANG_JIT_CACHE_DIR` only if the parent value was Omni's derived default,
+preserving explicit parent `SGLANG_JIT_CACHE_DIR` overrides. When
+`SGLANG_CACHE_DIR` is unset at launch, `sglang_omni.cli` does not set
+`SGLANG_JIT_CACHE_DIR`, and stage-level YAML cache settings apply normally.
 
 ## How Values Reach a Factory
 

@@ -18,6 +18,14 @@ class ResponseStarted(ResponseEvent):
     pass
 
 
+PlaybackControlCommand = Literal["yield_output", "resume_output", "interrupt"]
+
+
+@dataclass(frozen=True)
+class PlaybackControl(ResponseEvent):
+    command: PlaybackControlCommand
+
+
 @dataclass(frozen=True)
 class TextDelta(ResponseEvent):
     item_id: str
@@ -43,6 +51,7 @@ class ResponseProgress(ResponseEvent):
     item_id: str
     text_end: int
     audio_ms: float
+    aligned: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +60,12 @@ class ResponseHeard(ResponseEvent):
 
     item_id: str
     text_end: int
+
+
+@dataclass(frozen=True)
+class ResponseScreen(ResponseEvent):
+    item_id: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -134,11 +149,13 @@ class InputTranscription:
 
 OutputEvent = (
     ResponseStarted
+    | PlaybackControl
     | TextDelta
     | TextFinished
     | AudioDelta
     | ResponseProgress
     | ResponseHeard
+    | ResponseScreen
     | AudioFinished
     | FunctionCallFinished
     | ResponseFinished

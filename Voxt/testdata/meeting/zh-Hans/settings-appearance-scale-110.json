@@ -118,6 +118,17 @@
         1.1,
         1.25
       ],
+      "font": 0,
+      "font_options": [
+        "无衬线",
+        "衬线",
+        "等宽"
+      ],
+      "font_values": [
+        "",
+        "serif",
+        "mono"
+      ],
       "sidebar": 0,
       "sidebar_options": [
         "自动",

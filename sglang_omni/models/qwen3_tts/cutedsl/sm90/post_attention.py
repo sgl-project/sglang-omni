@@ -280,6 +280,17 @@ def gemm(
                 else:
                     pass
         p.barrier_cta_sync()
+    if cutlass.const_expr(projection != "down"):
+        if thread == 0:
+            p.mbarrier_inval(bars)
+            if cutlass.const_expr(projection == "output"):
+                p.mbarrier_inval(bars.subview(1))
+            else:
+                pass
+        else:
+            pass
+    else:
+        pass
 
 
 @cute.jit

@@ -4,7 +4,7 @@ import os
 from typing import TYPE_CHECKING
 
 import torch
-from sglang.srt.platforms.device_mixin import PlatformEnum
+from sglang.srt.platforms.npu import NPUDeviceMixin
 
 from sglang_omni.platforms.interface import (
     JointRopeInplaceKernel,
@@ -72,7 +72,7 @@ def joint_rope_inplace(
 def overlap_add_by_shifts(frames: torch.Tensor, *, hop_length: int) -> torch.Tensor:
     """Rebuild the overlap-add from stride-aligned slice sums.
 
-    `torch.nn.functional.fold` faults the Ascend vector core once its kernel
+    torch.nn.functional.fold faults the Ascend vector core once its kernel
     reaches 3071 samples, which Ming's n_fft=3528 exceeds. Splitting the window
     into hop-sized taps and adding each tap at its own offset matches fold and
     keeps every step on the vector core's elementwise path.
@@ -97,21 +97,11 @@ def overlap_add_by_shifts(frames: torch.Tensor, *, hop_length: int) -> torch.Ten
     return merged[:, : (frame_count - 1) * hop_length + win_length]
 
 
-class NPUOmniPlatform(OmniPlatform):
-    _enum: PlatformEnum = PlatformEnum.NPU
-    device_name: str = "npu"
-    device_type: str = "npu"
-
+class NPUOmniPlatform(NPUDeviceMixin, OmniPlatform):
     def _get_device_graph_backend(self) -> DeviceGraphBackend:
         from sglang_omni.platforms.device_graph import NpuDeviceGraphBackend
 
         return NpuDeviceGraphBackend()
-
-    def get_device(self, local_rank: int) -> "torch.device":
-        return torch.device("npu", local_rank)
-
-    def set_device(self, device: "torch.device") -> None:
-        torch.npu.set_device(device)
 
     @classmethod
     def is_float64_supported(cls) -> bool:
@@ -178,7 +168,7 @@ class NPUOmniPlatform(OmniPlatform):
     def get_joint_rope_inplace_kernel(self) -> JointRopeInplaceKernel:
         """The Ascend fused rotary op, wrapped to the joint in-place ABI.
 
-        The single-tensor `npu_rotary_mul` covers both rotation layouts, so the
+        The single-tensor npu_rotary_mul covers both rotation layouts, so the
         wrapper rotates Q and K with two launches.
         """
         return joint_rope_inplace

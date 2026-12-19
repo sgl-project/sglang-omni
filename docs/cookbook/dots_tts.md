@@ -2,12 +2,12 @@
 
 [dots.tts](https://huggingface.co/dots-studio/dots.tts-mf) is a text-to-speech model from rednote-hilab. It outputs 48 kHz speech and clones a speaker from a short reference clip plus its transcript.
 
-dots.tts is a continuous-latent model, not a codec model. The backbone emits no audio tokens. Each AR step gives a hidden state; a MeanFlow DiT uses it to sample one latent patch (4 frames × 128 dims); a semantic encoder turns the patch back into the next backbone input; an AudioVAE decodes latents to waveform. No codebook, no token sampler. So `temperature` and `top_k` do nothing here — use the solver knobs (`num_steps`, `guidance_scale`) instead.
+dots.tts is a continuous-latent model, not a codec model. The backbone emits no audio tokens. Each AR step gives a hidden state; a DiT uses it to sample one latent patch (4 frames × 128 dims); a semantic encoder turns the patch back into the next backbone input; an AudioVAE decodes latents to waveform. No codebook, no token sampler. So `temperature` and `top_k` do nothing here — use the solver knobs (`num_steps`, `guidance_scale`) instead.
 
 | Component | Spec |
 |---|---|
 | Backbone | Qwen2 1.5B decoder (28 L, hidden=1536, GQA 12/2) |
-| Acoustic tail | MeanFlow DiT (18 L, hidden=1024, 16 heads) + VAE semantic encoder |
+| Acoustic tail | DiT (18 L, hidden=1024, 16 heads) + VAE semantic encoder |
 | Latent patch | 4 frames × 128 dims (one patch ≈ 160 ms of audio) |
 | Context length | 2,048 tokens |
 | Sample rate | 48 kHz |
@@ -18,7 +18,7 @@ dots.tts is a continuous-latent model, not a codec model. The backbone emits no 
 | Checkpoint | Status |
 |---|---|
 | [`dots-studio/dots.tts-mf`](https://huggingface.co/dots-studio/dots.tts-mf) | MeanFlow. Continuous batching, `num_steps=4`. `examples/configs/dots_tts.yaml` |
-| [`dots-studio/dots.tts-soar`](https://huggingface.co/dots-studio/dots.tts-soar) | Flow matching. Single request at a time (`max_running_requests=1`) with CFG, `num_steps=10`. `examples/configs/dots_tts_soar.yaml` |
+| [`dots-studio/dots.tts-soar`](https://huggingface.co/dots-studio/dots.tts-soar) | Flow matching with classifier-free guidance (CFG). Supports continuous batching, `num_steps=10`. `examples/configs/dots_tts_soar.yaml` |
 | [`dots-studio/dots.tts-base`](https://huggingface.co/dots-studio/dots.tts-base) | Flow matching, same as SOAR. Serve it with `examples/configs/dots_tts_soar.yaml` and `--model-path dots-studio/dots.tts-base` |
 
 For Intel GPUs, follow the [dots.tts XPU recipe](../other_platforms/installation_xpu.md#dotstts-text-to-speech-single-xpu).
@@ -53,9 +53,24 @@ sgl-omni serve \
   --port 8000
 ```
 
-SOAR is a flow-matching checkpoint. It runs the single-request solver with classifier-free guidance, so its config pins `max_running_requests: 1` and `num_steps: 10`; continuous batching is MeanFlow-only. Every request example below works on either checkpoint — only the `model` field changes.
+Flow matching checkpoints require an explicit `num_steps`. SOAR supports continuous batching with classifier-free guidance; its config sets `num_steps: 10` and `max_running_requests: 8`. Each request can set its own `guidance_scale`.
+
+For continuous batching, set `cuda_graph_max_bs` to at least `max_running_requests` when backbone CUDA graphs are enabled. The SOAR config sets both to 8; for example:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/dots_tts_soar.yaml \
+  --latent_engine.engine.max_running_requests 8 \
+  --latent_engine.engine.cuda_graph_max_bs 8 \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+For eager backbone decode, replace `--latent_engine.engine.cuda_graph_max_bs 8` with `--latent_engine.engine.disable_cuda_graph true`. The request examples below work on either checkpoint. Change only the `model` field.
 
 `examples/configs/dots_tts.yaml` is the canonical MeanFlow deployment. It is already tuned; compiled acoustic tail and vocoder (`optimize: true`, on by default); continuous batching at `max_running_requests=16`; and the backbone decode CUDA graph. `--model-path` alone keeps the compiled tail and batching but leaves backbone decode eager, which is slower per request (see [Performance](#performance)). Use the config file.
+
+On CUDA, breakable prefill CUDA graphs are enabled by default when CUDA graphs are on. To disable prefill graph capture, pass `--latent_engine.engine.cuda_graph_backend_prefill disabled`.
 
 If startup fails with `dots.tts acoustic-tail admission failed at startup`, the GPU cannot hold `max_running_requests × max_generate_length` full-length acoustic pools — lower those knobs yourself. The engine never silently shrinks them.
 
@@ -70,17 +85,19 @@ patch_capacity = max_generate_length + 1
 dit_cache_tokens = patch_capacity × (hidden_patch_size + latent_patch_size)   # MF: ×5
 ```
 
-Pool bytes scale roughly as `max_running_requests × patch_capacity` and include DiT KV (per NFE), semantic-encoder KV, scratch K/V, masks, window, and AdaLN mods. On CUDA and XPU, startup logs the estimated breakdown and free memory, then refuses to allocate when free VRAM is below the estimate plus a 15% headroom for graphs and workspace.
+Flow matching stores two DiT branches per request (conditional and unconditional); both share one semantic-encoder slot. The startup estimate includes DiT KV (per NFE), semantic-encoder KV, scratch K/V, masks, window, and AdaLN mods. On CUDA and XPU, startup logs the estimated breakdown and free memory, then refuses to allocate when free VRAM is below the estimate plus a 15% headroom for graphs and workspace.
+
+The CUDA tail captures power-of-two batch sizes up to the slot count and includes the full slot count. It reserves one extra full-length slot only when CUDA graph capture is enabled and some batch sizes need padding. Replay uses the smallest captured batch and context buckets that fit the live rows. For example, with eight slots, batches of three and five replay at four and eight rows. Padding rows use the extra slot and their outputs are discarded. A full batch in slot order uses direct KV views. Shapes beyond the captured buckets run eagerly.
 
 `mem_fraction_static` (default `0.20` in `examples/configs/dots_tts.yaml`) only budgets the **SGLang backbone** KV cache. Acoustic-tail pools are separate and are **not** covered by that fraction.
 
 | Knob | Effect on pool size |
 |---|---|
-| `max_running_requests` | Number of full-length slots |
+| `max_running_requests` | Number of request slots, plus one slot if CUDA graphs need padding |
 | `max_generate_length` | `patch_capacity` (and therefore DiT / encoder sequence length) |
 | `num_steps` | DiT KV is replicated per NFE step |
 
-On a full GPU the default `16 × 500` layout is intended. On tighter cards, lower `max_running_requests` and/or `max_generate_length` explicitly rather than hoping for automatic downsizing. A live request that needs a free slot when all are busy fails with `dots.tts acoustic tail admission failed: ran out of slots` — lower client concurrency or raise `max_running_requests` (if memory allows).
+The MeanFlow config defaults to `16 × 500`. The SOAR config defaults to `8 × 500` and its acoustic pools require 28.35 GiB on SM80+ CUDA with cached attention or 35.38 GiB on the fallback backend, plus 15% admission headroom for graphs and workspace. On tighter cards, lower `max_running_requests` and/or `max_generate_length` explicitly rather than hoping for automatic downsizing. A live request that needs a free slot when all are busy fails with `dots.tts acoustic tail admission failed: ran out of slots` — lower client concurrency or raise `max_running_requests` (if memory allows).
 
 Incremental / bucketed tail-KV allocation is not implemented yet; capacity is still the eager full-length pool.
 
@@ -118,7 +135,7 @@ The reference worker sets `npu_conv_allow_hf32: false` for NPU convolution HF32.
 
 ## Synthesizing Speech
 
-dots.tts needs a reference clip and its transcript. The speaker comes entirely from the reference (x-vector plus prompt latents), so there is no zero-shot `voice` preset. Under the default continuous-batching deployment, a request without `references` is rejected.
+The speech endpoint requires exactly one reference clip and its transcript. Supply them in `references` or with `ref_audio` and `ref_text`.
 
 ### Voice Cloning
 
@@ -202,7 +219,7 @@ Top-level fields:
 |---|---|---|---|
 | `model` | string | served model | Served dots.tts model identifier |
 | `input` | string | (required) | Text to synthesize |
-| `references` | list | (required) | Reference audio for cloning. Each item has `audio_path` (local path, file URL, data URL, or HTTP URL) and `text` (transcript). Exactly one reference is accepted |
+| `references` | list | required unless using shorthand | Exactly one reference with `audio_path` (local path, file URL, data URL, or HTTP URL) and `text` (transcript) |
 | `ref_audio` / `ref_text` | string | `null` | Shorthand for `references[0].audio_path` / `references[0].text` |
 | `response_format` | string | `"wav"` | Output audio format (`wav`, `mp3`, `flac`, `opus`, `aac`, `pcm`) |
 | `stream` | bool | `false` | Enable raw PCM streaming |
@@ -219,8 +236,8 @@ Solver knobs go under `stage_params.latent_engine`. They are **not** top-level f
 | `speaker_scale` | float | `1.5` | Scales the speaker x-vector before conditioning. Higher values push harder toward the reference timbre |
 | `guidance_scale` | float | `1.2` | Classifier-free guidance strength for the flow sampler |
 | `eos_threshold` | float | `0.8` | Probability above which the EOS head ends generation. Lower values cut utterances earlier |
-| `num_steps` | int | `4` (MF), `10` (SOAR) | Flow solver steps. MeanFlow fixes this engine-wide: another value fails the request. SOAR and base run one request at a time and honour it |
-| `ode_method` | string | `"euler"` | Flow solver. MeanFlow accepts only `euler` |
+| `num_steps` | int | `4` (MF), `10` (SOAR) | Flow solver steps. Continuous batching fixes this engine-wide for both solvers. Single-request serving accepts a per-request value |
+| `ode_method` | string | `"euler"` | Flow solver. Continuous batching accepts only `euler` |
 | `max_generate_length` | int | `500` | Cap on generated latent patches (≈ 160 ms each), bounded by the engine's `max_generate_length` |
 | `normalize_text` | bool | `false` | Run the upstream text normalizer (numbers, symbols) before tokenizing |
 
@@ -259,7 +276,7 @@ Seed-TTS EN benchmark at main commit `2b45073c`, seed 42, with 10 warmup request
 
 All requests completed successfully.
 
-- **Concurrency** — Maximum number of in-flight client requests (`--max-concurrency`).
+- **Concurrency** — Maximum number of in-flight client requests (`--concurrency`).
 - **Throughput (req/s)** — Completed requests divided by total benchmark wall-clock time.
 - **Mean latency** — Average end-to-end time per request (send to full response received).
 - **RTF (per-req)** — Average ratio of processing time to generated audio duration per request. `<1` is faster than real time.
@@ -269,19 +286,11 @@ All requests completed successfully.
 To reproduce, start the server as in [Prerequisites](#prerequisites) and run the benchmark against it:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
+python -m benchmarks run tts/seedtts-en \
   --model dots-studio/dots.tts-mf \
   --ref-format references \
-  --base-url http://127.0.0.1:8000 --port 8000 \
-  --lang en --max-concurrency 16 --max-samples 1088 --warmup 10 --seed 42 \
-  --generate-only --use-existing-server \
+  --concurrency 16 --max-samples 1088 --warmup 10 --seed 42 \
   --output-dir results/dots-seedtts-en-c16
 
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --model dots-studio/dots.tts-mf \
-  --ref-format references --lang en --seed 42 \
-  --transcribe-only --port 8000 \
-  --output-dir results/dots-seedtts-en-c16
+python -m benchmarks score results/dots-seedtts-en-c16 --metrics wer
 ```

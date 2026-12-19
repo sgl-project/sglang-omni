@@ -121,6 +121,9 @@ class MossTranscribeDiarizePipelineConfig(PipelineConfig):
             # overlap the graph update that rebinds the KV lengths, which
             # deadlocks the scheduler until the request times out.
             derived["PER_STREAM_QUEUE"] = "1"
+        elif current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            derived["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "1"
         else:
             pass
         return {**derived, **self.env_defaults}

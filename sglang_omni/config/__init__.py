@@ -34,8 +34,8 @@ from sglang_omni.config.topology import (
 )
 
 # Runtime helpers (IpcRuntimeDir, prepare_pipeline_runtime, etc.) live in
-# ``sglang_omni.pipeline.runtime_config`` and must be imported from there
-# directly. Re-exporting them here would create a ``config → pipeline`` cycle.
+# sglang_omni.pipeline.runtime_config and must be imported from there
+# directly. Re-exporting them here would create a config → pipeline cycle.
 
 __all__ = [
     "StagePlacement",

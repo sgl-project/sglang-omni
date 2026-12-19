@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Numerical tests for :func:`selected_token_logprobs` (RL rollout logprobs).
+"""Numerical tests for selected_token_logprobs (RL rollout logprobs).
 
-Contract: a sampled row's logprob is the FULL-vocab ``log_softmax(logits/T)`` at
+Contract: a sampled row's logprob is the FULL-vocab log_softmax(logits/T) at
 the sampled code (top-k/top-p are sampling filters, they must NOT truncate it);
-a greedy row (``T <= 1e-5`` or ``top_k == 1``) uses ``log_softmax`` of the RAW
+a greedy row (T <= 1e-5 or top_k == 1) uses log_softmax of the RAW
 logits. CPU-only (log_softmax + gather, no fused kernels).
 """
 

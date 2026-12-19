@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # The chat service for Inkling-2-Mini, from a venv of its own.
 #
-# SGLang serves Inkling-2-Mini with DSpark only from an unreleased commit, whose
-# torch kernels and FlashInfer differ from the SGLang release that sglang-omni
-# pins. That commit lives in a venv apart from the one sglang-omni runs in, so
-# no other model sees its dependencies.
+# SGLang 1.0.0, the release sglang-omni pins, has no Inkling-2-Mini model code,
+# so the chat service runs from an SGLang commit that adds it. That commit lives
+# in a venv apart from the one sglang-omni runs in, so no other model runs on it.
 #
 # Usage:
 #   examples/streaming_cascade/inkling_chat_service.sh install
@@ -18,9 +17,10 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INKLING_VENV="${INKLING_VENV:-${REPO_ROOT}/.venv-inkling}"
-# The head of https://github.com/sgl-project/sglang/pull/51926, which adds
-# Inkling-2-Mini and DSpark. Move it to the merge commit once that lands.
-SGLANG_COMMIT="9c64454bba553e475ce7b7b790015d2f941e2807"
+INKLING_PYTHON="${INKLING_VENV}/bin/python"
+# The merge commit of https://github.com/sgl-project/sglang/pull/51926, which adds
+# Inkling-2-Mini and DSpark.
+SGLANG_COMMIT="48177212585eeaabca4db7e434c00a9c8a7ae604"
 SGLANG_REQUIREMENT="sglang @ git+https://github.com/sgl-project/sglang.git@${SGLANG_COMMIT}#subdirectory=python"
 PYTHON_VERSION="3.12"
 MARKER="${INKLING_VENV}/.sglang-commit"
@@ -28,16 +28,15 @@ MARKER="${INKLING_VENV}/.sglang-commit"
 install() {
   if [[ -f "${MARKER}" && "$(cat "${MARKER}")" == "${SGLANG_COMMIT}" ]]; then
     echo "Inkling venv at ${INKLING_VENV} already has SGLang ${SGLANG_COMMIT}"
-    return 0
   else
     rm -rf "${INKLING_VENV}"
+    echo "Building the Inkling venv at ${INKLING_VENV} with SGLang ${SGLANG_COMMIT}"
+    uv venv --python "${PYTHON_VERSION}" "${INKLING_VENV}"
+    # SGLang builds its Rust extensions only with a Rust toolchain, which the CI image lacks; Inkling's
+    # chat service needs none of them (the radix tree falls back to Python, the others are opt-in).
+    SGLANG_BUILD_RUST_EXTS=none uv pip install --python "${INKLING_PYTHON}" "${SGLANG_REQUIREMENT}"
   fi
-  echo "Building the Inkling venv at ${INKLING_VENV} with SGLang ${SGLANG_COMMIT}"
-  uv venv --python "${PYTHON_VERSION}" "${INKLING_VENV}"
-  # SGLang builds its Rust extensions only with a Rust toolchain, which the CI image lacks; Inkling's
-  # chat service needs none of them (the radix tree falls back to Python, the others are opt-in).
-  SGLANG_BUILD_RUST_EXTS=none uv pip install --python "${INKLING_VENV}/bin/python" "${SGLANG_REQUIREMENT}"
-  PYTHONPATH="${REPO_ROOT}" "${INKLING_VENV}/bin/python" - <<'PY'
+  PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" - <<'PY'
 from importlib.metadata import version
 
 from sglang.srt.models.registry import ModelRegistry
@@ -52,9 +51,29 @@ assert "Inkling2LoopForConditionalGeneration" in ModelRegistry.get_supported_arc
 missing = [name for name in ("_parse", "_tool_call", "_recover_message", "_payload_ids", "_content_kind_id") if not hasattr(InklingOutputParser, name)]
 assert not missing, f"InklingOutputParser has no {missing}, which chat_service overrides or calls"
 print(f"Inkling venv checked: {found}")
+PY
 
-# DSpark's first draft verification runs FlashInfer's sampling kernels, which FlashInfer compiles at
-# first use, about 60 s on one H100; compile them here so the first request does not wait.
+  if "${INKLING_PYTHON}" - <<'PY'
+from flashinfer.jit.env import get_aot_artifacts
+
+raise SystemExit(not get_aot_artifacts("sampling"))
+PY
+  then
+    echo "Compatible FlashInfer sampling AOT artifact found"
+  else
+    echo "No compatible FlashInfer sampling AOT artifact found; trying the minimal provider installer"
+    # FlashInfer 0.7.4 uses pip to resolve the minimal provider wheels.
+    if "${INKLING_PYTHON}" -m pip --version >/dev/null 2>&1 || uv pip install --python "${INKLING_PYTHON}" pip; then
+      if ! "${INKLING_PYTHON}" -m flashinfer install-jit-cache-wheel --mode minimal; then
+        echo "WARNING: FlashInfer sampling AOT installation failed; the existing warmup will use JIT fallback." >&2
+      fi
+    else
+      echo "WARNING: Could not install pip for FlashInfer's minimal installer; the existing warmup will use JIT fallback." >&2
+    fi
+  fi
+
+  # Load DSpark's sampling module here so any JIT fallback runs during installation.
+  PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" - <<'PY'
 from flashinfer.sampling import get_sampling_module
 
 get_sampling_module()

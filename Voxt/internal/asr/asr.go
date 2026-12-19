@@ -119,6 +119,10 @@ type StreamRequest struct {
 	// pass over the whole recording at Finish, where the model makes one
 	// (settings.Audio.LiveResult); the others ignore it.
 	LiveResult bool
+	// Speakers is a meeting's key: its streams go on numbering the same
+	// speakers, so one opened after a pause does not start again at s1
+	// (ane's stereo streams); the others ignore it.
+	Speakers string
 	// EarlyPieces asks for the first stretch (EventPiece) sooner than the
 	// model's policy gives it: the session works on the stretches while the
 	// recording goes on. A model that finalises none ignores it.
@@ -142,9 +146,10 @@ type PieceTuning struct {
 
 // Pieces is how a model cuts a long recording for recognition, with the
 // user's PieceTuning applied: pieces of Min to Max, each ending in the
-// middle of the longest pause of at least PauseMin, else at Max.
+// middle of the longest pause of at least PauseMin, else at the quietest
+// Window by Max (vad.PieceEnd).
 type Pieces struct {
-	Min, Max, PauseMin time.Duration
+	Min, Max, PauseMin, Window time.Duration
 }
 
 // PieceCutter is a model that recognises a long recording in pieces;
@@ -193,6 +198,12 @@ type Stream interface {
 	Events() <-chan Event
 }
 
+// ChannelSetter is a stereo Stream told which channels carry audio (left:
+// microphone, right: system audio), so it does not analyse the other.
+type ChannelSetter interface {
+	SetChannels(mic, system bool) error
+}
+
 // Salvager is a Stream that can give the text it has when its final
 // result failed or took too long (its live preview's, or the parts of
 // the recording it recognised already): what the session inserts
@@ -215,7 +226,8 @@ const (
 	// EventPiece: a stretch of the recording is final while the recording
 	// continues. Text is the final text so far (the stretches joined, a
 	// prefix of the EventFinal's text), as EventPartial's is the whole
-	// hypothesis. Never the last event.
+	// hypothesis; Result.Duration is the audio that text covers, from
+	// the stream's start. Never the last event.
 	EventPiece
 	// note (chenye): EventCandidate is a whole provisional transcript for opted-in speculative work, never authoritative speech.
 	EventCandidate

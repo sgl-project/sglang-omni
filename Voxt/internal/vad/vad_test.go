@@ -10,8 +10,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
 const rate = 16000
@@ -27,11 +25,7 @@ func loadSample(t testing.TB) []int16 {
 	if err != nil {
 		t.Skipf("no sample: %v", err)
 	}
-	pcm, r, ch, err := asr.ReadWAV(b)
-	if err != nil || r != rate || ch != 1 {
-		t.Fatalf("sample: rate %d channels %d err %v", r, ch, err)
-	}
-	return toSamples(pcm)
+	return toSamples(b[44:]) // a plain 44-byte header: mono PCM16 at 16 kHz
 }
 
 // onsetOf is where the speech in s starts, in seconds (about 0.3: the
@@ -277,10 +271,8 @@ func TestNoSpeech(t *testing.T) {
 			t.Errorf("%s: speech %v %v, changed %v", name, a.Speech, a.Segments, c.Changed)
 		}
 		g := NewGate(rate, Params{})
-		for _, ch := range asr.Frames(pcm, 100*time.Millisecond, rate) {
-			if out := g.Push(ch); out != nil {
-				t.Errorf("%s: the gate sent %d bytes", name, len(out))
-			}
+		if sent, _ := pushAll(g, pcm, rate/10*2); sent != nil {
+			t.Errorf("%s: the gate sent %d bytes", name, len(sent))
 		}
 		if g.Open() || g.Heard() {
 			t.Errorf("%s: gate open %v heard %v", name, g.Open(), g.Heard())

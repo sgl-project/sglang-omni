@@ -88,13 +88,11 @@ def request_status(record: dict[str, JsonValue], result: RequestResult | None) -
 class AsrTask:
     """Transcribe one clip per request through /v1/audio/transcriptions and score the corpus error rate."""
 
+    accepts = frozenset({"inputs", "asr"})
+
     def check(self, benchmark: Benchmark, options: RunOptions) -> None:
         language = options.language or benchmark.dataset.language
-        if options.request_rate is not None or options.max_tokens is not None:
-            raise ValueError(
-                f"{benchmark.id} takes no --request-rate or --max-tokens yet; the transcribe-diarize benchmarks do"
-            )
-        elif language is None:
+        if language is None:
             raise ValueError(f"{benchmark.id} needs --language")
         elif language not in ASR_LANGUAGES:
             raise ValueError(

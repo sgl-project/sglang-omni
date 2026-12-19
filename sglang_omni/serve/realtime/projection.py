@@ -24,10 +24,12 @@ from sglang_omni.serve.realtime.output import (
     FunctionCallFinished,
     InputTranscription,
     OutputEvent,
+    PlaybackControl,
     PluginChunk,
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseStatus,
     SpeechStarted,
@@ -165,6 +167,13 @@ def project_output(
                 output=[],
             ),
         )
+    elif isinstance(event, PlaybackControl):
+        event_type = {
+            "yield_output": "sglang.output.pause",
+            "resume_output": "sglang.output.resume",
+            "interrupt": "sglang.output.stop",
+        }[event.command]
+        return dict(type=event_type, response_id=event.response_id)
     elif isinstance(event, ResponseFinished):
         if output_modalities is not None and "text" not in output_modalities:
             content: list[ResponseContent] = []
@@ -241,6 +250,14 @@ def project_output(
             content_index=0,
             text_end=event.text_end,
             audio_ms=event.audio_ms,
+            **({"aligned": True} if event.aligned else {}),
+        )
+    elif isinstance(event, ResponseScreen):
+        return dict(
+            type="sglang.response.screen",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            text=event.text,
         )
     elif isinstance(event, ResponseHeard):
         return dict(

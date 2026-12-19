@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Canonical configuration paths compiled from the typed pipeline schema.
 
-A :class:`ConfigPath` is *compiled against the typed schema*, not evaluated
+A ConfigPath is *compiled against the typed schema*, not evaluated
 against a dict. That buys three things a dict walker cannot offer:
 
 * an illegal path fails at parse time with nearby legal paths, instead of
-  raising ``KeyError`` deep inside a ``model_dump()`` copy;
+  raising KeyError deep inside a model_dump() copy;
 * every path knows its declared type, so a CLI string can be coerced by
-  pydantic rather than by ``int()``/``float()`` guessing;
+  pydantic rather than by int()/float() guessing;
 * every path knows whether it is part of the public surface, so derived
-  values such as ``config_cls`` can be refused up front.
+  values such as config_cls can be refused up front.
 
-Stages are addressed **by name** (``stages.thinker.factory.max_seq_len``) and
+Stages are addressed **by name** (stages.thinker.factory.max_seq_len) and
 compile against their *own* stage type: the root config class declares a
-``StageConfig`` subclass per stage name, so a model-specific ``factory.*``
-field exists only on the stage that declares it, and ``engine.*`` exists
+StageConfig subclass per stage name, so a model-specific factory.*
+field exists only on the stage that declares it, and engine.* exists
 only on stages whose type drives an SGLang engine. Positional indices are
 not accepted anywhere.
 """
@@ -53,13 +53,13 @@ class SegmentKind(str, Enum):
     """A declared field of a pydantic model."""
 
     NAMED_ITEM = "named_item"
-    """An element of a name-keyed collection, e.g. ``stages.thinker``."""
+    """An element of a name-keyed collection, e.g. stages.thinker."""
 
     MAPPING_KEY = "mapping_key"
-    """A key of a typed mapping, e.g. ``env.CUDA_VISIBLE_DEVICES``."""
+    """A key of a typed mapping, e.g. env.CUDA_VISIBLE_DEVICES."""
 
     FREEFORM = "freeform"
-    """A key below an untyped ``Any``; no schema information remains."""
+    """A key below an untyped Any; no schema information remains."""
 
 
 class PathVisibility(str, Enum):
@@ -73,8 +73,8 @@ _NONE_SENTINEL = "none"
 """Textual spelling that clears a field, inherited from the V1 dotted CLI."""
 
 
-# Ordered specific -> general; the first matching pattern wins. ``*`` matches
-# exactly one segment, ``**`` matches zero or more trailing segments.
+# Ordered specific -> general; the first matching pattern wins. '*' matches
+# exactly one segment, '**' matches zero or more trailing segments.
 # Paths that no longer exist are not listed here: an unknown field fails at
 # parse time with nearby legal paths.
 _VISIBILITY_RULES: tuple[tuple[str, PathVisibility, str], ...] = (
@@ -233,7 +233,7 @@ class Segment:
 
 @dataclass(frozen=True)
 class ConfigPath:
-    """A dotted path compiled against a :class:`PipelineConfig` schema."""
+    """A dotted path compiled against a PipelineConfig schema."""
 
     raw: str
     root: type[BaseModel]
@@ -249,7 +249,7 @@ class ConfigPath:
         raw: str,
         root: type[BaseModel] = PipelineConfig,
     ) -> "ConfigPath":
-        """Compile ``raw`` against ``root``, or raise :class:`ConfigPathError`."""
+        """Compile raw against root, or raise ConfigPathError."""
         if not isinstance(raw, str) or not raw.strip():
             raise ConfigPathError(
                 "Config path must be a non-empty string", raw=str(raw)
@@ -377,7 +377,7 @@ class ConfigPath:
 
         Numeric conversions only go the lossless way: an int fits a float
         field and 0/1 fit a bool field, but a bool never fits a numeric field
-        (``true`` would silently become 1) and a float never fits an int
+        (true would silently become 1) and a float never fits an int
         field (32.0 would be truncated into shape). A YAML scalar arrives
         here natively typed; a CLI flag arrives as text and is parsed to a
         scalar first, so both spellings answer to the same rule.
@@ -391,10 +391,10 @@ class ConfigPath:
             return value
         else:
             pass
-        # ``none`` is a sentinel, not a string, and has been one since the first
-        # dotted-CLI implementation (``ConfigManager._convert_scalar``). It has
+        # none is a sentinel, not a string, and has been one since the first
+        # dotted-CLI implementation (ConfigManager._convert_scalar). It has
         # to be honoured before the type adapter runs: pydantic's smart union
-        # mode is happy to satisfy ``str | None`` with the *string* ``"none"``,
+        # mode is happy to satisfy str | None with the *string* "none",
         # which would silently store the word where the user meant to clear the
         # field. Applied whatever the declared type is, exactly as V1 did -- on
         # a field that cannot be None the assignment then fails validation,
@@ -468,9 +468,9 @@ class ConfigPath:
         return current
 
     def write(self, data: dict[str, object], value: object) -> None:
-        """Assign ``value`` at this path inside a dumped config dict, in place.
+        """Assign value at this path inside a dumped config dict, in place.
 
-        ``data`` is expected to be the output of ``PipelineConfig.model_dump()``.
+        data is expected to be the output of PipelineConfig.model_dump().
         Missing containers are created only where the schema allows a free
         mapping key; a missing stage is an error, never a silent insert.
         """
@@ -501,7 +501,7 @@ class ConfigPath:
 
 
 def descend(container: object, part: str, *, raw: str, prefix: str) -> Segment:
-    """Resolve one segment against ``container``'s declared type."""
+    """Resolve one segment against container's declared type."""
     core = unwrap_optional(container)
 
     if is_model(core):
@@ -548,7 +548,7 @@ def descend(container: object, part: str, *, raw: str, prefix: str) -> Segment:
             pass
         if core.model_config.get("extra") == "allow":
             # An extra-allow model accepts keys beyond its declared fields
-            # (the free ServerArgs tail of ``engine``). No schema information
+            # (the free ServerArgs tail of engine). No schema information
             # remains below such a key.
             return Segment(
                 raw=part,
@@ -668,10 +668,10 @@ def annotation_scalars(annotation: object) -> set[type]:
 
 
 def unwrap_optional(annotation: object) -> object:
-    """Strip ``Annotated`` metadata and ``| None`` from a declared type.
+    """Strip Annotated metadata and | None from a declared type.
 
-    Unions of real types are left untouched. ``Annotated`` shows up through
-    ``SerializeAsAny[StageConfig]`` on the stages list; the wrapper only
+    Unions of real types are left untouched. Annotated shows up through
+    SerializeAsAny[StageConfig] on the stages list; the wrapper only
     changes serialization, not what the path addresses.
     """
     if get_origin(annotation) is typing.Annotated:
@@ -692,9 +692,9 @@ def unwrap_optional(annotation: object) -> object:
 
 
 def is_model(annotation: object) -> TypeGuard[type[BaseModel]]:
-    # ``get_origin`` guards the ``issubclass`` call: on Python 3.10 a subscripted
-    # generic such as ``list[StageConfig]`` *is* an instance of ``type``, so
-    # ``issubclass`` receives a non-class and raises ``TypeError``. 3.11 changed
+    # get_origin guards the issubclass call: on Python 3.10 a subscripted
+    # generic such as list[StageConfig] *is* an instance of type, so
+    # issubclass receives a non-class and raises TypeError. 3.11 changed
     # that, which is why the omission is invisible on a newer interpreter.
     return (
         isinstance(annotation, type)
@@ -704,7 +704,7 @@ def is_model(annotation: object) -> TypeGuard[type[BaseModel]]:
 
 
 def named_collection_item(annotation: object) -> type[BaseModel] | None:
-    """Return the item type when ``annotation`` is a name-keyed model list."""
+    """Return the item type when annotation is a name-keyed model list."""
     if get_origin(annotation) not in (list, tuple):
         return None
     else:
@@ -776,8 +776,8 @@ def type_name(annotation: object) -> str:
         return type_name(get_args(annotation)[0])
     else:
         pass
-    # Same 3.10 caveat as _is_model: ``list[int]`` passes ``isinstance(_, type)``
-    # there and would render as a bare ``list``, losing its parameter.
+    # Same 3.10 caveat as _is_model: list[int] passes isinstance(_, type)
+    # there and would render as a bare list, losing its parameter.
     if isinstance(annotation, type) and get_origin(annotation) is None:
         return annotation.__name__
     else:
@@ -860,7 +860,7 @@ def named_index(items: list[object], name: str, *, path: str) -> int:
 
 
 def generic_form(segments: tuple[Segment, ...]) -> tuple[str, ...]:
-    """Replace document-defined names with ``*`` so rules stay model-agnostic."""
+    """Replace document-defined names with '*' so rules stay model-agnostic."""
     return tuple(
         "*" if segment.kind is SegmentKind.NAMED_ITEM else segment.raw
         for segment in segments
@@ -904,9 +904,9 @@ def join_prefix(prefix: str) -> str:
 
 
 def coerce_scalar_text(value: str) -> str | bool | int | float | None:
-    """Best-effort scalar parsing for untyped (``Any``) positions.
+    """Best-effort scalar parsing for untyped (Any) positions.
 
-    Mirrors the historical behaviour of ``ConfigManager._convert_scalar`` so
+    Mirrors the historical behaviour of ConfigManager._convert_scalar so
     free-form escape hatches keep parsing the same way.
     """
     if not isinstance(value, str):
@@ -946,7 +946,7 @@ def iter_schema_paths(
 ) -> list[str]:
     """Enumerate every addressable path in the schema.
 
-    Name-keyed collections and free mappings are rendered with a ``*``
+    Name-keyed collections and free mappings are rendered with a '*'
     placeholder because their keys come from the document, not the schema.
     """
     out: list[str] = []

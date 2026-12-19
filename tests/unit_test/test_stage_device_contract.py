@@ -17,6 +17,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, RepositoryNotFoundEr
 import sglang_omni.platforms as platforms
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.schema import PipelineConfig
+from sglang_omni.models.fish_realtime.config import FishRealtimePipelineConfig
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.registry import resolve_variant
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
@@ -46,6 +47,7 @@ def restore_cudnn_switches() -> Iterator[None]:
 def pipeline_config(config_cls: type[PipelineConfig]) -> PipelineConfig:
     model_path = str(MODELS_DIR)
     profiles = {
+        FishRealtimePipelineConfig: "examples/fish_realtime/session.yaml",
         Qwen3OmniSessionPipelineConfig: "examples/qwen3_omni/session_h200.yaml",
         StreamingCascadePipelineConfig: "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml",
     }
@@ -525,7 +527,6 @@ def test_qwen3_omni_encoder_stages_resolve_none_to_the_platform(
     monkeypatch: pytest.MonkeyPatch, factory_name: str
 ) -> None:
     from sglang_omni.models.qwen3_omni import stages
-    from sglang_omni.scheduling import simple_scheduler
 
     built: dict[str, object] = {}
 
@@ -551,9 +552,7 @@ def test_qwen3_omni_encoder_stages_resolve_none_to_the_platform(
         "audio_encoder": "Qwen3OmniAudioEncoder",
     }[factory_name]
     monkeypatch.setattr(stages, encoder_attr, Encoder)
-    monkeypatch.setattr(
-        simple_scheduler, "SimpleScheduler", lambda *a, **k: SimpleNamespace()
-    )
+    monkeypatch.setattr(stages, "SimpleScheduler", lambda *a, **k: SimpleNamespace())
 
     getattr(stages, f"create_{factory_name}_executor")("unused", device=None)
 
