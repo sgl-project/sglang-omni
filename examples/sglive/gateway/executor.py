@@ -553,11 +553,18 @@ class Executor:
                     line, _, pending = pending.partition("\n")
                     if is_command(line):
                         yielded += 1
-                        yield self.from_pixels(parse_action(line)), line.strip()
+                        yield self.parsed(line), line.strip()
                 if yielded == MAX_LINES:
                     return
         if is_command(pending) and yielded < MAX_LINES:
-            yield self.from_pixels(parse_action(pending)), pending.strip()
+            yield self.parsed(pending), pending.strip()
+
+    def parsed(self, line: str) -> dict:
+        try:
+            return self.from_pixels(parse_action(line))
+        except ValueError as exc:
+            # A line such as "click X Y Send" is shown to the model next turn instead of ending the task.
+            return {"action": "unreadable", "error": str(exc)[:100]}
 
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
@@ -845,6 +852,12 @@ class Executor:
                         )
                         calls.append(call)
                         entry = None
+                        if action["action"] == "unreadable":
+                            history.append(
+                                f"{line}   UNREADABLE ({action['error']}): write real numbers and names"
+                            )
+                            results.append(history[-1])
+                            break
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
                                 history.append(
@@ -890,8 +903,19 @@ class Executor:
                             )
                             results.append(history[-1])
                             break
-                        if not await self.allowed(action, fence, focus):
-                            return None
+                        try:
+                            if not await self.allowed(action, fence, focus):
+                                return None
+                        except PlaywrightError:
+                            if DESKTOP:
+                                raise
+                            # The page navigated while the step was checked ("Execution context was destroyed"); the
+                            # step was planned on the old page, so the model looks again.
+                            history.append(
+                                f"{line}   SKIPPED: the page changed, look again"
+                            )
+                            results.append(history[-1])
+                            break
                         started = time.perf_counter()
                         try:
                             clicked = action["action"] in ("click", "double_click")
@@ -918,6 +942,8 @@ class Executor:
                                 "type": "action",
                                 "t": time.time(),
                                 "px": self.pixel(action) if "x" in action else None,
+                                # A failed call is reported as tried, not as done.
+                                "failed": "FAILED" in history[-1],
                                 **metric.__dict__,
                             }
                         )
