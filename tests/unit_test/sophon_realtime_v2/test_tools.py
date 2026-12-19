@@ -9,7 +9,6 @@ from sglang_omni.models.sophon_realtime_v2.backend import Conversation, Piece
 from sglang_omni.models.sophon_realtime_v2.config import engine_options
 from sglang_omni.models.sophon_realtime_v2.reply import Reply, ReplyOptions, Voice
 from sglang_omni.models.sophon_realtime_v2.tools import (
-    CallAnswer,
     chat_tools,
     fit_arguments,
     parse_calls,
@@ -176,7 +175,9 @@ CONFIRM = {
 }
 
 
-def run_confirmation(answer: CallAnswer) -> tuple[list[str], list[str]]:
+def run_confirmation(
+    answer: str, silent_tools: frozenset[str] = frozenset()
+) -> tuple[list[str], list[str]]:
     brain = ConfirmBrain()
     texts: list[str] = []
     spoken: list[str] = []
@@ -208,7 +209,10 @@ def run_confirmation(answer: CallAnswer) -> tuple[list[str], list[str]]:
             ),
             voice=Voice(brain, "chelsie", "en", nothing),
             options=ReplyOptions(
-                lead=0.0, quiet=0.0, direct_tools=frozenset({"answer_confirmation"})
+                lead=0.0,
+                quiet=0.0,
+                direct_tools=frozenset({"answer_confirmation"}),
+                silent_tools=silent_tools,
             ),
             start=nothing,
             released=released,
@@ -222,29 +226,22 @@ def run_confirmation(answer: CallAnswer) -> tuple[list[str], list[str]]:
     return texts, spoken
 
 
-def test_a_direct_tool_answer_given_by_the_client_is_said_verbatim() -> None:
+def test_nothing_more_is_said_after_a_silent_tool() -> None:
     texts, spoken = run_confirmation(
-        CallAnswer("submitted", say="Sent. Anything else?")
+        "the step runs", silent_tools=frozenset({"answer_confirmation"})
     )
-    assert "".join(texts).endswith("Sent. Anything else?")
-    assert spoken[-2:] == ["Sent.", "Anything else?"]
-    assert "".join(texts) == "Okay. Sent. Anything else?"
-
-
-def test_a_direct_tool_answer_with_speak_false_says_nothing_more() -> None:
-    texts, spoken = run_confirmation(CallAnswer("the step runs", speak=False))
     # Only the opening said while the call was out.
     assert "".join(texts) == "Okay."
     assert spoken == ["Okay."]
 
 
-def test_speak_false_silences_any_tool() -> None:
+def test_any_tool_can_be_silent() -> None:
     brain = ToolBrain()
     texts = []
 
     async def call(name, arguments):
         await asyncio.sleep(0.2)
-        return CallAnswer("handed off", speak=False)
+        return "handed off"
 
     async def run():
         released = asyncio.Event()
@@ -262,7 +259,9 @@ def test_speak_false_silences_any_tool() -> None:
                 instructions="", thinker_instructions="", tools=chat_tools([WEATHER])
             ),
             voice=Voice(brain, "chelsie", "en", nothing),
-            options=ReplyOptions(lead=0.0, quiet=0.0),
+            options=ReplyOptions(
+                lead=0.0, quiet=0.0, silent_tools=frozenset({"get_weather"})
+            ),
             start=nothing,
             released=released,
             text=text,
@@ -273,6 +272,6 @@ def test_speak_false_silences_any_tool() -> None:
         return reply
 
     reply = asyncio.run(run())
-    # get_weather is not a direct tool, yet nothing is said after the call and the thinker does not go on.
+    # get_weather is a silent tool, not a direct one: nothing is said after the call and the thinker does not go on.
     assert texts == []
     assert len(brain.rounds_seen) == 1 and reply.thought.is_silent

@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 
 TOOL_ROUNDS = 4
 # Seconds a call may take before the thinker goes on without its result
@@ -36,15 +35,6 @@ TOOL_ARGUMENTS = re.compile(r"^\s*\(\s*\w+\s*=")
 TOOL_CALLED = re.compile(r"\[\s*called\b")
 # A tool name that cannot be an ordinary word
 TOOL_NAME_LIKE = re.compile(r"[_.]|[a-z][A-Z]")
-
-
-@dataclass(frozen=True)
-class CallAnswer:
-    """The client's result of a call. speak=False: nothing more is said for the call. For a direct tool, say (when set) is spoken verbatim as the answer."""
-
-    output: str
-    say: str | None = None
-    speak: bool = True
 
 
 GUIDES = {

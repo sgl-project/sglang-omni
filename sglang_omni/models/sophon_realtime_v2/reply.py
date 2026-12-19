@@ -29,7 +29,6 @@ from sglang_omni.models.sophon_realtime_v2.tools import (
     RESULT_CLAIM,
     TOOL_ROUNDS,
     TOOL_WAIT_S,
-    CallAnswer,
     call_note,
     fit_arguments,
     parse_calls,
@@ -101,9 +100,10 @@ class ReplyOptions:
     segment_max_characters: int = 150
     # A segment ends when the next clause will only be written after more than lead + segment_lead seconds of speech
     segment_lead: float = 0.8
-    # The longest wait for a tool call's result, and the tools whose result is the answer
+    # The longest wait for a tool call's result, the tools whose result is the answer, and those after whose call nothing more is said
     tool_wait: float = TOOL_WAIT_S
     direct_tools: frozenset[str] = DIRECT_TOOLS
+    silent_tools: frozenset[str] = frozenset()
     # A lead-in the session has already heard is not said again: the reply holds quietly for the thought instead
     fill_once: bool = False
 
@@ -117,14 +117,13 @@ class Thought:
     is_cut: bool = False
     # The tools called so far
     calls: list[str] = field(default_factory=list)
-    # A direct tool's answer to say verbatim, or nothing more to say for it
-    verbatim: str | None = None
+    # A silent tool was called: nothing more is said in this reply
     is_silent: bool = False
 
     @property
     def is_answered(self) -> bool:
-        """The client has answered the reply for the speaker: what remains is said as given, or not at all."""
-        return self.is_complete and (self.verbatim is not None or self.is_silent)
+        """A silent tool's call ended the thought: nothing more is said."""
+        return self.is_complete and self.is_silent
 
     @property
     def is_complete(self) -> bool:
@@ -346,9 +345,7 @@ class Reply:
         released: asyncio.Event,
         text: Callable[[str], Awaitable[None]],
         said: str = "",
-        call: (
-            Callable[[str, dict[str, object]], Awaitable[str | CallAnswer]] | None
-        ) = None,
+        call: Callable[[str, dict[str, object]], Awaitable[str]] | None = None,
         split: Callable[[], Awaitable[None]] | None = None,
         fillers_heard: set[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -479,22 +476,13 @@ class Reply:
                         )
                     else:
                         thought.calls.append(name)
-                        answer = await self.call(name, arguments)
-                        if isinstance(answer, CallAnswer):
-                            output = answer.output
-                        else:
-                            output = answer
-                            answer = CallAnswer(output)
-                        if not answer.speak:
-                            # Nothing more is said for this call, whatever the tool: the client answers it later on its own.
+                        output = await self.call(name, arguments)
+                        if name in self.options.silent_tools:
+                            # Nothing more is said for this call: the client speaks for it (sglang.say) when it has to.
                             is_direct = True
                             thought.is_silent = True
                         elif name in self.options.direct_tools:
                             is_direct = True
-                            if answer.say is not None and answer.say.strip():
-                                thought.verbatim = answer.say.strip()
-                            else:
-                                pass
                         else:
                             pass
                     rounds.append({"role": "tool", "content": output})
@@ -606,7 +594,6 @@ class Reply:
                 else:
                     pass
                 if thought.is_answered:
-                    await self.say_answer()
                     break
                 else:
                     pass
@@ -721,7 +708,7 @@ class Reply:
                     # A tool call the speaker copied from the thought is never said.
                     continue
                 elif thought.is_answered:
-                    # The client's answer came while the clause was written: it is said instead.
+                    # A silent tool was called while the clause was written: it is not said.
                     continue
                 else:
                     pass
@@ -773,21 +760,6 @@ class Reply:
             result.thought = thought.text
             result.first_audio = self.voice.first_audio
         return result
-
-    async def say_answer(self) -> None:
-        """The client's answer to a direct tool, said as given (in segments of whole sentences), or nothing."""
-        verbatim = self.thought.verbatim
-        if verbatim is None or self.thought.is_silent:
-            return
-        else:
-            pass
-        for sentence in sentences(verbatim):
-            if self.result.said and not CJK.search(sentence[:1]):
-                sentence = " " + sentence
-            else:
-                pass
-            await self.say(sentence, False)
-            self.voice.flush()
 
     async def quiet_wait(self) -> None:
         """While enough speech is still to play, wait for the thought in silence."""

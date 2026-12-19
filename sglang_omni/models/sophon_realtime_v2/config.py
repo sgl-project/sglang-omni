@@ -28,7 +28,9 @@ ENGINE_RANGES = {
     "vad_k": (1.5, 8.0),
 }
 ENGINE_FLAGS = ("fill_hist", "fill_once")
-MAX_DIRECT_TOOLS = 16
+# Tools whose result is the answer (direct), and tools after whose call nothing more is said (silent: the client speaks for them)
+TOOL_LISTS = ("direct_tools", "silent_tools")
+MAX_LISTED_TOOLS = 16
 
 
 def engine_options(
@@ -55,15 +57,16 @@ def engine_options(
             options[name] = values[name]
         else:
             pass
-    direct_tools = values.get("direct_tools")
-    if isinstance(direct_tools, list):
-        options["direct_tools"] = frozenset(
-            name.strip()
-            for name in direct_tools[:MAX_DIRECT_TOOLS]
-            if isinstance(name, str) and name.strip()
-        )
-    else:
-        pass
+    for key in TOOL_LISTS:
+        names = values.get(key)
+        if isinstance(names, list):
+            options[key] = frozenset(
+                name.strip()
+                for name in names[:MAX_LISTED_TOOLS]
+                if isinstance(name, str) and name.strip()
+            )
+        else:
+            pass
     return options
 
 

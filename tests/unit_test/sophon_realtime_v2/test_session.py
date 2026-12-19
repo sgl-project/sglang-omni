@@ -148,32 +148,24 @@ def test_prompts_give_the_thinker_the_character_and_the_reference_facts() -> Non
     )
 
 
-def test_a_note_is_read_with_the_next_reply_and_never_spoken() -> None:
+def test_an_instructions_update_reaches_the_next_reply() -> None:
     brain = FakeBrain("Done.")
 
     async def run():
-        events = []
-
         async def emit(event) -> None:
-            events.append(event)
+            pass
 
         session = SophonV2Session(brain, SophonV2Options(), SophonV2Prompts())
         await session.open("s", {"instructions": "You are Ada."}, emit)
-        for index in range(5):
-            await session.note(f"step {index} done")
+        await session.update(
+            {"instructions": "You are Ada.\nThe executor clicked Submit."}
+        )
         await stream(session, np.concatenate([quiet(0.3), voice(1.0), quiet(0.8)]))
         await asyncio.sleep(0.3)
         await session.close()
-        return events
 
-    events = asyncio.run(run())
-    instructions = brain.conversations[0].instructions
-    # The newest three notes, after the instructions.
-    assert instructions.endswith("step 2 done\nstep 3 done\nstep 4 done")
-    assert "step 1 done" not in instructions
-    assert all(
-        "step" not in event.text for event in events if isinstance(event, TextDelta)
-    )
+    asyncio.run(run())
+    assert "The executor clicked Submit." in brain.conversations[0].instructions
 
 
 def test_a_given_text_is_said_verbatim_and_the_user_stops_it() -> None:

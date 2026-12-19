@@ -36,7 +36,6 @@ from sglang_omni.models.sophon_realtime_v2.reply import (
 from sglang_omni.models.sophon_realtime_v2.tools import (
     DIRECT_TOOLS,
     TOOL_WAIT_S,
-    CallAnswer,
     chat_tools,
 )
 from sglang_omni.models.sophon_realtime_v2.turn import Action, Record, TurnPolicy
@@ -68,8 +67,6 @@ MAX_HISTORY = 8
 IMAGE_TTL_S = 10.0
 # An utterance this long gets the session's long_hold before the reply's first sound
 LONG_UTTERANCE_S = 6.0
-# The newest notes the model reads (sglang.note)
-MAX_NOTES = 3
 # The longest a verbatim text waits for the reply that is speaking
 SAY_WAIT_S = 30.0
 
@@ -129,9 +126,8 @@ class SophonV2Session(InteractionAdapter):
         # This session's engine options (session.sglang.engine)
         self.engine: dict[str, object] = {}
         # Calls waiting for the client's result, by call id
-        self.calls: dict[str, asyncio.Future[CallAnswer]] = {}
+        self.calls: dict[str, asyncio.Future[str]] = {}
         # Notes the model reads with its next replies (sglang.note), and the lead-ins the session has heard (fill_once)
-        self.notes: list[str] = []
         self.fillers_heard: set[str] = set()
         # Verbatim texts (sglang.say) are said one at a time; the user's voice stops the one being said and those queued
         self.say_lock = asyncio.Lock()
@@ -327,8 +323,8 @@ class SophonV2Session(InteractionAdapter):
         self.replies += 1
         user = record.get("user")
         conversation = Conversation(
-            instructions=self.with_notes(self.instructions),
-            thinker_instructions=self.with_notes(self.thinker_instructions),
+            instructions=self.instructions,
+            thinker_instructions=self.thinker_instructions,
             history=list(self.history),
             user=user if user is not None else np.zeros(0, np.float32),
             image=record.get("image"),
@@ -406,9 +402,7 @@ class SophonV2Session(InteractionAdapter):
             await start()
             response.calls += 1
             call_id = f"call_{uuid.uuid4().hex[:12]}"
-            future: asyncio.Future[CallAnswer] = (
-                asyncio.get_running_loop().create_future()
-            )
+            future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
             self.calls[call_id] = future
             await emit(
                 FunctionCallFinished(
@@ -425,7 +419,7 @@ class SophonV2Session(InteractionAdapter):
                     asyncio.shield(future), reply_options.tool_wait
                 )
             except asyncio.TimeoutError:
-                return CallAnswer("error: the tool did not answer in time")
+                return "error: the tool did not answer in time"
             finally:
                 self.calls.pop(call_id, None)
 
@@ -434,6 +428,7 @@ class SophonV2Session(InteractionAdapter):
             self.options.reply_options(),
             tool_wait=float(self.engine.get("twait", TOOL_WAIT_S)),
             direct_tools=self.engine.get("direct_tools", DIRECT_TOOLS),
+            silent_tools=self.engine.get("silent_tools", frozenset()),
             fill_once=bool(self.engine.get("fill_once", False)),
         )
         reply = Reply(
@@ -469,15 +464,9 @@ class SophonV2Session(InteractionAdapter):
 
     async def answer_call(self, call_id: str, output: str) -> None:
         """The client's result of a call: the thinker goes on with it."""
-        await self.answer_call_spoken(call_id, output, None, True)
-
-    async def answer_call_spoken(
-        self, call_id: str, output: str, say: str | None, speak: bool
-    ) -> None:
-        """A call's result; for a direct tool, say is spoken as the answer and speak=False says nothing more for it."""
         future = self.calls.get(call_id)
         if future is not None and not future.done():
-            future.set_result(CallAnswer(output, say, speak))
+            future.set_result(output)
         else:
             logger.info(
                 f"{self.session_id}: result of {call_id} ignored: no call waits for it"
@@ -505,17 +494,6 @@ class SophonV2Session(InteractionAdapter):
         else:
             pass
         self.policy.reply_done(record)
-
-    def with_notes(self, instructions: str) -> str:
-        """The instructions with the client's newest notes after them."""
-        if self.notes:
-            return instructions + "\n\n" + "\n".join(self.notes)
-        else:
-            return instructions
-
-    async def note(self, text: str) -> None:
-        """A note the model reads with its next replies (what a tool has done so far); it is never spoken."""
-        self.notes = (self.notes + [text.strip()])[-MAX_NOTES:]
 
     async def say(self, text: str) -> None:
         """Speak the text verbatim, as its own response, after the reply that is speaking now."""
