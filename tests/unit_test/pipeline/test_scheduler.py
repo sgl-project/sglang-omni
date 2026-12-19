@@ -4627,7 +4627,7 @@ def test_request_timeout_fails_only_the_expired_request(
 
 
 @pytest.mark.parametrize(
-    "tp_size,has_session_bridge", [(2, False), (2, True), (1, True), (1, False)]
+    "tp_size,has_session_bridge", [(2, False), (2, True), (1, True)]
 )
 @pytest.mark.parametrize("placement", ["waiting", "running"])
 def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(

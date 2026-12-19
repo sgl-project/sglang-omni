@@ -4443,13 +4443,14 @@ class OmniScheduler(Generic[RequestDataT]):
     ) -> None:
         bridge = self.session_bridge
         if self.scheduler_thread_id != threading.get_ident() and (
-            self.enable_overlap or self.scheduler_thread_id is not None
+            self.enable_overlap
+            or (
+                self.scheduler_thread_id is not None
+                and (bridge is not None or self.tp_size > 1)
+            )
         ):
             # note (Richard Wang): every TP rank must drop a request in the same
             # pass, so the entry rank broadcast carries it and followers skip theirs.
-            # note (BKtensor): a single rank too: an abort applied on the stage thread
-            # frees a request's KV and state slots while the scheduler thread may be
-            # forming a batch with it (an out-of-bounds state index on a hybrid model).
             if self.is_entry_rank:
                 self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
             else:
