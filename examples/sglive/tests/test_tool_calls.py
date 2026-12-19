@@ -1,5 +1,6 @@
 """Exercise Chat Completions routing and streamed actions without a model server."""
 
+import asyncio
 import json
 import os
 import unittest
@@ -92,6 +93,93 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 _ = [part async for part in agent.deltas(client, "image", "test")]
         bearer = "Bearer test-token"
         self.assertEqual(headers, [bearer, None, bearer, bearer, None])
+
+    async def test_vision_executor_endpoint(self) -> None:
+        """Only the screenshot executor goes to VISION_BASE_URL with VISION_API_KEY."""
+        requests = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append((str(request.url), request.headers.get("authorization")))
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.tabs = Tabs([AsyncMock()])
+        with (
+            patch.dict(
+                os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
+            ),
+            patch.object(server, "VISION_URL", "https://vision.example.org/v1"),
+            patch.object(server, "VISION_REASONING", "low"),
+            patch.object(server, "EXECUTOR_MODEL", "test"),
+            patch.object(server, "VISION_MODEL", "test"),
+        ):
+            for vision in (True, False):
+                gateway.pending = asyncio.create_task(
+                    gateway.begin_task("test", None, vision=vision)
+                )
+                await gateway.pending
+                agent = gateway.executor
+                self.assertEqual(agent.reasoning, "low" if vision else None)
+                transport = httpx.MockTransport(respond)
+                async with httpx.AsyncClient(transport=transport) as client:
+                    _ = [part async for part in agent.deltas(client, "image", "test")]
+        self.assertEqual(
+            requests,
+            [
+                (
+                    "https://vision.example.org/v1/chat/completions",
+                    "Bearer vision-key",
+                ),
+                (f"{server.EXECUTOR_URL}/chat/completions", "Bearer executor-key"),
+            ],
+        )
+
+    async def test_reasoning_effort(self) -> None:
+        """A reasoning effort replaces the thinking switch and widens max_tokens for the thinking."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            if "tools" in body:
+                function = {"name": "key", "arguments": '{"key":"Enter"}'}
+                call = {"index": 0, "id": "a", "type": "function", "function": function}
+                return httpx.Response(
+                    200, text=event({"tool_calls": [call]}, "tool_calls")
+                )
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for reasoning in (None, "low"):
+            agent = Executor(
+                "https://example.org/v1",
+                "test",
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+                reasoning=reasoning,
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+                _ = [
+                    item
+                    async for item in agent.ask_tools_model(client, "test", "", "image")
+                ]
+        plain, reasoned = bodies[:2], bodies[2:]
+        for before, after in zip(plain, reasoned):
+            self.assertIn("chat_template_kwargs", before)
+            self.assertNotIn("reasoning_effort", before)
+            expected = {
+                key: value
+                for key, value in before.items()
+                if key != "chat_template_kwargs"
+            }
+            expected.update(
+                reasoning_effort="low",
+                max_tokens=before["max_tokens"] + executor.REASONING_TOKENS,
+            )
+            self.assertEqual(after, expected)
 
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
