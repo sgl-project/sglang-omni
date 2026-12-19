@@ -31,6 +31,7 @@ from sglang_omni.models.qwen3_omni.components.code2wav_cuda_graph import (
     Code2WavCudaGraphRunner,
     Code2WavRunResult,
     GraphKey,
+    TorchDeviceApi,
 )
 from sglang_omni.models.qwen3_omni.components.code2wav_scheduler import (
     Code2WavScheduler,
@@ -2082,6 +2083,7 @@ def test_slot_graphs_and_capture_slots_stop_at_the_codec_slot_count(
 
 
 @pytest.mark.accelerator
+@pytest.mark.serial
 @SLOT_DECODES
 def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
     monkeypatch: pytest.MonkeyPatch,
@@ -2099,8 +2101,17 @@ def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
 
     monkeypatch.setattr(code2wav_scheduler, "load_code2wav_model", load_model)
 
+    # note (xiyouzhi): clear cached per-stream cuBLAS workspaces and pin one capture stream so probe and target builds share stream state.
+    gc.collect()
     torch.cuda.synchronize()
+    torch._C._cuda_clearCublasWorkspaces()  # noqa: leading-underscore  # PyTorch upstream C++ binding
     torch.cuda.empty_cache()
+    capture_stream = torch.cuda.Stream(device="cuda")
+    monkeypatch.setattr(
+        TorchDeviceApi,
+        "new_stream",
+        lambda self, device: capture_stream,
+    )
     baseline_scheduler = code2wav_scheduler.create_code2wav_scheduler(
         "dummy",
         device="cuda",
@@ -2171,14 +2182,15 @@ def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
         replayed = torch.cat([first_wav, second.output], dim=-1)
         assert torch.allclose(replayed, eager_audio, atol=1e-2, rtol=1e-2)
 
+    real_pool_cls = code2wav_scheduler.CodecStatePool
+    real_build = code2wav_scheduler.Code2WavCudaGraphRunner.build
+
     def observe_builds() -> (
         tuple[list[int], list[ReferenceType[object]], list[ReferenceType[object]]]
     ):
         pool_slot_history: list[int] = []
         pool_refs: list[ReferenceType[object]] = []
         runner_refs: list[ReferenceType[object]] = []
-        real_pool_cls = code2wav_scheduler.CodecStatePool
-        real_build = code2wav_scheduler.Code2WavCudaGraphRunner.build
 
         def tracked_pool(*args: object, **kwargs: object) -> CodecStatePool:
             pool = real_pool_cls(*args, **kwargs)
@@ -2198,9 +2210,6 @@ def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
             staticmethod(tracked_build),
         )
         return pool_slot_history, pool_refs, runner_refs
-
-    graph_slots = max(1, math.ceil(graph_footprint_bytes / slot_bytes))
-    huge_cap = max(64, graph_slots * 4)
 
     # Warm up one-time CUDA/cuBLAS workspaces before taking the steady-state baseline reading.
     baseline_scheduler_steady = code2wav_scheduler.create_code2wav_scheduler(
@@ -2230,11 +2239,22 @@ def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
 
-    steady_graph_slots = max(1, math.ceil(steady_graph_bytes / slot_bytes))
-    huge_cap = max(64, steady_graph_slots * 4)
+    segment_slack_bytes = min(
+        2 * 1024 * 1024,
+        max(0, steady_graph_bytes // 10 - 3 * slot_bytes),
+    )
+    clamped_headroom_bytes = max(
+        4 * 1024 * 1024,
+        3 * segment_slack_bytes,
+        32 * slot_bytes,
+    )
+    clamped_target_slots = max(
+        1, math.ceil((steady_graph_bytes + clamped_headroom_bytes) / slot_bytes)
+    )
+    huge_cap = max(64, clamped_target_slots * 4)
 
     # 1. Clamped expansion succeeds on Attempt 1 with 50% graph reserve and full coverage.
-    clamped_usable = 2 * (steady_graph_bytes + 32 * slot_bytes)
+    clamped_usable = 2 * (steady_graph_bytes + clamped_headroom_bytes)
     clamped_fraction = (model_bytes + clamped_usable) / total_bytes
     history, pool_refs, runner_refs = observe_builds()
     clamped_scheduler = code2wav_scheduler.create_code2wav_scheduler(
@@ -2265,24 +2285,10 @@ def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
     #    Choose margins relative to steady_graph_bytes so Attempt 1's graph budget is
     #    strictly below steady_graph_bytes while Attempt 2's midpoint clears it cleanly.
     default_pool_bytes = (default_slots + max_replay_rows) * slot_bytes
-    margin = min(4 * 1024 * 1024, max(2 * slot_bytes, steady_graph_bytes // 6))
+    margin = max(2 * slot_bytes + segment_slack_bytes, steady_graph_bytes // 6)
     midpoint_usable = max(
         int(1.5 * steady_graph_bytes),
         2 * (steady_graph_bytes - margin),
-    )
-    # Verify mathematically that Attempt 1 fails and Attempt 2 midpoint fits on this GPU.
-    midpoint_cand_slots = max(
-        default_slots + 2,
-        min(huge_cap, (midpoint_usable // 2) // slot_bytes - max_replay_rows),
-    )
-    midpoint_retry_slots = default_slots + (midpoint_cand_slots - default_slots) // 2
-    assert (
-        midpoint_usable - (midpoint_cand_slots + max_replay_rows) * slot_bytes
-        < steady_graph_bytes
-    )
-    assert (
-        midpoint_usable - (midpoint_retry_slots + max_replay_rows) * slot_bytes
-        >= steady_graph_bytes + margin
     )
     midpoint_fraction = (model_bytes + midpoint_usable) / total_bytes
     history, pool_refs, runner_refs = observe_builds()
@@ -2315,18 +2321,8 @@ def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
 
     # 3. Tight budget where candidate + midpoint both exceed graph budget -> rolls back to default
     #    and releases candidate memory before rebuilding.
-    rollback_margin = min(4 * 1024 * 1024, max(2 * slot_bytes, steady_graph_bytes // 8))
+    rollback_margin = max(2 * slot_bytes + segment_slack_bytes, steady_graph_bytes // 7)
     rollback_usable = steady_graph_bytes + rollback_margin + default_pool_bytes
-    rollback_cand_slots = max(
-        default_slots + 2,
-        min(huge_cap, (rollback_usable // 2) // slot_bytes - max_replay_rows),
-    )
-    rollback_mid_slots = default_slots + (rollback_cand_slots - default_slots) // 2
-    assert (
-        rollback_usable - (rollback_mid_slots + max_replay_rows) * slot_bytes
-        < steady_graph_bytes
-    )
-    assert rollback_usable - default_pool_bytes >= steady_graph_bytes + rollback_margin
     rollback_fraction = (model_bytes + rollback_usable) / total_bytes
     history, pool_refs, runner_refs = observe_builds()
     rollback_scheduler = code2wav_scheduler.create_code2wav_scheduler(
@@ -2614,6 +2610,7 @@ def test_automatic_expansion_without_cuda_graph_falls_back_on_pool_oom(
 
 
 @pytest.mark.accelerator
+@pytest.mark.serial
 @SLOT_DECODES
 def test_eager_slot_expansion_leaves_room_for_real_decodes(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest

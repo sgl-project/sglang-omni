@@ -298,6 +298,8 @@ class ChatCompletionChoice(BaseModel):
     index: int = 0
     message: dict[str, object]
     finish_reason: str | None = "stop"
+    # {"content": [{token, token_id, logprob, top_logprobs}, ...]} when the model reports text log-probabilities.
+    logprobs: dict[str, object] | None = None
 
 
 class ChatCompletionResponse(BaseModel):

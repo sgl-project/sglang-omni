@@ -122,7 +122,7 @@ func (r *run) retryScene(e store.Entry) {
 		in.Browser, in.URL = true, "https://"+e.URLHost
 	}
 	match := appctx.Resolve(rules, in, string(e.Kind))
-	if e.Kind == store.KindTranscribe && !r.req.Note && !r.req.Try && e.RuleSource == string(appctx.SourceURL) {
+	if e.Kind == store.KindTranscribe && !r.req.aside() && !r.req.Try && e.RuleSource == string(appctx.SourceURL) {
 		global := r.settings.Features.Transcribe.Enhance
 		cleanup := global
 		if match.Matched() {

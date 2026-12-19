@@ -145,6 +145,8 @@ func (host *meetingDemoHost) followUpAnswer(hold string) bool {
 	return true
 }
 
+func (host *meetingDemoHost) answerToTask() { host.record("answerToTask") }
+
 func (host *meetingDemoHost) retryAnswer(language string) {
 	host.closeSessionMenu()
 	host.record("retryAnswer %q", language)
@@ -170,10 +172,11 @@ func (host *meetingDemoHost) closeAnswer() {
 	host.record("closeAnswer")
 }
 
-func (host *meetingDemoHost) switchSession(id int) { host.record("switchSession %d", id) }
-func (host *meetingDemoHost) newSession()          { host.record("newSession") }
-func (host *meetingDemoHost) askClearSessions()    { host.record("askClearSessions") }
-func (host *meetingDemoHost) deleteSession(id int) { host.record("deleteSession %d", id) }
+func (host *meetingDemoHost) switchTaskSession(id string) { host.record("switchTaskSession %s", id) }
+func (host *meetingDemoHost) switchSession(id int)        { host.record("switchSession %d", id) }
+func (host *meetingDemoHost) newSession()                 { host.record("newSession") }
+func (host *meetingDemoHost) askClearSessions()           { host.record("askClearSessions") }
+func (host *meetingDemoHost) deleteSession(id int)        { host.record("deleteSession %d", id) }
 
 func (host *meetingDemoHost) renameSession(id int) {
 	if card := host.sessionState.Card; card != nil {
