@@ -7,6 +7,23 @@ from enum import Enum
 
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 
+MSGPACK_MIN_INTEGER = -(2**63)
+MSGPACK_MAX_INTEGER = 2**64 - 1
+
+
+def validate_wire_seed_parameters(parameters: dict[str, object]) -> None:
+    """Reject integer seeds outside MessagePack's 64-bit range without altering native values."""
+    for name in ("seed", "sampling_seed"):
+        seed = parameters.get(name)
+        if (
+            isinstance(seed, int)
+            and not isinstance(seed, bool)
+            and not MSGPACK_MIN_INTEGER <= seed <= MSGPACK_MAX_INTEGER
+        ):
+            raise ValueError(f"seed must be within 64-bit integer range, got {seed}")
+        else:
+            pass
+
 
 class RequestState(Enum):
     """State of a request in the pipeline."""
@@ -43,6 +60,32 @@ class OmniRequest:
     replica_bindings: dict[str, int] | None = None
 
     def to_dict(self) -> dict[str, object]:
+        # note (goldenfox2025): Direct submissions and native overrides can bypass client sampling parameters.
+        if isinstance(self.inputs, dict):
+            validate_wire_seed_parameters(self.inputs)
+        else:
+            pass
+        validate_wire_seed_parameters(self.params)
+        diffusion = self.params.get("diffusion")
+        if isinstance(diffusion, dict):
+            validate_wire_seed_parameters(diffusion)
+        else:
+            pass
+        for name in ("stage_sampling", "stage_params"):
+            stages = self.params.get(name)
+            if isinstance(stages, dict):
+                for options in stages.values():
+                    if isinstance(options, dict):
+                        validate_wire_seed_parameters(options)
+                    else:
+                        pass
+            else:
+                pass
+        speech = self.metadata.get("tts_params")
+        if isinstance(speech, dict):
+            validate_wire_seed_parameters(speech)
+        else:
+            pass
         return {
             "_type": "OmniRequest",
             "inputs": self.inputs,

@@ -64,6 +64,7 @@ from sglang_omni.models.qwen3_omni.payload_types import (
 )
 from sglang_omni.models.qwen3_omni.request_builders import (
     apply_thinker_result,
+    build_sglang_talker_request,
     build_sglang_thinker_request,
     compute_mrope_positions,
     merge_for_talker,
@@ -74,6 +75,7 @@ from sglang_omni.models.qwen3_omni.request_builders import (
     resolve_mm_aggregate_wait_sources,
     resolve_preprocessing_next_stages,
     resolve_preprocessing_next_stages_speech,
+    resolve_seed,
 )
 from sglang_omni.preprocessing.audio import decode_audio_bytes
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
@@ -2108,6 +2110,18 @@ def test_qwen_thinker_request_and_decode_contracts() -> None:
     assert final[0].payload == {"text": "AB"}
 
 
+def test_explicit_zero_seed_takes_precedence_over_the_alias() -> None:
+    assert resolve_seed({"seed": 0, "sampling_seed": 7}) == 0
+    assert resolve_seed({"seed": None, "sampling_seed": 2**31 + 7}) == 7
+
+
+def test_talker_normalizes_direct_seed_before_sampling() -> None:
+    talker = build_sglang_talker_request(
+        torch.zeros(1, 2), tokenizer=None, codec_vocab_size=3072, seed=-1
+    )
+    assert talker.req.sampling_params.sampling_seed == 2**31 - 1
+
+
 def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2119,14 +2133,6 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
         captured["input_ids"] = input_ids.clone()
         return torch.zeros((3, input_ids.numel()), dtype=torch.long), torch.tensor(0)
 
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.normalize",
-        lambda self, tokenizer: None,
-    )
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.verify",
-        lambda self, vocab_size: None,
-    )
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.request_builders.compute_mrope_positions",
         fake_mrope,
@@ -2143,7 +2149,7 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
     )
     req_data = build_sglang_thinker_request(
         state,
-        params={"max_new_tokens": 3, "seed": 123},
+        params={"max_new_tokens": 3, "temperature": 0.8, "seed": 2**63 + 123},
         tokenizer=FakeQwenTokenizer(),
         vocab_size=256,
         request_id="rid-1",
@@ -2156,6 +2162,7 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
         speaks=False,
     )
 
+    assert req_data.req.sampling_params.sampling_seed == 123
     pad_values = req_data.req.omni_model_inputs["pad_values"]
     assert pad_values["audio"] >= 256
     assert int(req_data.input_ids[1]) == pad_values["audio"]
@@ -2167,14 +2174,6 @@ def test_qwen_sglang_request_records_mm_token_positions(
 ) -> None:
     """Build records per-modality placeholder positions so the thinker prefill
     merge never has to derive placement from GPU tensors."""
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.normalize",
-        lambda self, tokenizer: None,
-    )
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.verify",
-        lambda self, vocab_size: None,
-    )
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.request_builders.compute_mrope_positions",
         lambda input_ids, model_inputs, thinker_config: (
@@ -2964,9 +2963,6 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
 
     from sglang_omni.models.qwen3_omni.components.talker_input import (
         build_prefill_input,
-    )
-    from sglang_omni.models.qwen3_omni.request_builders import (
-        build_sglang_talker_request,
     )
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
     from tests.unit_test.pipeline.test_scheduler import (

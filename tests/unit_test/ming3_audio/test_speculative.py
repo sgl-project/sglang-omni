@@ -20,7 +20,10 @@ from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.models.ming3_audio import stages
 from sglang_omni.models.ming3_audio.config import Ming3AudioPipelineConfig
 from sglang_omni.modules.ming_audio.hf_config import Ming3AudioConfig
-from sglang_omni.modules.ming_audio.thinker import Ming3AudioThinker
+from sglang_omni.modules.ming_audio.thinker import (
+    Ming3AudioModelRunner,
+    Ming3AudioThinker,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.speculative.dflash_draft import ReducedVocabularyDFlashWorker
@@ -428,3 +431,8 @@ def test_config_names_the_thinker_architecture_not_the_checkpoint_wrapper() -> N
         architectures=["BailingMoeV3AudioForConditionalGeneration"],
     )
     assert config.architectures == ["BailingMoeV3ForCausalLM"]
+
+
+def test_ming3_audio_runner_allows_reduced_vocab_dflash_seed() -> None:
+    runner = Ming3AudioModelRunner.__new__(Ming3AudioModelRunner)
+    assert runner.speculative_ignores_request_seed is False

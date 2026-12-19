@@ -694,6 +694,12 @@ def cached_frontend(
             "hotwords": ["SGLang"],
             "itn": False,
             "temperature": 0.7,
+            "seed": 2**63 + 42,
+            "max_new_tokens": 24,
+        },
+        {
+            "temperature": 0.7,
+            "sampling_seed": 2**63 + 42,
             "max_new_tokens": 24,
         },
         {
@@ -744,6 +750,9 @@ def test_encoder_cache_hit_skips_frontend_and_preserves_request(
     assert cold.temperature == warm.temperature
     assert cold.streaming_prefix_text == warm.streaming_prefix_text
     assert cold.req.sampling_params == warm.req.sampling_params
+    assert warm.req.sampling_params.sampling_seed == (
+        42 if ("seed" in params or "sampling_seed" in params) else None
+    )
     assert cold.req.extra_key == warm.req.extra_key == audio_fingerprint(audio)
     for name in ("mrope_positions", "mrope_position_delta"):
         assert torch.equal(

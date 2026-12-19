@@ -28,6 +28,7 @@ from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
 from sglang_omni.models.moss_transcribe_diarize.fast_features import TrimmedWhisperFbank
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
+from sglang_omni.sampling.seed import resolve_request_seed
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.token_text_streaming import (
@@ -608,6 +609,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
         sampling_params = SamplingParams(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
+            sampling_seed=resolve_request_seed(params),
             top_p=top_p,
             top_k=top_k,
             repetition_penalty=repetition_penalty,

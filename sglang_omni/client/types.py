@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, TypedDict
 
+from sglang_omni.sampling.seed import validate_request_seed
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
 
@@ -145,7 +146,7 @@ class SamplingParams:
             "min_p": self.min_p,
             "epsilon_cutoff": self.epsilon_cutoff,
             "repetition_penalty": self.repetition_penalty,
-            "seed": self.seed,
+            "seed": validate_request_seed(self.seed),
             "max_new_tokens": self.max_new_tokens,
             "presence_penalty": self.presence_penalty,
         }

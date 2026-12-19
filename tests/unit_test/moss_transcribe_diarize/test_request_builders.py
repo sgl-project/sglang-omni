@@ -721,3 +721,24 @@ def test_request_builder_uses_string_prompt_when_audio_is_supplied_separately() 
 
     assert processor.messages is not None
     assert processor.messages[0]["content"][1]["text"] == "custom diarization prompt"
+
+
+def test_request_builder_propagates_and_validates_sampling_seed() -> None:
+    request_builder = make_request_builder()
+
+    seeded = request_builder(
+        payload_with_inputs({"audios": [wav_bytes()]}, params={"seed": 42})
+    )
+    aliased = request_builder(
+        payload_with_inputs({"audios": [wav_bytes()]}, params={"sampling_seed": 29})
+    )
+    unseeded = request_builder(payload_with_inputs({"audios": [wav_bytes()]}))
+
+    assert seeded.req.sampling_params.sampling_seed == 42
+    assert aliased.req.sampling_params.sampling_seed == 29
+    assert unseeded.req.sampling_params.sampling_seed is None
+
+    with pytest.raises(ValueError, match="seed"):
+        request_builder(
+            payload_with_inputs({"audios": [wav_bytes()]}, params={"seed": "bad"})
+        )
