@@ -59,7 +59,13 @@ from scripts.docs_review.models import (
     ModelSettings,
     ReviewRequest,
 )
-from scripts.docs_review.replay import compare_runs, load_cases, load_run, run_replay
+from scripts.docs_review.replay import (
+    compare_runs,
+    load_cases,
+    load_run,
+    rescore_run,
+    run_replay,
+)
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
 from scripts.docs_review.transport import HttpChatSender
@@ -92,6 +98,20 @@ def run_command(argv: list[str] | None) -> int:
     add_replay_arguments(replay_parser)
     mine_parser = subcommands.add_parser("mine")
     add_mine_arguments(mine_parser)
+    rescore_parser = subcommands.add_parser("rescore")
+    rescore_parser.add_argument("--cases", required=True, type=Path)
+    rescore_parser.add_argument(
+        "--run", required=True, type=Path, help="Output directory of a replay run."
+    )
+    rescore_parser.add_argument(
+        "--latency-from",
+        type=Path,
+        help="An earlier run whose latencies to keep for cases the rescored run "
+        "served from cache.",
+    )
+    rescore_parser.add_argument("--output-directory", required=True, type=Path)
+    rescore_parser.add_argument("--precision-minimum", type=float, default=0.5)
+    rescore_parser.add_argument("--recall-minimum", type=float, default=0.5)
     split_parser = subcommands.add_parser("split")
     split_parser.add_argument("--cases", required=True, type=Path)
     split_parser.add_argument(
@@ -152,6 +172,8 @@ def run_command(argv: list[str] | None) -> int:
         return run_mine_command(parsed)
     elif parsed.command == "compare":
         return run_compare_command(parsed)
+    elif parsed.command == "rescore":
+        return run_rescore_command(parsed)
     elif parsed.command == "split":
         return run_split_command(parsed)
     elif parsed.command == "draft-labels":
@@ -412,6 +434,21 @@ def run_replay_command(parsed: argparse.Namespace) -> int:
 def judge_model(path: Path | None) -> HttpChatSender | None:
     settings = read_model(path)
     return HttpChatSender(settings) if settings is not None else None
+
+
+def run_rescore_command(parsed: argparse.Namespace) -> int:
+    rescore_run(
+        load_cases(parsed.cases),
+        parsed.run,
+        parsed.output_directory,
+        EvaluationThresholds(
+            precision_minimum=parsed.precision_minimum,
+            recall_minimum=parsed.recall_minimum,
+        ),
+        latency_from=parsed.latency_from,
+    )
+    print(parsed.output_directory / "replay.md")
+    return 0
 
 
 def run_split_command(parsed: argparse.Namespace) -> int:
