@@ -278,6 +278,48 @@ python -m scripts.review_docs compare --run replay-out-a --run replay-out-b \
   --output comparison.md
 ```
 
+## Baselines
+
+`baselines/<date>-<reviewer>-<config>/` keeps the summary of a reference
+run: `baseline.json` (model, settings, prompt and policy versions,
+matching, spend), `evaluation.json`, `cases.json` and `replay.md`. The
+endpoint URL is redacted and no API key is ever recorded. A new run is
+gated against it with
+
+```
+python -m scripts.review_docs compare --run scripts/docs_review/baselines/2026-12-19-main-20-rounds \
+  --run replay-out --output comparison.md
+```
+
+**2026-12-19, main reviewer (#5254), 20 rounds.** Model
+`deepseek-v4-1-flash-1017-new-eiqjko`, reasoning effort `low`, 8192
+output tokens, prompt `5e5a37e5`, policy `2026-12-14.1`, matching by
+file and lines. 192 of 193 cases completed; #4102 cannot be collected on
+Windows (its 2159 changed paths exceed the command-line limit) and was
+left out.
+
+| split | cases | defects | precision (95% interval) | recall (95% interval) | false positives per PR |
+| --- | --- | --- | --- | --- | --- |
+| holdout | 69 | 39 | 0.17 (0.10 to 0.28) | 0.28 (0.17 to 0.44) | 0.78 |
+| dev | 123 | 65 | 0.24 (0.16 to 0.33) | 0.35 (0.25 to 0.48) | 0.60 |
+
+3,711 model requests; median 81 s and p90 122 s per case; 149 of 192
+cases used all 20 rounds. 22 of the 34 caught defects were reported under
+the labeled rule, which is why matching does not require it. The judge,
+the same model as the reviewer, called 74 of the 126 unmatched findings
+real unlabeled defects; its figures are not quoted until people have
+reviewed those findings.
+
+To score the same run after labels change, without calling the model:
+
+```
+python -m scripts.review_docs rescore --cases scripts/docs_review/replay_cases \
+  --run replay-out --output-directory replay-rescored
+```
+
+`--latency-from` keeps the latencies of an earlier run for cases a rerun
+served from the ledger cache.
+
 ## Growing the dataset
 
 ```

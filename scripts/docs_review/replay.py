@@ -675,6 +675,28 @@ def run_replay(
             results = list(pool.map(run_one, cases))
     else:
         results = [run_one(case) for case in cases]
+    settings = model_settings.model_dump(mode="json") if model_settings else {}
+    return finish_run(
+        results,
+        output_directory,
+        thresholds,
+        settings,
+        require_rule=require_rule,
+        judged=judge is not None,
+        call_cost_cents=budget.call_cost_cents if budget else None,
+    )
+
+
+def finish_run(
+    results: list[CaseResult],
+    output_directory: Path,
+    thresholds: EvaluationThresholds,
+    settings: dict[str, object],
+    require_rule: bool,
+    judged: bool,
+    call_cost_cents: int | None = None,
+) -> ReplayRun:
+    """Score the results and write every output file of a run."""
     complete = [result for result in results if result.complete]
     samples = [result.sample for result in complete]
     evaluation = evaluate_samples(samples, thresholds)
@@ -684,7 +706,7 @@ def run_replay(
         )
         for split in SPLITS
     }
-    if judge is not None:
+    if judged:
         judged_evaluation: EvaluationReport | None = evaluate_samples(
             [r.judged_sample() for r in complete], thresholds
         )
@@ -703,17 +725,21 @@ def run_replay(
         + "\n",
         encoding="utf-8",
     )
+    # The visible materials of every sample are already in dataset.json;
+    # repeating them in each figure block made this file megabytes long.
+    slim = {"visible_material_by_sample"}
     evaluation_json: dict[str, object] = {
-        "total": evaluation.model_dump(mode="json"),
+        "total": evaluation.model_dump(mode="json", exclude=slim),
         "splits": {
-            split: report.model_dump(mode="json") for split, report in by_split.items()
+            split: report.model_dump(mode="json", exclude=slim)
+            for split, report in by_split.items()
         },
     }
     if judged_evaluation is not None:
         evaluation_json["judged"] = {
-            "total": judged_evaluation.model_dump(mode="json"),
+            "total": judged_evaluation.model_dump(mode="json", exclude=slim),
             "splits": {
-                split: report.model_dump(mode="json")
+                split: report.model_dump(mode="json", exclude=slim)
                 for split, report in judged_by_split.items()
             },
         }
@@ -726,8 +752,9 @@ def run_replay(
         json.dumps([result.summary() for result in results], indent=2) + "\n",
         encoding="utf-8",
     )
-    baseline = describe_baseline(results, model_settings)
+    baseline = describe_baseline(results, settings)
     baseline["matching"] = "file, lines and rule" if require_rule else "file and lines"
+    baseline["call_cost_cents"] = call_cost_cents
     (output_directory / "baseline.json").write_text(
         json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
     )
@@ -747,6 +774,126 @@ def run_replay(
     )
 
 
+def rescore_run(
+    cases: list[ReplayCase],
+    run_directory: Path,
+    output_directory: Path,
+    thresholds: EvaluationThresholds,
+    latency_from: Path | None = None,
+    require_rule: bool | None = None,
+) -> ReplayRun:
+    """Score a finished run's reports against the current labels.
+
+    No model is called. Use it after labels change, for example once a
+    person has reviewed the run's unmatched findings, so the same reviewer
+    output is scored against the corrected ground truth. Latency and
+    request counts come from the run, or from ``latency_from`` for cases
+    whose review there was not served from a cache. Matching follows the
+    run unless ``require_rule`` is given.
+    """
+    from scripts.docs_review.adjudicate import Judgement
+
+    baseline: object = json.loads(
+        (run_directory / "baseline.json").read_text(encoding="utf-8")
+    )
+    summary: object = json.loads(
+        (run_directory / "cases.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(baseline, dict) or not isinstance(summary, list):
+        raise ValueError(f"{run_directory}: not a replay output directory")
+    else:
+        pass
+    if require_rule is None:
+        require_rule = baseline.get("matching") == "file, lines and rule"
+    else:
+        pass
+    earlier: dict[str, dict[str, object]] = {}
+    if latency_from is not None:
+        raw: object = json.loads(
+            (latency_from / "cases.json").read_text(encoding="utf-8")
+        )
+        if isinstance(raw, list):
+            earlier = {str(entry["sample_id"]): entry for entry in raw}
+        else:
+            pass
+    else:
+        pass
+    by_id = {str(entry["sample_id"]): entry for entry in summary}
+    results: list[CaseResult] = []
+    judged = False
+    for case in cases:
+        entry = by_id.get(case.sample_id)
+        report_path = run_directory / case.sample_id / "report.json"
+        if entry is None or not report_path.exists():
+            continue
+        else:
+            pass
+        report = Report.model_validate_json(report_path.read_text(encoding="utf-8"))
+        predicted, matched, missed, extra, neutral, ignored = match_findings(
+            case, report.findings, require_rule
+        )
+        timing = earlier.get(case.sample_id, entry)
+        if timing.get("execution") != "complete":
+            timing = entry
+        else:
+            pass
+        judgements = {
+            str(key): Judgement.model_validate(value)
+            for key, value in dict(entry.get("judgements") or {}).items()
+        }
+        judged = judged or bool(judgements)
+        sample = EvaluationSample(
+            sample_id=case.sample_id,
+            review_cutoff_time=case.review_cutoff_time,
+            labeled_defects=[defect.labeled() for defect in case.defects],
+            predicted_defects=predicted,
+            materials=[
+                EvaluationMaterial(available_at=m.available_at, body=m.body)
+                for m in case.materials
+            ],
+        )
+        result = CaseResult(
+            case=case,
+            report=report,
+            sample=sample,
+            matched=matched,
+            missed=missed,
+            extra=extra,
+            neutral=neutral,
+            ignored=ignored,
+            latency_seconds=float(str(timing.get("latency_seconds") or 0.0)),
+            request_count=timing.get("request_count"),  # type: ignore[arg-type]
+            rule_agreed=[
+                defect.defect_id
+                for defect in case.defects
+                if defect.defect_id in matched
+                and any(
+                    defect.accepts(f) and defect.rule_agrees(f) for f in report.findings
+                )
+            ],
+            judgements=judgements,
+        )
+        result.judgements = {
+            key: judgement
+            for key, judgement in judgements.items()
+            if key in {finding_key(finding) for finding in result.extra}
+        }
+        write_case_output(output_directory / case.sample_id, result)
+        results.append(result)
+    output_directory.mkdir(parents=True, exist_ok=True)
+    settings = dict(baseline.get("model_settings") or {})
+    unit = baseline.get("call_cost_cents")
+    return finish_run(
+        results,
+        output_directory,
+        thresholds,
+        settings,
+        require_rule,
+        judged,
+        call_cost_cents=unit if isinstance(unit, int) else None,
+    )
+
+
 def write_case_output(directory: Path, result: CaseResult) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "report.json").write_text(
@@ -758,13 +905,16 @@ def write_case_output(directory: Path, result: CaseResult) -> None:
 
 
 def describe_baseline(
-    results: list[CaseResult], model_settings: ModelSettings | None
+    results: list[CaseResult], model_settings: ModelSettings | dict[str, object] | None
 ) -> dict[str, object]:
     """Name what produced the figures, so two runs can be told apart.
 
     The API key is read from the environment and never recorded.
     """
-    settings = model_settings.model_dump(mode="json") if model_settings else {}
+    if isinstance(model_settings, ModelSettings):
+        settings: dict[str, object] = model_settings.model_dump(mode="json")
+    else:
+        settings = dict(model_settings or {})
     settings.pop("api_key_environment_variable", None)
     complete = [result for result in results if result.complete]
     if complete:
@@ -779,8 +929,12 @@ def describe_baseline(
         "max_output_tokens": settings.get("max_output_tokens"),
         "reasoning_effort": settings.get("reasoning_effort"),
         "model_settings": settings,
-        "prompt_versions": sorted({r.report.prompt_version for r in results}),
-        "policy_versions": sorted({r.report.policy_version for r in results}),
+        "prompt_versions": sorted(
+            {r.report.prompt_version for r in results if r.report.prompt_version}
+        ),
+        "policy_versions": sorted(
+            {r.report.policy_version for r in results if r.report.policy_version}
+        ),
         "case_count": len(results),
         "complete_case_count": len(complete),
         "total_cost_cents": sum(r.report.usage_cost_cents for r in results),
@@ -823,8 +977,13 @@ def render_baseline(baseline: dict[str, object]) -> list[str]:
         assert isinstance(values, list)
         rendered = ", ".join(f"`{value}`" for value in values) or "-"
         versions.append(f"{label}: {rendered}")
+    unit = baseline.get("call_cost_cents")
+    if unit == 1:
+        spent = f"{baseline['total_cost_cents']} model requests"
+    else:
+        spent = f"cost {baseline['total_cost_cents']} estimated cents"
     cost = (
-        f"Cost {baseline['total_cost_cents']} cents, "
+        f"Spent {spent}, "
         f"wall time {baseline['total_latency_seconds']} s over "
         f"{baseline['case_count']} cases"
     )
@@ -1033,7 +1192,7 @@ def compare_runs(runs: list[RunRecord]) -> str:
     lines.append("")
     lines.append(
         "| Run | Split | Samples | Defects | Precision (95% interval) "
-        "| Recall (95% interval) | False positives per PR | Cost (cents) | Seconds |"
+        "| Recall (95% interval) | False positives per PR | Spend (budget units) | Seconds |"
     )
     lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for run in runs:

@@ -49,6 +49,7 @@ from scripts.docs_review.replay import (
     load_cases,
     load_run,
     match_findings,
+    rescore_run,
     run_replay,
 )
 from scripts.docs_review.transport import ReviewerError
@@ -1592,3 +1593,34 @@ def test_a_case_that_cannot_be_collected_is_incomplete_not_fatal(
     assert "1 of 2 replays completed" in (output / "replay.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_rescore_applies_new_labels_to_a_saved_run_without_the_model(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    port = make_finding(DOCS_MATCH_CODE, 9, 9, "port 8000")
+    case = make_case(base, head)
+    output, first = replay(tmp_path, [case], ScriptedReviewer([findings_json(port)]))
+    assert first.evaluation.false_positive_count == 1
+    assert first.evaluation.recall == 0.0
+    # A person confirms the finding: it becomes a labeled defect.
+    rows = export_findings(output, [case])
+    rows[0].decision = "defect"
+    apply_findings([case], rows, "replay-out/replay.md")
+
+    rescored = rescore_run(
+        [case],
+        output,
+        tmp_path / "rescored",
+        EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+    )
+
+    (result,) = rescored.results
+    assert result.matched == [f"f{rows[0].finding_id}"]
+    assert rescored.evaluation.false_positive_count == 0
+    assert rescored.evaluation.true_positive_count == 1
+    assert rescored.evaluation.false_negative_count == 1
+    assert result.latency_seconds == round(first.results[0].latency_seconds, 3)
+    assert (tmp_path / "rescored" / "replay.md").exists()
+    assert (tmp_path / "rescored" / "guide" / "report.json").exists()
