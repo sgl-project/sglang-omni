@@ -25,6 +25,8 @@ CODEC_WEIGHTS_FILE = "weights.pth"
 FRAMES_PER_SECOND = 25
 # note (XXXXRT666): reference audio is loudness-normalized to -16 LUFS before encoding, as in training
 REFERENCE_LOUDNESS_DB = -16.0
+# note (XXXXRT666): BS.1770 gates 400 ms blocks, so torchaudio refuses shorter clips; the original (audiotools) measures a clip under half a second zero-padded to half a second
+LOUDNESS_MIN_SECONDS = 0.5
 TAIL_WINDOW_FRAMES = 20
 # note (XXXXRT666): cuDNN builds its plans again for every decoder length (about 15 ms in bfloat16 on an H200, against 2.7 ms to decode a length it has seen), so a clip decodes zero-padded to a multiple of this many frames and is cut back; the padding changes the kept audio far less than bfloat16 does
 DECODE_FRAME_MULTIPLE = 16
@@ -387,8 +389,14 @@ class DACVAECodec(nn.Module):
 def normalize_reference_loudness(
     waveform: torch.Tensor, sample_rate: int
 ) -> torch.Tensor:
-    """Scale a mono float32 waveform (samples,) to the reference loudness and keep its peak within 1."""
-    loudness = float(torchaudio.functional.loudness(waveform[None], sample_rate))
+    """Scale a mono float32 waveform (samples,) to the reference loudness and keep its peak within 1; a clip under half a second is measured zero-padded to half a second."""
+    min_samples = int(LOUDNESS_MIN_SECONDS * sample_rate)
+    measured = (
+        F.pad(waveform, (0, min_samples - waveform.numel()))
+        if waveform.numel() < min_samples
+        else waveform
+    )
+    loudness = float(torchaudio.functional.loudness(measured[None], sample_rate))
     if math.isfinite(loudness):
         waveform = waveform * 10.0 ** ((REFERENCE_LOUDNESS_DB - loudness) / 20.0)
     else:

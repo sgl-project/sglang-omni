@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import torch
 
-from sglang_omni.models.irodori_tts.codec import DECODE_FRAME_MULTIPLE, DACVAECodec
+from sglang_omni.models.irodori_tts.codec import (
+    DECODE_FRAME_MULTIPLE,
+    DACVAECodec,
+    normalize_reference_loudness,
+)
 
 
 def tiny_codec() -> DACVAECodec:
@@ -53,3 +57,13 @@ def test_a_clip_decodes_padded_and_is_cut_back_to_its_length() -> None:
     # note (XXXXRT666): the padding reaches back only as far as the decoder's receptive field, under 30 frames for this codec
     head = (frames - 30) * codec.hop_length
     torch.testing.assert_close(clip[:head], exact[:head], atol=1e-5, rtol=1e-4)
+
+
+def test_a_clip_shorter_than_one_loudness_block_is_still_normalized() -> None:
+    sample_rate = 48000
+    time = torch.arange(sample_rate // 5) / sample_rate
+    clip = 0.01 * torch.sin(2 * torch.pi * 220 * time)
+    normalized = normalize_reference_loudness(clip, sample_rate)
+    assert normalized.shape == clip.shape
+    assert torch.isfinite(normalized).all()
+    assert 1.0 >= normalized.abs().max() > clip.abs().max()
