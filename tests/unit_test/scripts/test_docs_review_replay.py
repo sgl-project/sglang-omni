@@ -432,6 +432,7 @@ def test_the_summary_names_the_model_and_prompt_as_the_baseline(
         max_output_tokens=4096,
         api_key_environment_variable="REVIEWER_API_KEY",
         reasoning_effort="high",
+        max_tool_rounds=20,
     )
 
     output, run = replay(tmp_path, [make_case(base, head)], reviewer, settings)
@@ -712,23 +713,31 @@ def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
             assert defect.kind != "unadjudicated", (case.sample_id, defect.defect_id)
             assert defect.rule_id is None or defect.rule_id in RULE_IDS
             assert set(defect.accepted_rule_ids) <= RULE_IDS
-            assert defect.file_path.endswith((".md", ".rst", ".mdx"))
+            # A skip only records a reviewed false positive, which may sit on any file.
+            if defect.kind != "skip":
+                assert defect.file_path.endswith(
+                    (".md", ".rst", ".mdx")
+                ), defect.defect_id
+            else:
+                pass
             if defect.kind == "defect":
                 assert defect.rule_id is not None, (case.sample_id, defect.defect_id)
                 assert defect.note, (case.sample_id, defect.defect_id)
             else:
                 pass
-            assert defect.defect_id[0] in "cfp" or defect.defect_id in {
+            # c: review comment, f: adjudicated finding, p: probe,
+            # k: control verification, g: ground-truth integrity review.
+            assert defect.defect_id[0] in "cfpkg" or defect.defect_id in {
                 "wheel-lacks-launch-yaml"
             }, defect.defect_id
-            if defect.defect_id[0] in "cfp":
+            if defect.defect_id[0] in "cfpkg":
                 assert defect.source.startswith("https://github.com/"), defect.defect_id
             else:
                 pass
-    assert [d.defect_id for d in by_id["fish-s2pro-wheel-config"].labeled_defects] == [
-        "wheel-lacks-launch-yaml"
-    ]
-    assert by_id["qwen3-tts-shared-usage-links"].labeled_defects == []
+    # The seed labels stay; later versions may add reviewed findings next to them.
+    seed = by_id["fish-s2pro-wheel-config"].labeled_defects
+    assert seed[0].defect_id == "wheel-lacks-launch-yaml"
+    assert by_id["qwen3-tts-shared-usage-links"].defects == []
 
 
 def test_cli_replay_without_a_model_reports_every_case_incomplete(
@@ -2053,3 +2062,33 @@ def test_export_xlsx_writes_every_sheet(tmp_path: Path) -> None:
     ]
     truth = list(book["Ground Truth"].iter_rows(values_only=True))
     assert truth[1][7] == "docs/cookbook/guide.md:20-21"
+
+
+def test_reviewed_commits_do_not_contain_the_benchmark_answers() -> None:
+    """The reviewer reads its commit through git; that tree must not hold labels or baselines."""
+    leaked = []
+    for case in load_cases(CASES_PATH):
+        present = subprocess.run(
+            ["git", "cat-file", "-e", case.head_commit_sha],
+            cwd=REPO_ROOT,
+            capture_output=True,
+        )
+        if present.returncode != 0:
+            continue
+        listed = subprocess.run(
+            [
+                "git",
+                "ls-tree",
+                "-d",
+                "--name-only",
+                case.head_commit_sha,
+                "scripts/docs_review/replay_cases",
+                "scripts/docs_review/baselines",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if listed.stdout.strip():
+            leaked.append(case.sample_id)
+    assert leaked == []
