@@ -289,10 +289,15 @@ def create_decoder_executor(
             waveforms = clip_waveforms(clips)
             joined = torch.cat(waveforms)
             if stream is not None:
+                # note (XXXXRT666): both copies go to pinned memory before one wait; copying the end frames into pageable memory held a driver lock while the GPU caught up, which stalled the generation thread's event creation for up to 96 ms at concurrency 32
                 host_joined = torch.empty_like(joined, device="cpu", pin_memory=True)
                 host_joined.copy_(joined, non_blocking=True)
-                end_frame_list = end_frames.tolist()
+                host_end_frames = torch.empty_like(
+                    end_frames, device="cpu", pin_memory=True
+                )
+                host_end_frames.copy_(end_frames, non_blocking=True)
                 stream.synchronize()
+                end_frame_list = host_end_frames.tolist()
             else:
                 host_joined = joined.cpu()
                 end_frame_list = end_frames.tolist()

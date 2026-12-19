@@ -86,6 +86,18 @@ class EncodedBatch:
     duration_mask: torch.Tensor
 
 
+def host_values(values: torch.Tensor) -> list:
+    """A device tensor's values on the host, copied through pinned memory with the stream waited on afterwards."""
+    if values.device.type != "cuda":
+        return values.tolist()
+    else:
+        # note (XXXXRT666): a copy into pageable memory waits for the GPU inside the driver while holding a lock, so the other stage threads' event creation and kernel loading stall with it (up to 96 ms each at concurrency 32)
+        host = torch.empty(values.shape, dtype=values.dtype, pin_memory=True)
+        host.copy_(values, non_blocking=True)
+        torch.cuda.current_stream(values.device).synchronize()
+        return host.tolist()
+
+
 def host_token_rows(
     rows: list[list[int]], pad_id: int
 ) -> tuple[torch.Tensor, torch.Tensor, list[int]]:
@@ -445,9 +457,13 @@ class LatentGenerator:
     ) -> list[float]:
         """The Duration Predictor's frame estimate per request, before duration_scale; zeros when every request sets seconds."""
         if any(request.parameters.seconds is None for request in requests):
-            return self.model.predict_frames(
-                encoded.duration_conditions, encoded.duration_ids, encoded.duration_mask
-            ).tolist()
+            return host_values(
+                self.model.predict_frames(
+                    encoded.duration_conditions,
+                    encoded.duration_ids,
+                    encoded.duration_mask,
+                )
+            )
         else:
             return [0.0] * len(requests)
 

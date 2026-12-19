@@ -17,6 +17,7 @@ from sglang_omni.models.irodori_tts.generator import (
     GeneratedSpeech,
     LatentGenerator,
     PreparedFlow,
+    host_values,
 )
 from sglang_omni.models.irodori_tts.request import IrodoriRequest, IrodoriUtterance
 from sglang_omni.models.irodori_tts.sampler import FlowBatcher
@@ -218,7 +219,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
     ) -> None:
         """Queue the chunks after the first, ahead of other requests, with the first chunk's speech as their voice."""
         frame_count = torch.tensor([latents.shape[0]], device=latents.device)
-        speech_frames = int(speech_end_frames(latents[None], frame_count)[0])
+        (speech_frames,) = host_values(speech_end_frames(latents[None], frame_count))
         voice = latents[: max(1, speech_frames)]
         jobs = [
             ChunkJob(
