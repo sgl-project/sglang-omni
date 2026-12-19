@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -219,6 +220,7 @@ console.log(JSON.stringify({
 """
 
 
+@unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self) -> dict:
         html = CLIENT_HTML.read_text(encoding="utf-8")
