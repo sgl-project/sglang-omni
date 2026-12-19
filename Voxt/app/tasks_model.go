@@ -37,10 +37,15 @@ func taskModelLabel(m settings.TaskModel) string {
 	if m.Provider == "" {
 		return "DeepSeek · " + harness.TaskModel
 	}
-	return m.Model + " · " + lookupService(local.LLM, m.Provider).name
+	name := setupName(local.LLM, settings.Provider{ID: m.Provider, Model: m.Model})
+	if m.Provider == taskKeyProvider && m.Model == harness.TaskModel {
+		// The built-in route and the saved setup can share a name.
+		return i18n.T("%s · Configured", name)
+	}
+	return name
 }
 
-const addTaskModel = "add-custom"
+const addTaskModel = "add-model"
 
 func (a *app) taskModelOptions(firstRun bool) []settingsLanguageViewState {
 	label := taskModelLabel(settings.TaskModel{})
@@ -50,17 +55,9 @@ func (a *app) taskModelOptions(firstRun bool) []settingsLanguageViewState {
 	options := []settingsLanguageViewState{{Label: label}}
 	ready := providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) })
 	for _, p := range ready {
-		if model, ok := taskModelOf(p); ok {
-			label := taskModelLabel(model)
-			// Keep service names when several providers may serve the same model.
-			if firstRun && len(ready) == 1 {
-				label = i18n.T("%s · Configured", model.Model)
-			}
-			options = append(options, settingsLanguageViewState{Code: p.ID, Label: label})
+		if m, ok := taskModelOf(p); ok {
+			options = append(options, settingsLanguageViewState{Code: p.ID, Label: taskModelLabel(m)})
 		}
-	}
-	if firstRun {
-		options = append(options, settingsLanguageViewState{Code: addTaskModel, Label: i18n.T("Add another model…")})
 	}
 	return options
 }
@@ -69,13 +66,11 @@ func (a *app) chooseTaskModel(id string) {
 	if a.tasksBusy() {
 		return
 	}
-	switch id {
-	case "":
+	switch {
+	case id == "" && a.tasks.noKey && a.prefs.Features.TaskModel.Provider == "":
 		a.fixTask("", taskFixKey)
-	case addTaskModel:
-		a.panelOpenMain()
-		a.addCustomProvider()
-		a.provDlg.forTasks = true
+	case id == addTaskModel:
+		a.fixTask("", taskFixService)
 	default:
 		a.setTaskModel(id)
 	}
@@ -110,9 +105,11 @@ func (a *app) setTaskModel(id string) {
 func (a *app) taskModelInput(in *tasksViewStateInput) {
 	in.ModelProblem = a.taskModelProblem(a.task(in.To))
 	if m := a.prefs.Features.TaskModel; m.Provider != "" {
-		in.Model = m.Model + " (" + m.BaseURL + ")"
-	} else if in.NoKey && in.To == "" && in.ModelProblem == nil && !a.tasksBusy() {
-		in.Models = a.taskModelOptions(true)
+		in.Model, in.Address = m.Model, m.BaseURL
+	}
+	if in.To == "" && !in.Missing && in.ModelProblem == nil && !a.tasksBusy() {
+		in.ModelLabel = taskModelLabel(a.prefs.Features.TaskModel)
+		in.Models = append(a.taskModelOptions(in.NoKey && in.Model == ""), settingsLanguageViewState{Code: addTaskModel, Label: i18n.T("Add another model…")})
 	}
 }
 

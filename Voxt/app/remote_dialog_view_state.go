@@ -197,7 +197,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		case d.key == "" && input.KeySpaced:
 			state.Key.Warning = translator.T("The saved key has a space or line break in it, so the service refuses it. Paste the key again.")
 		}
-		if d.forTasks && d.id == taskKeyProvider {
+		if d.taskKeyOnly {
 			state.TaskKey = true
 			state.Subtitle = translator.T("Tasks · %s", harness.TaskModel)
 			state.What = translator.T("Save your DeepSeek key to return to your draft.")
@@ -228,10 +228,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		}
 		state.Endpoint = &remoteEndpointViewState{Info: endpointInfo, Placeholder: placeholder}
 	}
-	if d.forTasks {
-		state.Name = translator.T("Add another model")
-		state.What = translator.T("Use an OpenAI-compatible Chat Completions service with streaming and tool calls. Saving adds it to Language models and selects it for Tasks.")
-	} else if d.kind == local.LLM && !sv.signIn {
+	if d.kind == local.LLM && !sv.signIn {
 		generation := buildRemoteGenerationViewState(translator, d.gen, input.Capabilities)
 		state.Generation = &generation
 	}

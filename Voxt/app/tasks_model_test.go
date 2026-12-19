@@ -39,7 +39,7 @@ func TestTaskModelSelection(t *testing.T) {
 	}
 	a.settingsOpen = false
 	frames(tt)
-	if !has(tt, "https://example.org/v1") || !has(tt, "Got it") {
+	if !has(tt, "https://example.org/v1") || !has(tt, "Other changes need your approval") || !has(tt, "Got it") {
 		t.Fatal("the destination must be visible before sending")
 	}
 	a.sendTask()
@@ -106,6 +106,9 @@ func TestTaskModelChangedAddress(t *testing.T) {
 		}
 	}
 	a.setTaskModel("")
+	if taskModelLabel(settings.TaskModel{Provider: taskKeyProvider, Model: harness.TaskModel}) == taskModelLabel(settings.TaskModel{}) {
+		t.Fatal("saved DeepSeek setup is indistinguishable from the built-in route")
+	}
 	p.ID = "deepseek"
 	a.updateSettings(func(s *settings.Settings) { providers.Put(s, p) })
 	a.fixTask("", taskFixTold)
@@ -163,7 +166,10 @@ func TestTaskModelFromDraft(t *testing.T) {
 	a.tasksShown()
 	a.tasksUI.draft = "read notes"
 	click(t, tt, "Choose task model")
-	click(t, tt, "example/chat · Configured")
+	click(t, tt, setupName(local.LLM, p))
+	if !hasExact(tt, "The model must support streaming and tool calls.") {
+		t.Fatal("missing short task model hint")
+	}
 	if a.prefs.Features.TaskModel.Provider != p.ID || a.tasks.noKey || a.provDlg.open || !has(tt, p.Endpoint) || !has(tt, "Got it") || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatal("selecting a configured model should keep the draft and ask before sending")
 	}
@@ -174,36 +180,67 @@ func TestTaskModelAddFromDraft(t *testing.T) {
 	a.keys = &memKeys{m: map[string]string{}}
 	a.tasksShown()
 	a.tasksUI.draft = "read notes"
-	open := func() {
-		click(t, tt, "Choose task model")
-		click(t, tt, "Add another model…")
-		if !a.provDlg.open || !has(tt, "Model ID") || !has(tt, "Address") || !has(tt, "API key") || !has(tt, "streaming and tool calls") {
-			t.Fatalf("missing task model setup: %q", tt.Texts())
-		}
+	click(t, tt, "Choose task model")
+	click(t, tt, "Add another model…")
+	if a.shownPath() != remotePath || a.provDlg.open || !has(tt, "OpenAI Chat Completions API, streaming and tool calls") {
+		t.Fatalf("expected Language models with task requirements: %q", tt.Texts())
 	}
-	open()
-	a.provDlg.key = "discard"
-	click(t, tt, "Cancel")
-	if a.shownPath() != tasksPath || a.tasksUI.draft != "read notes" || len(a.prefs.Providers.LLM) != 0 {
-		t.Fatal("cancel changed the draft or saved a service")
-	}
-	open()
+	scrollSettingsToText(tt, "OpenAI")
+	clickControl(t, tt, "OpenAI")
 	d := &a.provDlg
-	id := d.id
-	d.endpoint, d.customModel, d.key = "http://example.org/v1", "example/chat", "new-key"
-	click(t, tt, "Save")
-	if !d.open || d.err == "" || a.taskKey(settings.TaskModel{Provider: id}) == "new-key" {
-		t.Fatal("unsafe address accepted")
+	if !d.open || d.id != "openai" || d.model == "" || d.model == otherModel() {
+		t.Fatalf("missing preset: %q %q %q", d.id, d.model, d.endpoint)
 	}
-	d.endpoint = "https://example.org/v1"
+	model := d.model
+	const endpoint = "https://api.openai.com/v1"
+	d.key = "new-key"
 	click(t, tt, "Save")
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
+	if a.shownPath() != tasksPath || a.prefs.Features.TaskModel.Provider != "" || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+		t.Fatal("saving a service changed the task or lost its draft")
+	}
+	click(t, tt, "Choose task model")
+	click(t, tt, "OpenAI · "+model)
 	m := a.prefs.Features.TaskModel
-	if d.open || a.shownPath() != tasksPath || m.Provider != id || m.Model != "example/chat" || a.taskKey(m) != "new-key" || a.prefs.Features.TaskTold || !has(tt, "Got it") || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
-		t.Fatalf("saved model or draft: %v %q", m, tt.Texts())
+	if m.Provider != "openai" || m.Model != model || m.BaseURL != endpoint || a.prefs.Features.TaskTold || !has(tt, "Got it") || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+		t.Fatalf("selected model or draft: %v %q", m, tt.Texts())
 	}
 	click(t, tt, "Got it")
 	click(t, tt, "Send")
-	if len(*runs) != 1 || (*runs)[0].cfg.BaseURL != "https://example.org/v1" || !slices.Equal((*runs)[0].cfg.Env, []string{harness.CompatibleKeyEnv + "=new-key"}) {
+	if len(*runs) != 1 || (*runs)[0].cfg.BaseURL != endpoint || !slices.Equal((*runs)[0].cfg.Env, []string{harness.CompatibleKeyEnv + "=new-key"}) {
 		t.Fatal("first task used the wrong service or key")
+	}
+}
+
+func TestTaskModelSwitchFromDraft(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	first := settings.Provider{ID: "custom", Endpoint: "http://localhost:9000/v1", Model: "local-model"}
+	second := settings.Provider{ID: "custom-2", Endpoint: "http://localhost:9001/v1", Model: first.Model}
+	a.updateSettings(func(s *settings.Settings) {
+		providers.Put(s, first)
+		providers.Put(s, second)
+	})
+	a.navigate("/home")
+	a.navigate(remotePath)
+	frames(tt)
+	if has(tt, "Task models must support") {
+		t.Fatal("task requirements leaked into ordinary Language models settings")
+	}
+	a.navigate(tasksPath)
+	a.tasksUI.draft = "read notes"
+	frames(tt)
+	clickControl(t, tt, "Choose task model")
+	if !has(tt, setupName(local.LLM, first)) || !has(tt, setupName(local.LLM, second)) || !has(tt, "Add another model…") {
+		t.Fatalf("missing models: %q", tt.Texts())
+	}
+	click(t, tt, setupName(local.LLM, second))
+	if a.prefs.Features.TaskModel.Provider != second.ID || a.tasksPageModel(a.now()).ModelLabel != setupName(local.LLM, second) || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+		t.Fatal("same-named models must preserve the selected service and draft")
+	}
+	clickControl(t, tt, "Choose task model")
+	click(t, tt, "Add another model…")
+	if a.shownPath() != remotePath || a.provDlg.open || a.tasksUI.draft != "read notes" {
+		t.Fatal("add should open Language models without changing the draft")
 	}
 }

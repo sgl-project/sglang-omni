@@ -58,7 +58,7 @@ func (a *app) fixTask(id, action string) {
 	case taskFixKey:
 		a.panelOpenMain()
 		a.openProviderDialog(local.LLM, taskKeyProvider)
-		a.provDlg.forTasks = true
+		a.provDlg.taskKeyOnly = true
 	case taskFixTold:
 		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
 	case taskFixFolder:

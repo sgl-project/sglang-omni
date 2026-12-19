@@ -326,9 +326,8 @@ func TestTasksPageBackup(t *testing.T) {
 }
 
 // TestTasksPageAsksFirst: the page's line leads to Settings → Tasks, the
-// one place of its switch. Off, a task runs without
-// asking; on, the line says so, the next one asks, and its request is
-// shown whole and answered once.
+// one place of its switch. When enabled, the next task asks and its
+// request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Change…")
@@ -347,7 +346,7 @@ func TestTasksPageAsksFirst(t *testing.T) {
 	}
 	a.settingsOpen = false
 	frames(tt)
-	if !a.prefs.Features.TaskAsk || !has(tt, "· Asks before changing other files") {
+	if !a.prefs.Features.TaskAsk || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
 		t.Fatalf("the switch: %+v, %q", a.prefs.Features, tt.Texts())
 	}
 	item := send(t, a, tt, "write a file")

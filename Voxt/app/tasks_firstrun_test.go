@@ -82,7 +82,7 @@ func TestTasksFirstRun(t *testing.T) {
 	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
-	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "No shortcut · ~/Voxt Tasks · Asks before changing other files" {
+	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "Task folder: ~/Voxt Tasks" {
 		t.Errorf("examples %q, no keys %v, hint %q, settings %q", view.Examples, view.NoKeys, view.Hint, view.Settings)
 	}
 
@@ -120,7 +120,7 @@ func TestTasksFirstRun(t *testing.T) {
 	}
 	// Choose the destination before showing the file access notice.
 	view = a.tasksPageModel(time.Now())
-	if b := blockTexts(view); len(b) != 1 || b[0] != "Choose a model to run tasks. You can use one you’ve already set up. [Choose task model]" {
+	if b := blockTexts(view); len(b) != 1 || b[0] != "The model must support streaming and tool calls. [Choose task model]" {
 		t.Fatalf("after the setup: %q", b)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
@@ -358,6 +358,10 @@ func TestTasksExperimentalSwitch(t *testing.T) {
 	click(t, tt, "Open Tasks")
 	if a.shownPath() != tasksPath {
 		t.Fatal("could not start setup from Experimental")
+	}
+	view := a.tasksPageModel(time.Now())
+	if view.Hint == "" || view.Settings != "Task folder: "+homeShort(a.tasksDir(), a.homeDir) {
+		t.Fatalf("show the shortcut only in the composer: %q, %q", view.Hint, view.Settings)
 	}
 	a.navigate("/settings/experimental")
 	frames(tt)
