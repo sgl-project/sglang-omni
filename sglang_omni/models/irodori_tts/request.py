@@ -32,7 +32,11 @@ from sglang_omni.models.irodori_tts.text import (
 )
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.serve.protocol import CreateSpeechRequest
-from sglang_omni.serve.speech_service import SpeechRequestValidator
+from sglang_omni.serve.speech_service import (
+    SpeechRequestUpdates,
+    SpeechRequestValidator,
+    media_reference_from_descriptor,
+)
 from sglang_omni.utils.audio import audio_fingerprint, load_audio
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
@@ -51,6 +55,7 @@ MAX_TEXT_CHUNKS = 512
 REFERENCE_AUDIO_CACHE_ENTRIES = 64
 # note (XXXXRT666): the original encodes all the preceding audio and keeps its last max_prefix_frames frames; encoding only the end plus this margin gives the kept frames their left context without encoding minutes of audio
 CONTINUATION_MARGIN_FRAMES = FRAMES_PER_SECOND
+CONTINUATION_AUDIO_PARAMETER = "stage_params.generation.continuation_audio"
 
 
 class GenerationParameters(BaseModel):
@@ -458,7 +463,31 @@ class IrodoriPreprocessor:
 
 
 class IrodoriSpeechRequestValidator(SpeechRequestValidator):
-    """The model applies speed through its predicted duration, so the encoder must not stretch the waveform again."""
+    """The speech API validator, except that the preceding audio of a continuation passes the reference audio checks and the encoder keeps the model's pace."""
+
+    def prepare_generation_updates(
+        self, request: CreateSpeechRequest
+    ) -> SpeechRequestUpdates:
+        """The base updates, and continuation_audio checked against the media policy and size cap of ref_audio, then lowered like it."""
+        updates = super().prepare_generation_updates(request)
+        stage_parameters = request.stage_params or {}
+        generation = stage_parameters.get("generation") or {}
+        source = generation.get("continuation_audio")
+        if isinstance(source, str) and source:
+            descriptor = self.load_media_reference_descriptor(
+                source, param=CONTINUATION_AUDIO_PARAMETER
+            )
+            updates["stage_params"] = {
+                **stage_parameters,
+                "generation": {
+                    **generation,
+                    "continuation_audio": media_reference_from_descriptor(descriptor),
+                },
+            }
+        else:
+            pass
+        return updates
 
     def resolve_encode_speed(self, request: CreateSpeechRequest) -> float:
+        """The model applies speed through its predicted duration, so the encoder must not stretch the waveform again."""
         return 1.0

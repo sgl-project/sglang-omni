@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 import numpy as np
@@ -12,9 +13,12 @@ from sglang_omni.models.irodori_tts.request import (
     CONTINUATION_MARGIN_FRAMES,
     STYLE_CAPTION_PREFIX,
     IrodoriPreprocessor,
+    IrodoriSpeechRequestValidator,
     IrodoriUtterance,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.serve.protocol import CreateSpeechRequest
+from sglang_omni.serve.speech_errors import SpeechAPIError
 from tests.unit_test.irodori_tts.tiny import tiny_parsed_config
 
 
@@ -177,3 +181,45 @@ def test_a_continuation_needs_its_audio_and_transcript(
 ) -> None:
     with pytest.raises(ValueError, match="Irodori-TTS request:.*continuation"):
         preprocess("テスト", stage_params={"generation": generation})
+
+
+def speech_request(continuation_audio: str) -> CreateSpeechRequest:
+    return CreateSpeechRequest(
+        input="テスト",
+        stage_params={
+            "generation": {
+                "original_text": "昨日は曇り。",
+                "continuation_audio": continuation_audio,
+            }
+        },
+    )
+
+
+def test_continuation_audio_passes_the_reference_audio_media_checks(
+    tmp_path: Path,
+) -> None:
+    allowed = tmp_path / "media"
+    allowed.mkdir()
+    inside = allowed / "before.wav"
+    inside.write_bytes(b"RIFF")
+    outside = tmp_path / "secret.wav"
+    outside.write_bytes(b"RIFF")
+    validator = IrodoriSpeechRequestValidator(
+        default_model="irodori",
+        allowed_local_media_path=allowed,
+        allowed_media_domains=["example.com"],
+    )
+    prepared = validator.prepare_request(speech_request(str(inside)))
+    assert prepared.stage_params is not None
+    generation = prepared.stage_params["generation"]
+    assert generation["continuation_audio"] == str(inside.resolve())
+    assert generation["original_text"] == "昨日は曇り。"
+    encoded = base64.b64encode(b"RIFF").decode()
+    data_uri = f"data:audio/wav;base64,{encoded}"
+    prepared = validator.prepare_request(speech_request(data_uri))
+    assert prepared.stage_params is not None
+    assert prepared.stage_params["generation"]["continuation_audio"] == data_uri
+    for source in (str(outside), "https://other.invalid/a.wav"):
+        with pytest.raises(SpeechAPIError) as raised:
+            validator.prepare_request(speech_request(source))
+        assert raised.value.param == "stage_params.generation.continuation_audio"
