@@ -5324,6 +5324,7 @@ def test_an_abort_cancels_a_queued_early_request_build(monkeypatch) -> None:
 
 
 def allow_weight_updates(scheduler: OmniScheduler, update_weights_from_disk) -> None:
+    scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
         update_weights_from_disk=update_weights_from_disk
     )
