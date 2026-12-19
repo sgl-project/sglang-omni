@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
+from gateway import bar as bar_module
 from gateway import server
 from gateway.bar import (
     BAR_HEIGHT,
@@ -210,6 +211,16 @@ def test_the_status_line_follows_the_agent(
 ) -> None:
     view = last_view(events)
     assert (view.phase, view.status) == (phase, status)
+
+
+def test_without_steps_a_screen_task_keeps_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bar_module, "SHOW_STEPS", False)
+    view = last_view([LOOK, CLICK, CLICK])
+    assert (view.phase, view.status) == (Phase.WORKING, "Looking at the screen…")
+    done = last_view([LOOK, CLICK, {"type": "done", "answer": "Sent"}])
+    assert (done.phase, done.status) == (Phase.IDLE, "✓ Sent")
 
 
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
