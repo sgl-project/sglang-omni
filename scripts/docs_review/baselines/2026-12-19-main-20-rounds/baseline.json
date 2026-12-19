@@ -23,5 +23,9 @@
   "total_latency_seconds": 16628.891,
   "mean_latency_seconds": 86.609,
   "matching": "file and lines",
-  "call_cost_cents": 1
+  "call_cost_cents": 1,
+  "dataset": {
+    "version": "v1",
+    "cases_sha256": "46debc065142d8e9a0719c2814d7720e66b8f6541ab6e3e78f050ae5fe18be13"
+  }
 }

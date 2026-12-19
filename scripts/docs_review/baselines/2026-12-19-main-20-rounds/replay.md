@@ -6,6 +6,7 @@ Model `deepseek-v4-1-flash-1017-new-eiqjko` at `<private OpenAI-compatible endpo
 
 Prompt: `5e5a37e523a5b679c7832532afc921cddf6e88a8a776897a2821a88eb2d9817c`
 Policy: `2026-12-14.1`
+Dataset: `v1` (46debc065142)
 
 Spent 3711 model requests, wall time 16628.891 s over 193 cases, 86.609 s per complete case.
 
