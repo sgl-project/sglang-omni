@@ -64,7 +64,7 @@ class GenerationParameters(BaseModel):
     original_text and continuation_audio together make a continuation: the input text is spoken after the audio, whose transcript is original_text, and only the new speech is returned.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     voice_caption: str | None = None
     original_text: str | None = None

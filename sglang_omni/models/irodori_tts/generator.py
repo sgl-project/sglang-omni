@@ -462,18 +462,17 @@ class LatentGenerator:
                 else 0
             )
             max_samples = max_frames * hop_length
+            # note (XXXXRT666): lengths are capped while still floats, so a huge seconds or duration_scale cannot overflow the integer conversion
             if request.parameters.seconds is not None:
-                kept = min(
-                    max_samples,
-                    max(
-                        min_samples, int(request.parameters.seconds * CODEC_SAMPLE_RATE)
-                    ),
-                )
+                requested = request.parameters.seconds * CODEC_SAMPLE_RATE
+                kept = max(min_samples, int(min(requested, max_samples)))
                 frames.append(math.ceil(kept / hop_length))
                 samples.append(kept)
             else:
-                count = round(predicted_frames * request.parameters.duration_scale)
-                count = min(max_frames, max(math.ceil(min_samples / hop_length), count))
+                scaled = predicted_frames * request.parameters.duration_scale
+                count = max(
+                    math.ceil(min_samples / hop_length), round(min(scaled, max_frames))
+                )
                 frames.append(count)
                 samples.append(count * hop_length)
         return frames, samples

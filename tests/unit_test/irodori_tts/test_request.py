@@ -72,6 +72,16 @@ def test_speed_and_instructions_map_to_duration_and_style() -> None:
             "num_steps|greater",
         ),
         (
+            "テスト",
+            {"stage_params": {"generation": {"seconds": float("inf")}}},
+            "finite",
+        ),
+        (
+            "テスト",
+            {"stage_params": {"generation": {"duration_scale": float("nan")}}},
+            "finite",
+        ),
+        (
             {"text": "テスト", "references": [{"audio_path": "/a.wav"}]},
             {"stage_params": {"generation": {"voice_caption": "男性"}}},
             "voice caption cannot be combined",

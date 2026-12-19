@@ -408,3 +408,20 @@ def test_the_duration_predictor_reads_only_the_new_text_of_a_continuation() -> N
     batch = [plain, continued]
     frames, _ = generator.target_lengths(batch, generator.conditions(batch))
     assert frames[1] == min(frames[0], config.max_clip_frames - config.min_frames)
+
+
+def test_huge_lengths_are_capped_at_one_clip_instead_of_overflowing() -> None:
+    model = tiny_model()
+    config = model.config
+    generator = LatentGenerator(
+        model, FrameCodec(config.latent_dim), config, pad_id=3, device=CPU
+    )
+    fixed = request([1, 12, 13, 14], seconds=1e308, seed=7)
+    scaled = dataclasses.replace(
+        request([1, 12, 13, 14], seconds=1.0, seed=8),
+        parameters=GenerationParameters(duration_scale=1e308),
+    )
+    batch = [fixed, scaled]
+    frames, samples = generator.target_lengths(batch, generator.conditions(batch))
+    assert frames == [config.max_clip_frames, config.max_clip_frames]
+    assert samples == [config.max_clip_frames * FrameCodec.hop_length] * 2
