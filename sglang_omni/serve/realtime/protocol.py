@@ -36,6 +36,7 @@ from sglang_omni.serve.realtime.schema import (
     AudioAppendEvent,
     ConversationItemCreateEvent,
     ConversationItemTruncateEvent,
+    FunctionCallOutputItem,
     ImageAppendEvent,
     SessionUpdateEvent,
 )
@@ -271,7 +272,11 @@ class SharedRealtimeSession:
         elif isinstance(event, ConversationItemTruncateEvent):
             await self.runtime.truncate(event.item_id, event.audio_end_ms)
         elif isinstance(event, ConversationItemCreateEvent):
-            await self.runtime.answer_call(event.item.call_id, event.item.output)
+            if isinstance(event.item, FunctionCallOutputItem):
+                await self.runtime.answer_call(event.item.call_id, event.item.output)
+            else:
+                text = "\n".join(part.text for part in event.item.content)
+                await self.runtime.create_item(event.item.role, text)
         elif event.type == "sglang.input_audio.end":
             await self.runtime.end(event.event_id)
         elif event.type == "session.close":

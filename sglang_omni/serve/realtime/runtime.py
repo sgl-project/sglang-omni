@@ -11,6 +11,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from dataclasses import replace
+from typing import Literal
 
 from sglang_omni.admission import (
     ContextExhaustedError,
@@ -530,6 +531,14 @@ class SessionRuntime:
             self.require_open()
             assert self.adapter is not None
             await self.adapter.answer_call(call_id, output)
+            self.mark_activity()
+
+    async def create_item(self, role: Literal["user", "system"], text: str) -> None:
+        """Inject a text message into the open session."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            await self.adapter.create_item(role, text)
             self.mark_activity()
 
     async def commit(self) -> None:
