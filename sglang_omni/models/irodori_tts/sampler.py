@@ -27,7 +27,7 @@ GUIDED_CONDITIONS = ("text", "speaker", "voice", "style")
 SEGMENT_NAMES = ("text", "speaker", "voice", "style", "untagged", "latent")
 SEGMENT_IDS = {name: index for index, name in enumerate(SEGMENT_NAMES)}
 CONDITIONED_SEGMENTS = (True, True, True, True, False, True)
-# note (XXXXRT666): a capture costs about two eager steps and a replay saves most of one, so a layout captures only when it keeps its membership for this many more steps
+# note (XXXXRT666): a capture costs about two eager steps and a replay saves most of one, so a rectified-flow layout captures only when it keeps its membership for this many more steps
 GRAPH_MIN_STEPS = 4
 # note (XXXXRT666): launch-bound steps round their packed tokens, row count, max query length and page width to these buckets so requests share a small set of CUDA graphs without thrashing
 GRAPH_TOKEN_BUCKETS = (
@@ -773,28 +773,36 @@ class FlowBatcher:
 
     def run_layout(self, layout: StepLayout) -> None:
         """One packed step. Replays a cached graph for its key when available; otherwise runs eagerly once and captures for the rest of the layout."""
-        if (
-            layout.graph is None
-            and layout.graph_key is not None
+        if layout.graph is not None:
+            layout.graph.replay()
+        elif (
+            layout.graph_key is not None
+            and self.is_meanflow
+            and torch.version.cuda is not None
+        ):
+            # note (XXXXRT666): a four-step MeanFlow batch can change membership every step, but later batches reuse the same shape
+            self.step_layout(layout)
+            self.capture_and_store(layout.graph_key, layout)
+        elif (
+            layout.graph_key is not None
             and layout.steps_taken > 0
             and layout.steps_left - layout.steps_taken >= GRAPH_MIN_STEPS
         ):
-            layout.graph = self.capture(layout)
-            self.store_capture(layout.graph_key, layout)
-        else:
-            pass
-        if layout.graph is not None:
-            layout.graph.replay()
+            self.capture_and_store(layout.graph_key, layout).replay()
         else:
             self.step_layout(layout)
         layout.steps_taken += 1
 
-    def store_capture(self, key: GraphKey, layout: StepLayout) -> None:
+    def capture_and_store(
+        self, key: GraphKey, layout: StepLayout
+    ) -> torch.cuda.CUDAGraph:
         """Keep a capture for later layouts of its key, dropping the least recently used entry past GRAPH_CACHE_ENTRIES."""
+        layout.graph = self.capture(layout)
         self.captures[key] = layout
         self.captures.move_to_end(key)
         while len(self.captures) > GRAPH_CACHE_ENTRIES:
             self.captures.popitem(last=False)
+        return layout.graph
 
     def capture(self, layout: StepLayout) -> torch.cuda.CUDAGraph:
         """Capture one packed step on a side stream; torch.cuda.graph would synchronize and empty the allocator cache on every capture."""
