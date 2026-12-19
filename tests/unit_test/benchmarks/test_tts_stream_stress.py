@@ -7,6 +7,8 @@ import json
 import threading
 import wave
 from pathlib import Path
+from types import ModuleType
+from unittest.mock import Mock
 
 import pytest
 
@@ -468,6 +470,47 @@ class TestSseParsing:
         assert sender.pop_sse_frame(buffer) == b"data: b"
         assert sender.pop_sse_frame(buffer) is None
         assert bytes(buffer) == b"data: c"
+
+    @pytest.mark.asyncio
+    async def test_audio_timing_follows_completed_sse_frames(
+        self, sender: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A streamed response without HTTP chunk boundaries can stall between audio frames."""
+        config = make_config(tmp_path, "--stream-format", "sse")
+        recorder = StreamRecorder(
+            config, sequence=0, request_id="r", sample_id="s", text="t", warmup=False
+        )
+        recorder.mark_sent(1.0)
+        response = Mock(spec=sender.aiohttp.ClientResponse)
+        response.content = sender.aiohttp.StreamReader(Mock(), limit=65536)
+        clock = Mock()
+        monkeypatch.setattr(sender, "time", clock)
+        audio = base64.b64encode(pcm(0.1)).decode()
+        frame = (
+            f'data: {{"type":"speech.audio.delta","audio":"{audio}"}}\r\n\r\n'.encode()
+        )
+        reader = asyncio.create_task(sender.read_sse_stream(response, recorder))
+        try:
+            clock.perf_counter.return_value = 1.01
+            response.content.feed_data(frame[:-1])
+            await asyncio.sleep(0)
+            assert recorder.first_audio_s is None
+
+            clock.perf_counter.return_value = 1.05
+            response.content.feed_data(frame[-1:])
+            await asyncio.sleep(0)
+            assert recorder.first_audio_s == pytest.approx(0.05)
+
+            clock.perf_counter.return_value = 1.45
+            response.content.feed_data(frame + b"data: [DONE]\n\n")
+        finally:
+            response.content.feed_eof()
+            await reader
+
+        recorder.mark_completed(1.45)
+        result = recorder.finalize(load_start=1.0)
+        assert result.audio_chunk_count == 2
+        assert result.max_playback_underrun_s == pytest.approx(0.3)
 
     def test_handle_sse_frames(self, sender, tmp_path: Path) -> None:
         config = make_config(tmp_path, "--stream-format", "sse")
