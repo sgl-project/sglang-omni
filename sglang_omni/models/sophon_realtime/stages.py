@@ -3,16 +3,26 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from collections.abc import Mapping
+from pathlib import Path
 
 import torch
 from sglang.srt.hf_transformers import attach_additional_stop_token_ids
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
-from transformers import AutoConfig, AutoTokenizer, WhisperFeatureExtractor
+from transformers import (
+    AutoConfig,
+    AutoImageProcessor,
+    AutoTokenizer,
+    PreTrainedTokenizerBase,
+    WhisperFeatureExtractor,
+)
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.sophon_realtime.hf_config import (
+    HYBRID_TEXT_MODEL_TYPE,
     register_sophon_realtime_hf_config,
 )
 from sglang_omni.models.sophon_realtime.model_runner import SophonThinkerModelRunner
@@ -21,6 +31,7 @@ from sglang_omni.models.sophon_realtime.request_builders import (
     SophonThinkerRequestBuilder,
     SophonThinkerRequestData,
     SophonThinkerResultAdapter,
+    SophonVision,
     build_decode_result,
 )
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
@@ -29,14 +40,67 @@ from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
 )
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 
-IM_END = 151645
+IM_END_TOKEN = "<|im_end|>"
 MAX_PREFILL_TOKENS = 8192
 # Requests built at once off the scheduler thread: decoding, resampling and mel features of every clip.
 REQUEST_BUILD_WORKERS = 4
+
+
+VISION_END_TOKEN = "<|vision_end|>"
+
+
+def vision_overrides(vision_path: str) -> dict[str, object]:
+    """The thinker config's vision fields, from the vision tower that Sophon-Realtime v2 ships beside its thinker."""
+    config = json.loads((Path(vision_path) / "config.json").read_text())
+    return {
+        "vision_config": config["vision_config"],
+        "image_token_id": config["image_token_id"],
+        "vision_start_token_id": config["vision_start_token_id"],
+        "vision_weights": str(Path(vision_path).resolve() / "visual.safetensors"),
+    }
+
+
+def im_end_id(tokenizer: PreTrainedTokenizerBase) -> int:
+    """The id that ends a turn: 151645 in the Qwen3 vocabulary, another in the Qwen3.5 one of Sophon-Realtime v2."""
+    return int(tokenizer.convert_tokens_to_ids(IM_END_TOKEN))
+
+
+class SophonThinkerScheduler(OmniScheduler[SophonThinkerRequestData]):
+    """The thinker's scheduler: an abort from another thread is applied by the scheduler thread.
+
+    A Sophon-Realtime session drops a request every few seconds (a turn question answered too late, a reply
+    the user talked over). Applied on the stage thread, the abort frees the request's KV and state slots
+    while the scheduler thread may be forming a batch with it; on the hybrid (Qwen3.5) thinker that batch
+    then reads a freed state slot. OmniScheduler already routes such aborts through its inbox with tensor
+    parallelism or a session bridge; the thinker does so on a single rank too.
+    """
+
+    def abort(
+        self,
+        request_id: str,
+        *,
+        defer_running_cleanup: bool = True,
+        batch_to_abort: object = None,
+    ) -> None:
+        if (
+            self.scheduler_thread_id is not None
+            and self.scheduler_thread_id != threading.get_ident()
+        ):
+            if self.is_entry_rank:
+                self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
+            else:
+                pass
+        else:
+            super().abort(
+                request_id,
+                defer_running_cleanup=defer_running_cleanup,
+                batch_to_abort=batch_to_abort,
+            )
 
 
 class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
@@ -54,8 +118,10 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         nccl_port: int | None,
         context_length: int,
         speech_pipeline: bool,
+        vision_path: str | None = None,
     ) -> None:
         self.speech_pipeline = speech_pipeline
+        self.vision_path = vision_path
         self.max_running_requests = max_running_requests
         self.max_new_tokens = max_new_tokens
         self.mem_fraction_static = mem_fraction_static
@@ -63,6 +129,7 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         self.tp_rank = tp_rank
         self.nccl_port = nccl_port
         self.context_length = context_length
+        self.hybrid = False
 
     def infra_kwargs(self) -> InfrastructureOptions:
         return {"tp_rank": self.tp_rank, "nccl_port": self.nccl_port}
@@ -73,6 +140,7 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         # The request carries the tokenizer for stop strings, and SGLang's finish check reads this attribute.
         attach_additional_stop_token_ids(tokenizer)
         config = AutoConfig.from_pretrained(checkpoint_dir)
+        self.hybrid = config.text_config.model_type == HYBRID_TEXT_MODEL_TYPE
         self.request_builder = SophonThinkerRequestBuilder(
             tokenizer=tokenizer,
             audio_processor=DuplexJevAudioProcessor(
@@ -83,11 +151,29 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             audio_token_id=config.audio_token_index,
             max_new_tokens=self.max_new_tokens,
             context_length=self.context_length,
-            stop_token_ids=[IM_END],
+            stop_token_ids=[im_end_id(tokenizer)],
+            vision=self.load_vision(tokenizer),
         )
         self.result_adapter = SophonThinkerResultAdapter(
             tokenizer=tokenizer, speech_pipeline=self.speech_pipeline
         )
+
+    def load_vision(self, tokenizer: PreTrainedTokenizerBase) -> SophonVision | None:
+        if self.vision_path is None:
+            return None
+        else:
+            overrides = vision_overrides(self.vision_path)
+            return SophonVision(
+                image_processor=AutoImageProcessor.from_pretrained(self.vision_path),
+                image_token_id=int(overrides["image_token_id"]),
+                vision_start_token_id=int(overrides["vision_start_token_id"]),
+                vision_end_token_id=int(
+                    tokenizer.convert_tokens_to_ids(VISION_END_TOKEN)
+                ),
+                spatial_merge_size=int(
+                    overrides["vision_config"].get("spatial_merge_size", 2)
+                ),
+            )
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
@@ -100,6 +186,8 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             "chunked_prefill_size": MAX_PREFILL_TOKENS,
             "sampling_backend": "pytorch",
             "dtype": dtype,
+            # note (BKtensor): the radix cache keeps attention KV but not the Gated DeltaNet state of the v2 backbone.
+            "disable_radix_cache": self.hybrid,
         }
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
@@ -122,6 +210,23 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             "request_build_max_workers": REQUEST_BUILD_WORKERS,
         }
 
+    def make_scheduler(
+        self,
+        *,
+        model_worker: ModelWorker,
+        extra_scheduler_kwargs: SchedulerExtras[SophonThinkerRequestData],
+        **kwargs: object,
+    ) -> SophonThinkerScheduler:
+        """As the base builder's, with the thinker's own scheduler."""
+        return SophonThinkerScheduler(
+            tp_worker=model_worker,
+            abort_callback=self.make_abort_callback(),
+            request_finished_callback=self.make_request_finished_callback(),
+            **kwargs,
+            **self.extra_scheduler_callbacks(),
+            **extra_scheduler_kwargs,
+        )
+
 
 def create_sophon_thinker_executor(
     model_path: str,
@@ -139,8 +244,16 @@ def create_sophon_thinker_executor(
     nccl_port: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
     speech_pipeline: bool = False,
+    vision_path: str | None = None,
 ) -> OmniScheduler[SophonThinkerRequestData]:
     register_sophon_realtime_hf_config()
+    overrides = {**(server_args_overrides or {}), "tp_size": tp_size}
+    if vision_path is not None:
+        overrides["json_model_override_args"] = json.dumps(
+            vision_overrides(vision_path)
+        )
+    else:
+        pass
     return SophonThinkerEngineBuilder(
         max_running_requests=max_running_requests,
         max_new_tokens=max_new_tokens,
@@ -150,12 +263,13 @@ def create_sophon_thinker_executor(
         nccl_port=nccl_port,
         context_length=context_length,
         speech_pipeline=speech_pipeline,
+        vision_path=vision_path,
     ).build(
         model_path,
         device=device,
         gpu_id=gpu_id,
         dtype=dtype,
-        server_args_overrides={**(server_args_overrides or {}), "tp_size": tp_size},
+        server_args_overrides=overrides,
     )
 
 
@@ -164,7 +278,7 @@ def create_sophon_decode_executor(model_path: str) -> StreamingDetokenizeSchedul
     tokenizer = AutoTokenizer.from_pretrained(model_path)
     return StreamingDetokenizeScheduler(
         tokenizer,
-        IM_END,
+        im_end_id(tokenizer),
         stage_name="decode",
         build_result=build_decode_result,
     )

@@ -352,6 +352,9 @@ class InteractionAdapter:
     async def answer_call(self, call_id: str, output: str) -> None:
         raise ProtocolError("not_supported", "this session makes no function calls")
 
+    async def say(self, text: str) -> None:
+        raise ProtocolError("not_supported", "this session does not speak given text")
+
     async def commit(self) -> None:
         raise ProtocolError(
             "not_supported", "this session does not take client commits"
