@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "common/generation.h"
+#include "common/gpu_clock.h"
 #include "common/transcription.h"
 
 namespace omni_server {
@@ -48,6 +49,7 @@ TranscriptionWorker::~TranscriptionWorker() {
 void TranscriptionWorker::Run(std::promise<void> loaded,
                               std::function<void()> load,
                               std::function<void()> release_idle_memory) {
+  std::optional<omni_common::GpuClockHold::Pause> clock_pause(std::in_place);
   try {
     load();
     loaded.set_value();
@@ -62,6 +64,7 @@ void TranscriptionWorker::Run(std::promise<void> loaded,
       if (queue_.empty()) {
         lock.unlock();
         release_idle_memory();
+        clock_pause.reset();
         lock.lock();
       } else {
       }
@@ -89,6 +92,10 @@ void TranscriptionWorker::Run(std::promise<void> loaded,
       for (const Job &job : jobs) {
         running_cancels_.push_back(job.cancel);
       }
+    }
+    if (!clock_pause.has_value()) {
+      clock_pause.emplace();
+    } else {
     }
     std::vector<bool> finished(jobs.size(), false);
     // A request completes the moment it finishes, not when the whole batch
