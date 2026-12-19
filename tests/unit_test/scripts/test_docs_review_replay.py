@@ -1917,3 +1917,16 @@ def test_freeze_records_protocol_versions_and_the_version_it_replaces(
         "frozen_at": first["frozen_at"],
         "git_revision": "abc1234",
     }
+
+
+def test_baseline_records_reviewer_commit_model_fingerprint_and_run_id(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    output, _ = replay(
+        tmp_path, [make_case(base, head)], ScriptedReviewer([findings_json()])
+    )
+    baseline = json.loads((output / "baseline.json").read_text(encoding="utf-8"))
+    assert len(str(baseline["model_config_sha256"])) == 64
+    assert str(baseline["run_id"]).endswith(str(baseline["model_config_sha256"])[:8])
+    assert "reviewer_commit_sha" in baseline

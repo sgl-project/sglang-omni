@@ -922,6 +922,12 @@ def finish_run(
     )
     baseline = describe_baseline(results, settings)
     baseline["matching"] = "file, lines and rule" if require_rule else "file and lines"
+    baseline["reviewer_commit_sha"] = reviewer_commit_sha()
+    baseline["model_config_sha256"] = model_config_fingerprint(settings)
+    baseline["run_id"] = (
+        f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-"
+        f"{str(baseline['model_config_sha256'])[:8]}"
+    )
     baseline["call_cost_cents"] = call_cost_cents
     baseline["dataset"] = dataset or {"version": "unversioned"}
     (output_directory / "baseline.json").write_text(
@@ -1063,6 +1069,31 @@ def rescore_run(
         call_cost_cents=unit if isinstance(unit, int) else None,
         dataset=dataset_version(cases_path, cases),
     )
+
+
+def reviewer_commit_sha() -> str | None:
+    """The commit of the reviewer code that ran, or None outside a git checkout."""
+    completed = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=Path(__file__).resolve().parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        return None
+    else:
+        return completed.stdout.strip() or None
+
+
+def model_config_fingerprint(settings: dict[str, object]) -> str:
+    """A hash of the model settings without the endpoint and the key variable."""
+    kept = {
+        key: value
+        for key, value in settings.items()
+        if key not in ("endpoint_url", "api_key_environment_variable")
+    }
+    return hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
 
 
 def write_case_output(directory: Path, result: CaseResult) -> None:
