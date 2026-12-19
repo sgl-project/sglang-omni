@@ -220,6 +220,14 @@ class DuplexJevForConditionalGeneration(nn.Module):
             )
         else:
             backbone = Qwen3ForCausalLM
+        rope = (
+            getattr(config.text_config, "rope_parameters", None)
+            or getattr(config.text_config, "rope_scaling", None)
+            or {}
+        )
+        # note (BKtensor): the Qwen3.5 backbone rotates by (t, h, w) positions: the runner hands every model
+        # 1-D positions, and a model that rotates by sections takes the multimodal ones itself (as Qwen3-VL does).
+        self.is_mrope_enabled = "mrope_section" in rope
         self.language_model = backbone(
             config.text_config,
             quant_config,
@@ -306,6 +314,10 @@ class DuplexJevForConditionalGeneration(nn.Module):
         forward_batch: ForwardBatch,
         **kwargs: object,
     ) -> torch.Tensor:
+        if self.is_mrope_enabled and forward_batch.mrope_positions is not None:
+            positions = forward_batch.mrope_positions
+        else:
+            pass
         return general_mm_embed_routine(
             input_ids=input_ids,
             forward_batch=forward_batch,
