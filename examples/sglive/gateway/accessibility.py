@@ -29,6 +29,14 @@ ROLES = {
     "AXRow": "row",
 }
 MAX_CONTROLS = 60
+CONTAINERS = {
+    "AXWebArea",
+    "AXWindow",
+    "AXScrollArea",
+    "AXApplication",
+    "AXList",
+    "AXTable",
+}
 MAX_VISITS = 400
 TREE_BUDGET_SECONDS = 0.25
 secure_input = ctypes.CDLL(
@@ -82,25 +90,38 @@ def bounds(element: AXUIElementRef) -> Rectangle | None:
 def controls(pid: int, display: Rectangle) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
+        # Note (Jiaxin Deng): Chromium builds the tree of a web page only for a client that asks for it; without this the
+        # list held the toolbar, extensions and tabs, and a click on a page option had to guess its position.
+        AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
         window = attribute(app, "AXFocusedWindow")
         if window is None:
             return []
         left, top, right, bottom = display
+        # The page is what a request is about, so its controls are visited before the browser's own.
+        page: deque = deque()
         queue = deque([window])
         found = []
+        seen = set()
         deadline = time.monotonic() + TREE_BUDGET_SECONDS
         for _ in range(MAX_VISITS):
-            if not queue or len(found) == MAX_CONTROLS or time.monotonic() >= deadline:
+            if (
+                not (page or queue)
+                or len(found) == MAX_CONTROLS
+                or time.monotonic() >= deadline
+            ):
                 break
-            element = queue.popleft()
+            in_page = bool(page)
+            element = (page or queue).popleft()
             if attribute(element, "AXHidden"):
                 continue
             children = attribute(element, "AXVisibleChildren")
             if children is None:
                 children = attribute(element, "AXChildren")
+            raw_role = attribute(element, "AXRole")
             if children:
-                queue.extend(children[: MAX_VISITS - len(queue)])
-            role = ROLES.get(attribute(element, "AXRole"))
+                target = page if in_page or raw_role == "AXWebArea" else queue
+                target.extend(children[: MAX_VISITS - len(target)])
+            role = ROLES.get(raw_role)
             if (
                 not role
                 or not attribute(element, "AXEnabled")
@@ -112,6 +133,10 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             if rect is None:
                 continue
             x1, y1, x2, y2 = rect
+            key = (role, name, round(x1), round(y1))
+            if key in seen:
+                continue
+            seen.add(key)
             if left <= (x1 + x2) / 2 < right and top <= (y1 + y2) / 2 < bottom:
                 state = ""
                 if role in {"checkbox", "radio"}:
@@ -140,13 +165,24 @@ def hit(x: float, y: float) -> AXUIElementRef | None:
 def press_control(control: Control, x: float, y: float, double: bool) -> bool:
     """Only post a mouse click when the control does not provide a press action."""
     element = control["element"]
+    chain = []
     actual = hit(x, y)
-    for _ in range(5):
-        if actual is None or actual == element:
+    for _ in range(6):
+        if actual is None:
             break
+        chain.append(actual)
         actual = attribute(actual, "AXParent")
+    # Note (Jiaxin Deng): a styled web radio or checkbox hides its input behind the label it draws, so the point hits the
+    # label; the label sharing the control's own small parent still means nothing else covers it.
+    parent = attribute(element, "AXParent")
+    shared = (
+        parent is not None
+        and parent in chain
+        and attribute(parent, "AXRole") not in CONTAINERS
+        and control["role"] in ("radio", "checkbox")
+    )
     if (
-        actual != element
+        (element not in chain and not shared)
         or label(element) != control["name"]
         or not attribute(element, "AXEnabled")
     ):
