@@ -93,6 +93,29 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         bearer = "Bearer test-token"
         self.assertEqual(headers, [bearer, None, bearer, bearer, None])
 
+    async def test_claude_router_omits_temperature(self) -> None:
+        """Claude's Chat Completions endpoint rejects temperature, so only other routers send it."""
+        call = {
+            "type": "function",
+            "id": "a",
+            "function": {"name": "look", "arguments": "{}"},
+        }
+        reply = {"choices": [{"message": {"content": None, "tool_calls": [call]}}]}
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            return httpx.Response(200, json=reply)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B"):
+                route = await route_request(
+                    client, "https://example.org/v1", model, "填表", [], "", ""
+                )
+                self.assertEqual(route, {"action": "look"})
+        self.assertNotIn("temperature", bodies[0])
+        self.assertEqual(bodies[1]["temperature"], 0)
+
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
         call = {
