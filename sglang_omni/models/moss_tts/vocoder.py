@@ -8,7 +8,7 @@ import traceback
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from itertools import accumulate
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 import torch
 from torch.nn.utils.rnn import pad_sequence
@@ -68,9 +68,10 @@ def autocast_if_supported(
         device.type in ("cuda", "xpu") and dtype in (torch.float16, torch.bfloat16)
     ) or (device.type == "cpu" and dtype is torch.bfloat16)
     if enabled:
+        assert dtype is not None
         with torch.autocast(
             device_type=device.type,
-            dtype=cast(torch.dtype, dtype),
+            dtype=dtype,
         ):
             yield
     else:
