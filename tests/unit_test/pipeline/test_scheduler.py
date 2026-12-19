@@ -4927,6 +4927,32 @@ def test_stage_abort_before_alignment_reservation(monkeypatch, tp_size: int) -> 
     assert traces == [("req-expired", "aborted")]
 
 
+def test_repeated_stage_abort_during_inbox_drain(monkeypatch) -> None:
+    install_tp_broadcast(monkeypatch)
+    ranks = [tp_rank_scheduler(rank, 2, "waiting") for rank in range(2)]
+    for scheduler in ranks:
+        scheduler.scheduler_thread_id = threading.get_ident()
+    entry = ranks[0]
+    attempts = []
+
+    def abort_from_stage(rid: str) -> None:
+        stage = threading.Thread(target=entry.abort, args=(rid,))
+        stage.start()
+        stage.join(timeout=2)
+        assert not stage.is_alive()
+        attempts.append(rid)
+
+    # note (zhumengzhiren): The callback runs after the first abort is applied but before its inbox drain.
+    entry.abort_callback = abort_from_stage
+    abort_from_stage("req-expired")
+    for scheduler in ranks:
+        assert scheduler.recv_requests() == []
+        assert schedulable_request_ids(scheduler) == ["req-fresh"]
+    assert attempts == ["req-expired", "req-expired"]
+    assert entry.inbox.empty()
+    assert not entry.queued_result_aborts
+
+
 @pytest.mark.parametrize("late_follower", [False, True])
 def test_tp_admin_action_lands_on_every_rank_in_one_pass(
     monkeypatch: pytest.MonkeyPatch, late_follower: bool

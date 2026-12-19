@@ -4829,7 +4829,13 @@ class OmniScheduler(Generic[RequestDataT]):
                 detach_request_data(req)
         else:
             pass
-        self.drain_inbox_for_request(request_id)
+        # note (zhumengzhiren): An off-thread abort can arrive again during cleanup. Drop its marker together with the message.
+        with self.request_admission_lock:
+            self.drain_inbox_for_request(request_id)
+            if self.queued_result_aborts:
+                self.queued_result_aborts.discard(request_id)
+            else:
+                pass
 
     @staticmethod
     def extract_deferred_ready(future: Future[Any]) -> CompletionFuture | None:
