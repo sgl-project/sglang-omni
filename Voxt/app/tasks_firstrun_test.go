@@ -121,7 +121,7 @@ func TestTasksFirstRun(t *testing.T) {
 	}
 	// Then the key, which the first run of DeepSeek Harness would ask for.
 	view = a.tasksPageModel(time.Now())
-	if b := blockTexts(view); len(b) != 2 || b[0] != "Tasks need a DeepSeek API key. [Add the key]" {
+	if b := blockTexts(view); len(b) != 2 || b[0] != "Add a DeepSeek API key or choose another model in Settings → Tasks. [Add the key]" {
 		t.Fatalf("after the setup: %q", b)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
@@ -287,7 +287,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 		t.Fatalf("runtime after update: %q, %v", got, err)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
-	cfg, err := a.taskConfig(a.ownTasksDir(), false)
+	cfg, err := a.taskConfig(a.ownTasksDir(), false, a.prefs.Features.TaskModel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	if snap.State != harness.Failed || snap.Err != harness.ErrDesktopInvalid {
 		t.Fatalf("unsigned desktop launch: %+v", snap)
 	}
-	if problem := taskFailure(i18n.CurrentTranslator(), snap); problem == nil || !problem.Warn || problem.Action == taskFixSetup {
+	if problem := taskFailure(i18n.CurrentTranslator(), snap, false); problem == nil || !problem.Warn || problem.Action == taskFixSetup {
 		t.Fatalf("unsafe fallback after signature failure: %+v", problem)
 	}
 	dir := filepath.Join(a.harnessDir(), "runtime")
@@ -436,7 +436,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 	a.provDlg.key = "sk-test"
 	click(t, tt, "Save")
 	lateCheck()
-	if _, exists := a.setupOf(local.LLM, taskKeyProvider); exists || a.taskKey() != "sk-test" {
+	if _, exists := a.setupOf(local.LLM, taskKeyProvider); exists || a.taskKey(a.prefs.Features.TaskModel) != "sk-test" {
 		t.Fatal("saving a task key must not enable a new general language model")
 	}
 	if a.tasks.noKey {
@@ -465,7 +465,7 @@ func TestTaskKeyKeepsLanguageModelSettings(t *testing.T) {
 	}
 	a.provDlg.key = "replacement"
 	click(t, tt, "Save")
-	if got, _ := a.setupOf(local.LLM, taskKeyProvider); !reflect.DeepEqual(got, custom) || a.taskKey() != "replacement" {
+	if got, _ := a.setupOf(local.LLM, taskKeyProvider); !reflect.DeepEqual(got, custom) || a.taskKey(a.prefs.Features.TaskModel) != "replacement" {
 		t.Fatal("updating the task key changed the language model setup or lost the key")
 	}
 	a.navigate(remotePath)

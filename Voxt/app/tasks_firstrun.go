@@ -49,6 +49,12 @@ func (a *app) fixTask(id, action string) {
 		if a.tasks.setup.cancel != nil {
 			a.tasks.setup.cancel()
 		}
+	case taskFixModel:
+		a.panelOpenMain()
+		a.navigate(tasksSettingsPath)
+	case taskFixService:
+		a.panelOpenMain()
+		a.navigate(remotePath)
 	case taskFixKey:
 		a.panelOpenMain()
 		a.navigate(remotePath)

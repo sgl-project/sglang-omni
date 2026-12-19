@@ -273,6 +273,9 @@ func (a *app) saveProviderDialog() {
 				delete(a.keySpaced, acct)
 			}
 			delete(a.provTests, acct)
+			if key != "" || remove {
+				a.taskKeyChanged(acct)
+			}
 			// A task shares the key, not the provider setup. Do not register
 			// a new language model for Automatic or rewrite a saved one.
 			if onKeySaved != nil {
@@ -321,6 +324,7 @@ func (a *app) removeProvider() {
 			a.keyMasks[acct] = ""
 			delete(a.keySpaced, acct)
 			delete(a.provTests, acct)
+			a.taskKeyChanged(acct)
 			a.updateSettings(func(s *settings.Settings) {
 				if kind == local.ASR {
 					providers.RemoveSpeech(s, id)

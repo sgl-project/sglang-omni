@@ -72,6 +72,8 @@ type taskDayViewState struct {
 }
 
 type tasksViewStateInput struct {
+	Model        string
+	ModelProblem *taskFixViewState
 	// What keeps a draft from going, and the download of DeepSeek Harness.
 	Missing, NoKey, Told, Sending bool
 	Setup                         taskSetup
@@ -111,6 +113,9 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 		folder = translator.T("New tasks: %s", folder)
 	}
 	state.Settings = strings.Join([]string{speak, folder}, " · ")
+	if in.Model != "" {
+		state.Settings += " · " + in.Model
+	}
 	if in.Ask {
 		state.Settings += " · " + translator.T("Asks before changing other files")
 	}

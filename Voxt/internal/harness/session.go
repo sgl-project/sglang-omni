@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -528,7 +529,15 @@ func (s *Session) fail(err error) {
 	if s.Snapshot().State == Stopping {
 		return
 	}
-	s.rest(Failed, reasonOf(err), err)
+	reason := reasonOf(err)
+	// Some services echo the rejected key. Snapshot errors go into task history.
+	for _, entry := range s.cfg.Env {
+		name, key, _ := strings.Cut(entry, "=")
+		if (name == CompatibleKeyEnv || name == "DEEPSEEK_API_KEY") && key != "" && strings.Contains(err.Error(), key) {
+			err = errors.New(strings.ReplaceAll(err.Error(), key, "[redacted]"))
+		}
+	}
+	s.rest(Failed, reason, err)
 }
 
 // rest ends the work in state.

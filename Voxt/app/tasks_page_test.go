@@ -605,7 +605,7 @@ func TestTasksNeedTheKeyOfModels(t *testing.T) {
 	a.tasksUI.draft = "look"
 	a.sendTask()
 	frames(tt)
-	if len(*runs) != 0 || a.tasksUI.draft != "look" || !has(tt, "Tasks need a DeepSeek API key.") {
+	if len(*runs) != 0 || a.tasksUI.draft != "look" || !has(tt, "Add a DeepSeek API key or choose another model in Settings → Tasks.") {
 		t.Fatalf("without a key: %d sent, draft %q, %q", len(*runs), a.tasksUI.draft, tt.Texts())
 	}
 	click(t, tt, "Add the key")
