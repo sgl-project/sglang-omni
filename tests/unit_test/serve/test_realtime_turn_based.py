@@ -23,6 +23,7 @@ from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     InputTranscription,
     PlaybackControl,
+    ResponseFinished,
     ResponseHeard,
     ResponseProgress,
     ResponseScreen,
@@ -252,6 +253,27 @@ def test_reply_heard_projects_to_a_response_event():
         "content_index": 0,
         "text_end": 3,
     }
+
+
+def test_response_done_reports_what_ended_the_reply() -> None:
+    """The end cause stays out of the OpenAI-shaped response and is absent when no producer reports it."""
+    reported = project_output(
+        ResponseFinished(
+            "resp_0",
+            "item_0",
+            "Hello there.",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        )
+    )
+    unreported = project_output(
+        ResponseFinished("resp_0", "item_0", "Hello there.", True, "completed", "stop")
+    )
+    assert reported["sglang"] == {"ended_by": "model_turn_end"}
+    assert "sglang" not in unreported
+    assert reported["response"] == unreported["response"]
 
 
 class PlainAdapter(InteractionAdapter):
