@@ -801,6 +801,12 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
         ([SHARED_CODE_PATH], {"run-asr-ci", "run-tts-ci", "run-omni-ci"}),
         ([f"{MODELS}/nemotron3_5_asr/config.py"], {"run-unit-test-ci-only"}),
         ([DOCS_ONLY_PATH, WHISPER_PATH], {"run-whisper-large-v3"}),
+        (
+            ["examples/streaming_cascade/inkling_chat_service.sh", DOCS_ONLY_PATH],
+            {"run-cascaded-duplex"},
+        ),
+        (["sglang_omni/mps/replica_profiles.py"], {"run-mps-ci"}),
+        (["examples/mps_dp/launch.sh"], {"run-mps-ci"}),
     ],
 )
 def test_unapproved_fork_gets_only_a_comment_with_manual_label_choices(
@@ -1001,3 +1007,122 @@ def test_docs_only_change_does_not_create_a_comment_for_the_preview_hint(
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert recording_github.writes == []
+
+
+def test_every_stage_path_exists_and_resolves_to_a_valid_stage_plan(
+    resolver: ModuleType,
+) -> None:
+    labels_by_target = resolver.build_labels_by_target()
+    stage_names_by_path: dict[str, set[str]] = {}
+    for stage in resolver.CI_STAGES:
+        for stage_path in stage.stage_paths:
+            stage_names_by_path.setdefault(stage_path, set()).add(stage.name)
+
+    assert stage_names_by_path
+    for stage_path, expected_stages in sorted(stage_names_by_path.items()):
+        assert stage_path.endswith("/"), stage_path
+        assert (REPO_ROOT / stage_path).is_dir(), stage_path
+        changed_paths = [f"{stage_path}example.py"]
+        suggestions = resolver.suggest_stage_targets(changed_paths, frozenset())
+        tagged_labels = resolver.labels_after_tagging(
+            frozenset(),
+            frozenset(
+                label
+                for suggestion in suggestions
+                if suggestion.is_in_command
+                for target in suggestion.targets
+                for label in labels_by_target[target]
+            ),
+        )
+
+        plan = resolver.resolve_ci_plan(tagged_labels, seed="1")
+        assert suggestions, stage_path
+        assert expected_stages <= plan.enabled_stage_names, stage_path
+        assert resolver.suggest_stage_targets(changed_paths, tagged_labels) == []
+
+
+def test_streaming_cascade_examples_still_recommend_cascaded_with_unit_test_selected(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cascade_script = "examples/streaming_cascade/inkling_chat_service.sh"
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["run-unit-test-ci-only", "approved-to-run-ci"],
+        changed_paths=[cascade_script, DOCS_ONLY_PATH],
+        approval_actor="github-actions[bot]",
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "`run-cascaded-duplex` — covers `examples/streaming_cascade/`." in body
+
+
+def test_stage_path_deduplicates_model_directory_and_skips_shared_fallback(
+    resolver: ModuleType,
+) -> None:
+    cascade_paths = [
+        f"{MODELS}/streaming_cascade/config.py",
+        "examples/streaming_cascade/inkling_chat_service.sh",
+    ]
+    mps_file = "sglang_omni/mps/manager.py"
+
+    cascade_suggestions = resolver.suggest_stage_targets(cascade_paths, frozenset())
+    shared_targets = resolver.suggest_shared_code_targets(
+        ["sglang_omni/mps/replica_profiles.py"],
+        frozenset({"run-unit-test-ci-only"}),
+    )
+    mps_with_qwen_tts = resolver.suggest_stage_targets(
+        [mps_file],
+        frozenset({"run-qwen3-tts-12hz-1.7b-base"}),
+    )
+
+    assert [suggestion.targets for suggestion in cascade_suggestions] == [("cascaded",)]
+    assert shared_targets == []
+    assert [suggestion.targets for suggestion in mps_with_qwen_tts] == [("mps",)]
+
+
+@pytest.mark.parametrize(
+    ("model_directory", "initial_label_name"),
+    [
+        ("higgs_tts", None),
+        ("higgs_tts", "run-higgs-tts-3-4b"),
+        ("moss_tts", None),
+        ("moss_tts", "run-moss-tts-local-transformer-v1.5"),
+    ],
+)
+def test_mps_stage_path_with_shared_tts_model_keeps_both_stages_enabled(
+    resolver: ModuleType,
+    model_directory: str,
+    initial_label_name: str | None,
+) -> None:
+    labels_by_target = resolver.build_labels_by_target()
+    initial_labels = (
+        frozenset({initial_label_name})
+        if initial_label_name is not None
+        else frozenset()
+    )
+    changed_paths = [
+        f"{MODELS}/{model_directory}/runner.py",
+        "sglang_omni/mps/manager.py",
+    ]
+
+    suggestions = resolver.suggest_stage_targets(changed_paths, initial_labels)
+    tagged_labels = resolver.labels_after_tagging(
+        initial_labels,
+        frozenset(
+            label
+            for suggestion in suggestions
+            if suggestion.is_in_command
+            for target in suggestion.targets
+            for label in labels_by_target[target]
+        ),
+    )
+
+    plan = resolver.resolve_ci_plan(tagged_labels, seed="1")
+    assert {"mps", "tts"} <= plan.enabled_stage_names
+    assert resolver.suggest_stage_targets(changed_paths, tagged_labels) == []
