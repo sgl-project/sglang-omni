@@ -56,6 +56,7 @@ export class DuplexSession {
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
+    this.updateEventId = null;
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -78,14 +79,14 @@ export class DuplexSession {
     this.errors = [];
     this.drained = null;
     this.closeReason = null;
-    // Camera frames: one per native unit, stamped on the audio media clock.
+    // Camera frames: framesPerUnit per native unit, stamped on the audio media clock.
     this.image = null;
     this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes}) or null.
+  // Granted image parameters ({format, maxBytes, framesPerUnit}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -180,7 +181,7 @@ export class DuplexSession {
 
   maybeCaptureFrame() {
     if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
-    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`));
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`), this.image.framesPerUnit);
   }
 
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
@@ -283,7 +284,7 @@ export class DuplexSession {
         if (this.instructions) session.instructions = this.instructions;
         if (this.turnDetection) session.audio = { input: { turn_detection: this.turnDetection } };
         if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
-        this.send("session.update", { session });
+        this.updateEventId = this.send("session.update", { session }).event_id;
         break;
       }
       case "session.updated": {
@@ -301,7 +302,9 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes };
+          // A high-refresh session (sglang.stack_frames N) sends N frames per unit; the server stacks all but the first.
+          const framesPerUnit = event.session.sglang.stack_frames || 1;
+          this.image = { format: types[0], maxBytes: format.max_bytes, framesPerUnit };
         } else {
           this.image = null;
           if (this.frameFeed) this.frameFeed.stop();
@@ -436,6 +439,11 @@ export class DuplexSession {
     const error = event.error || {};
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
+    if (!extension.fatal && this.state === "negotiating" && error.event_id === this.updateEventId) {
+      // The server keeps waiting for a session.update it can accept, but this page sends only one, so the call cannot start.
+      this.fail(`The server rejected these settings: ${error.message || error.code || "unknown error"}${error.param ? ` (${error.param})` : ""}`);
+      return;
+    }
     const frame = this.frameFor(error.event_id);
     if (!extension.fatal && frame) {
       // invalid_state (late, second frame, after input end), buffer_overflow (too far
@@ -473,7 +481,7 @@ export class DuplexSession {
 
   fail(message) {
     this.errors.push({ code: "client", message });
-    this.emit("warning", message);
+    this.emit("failed", message);
     this.close();
   }
 

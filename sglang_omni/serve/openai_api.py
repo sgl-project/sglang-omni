@@ -1222,6 +1222,11 @@ async def chat_non_stream(
                 index=0,
                 message=message,
                 finish_reason=result.finish_reason,
+                logprobs=(
+                    None
+                    if result.text_logprobs is None
+                    else {"content": result.text_logprobs}
+                ),
             )
         ],
         usage=usage,
