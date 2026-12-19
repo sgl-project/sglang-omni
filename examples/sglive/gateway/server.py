@@ -58,6 +58,7 @@ if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
 VAD_SILENCE_S = 0.6
+VAD_TRACE = os.environ.get("VAD_TRACE")
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
@@ -65,6 +66,16 @@ STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
     re.IGNORECASE,
 )
+# Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as a whole
+# sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
+STOP_SENTENCE = re.compile(
+    r"(?:(?:ok(?:ay)?|please|hey|so|now|好|嗯|啊|那|你)\W*)*"
+    r"(?:stop (?:playing|doing (?:that|it)|that|everything|the game)(?: for me)?(?: please)?"
+    r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下))",
+    re.IGNORECASE,
+)
+# An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
+MAX_CARRIED_BYTES = 12 * 16000 * 2
 YES_WORDS = re.compile(
     r"\s*(?:确认|确定|是的|yes|confirm|go ahead)[\s。.!！]*", re.IGNORECASE
 )
@@ -91,6 +102,38 @@ STATUS_BAR = os.environ.get("STATUS_BAR") != "0"
 BAR_MODULE = "gateway.bar_macos" if MACOS else "gateway.bar_windows"
 
 
+def only_vocabulary(text: str) -> bool:
+    """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
+    terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}
+    parts = [
+        part.strip().casefold()
+        for part in re.split(r"[,，、。.]+", text)
+        if part.strip()
+    ]
+    return len(parts) >= 2 and all(part in terms for part in parts)
+
+
+def is_stop(text: str) -> bool:
+    """A stop command, also as the last sentence of speech carried together with what came before it."""
+    sentences = [
+        part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
+    ]
+    return any(
+        STOP_WORDS.search(sentence)
+        or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
+        for sentence in [text, *sentences]
+    )
+
+
+def trace(line: str) -> None:
+    """VAD_TRACE is a debugging aid: a write that fails must not stop speech handling."""
+    try:
+        with open(VAD_TRACE, "a", encoding="utf-8") as file:
+            file.write(f"{time.time():.3f} {line}\n")
+    except OSError:
+        pass
+
+
 class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
@@ -101,6 +144,9 @@ class Gateway:
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
         self.pending: asyncio.Task | None = None
+        # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
+        self.pending_audio = b""
+        self.carried = b""
         self.input_target = self.input_focus = None
         self.confirmation_id = 0
         self.executor: Executor | None = None
@@ -187,7 +233,12 @@ class Gateway:
                 self.record("prompt_tokens", event["prompt_tokens"])
             self.memory.record(
                 EventKind.ACTION,
-                " ".join(str(value) for value in event["action"].values())[:200],
+                # Note (Jiaxin Deng): positions from earlier screens are stale, and the model copied them into new clicks.
+                " ".join(
+                    str(value)
+                    for name, value in event["action"].items()
+                    if name not in ("x", "y")
+                )[:200],
             )
             event = {**event, "summary": self.summary()}
         elif event["type"] == "done":
@@ -219,6 +270,7 @@ class Gateway:
         else:
             pending, self.pending = self.pending, None
             self.utterance_final = None
+            self.carried = self.pending_audio = b""
             self.speech.clear()
             self.preroll.clear()
             self.silence_s = 0.0
@@ -260,6 +312,12 @@ class Gateway:
 
     def hold(self) -> None:
         if self.pending:
+            # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
+            # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
+            # Speech meant for one window must not be typed into another.
+            moved = DESKTOP and self.tabs.page.foreground() != self.input_target
+            keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
+            self.carried = self.pending_audio if keep else b""
             self.pending.cancel()
             self.pending = None
         if DESKTOP:
@@ -276,6 +334,7 @@ class Gateway:
 
     def start_text(self, text: str, received: float) -> None:
         self.hold()
+        self.carried = self.pending_audio = b""
         self.speech.clear()
         self.preroll.clear()
         self.silence_s = 0.0
@@ -331,7 +390,7 @@ class Gateway:
         await self.broadcast(
             {"type": "user_text", "text": text, "partial": not final.is_set()}
         )
-        if STOP_WORDS.search(text):
+        if is_stop(text):
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
@@ -452,15 +511,26 @@ class Gateway:
             wav.setsampwidth(2)
             wav.setframerate(MIC_RATE)
             wav.writeframes(pcm)
+        if VAD_TRACE:
+            # Each utterance as sent, so a transcript that lost words can be replayed.
+            try:
+                folder = Path(VAD_TRACE).with_name("utterances")
+                folder.mkdir(exist_ok=True)
+                folder.joinpath(f"{time.time():.3f}.wav").write_bytes(buffer.getvalue())
+            except OSError:
+                pass
         started = time.perf_counter()
         reply = await self.http.post(
             f"{ASR_URL}/audio/transcriptions",
             files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
-            data={"model": ASR_MODEL},
+            # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
+            data={"model": ASR_MODEL, "prompt": VOCABULARY},
         )
         text = reply.raise_for_status().json().get("text", "").strip()
         self.record("asr_ms", (time.perf_counter() - started) * 1000)
-        return text
+        if VAD_TRACE:
+            trace(f"asr {text!r}")
+        return "" if only_vocabulary(text) else text
 
     async def on_mic(self, pcm: bytes) -> None:
         seconds = len(pcm) / 2 / MIC_RATE
@@ -476,13 +546,20 @@ class Gateway:
         self.mic_ms += seconds * 1000
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
+        if VAD_TRACE:
+            trace(f"rms {rms:.0f}")
         if rms >= VAD_RMS:
             starting = not self.speech
             if starting:
                 self.hold()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
-                self.speech = list(self.preroll)
+                self.speech = (
+                    [self.carried, *self.preroll]
+                    if self.carried
+                    else list(self.preroll)
+                )
+                self.carried = b""
             elif self.pending:
                 # The user kept talking: what was computed from the partial utterance is discarded.
                 self.pending.cancel()
@@ -500,10 +577,11 @@ class Gateway:
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
             if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
                 self.utterance_final = asyncio.Event()
+                self.pending_audio = b"".join(self.speech)
                 # Latencies are measured from the true end of speech, not from the end of the silence.
                 self.pending = asyncio.create_task(
                     self.handle_utterance(
-                        b"".join(self.speech),
+                        self.pending_audio,
                         time.perf_counter() - self.silence_s,
                         self.utterance_final,
                     )
@@ -731,10 +809,18 @@ def local_client(socket: WebSocket) -> bool:
     return origin is None or origin == f"http://{socket.headers.get('host')}"
 
 
+DUPLICATE_PAGE = 4001
+
+
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    if DESKTOP and (not local_client(socket) or gateway.desktop_connected):
+    if DESKTOP and not local_client(socket):
         await socket.close(code=1008)
+        return
+    if DESKTOP and gateway.desktop_connected:
+        # The page tells this code apart from a failure, and says another page is in use.
+        await socket.accept()
+        await socket.close(code=DUPLICATE_PAGE)
         return
     gateway.desktop_connected = DESKTOP
     try:
@@ -776,3 +862,6 @@ async def client_socket(socket: WebSocket) -> None:
         elif not gateway.clients:
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
+            # Nor may its speech still being transcribed be carried into the next client's first utterance.
+            gateway.carried = gateway.pending_audio = b""
+            gateway.speech.clear()
