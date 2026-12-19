@@ -82,7 +82,12 @@ from benchmarks.tasks.tts_seedtts import (
     run_tts_sustained_overshoot,
 )
 from sglang_omni.admission import QueueFullError
-from tests.utils import QWEN3_ASR_WER_CONCURRENCY, assert_wer_partitioned
+from tests.utils import (
+    QWEN3_ASR_WER_CONCURRENCY,
+    MetricCheckCollector,
+    assert_wer_partitioned,
+    check_talker_replies,
+)
 
 SEEDTTS_SAMPLE = SampleInput(
     sample_id="sample-1",
@@ -155,6 +160,46 @@ def test_filtered_wer_mean_keeps_exactly_50_percent_and_excludes_failures():
     assert metrics["n_above_50_pct_wer"] == 1
     assert metrics["evaluated"] == 3
     assert metrics["skipped"] == 1
+
+
+@pytest.mark.parametrize(
+    "transcript", ["one electric guitar ah oh ah oh ah oh", "one " + "0310" * 8]
+)
+def test_repeated_speech_cannot_pass_as_one_allowed_outlier(
+    transcript: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Repetitions passed as many extra words or one long ASR digit string."""
+    reference = "one electric guitar"
+    samples = [
+        asr.apply_wer(
+            SampleOutput(sample_id="ok", target_text=reference), reference, "en"
+        ),
+        asr.apply_wer(
+            SampleOutput(sample_id="repeat", target_text=reference), transcript, "en"
+        ),
+    ]
+    results = {
+        "summary": calculate_wer_metrics(samples, "en"),
+        "per_sample": [
+            {
+                "id": sample.sample_id,
+                "is_success": sample.is_success,
+                "wer": sample.wer,
+                "ref_norm": sample.ref_norm,
+                "hyp_norm": sample.hyp_norm,
+            }
+            for sample in samples
+        ],
+    }
+    assert_wer_partitioned(results, max_wer_below_50_corpus=0, max_n_above_50=1)
+    checks = MetricCheckCollector()
+    check_talker_replies(
+        results["per_sample"], max_wer=1.5, max_cer=1.0, collector=checks
+    )
+    with pytest.raises(AssertionError, match=r"repeat WER .*%.*CER .*%"):
+        checks.assert_all()
+    assert "OMNI_CI_MEASURED_SPEECH_REGRESSION" in capsys.readouterr().out.splitlines()
 
 
 def test_explicit_cli_overrides_model_profile_defaults() -> None:
