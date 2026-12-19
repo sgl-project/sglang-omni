@@ -39,7 +39,8 @@ VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
-DUMP_COUNTER = itertools.count(int(time.time()) % 100000 * 100)
+# Milliseconds since the epoch, so names from separate runs do not collide.
+DUMP_COUNTER = itertools.count(time.time_ns() // 1_000_000)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
@@ -79,11 +80,12 @@ scroll DY
 wait                 only while the screen is busy (the opponent's turn, a page loading); after a click you look again anyway
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
-A header with an arrow (Sort by ⌄) opens a section on one click; its options may sit below the visible part, so
-scroll to them rather than clicking the header again. Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
+When a click seems to change nothing, what it opened can lie outside the visible part: scroll there before clicking
+it again. Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
 Work one step at a time: do what the user just asked, then done. Previous actions are what you already did for this
 request: once they cover it (asked for two cards, two were played), write done. When the screen does not offer exactly
-what was asked (a sort with no high-to-low choice), do the closest it offers and say so in done; never search on and on. Asked to open a game, opening it is the whole request.
+what was asked (a sort with no high-to-low choice), write done saying what is missing rather than picking something
+else; never search on and on. Asked to open a game, opening it is the whole request.
 Asked for a move (play a card, attack, go to the next level), make that move, then done. Never play on your own: only
 when the user explicitly says to keep playing or to finish something (a fight, a level, the game) do you go on, and then
 write done only once the screenshot shows it over; on the opponent's turn, wait.
@@ -105,6 +107,8 @@ KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
+# One target clicked this often in a request is a loop, not progress (four rows with an "Add" button stay under it).
+MAX_SAME_CLICKS = 6
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -380,6 +384,24 @@ class StepMetric:
     action: dict
 
 
+def same_screen(a: bytes, b: bytes) -> bool:
+    """The very screen seen before: under 30 pixels differ clearly. A changed digit already exceeds that, and an
+    animated game never gets under it, so only a true return to an earlier state matches.
+    """
+    first, second = (Image.open(io.BytesIO(shot)).convert("L") for shot in (a, b))
+    if first.size != second.size:
+        return False
+    changed = ImageChops.difference(first, second).point(lambda v: 255 if v > 48 else 0)
+    return changed.histogram()[255] < 30
+
+
+def click_key(action: dict) -> str:
+    """A click's target: its name, or its spot on a 20-step grid when it has none."""
+    return (
+        action.get("element") or f"{round(action['x'] / 20)},{round(action['y'] / 20)}"
+    )
+
+
 def same_spot(action: dict, last: dict | None) -> bool:
     """A coordinate click within 1.5% of the previous one, which an animated screen hides from the change check."""
     return bool(
@@ -393,6 +415,10 @@ def same_spot(action: dict, last: dict | None) -> bool:
 
 def clicked_kind(action: dict) -> bool:
     return action["action"] in ("click", "double_click")
+
+
+# The allowed() refusals that a new look can resolve.
+MOVED = re.compile(r"(?:Foreground window|Keyboard focus) changed")
 
 
 @dataclass
@@ -725,8 +751,8 @@ class Executor:
             return False
         if MACOS and sensitive and self.page.hit(target, action) != hit:
             raise PlaywrightError("The confirmation target changed")
-        # Opening an app does not depend on which window or field is in front.
-        if action["action"] == "open_app":
+        # Opening an app on macOS goes through the workspace, not the window or field in front; on Windows it is typed.
+        if MACOS and action["action"] == "open_app":
             return True
         if DESKTOP and self.page.foreground() != target:
             raise PlaywrightError("Foreground window changed; action cancelled")
@@ -823,9 +849,10 @@ class Executor:
         async with httpx.AsyncClient(timeout=60) as client:
             clicked = False
             last_click: dict | None = None
-            repeats = 0
-            # Clicks per listed control name in this request; a game lists no controls, so its attacks are not counted.
+            # The screen each first click of a step was made from, to catch a click that only leads back to it.
+            clicked_from: list[tuple[str, bytes]] = []
             pressed: collections.Counter[str] = collections.Counter()
+            cycles = 0
             for step in range(MAX_STEPS):
                 if clicked:
                     await asyncio.sleep(SETTLE_S)
@@ -918,10 +945,24 @@ class Executor:
                             and action["action"] == "ignore"
                         ):
                             return IGNORED
+                        if action["action"] == "done" and results:
+                            # Note (Jiaxin Deng): asked for the rightmost card, looking again before accepting this done
+                            # made the model play the new rightmost card each time; a done after actions that went through
+                            # and visibly changed the screen is accepted.
+                            await asyncio.sleep(SETTLE_S)
+                            after = (
+                                await self.page.screenshot(target=fence)
+                                if MACOS
+                                else await self.screenshot()
+                            )
+                            changed = not looks_same(after, shot)
                         if (
                             action["action"] == "done"
                             and results
-                            and not all(result.endswith("   ok") for result in results)
+                            and not (
+                                changed
+                                and all(result.endswith("   ok") for result in results)
+                            )
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first when one of them did not go through; without this history line the model restarted
@@ -932,6 +973,10 @@ class Executor:
                             )
                             break
                         if action["action"] in ("done", "ignore"):
+                            # Speech that started meanwhile may take this back; a stop ends the task without a report.
+                            await self.may_act.wait()
+                            if self.stopped.is_set():
+                                return None
                             await self.emit(
                                 {"type": "done", "answer": action.get("answer", "")}
                             )
@@ -947,63 +992,59 @@ class Executor:
                                 return None
                         except PlaywrightError as exc:
                             # Note (Jiaxin Deng): the window or focus moved while the model was thinking, for example an app
-                            # still opening; that calls for a new look, not the end of the task.
+                            # still opening; that calls for a new look, not the end of the task. Other refusals still end it.
+                            if not MOVED.search(str(exc)):
+                                raise
                             history.append(
                                 f"{line}   SKIPPED: {str(exc).splitlines()[0][:200]}, look again"
                             )
                             results.append(history[-1])
                             break
-                        listed = {item["name"] for item in self.table}
                         if (
-                            clicked_kind(action)
+                            STYLE == "line"
+                            and clicked_kind(action)
                             and not action.get("element")
-                            and action.get("x", 100) < 20
-                            and action.get("y", 100) < 20
+                            and action["x"] < 20
+                            and action["y"] < 20
                         ):
                             # Note (Jiaxin Deng): asked for one ticket, the model wrote "click 1 1" for the button "1", which
-                            # clicked the screen's top left corner.
+                            # clicked the screen's top left corner. A click without a name there is that misreading.
                             history.append(
                                 f"{line}   FAILED: that is the corner of the screen. To click a button labelled 1, write its "
                                 "position and name: click X Y 1"
                             )
                             results.append(history[-1])
                             break
-                        target = action.get("element")
+                        if clicked_kind(action) and not results:
+                            key = click_key(action)
+                            if any(
+                                earlier == key and same_screen(shot, before)
+                                for earlier, before in clicked_from
+                            ):
+                                cycles += 1
+                                if cycles >= 2:
+                                    # It went round once more after being told; ending here beats running to the cap.
+                                    answer = f"Stopped: clicking '{key}' kept leading back to the same screen."
+                                    await self.emit({"type": "done", "answer": answer})
+                                    return answer
+                                # Note (Jiaxin Deng): the model clicked a collapsible "Sort by" header open and shut a dozen
+                                # times, and clicked Back and Forward in turn; each click came from a screen it had already
+                                # clicked the same thing on.
+                                history.append(
+                                    f"{line}   REFUSED: '{key}' was already clicked on this very screen, and that led back "
+                                    "here: it opens and shuts something or does nothing. Scroll to what it opened, use "
+                                    "another control, or write done saying what is missing"
+                                )
+                                results.append(history[-1])
+                                break
                         if (
                             clicked_kind(action)
-                            and target in listed
-                            and pressed[target] >= 3
+                            and pressed[click_key(action)] >= MAX_SAME_CLICKS
                         ):
-                            if pressed[target] >= 4:
-                                # It ignored the refusal; ending here beats running to the step cap.
-                                answer = f"Stopped: '{target}' was clicked again and again without getting there."
-                                await self.emit({"type": "done", "answer": answer})
-                                return answer
-                            pressed[target] += 1
-                            # Note (Jiaxin Deng): the panel scrolled between clicks, so the same-spot check missed a
-                            # "Sort by" header clicked seventeen times while hunting for a high-to-low option.
-                            history.append(
-                                f'{line}   REFUSED: "{target}" was already clicked 3 times for this request. What you want '
-                                "is not behind it: use what the screen offers, or write done saying what is missing"
-                            )
-                            results.append(history[-1])
-                            break
-                        if same_spot(action, last_click) and repeats >= 2:
-                            if repeats >= 3:
-                                # Note (Jiaxin Deng): with "2 tickets" already ticked it kept clicking the menu through every
-                                # refusal until the user spoke again; it was done, so it ends here.
-                                answer = f"Stopped: '{action.get('element') or 'that spot'}' was clicked again and again."
-                                await self.emit({"type": "done", "answer": answer})
-                                return answer
-                            repeats += 1
-                            # Note (Jiaxin Deng): the model clicked a collapsible "Sort by" header open and shut a dozen
-                            # times; the note on the second click did not stop it, so the third is refused.
-                            history.append(
-                                f"{line}   REFUSED: third click on the same spot. It toggles a section open and shut or does "
-                                "nothing; an opened section can continue below the visible part, so scroll, or pick another target"
-                            )
-                            results.append(history[-1])
-                            break
+                            # A bound for a loop the screen comparison misses, for example one with a clock in view.
+                            answer = f"Stopped: '{click_key(action)}' was clicked {MAX_SAME_CLICKS} times without finishing."
+                            await self.emit({"type": "done", "answer": answer})
+                            return answer
                         started = time.perf_counter()
                         try:
                             clicked = action["action"] in ("click", "double_click")
@@ -1020,21 +1061,11 @@ class Executor:
                                 if same_spot(action, last_click)
                                 else line
                             )
-                            if clicked and action.get("element") in listed:
-                                pressed[action["element"]] += 1
                             if clicked and "x" in action:
-                                repeats = (
-                                    repeats + 1 if same_spot(action, last_click) else 1
-                                )
+                                if len(results) == 0:
+                                    clicked_from.append((click_key(action), shot))
+                                pressed[click_key(action)] += 1
                                 last_click = action
-                            elif action["action"] in (
-                                "scroll",
-                                "key",
-                                "type",
-                                "goto",
-                                "tab",
-                            ):
-                                last_click, repeats = None, 0
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
