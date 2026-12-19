@@ -21,19 +21,19 @@ func boxClipText(text string, chars int) string {
 	return text
 }
 
-func boxTextBlockView(context *ui.Context, key string, segment boxTextSegment, local *rewriteBoxLocalUI, remove func()) {
-	boxBlockView(context, key, segment, local, remove, false)
+func boxTextBlockView(context *ui.Context, key string, segment boxTextSegment, font string, local *rewriteBoxLocalUI, remove func()) {
+	boxBlockView(context, key, segment, font, local, remove, false)
 }
 
-func boxSelectionBlockView(context *ui.Context, segment boxTextSegment, local *rewriteBoxLocalUI, remove func()) {
-	boxBlockView(context, "selection", segment, local, remove, true)
+func boxSelectionBlockView(context *ui.Context, segment boxTextSegment, font string, local *rewriteBoxLocalUI, remove func()) {
+	boxBlockView(context, "selection", segment, font, local, remove, true)
 }
 
-func boxBlockView(context *ui.Context, key string, segment boxTextSegment, local *rewriteBoxLocalUI, remove func(), selection bool) {
+func boxBlockView(context *ui.Context, key string, segment boxTextSegment, font string, local *rewriteBoxLocalUI, remove func(), selection bool) {
 	collapsible := selection || segment.Lines > boxTextCollapseLines || segment.Chars > boxTextCollapseChars
 	if !selection && (!segment.Pasted || !collapsible && !segment.File) {
 		ui.Row(context.Key(key)).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			cardNote(context, boxClipText(segment.Text, boxTextCollapseChars)).MaxLines(3).Grow(1).MinWidth(0)
+			readingFont(cardNote(context, boxClipText(segment.Text, boxTextCollapseChars)).MaxLines(3).Grow(1).MinWidth(0), font)
 			if remove != nil {
 				if cardIconButton(context.Key("remove-text"), i18n.T("Remove pasted text"), "", icons.Close, true) {
 					remove()
@@ -59,14 +59,14 @@ func boxBlockView(context *ui.Context, key string, segment boxTextSegment, local
 			}
 		})
 		if !collapsible {
-			ui.Text(context, segment.Text).FontSize(12).TextColor(ovCardText(context)).Selectable()
+			readingFont(ui.Text(context, segment.Text).FontSize(12).TextColor(ovCardText(context)).Selectable(), font)
 		} else if expanded {
 			ui.Scroll(context.Key("full-text")).MaxHeight(150).TrackScroll(&local.textScroll).Children(func() {
-				ui.Text(context, boxClipText(segment.Text, boxTextShownChars)).FontSize(12).TextColor(ovCardText(context)).Selectable()
+				readingFont(ui.Text(context, boxClipText(segment.Text, boxTextShownChars)).FontSize(12).TextColor(ovCardText(context)).Selectable(), font)
 			})
 		} else {
 			lines := strings.SplitN(boxClipText(segment.Text, boxTextCollapseChars), "\n", previewLines+1)
-			cardNote(context, strings.Join(lines[:min(len(lines), previewLines)], "\n")).MaxLines(previewLines).Shrink(0)
+			readingFont(cardNote(context, strings.Join(lines[:min(len(lines), previewLines)], "\n")).MaxLines(previewLines).Shrink(0), font)
 		}
 		if collapsible {
 			label := i18n.T("Show all")

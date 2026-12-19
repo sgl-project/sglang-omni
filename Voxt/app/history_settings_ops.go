@@ -60,6 +60,9 @@ func (a *app) historySettingsChanged(old, new settings.Settings) {
 		a.applyAudioDir()
 	}
 	if !old.History.SameCleanup(new.History) {
+		if a.pruneTasks(time.Now()) {
+			a.saveTasks()
+		}
 		a.pruneHistory()
 	}
 }

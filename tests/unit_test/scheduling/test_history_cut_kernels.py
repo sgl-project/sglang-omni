@@ -11,6 +11,7 @@ import torch
 from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.sglang_backend import history_cut_kernels
 from sglang_omni.scheduling.sglang_backend.history_cut import (
     DraftSessionKV,
@@ -157,8 +158,11 @@ def cut_session(
 
 
 def require_triton() -> None:
-    if history_cut_kernels.move_and_shift_neox_kv_kernel is None:
-        pytest.skip("Triton is unavailable")
+    if (
+        not current_platform.is_cuda()
+        or history_cut_kernels.move_and_shift_neox_kv_kernel is None
+    ):
+        pytest.skip("requires Triton on NVIDIA CUDA")
     else:
         pass
 
@@ -370,6 +374,27 @@ def test_paged_cut_with_unaligned_ranges_keeps_whole_pages_and_frees_the_rest(
     assert (kv.kv_committed_len, kv.kv_allocated_len) == (111, 111)
     assert freed_ranges == [(112, 176)]
     assert fused_launches.called == (device == "cuda")
+
+
+def test_undersized_draft_pool_rejects_cut_before_target_move() -> None:
+    """An invalid shared slot must not leave the target compacted and the draft unchanged."""
+    target = make_kv_cache(torch.bfloat16, "cpu", size=128)
+    draft = make_kv_cache(torch.bfloat16, "cpu", size=64)
+    before = snapshot(target)
+    rows, record, freed = session_rows(4, torch.tensor([1, 2, 3, 100]), "cpu")
+    cache = neox_cos_sin_cache(32, "cpu")
+    with pytest.raises(ValueError, match="draft KV pool"):
+        cut_retained_kv(
+            rows,
+            target,
+            record,
+            HistoryCut(((1, 3),)),
+            NeoxKeyPositionShifter(cache),
+            draft_kv=DraftSessionKV(draft, cache),
+        )
+    assert_same_kv(target, before)
+    assert (record.kv_committed_len, record.kv_allocated_len) == (4, 4)
+    assert not freed
 
 
 @pytest.mark.accelerator

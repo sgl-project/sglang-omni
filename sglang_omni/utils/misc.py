@@ -26,10 +26,10 @@ def add_prefix(name: str, prefix: str) -> str:
 
     Args:
         name: base module name.
-        prefix: weight prefix str to added to the front of `name` concatenated with `.`.
+        prefix: weight prefix str to added to the front of name concatenated with '.'.
 
     Returns:
-        The string `prefix.name` if prefix is non-empty, otherwise just `name`.
+        The string prefix.name if prefix is non-empty, otherwise just name.
     """
     return name if not prefix else f"{prefix}.{name}"
 

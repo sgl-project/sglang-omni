@@ -29,7 +29,10 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
-from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
+from sglang_omni.models.minicpm_o.thinker_state import (
+    DuplexUnitRequestData,
+    MiniCPMOThinkerSessionState,
+)
 from sglang_omni.proto.session import SessionIdentity
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionBridge,
@@ -62,6 +65,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     adapter = ThinkerAdapter(
         tokenizer,
         64,
+        random_seed=0,
         window=window,
         rotary_embedding=SimpleNamespace(
             head_size=HEAD_DIM,
@@ -69,6 +73,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
             is_neox_style=True,
             cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
         ),
+        is_draft_enabled=True,
     )
     adapter.states[IDENTITY] = MiniCPMOThinkerSessionState(
         sampling=MiniCPMODuplexSampling(), speech_detector=Mock(spec=StatelessVAD)
@@ -117,7 +122,7 @@ def test_window_keeps_the_units_the_checkpoint_window_keeps(seed: int) -> None:
         )
         cut = adapter.plan_history_cut(
             IDENTITY,
-            SimpleNamespace(unit_token_index=unit_token_index),
+            SimpleNamespace(unit_token_index=unit_token_index, draft_token_ids=[]),
             history_length,
             history_capacity=4096,
         )
@@ -149,7 +154,7 @@ def test_window_cuts_early_when_the_next_unit_would_not_fit() -> None:
     adapter = make_adapter(MiniCPMODuplexWindow())
     state = adapter.states[IDENTITY]
     state.unit_starts = [10, 110, 210, 310]
-    request = SimpleNamespace(unit_token_index=1)
+    request = SimpleNamespace(unit_token_index=1, draft_token_ids=[])
 
     assert adapter.plan_history_cut(IDENTITY, request, 409, 500) is None
     cut = adapter.plan_history_cut(IDENTITY, request, 409, 250)
@@ -158,6 +163,31 @@ def test_window_cuts_early_when_the_next_unit_would_not_fit() -> None:
     assert state.unit_starts == [10, 110, 210, 310]
     adapter.on_history_cut(IDENTITY, cut)
     assert state.unit_starts == [10, 110]
+
+
+def test_window_drops_the_draft_instead_of_cutting_an_extra_unit() -> None:
+    """When one cut leaves exactly enough room for the real prompt, the draft yields to history."""
+    adapter = make_adapter(MiniCPMODuplexWindow())
+    state = adapter.states[IDENTITY]
+    state.unit_starts = [10, 110, 210, 310]
+    prompt = [adapter.special.unit_end, adapter.special.unit]
+    draft = [40, 41]
+    request = DuplexUnitRequestData(
+        req=adapter.unit_request("unit", [*prompt, *draft], state.sampling),
+        input_ids=torch.tensor([*prompt, *draft]),
+        thinker_state=state,
+        unit_token_index=1,
+        draft_token_ids=draft,
+    )
+
+    cut = adapter.plan_history_cut(IDENTITY, request, 409, history_capacity=307)
+
+    assert cut == HistoryCut(((10, 110),))
+    assert state.unit_starts == [10, 110, 210, 310]
+    assert request.draft_token_ids == []
+    assert request.input_ids.tolist() == prompt
+    assert list(request.req.origin_input_ids) == prompt
+    assert list(request.req.full_untruncated_fill_ids) == prompt
 
 
 def test_window_key_shift_rounds_the_exact_rotation_once() -> None:
@@ -275,7 +305,7 @@ def test_refused_cut_leaves_the_window_and_session_until_retry() -> None:
     adapter.rotary_embedding.cos_sin_cache = cos_sin_cache[:20]
 
     cut = adapter.plan_history_cut(
-        IDENTITY, SimpleNamespace(unit_token_index=1), 40, 21
+        IDENTITY, SimpleNamespace(unit_token_index=1, draft_token_ids=[]), 40, 21
     )
     assert cut == HistoryCut(((4, 24),))
     with pytest.raises(ValueError, match="RoPE cache"):

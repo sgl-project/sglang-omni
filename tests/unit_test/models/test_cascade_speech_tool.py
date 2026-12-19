@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -13,7 +14,11 @@ import yaml
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     control_chunk,
+    early_transcript_chunk,
+    early_transcript_withdrawn_chunk,
+    messages_chunk,
     messages_of,
+    prefetch_chunk,
     text_chunk,
     transcript_chunk,
 )
@@ -27,15 +32,20 @@ from sglang_omni.models.streaming_cascade.generators import (
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
     PCM_F32,
+    PREFETCH,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
+    REPLY_SYNTHESIZED,
     REPLY_TRUNCATED,
     SESSION_CONTROL,
     SPEECH_ERROR,
     SPEECH_STARTED,
+    SPEECH_STOPPED,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
@@ -280,7 +290,7 @@ async def test_a_refused_call_ends_the_announced_turn_and_the_model_may_try_agai
 
 
 @pytest.mark.asyncio
-async def test_text_the_model_wrote_without_a_call_is_spoken_and_answered_as_a_call():
+async def test_text_without_a_call_neither_speaks_nor_records_an_invented_call():
     dialog = speech_dialog()
     outputs = await drain(
         dialog,
@@ -290,25 +300,21 @@ async def test_text_the_model_wrote_without_a_call_is_spoken_and_answered_as_a_c
             control_chunk(TURN_DONE, turn=1),
         ],
     )
-    assert spoken(outputs) == ["Plain answer."]
-    assert (TURN_EMPTY, 1) not in turn_events(outputs)
+    assert spoken(outputs) == []
+    assert (TURN_EMPTY, 1) in turn_events(outputs)
     assert await drain(dialog, [control_chunk(TURN_DONE, turn=1)]) == []
     assert dialog.reply is None
     assert [message.role for message in dialog.messages] == [
         "system",
         "user",
         "assistant",
-        "tool",
     ]
-    assert json.loads(dialog.messages[2].tool_calls[0].function.arguments) == {
-        "text": "Plain answer."
-    }
-    assert answers(dialog.messages) == {"call_1_text": COMPLETED}
+    assert not dialog.messages[2].tool_calls
+    assert not answers(dialog.messages)
 
 
 @pytest.mark.asyncio
-async def test_text_the_model_wrote_without_a_call_whose_speech_failed_is_followed_up():
-    """Text the model wrote without a call whose speech failed was recorded as said in full, and the model was not prompted again, so the user heard nothing more."""
+async def test_uncalled_text_does_not_consume_a_later_speech_failure():
     dialog = speech_dialog()
     outputs = await drain(
         dialog,
@@ -321,14 +327,13 @@ async def test_text_the_model_wrote_without_a_call_whose_speech_failed_is_follow
             ),
         ],
     )
-    failed = {"status": "failed", "error": "503", "heard_prefix": "One two."}
-    assert answers(dialog.messages) == {"call_1_text": failed}
-    [_, retry] = prompts(outputs)
-    assert answers(retry) == {"call_1_text": failed}
+    assert not answers(dialog.messages)
+    assert len(prompts(outputs)) == 1
+    assert not spoken(outputs)
 
 
 @pytest.mark.asyncio
-async def test_text_after_a_refused_call_is_spoken_since_nothing_was_said_yet():
+async def test_text_after_a_refused_call_cannot_start_speech():
     dialog = speech_dialog()
     outputs = await drain(
         dialog,
@@ -339,12 +344,12 @@ async def test_text_after_a_refused_call_is_spoken_since_nothing_was_said_yet():
             control_chunk(TURN_DONE, turn=2),
         ],
     )
-    assert spoken(outputs) == ["Plain answer."]
-    assert (TURN_STARTED, 2) in turn_events(outputs)
+    assert not spoken(outputs)
+    assert (TURN_STARTED, 2) not in turn_events(outputs)
 
 
 @pytest.mark.asyncio
-async def test_an_interrupted_text_without_a_call_is_cut_like_a_call():
+async def test_an_interruption_cannot_turn_plain_text_into_a_heard_call():
     dialog = speech_dialog()
     await drain(
         dialog,
@@ -357,9 +362,7 @@ async def test_an_interrupted_text_without_a_call_is_cut_like_a_call():
             control_chunk(REPLY_DELIVERED, turn=1, audio_ms=1100),
         ],
     )
-    assert answers(dialog.messages) == {
-        "call_1_text": {"status": "interrupted", "heard_prefix": "One two."}
-    }
+    assert not answers(dialog.messages)
 
 
 @pytest.mark.asyncio
@@ -429,6 +432,84 @@ async def test_a_waiting_utterance_is_answered_when_the_speech_ends():
     assert prompt[-1].content == "next"
     assert answers(prompt)["call_1"] == COMPLETED
     assert turn_events(outputs) == [(TURN_STARTED, 2)]
+
+
+@pytest.mark.asyncio
+async def test_an_early_transcript_prefetches_the_prompt_its_final_transcript_gets_only_while_idle():
+    dialog = speech_dialog()
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            early_transcript_chunk("more"),
+            speech_call(),
+            control_chunk(TURN_DONE, turn=1),
+        ],
+    )
+    assert PREFETCH not in [control_type(output) for output in outputs]
+
+    outputs = await drain(
+        dialog, [early_transcript_chunk("next"), transcript_chunk("next", True)]
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert [m.content for m in dialog.messages if m.role == "user"] == [
+        "question",
+        "next",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_prefetch_after_a_camera_turn_matches_the_prompt_without_its_frame():
+    """The final prompt drops the frame of an older question, so the prefetch must drop it too or the generator never reuses it."""
+    dialog = speech_dialog()
+    question = transcript_chunk("what is this", True)
+    await drain(
+        dialog,
+        [
+            replace(question, payload={**question.payload, "image": b"\xff\xd8 mug"}),
+            speech_call(),
+            control_chunk(TURN_DONE, turn=1),
+        ],
+    )
+    outputs = await drain(
+        dialog, [early_transcript_chunk("next"), transcript_chunk("next", True)]
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert [m.image_url for m in messages_of(messages)] == [None] * len(
+        messages_of(messages)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_prefetch_carries_the_frame_its_final_transcript_gets():
+    """The prefetch went out without the frame of the question it answered, so with the camera on it never matched the final request."""
+    dialog = speech_dialog()
+    early = early_transcript_chunk("what is this")
+    final = transcript_chunk("what is this", True)
+    outputs = await drain(
+        dialog,
+        [
+            replace(early, payload={**early.payload, "image": b"\xff\xd8 mug"}),
+            replace(final, payload={**final.payload, "image": b"\xff\xd8 mug"}),
+        ],
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert messages_of(messages)[-1].image_url is not None
 
 
 @pytest.mark.asyncio
@@ -518,6 +599,43 @@ async def test_a_silent_first_prompt_ends_the_turn_and_the_next_utterance_joins_
     assert (TURN_EMPTY, 1) in turn_events(outputs)
     outputs = await drain(dialog, [transcript_chunk("next", True)])
     assert prompts(outputs)[0][-1].content == "question next"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bounds",
+    [{"max_text_chars": 10}, {"max_history_chars": 60, "max_text_chars": 40}],
+)
+async def test_the_dialog_prefetches_nothing_for_an_early_transcript_it_would_refuse(
+    bounds: dict[str, int],
+):
+    """A prefetch went out for a transcript the dialog then refused for its length or for the history bound, so the chat service got a prompt over those bounds."""
+    outputs = await drain(
+        speech_dialog(**bounds), [early_transcript_chunk("eleven char")]
+    )
+    assert outputs == []
+
+
+@pytest.mark.asyncio
+async def test_the_dialog_passes_on_a_withdrawn_early_transcript():
+    outputs = await drain(speech_dialog(), [early_transcript_withdrawn_chunk()])
+    assert [control_type(output) for output in outputs] == [EARLY_TRANSCRIPT_WITHDRAWN]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final", ["question", ""], ids=["interrupted", "empty"])
+async def test_the_dialog_withdraws_the_prefetch_of_a_turn_interrupted_or_ended_empty(
+    final: str,
+):
+    """The prefetch of a turn that ended empty, or whose interrupt overtook it on its way to the llm, decoded that completion for no one, also when a configure replaced the dialog after the prefetch."""
+    dialog = speech_dialog()
+    await drain(dialog, [early_transcript_chunk("question")])
+    replacement = speech_dialog(system_prompt="Be terse.")
+    replacement.adopt(dialog)
+    outputs = await drain(
+        replacement, [transcript_chunk(final, True), control_chunk(SPEECH_STARTED)]
+    )
+    assert EARLY_TRANSCRIPT_WITHDRAWN in [control_type(output) for output in outputs]
 
 
 @pytest.mark.asyncio
@@ -646,7 +764,8 @@ async def test_the_synthesizer_speaks_a_call_and_emits_its_text_before_the_audio
     assert sentences == ["One.", "Two."]
     formats = [control_type(output) or output.format for output in outputs]
     assert formats.index(TEXT_DELTA) < formats.index(PCM_F32)
-    assert formats[-1] == TURN_DONE
+    assert formats[-2:] == [REPLY_SYNTHESIZED, TURN_DONE]
+    assert formats.count(REPLY_SYNTHESIZED) == 1
     [text] = [output for output in outputs if output.format == TEXT_DELTA]
     assert (text.payload["text"], text.payload["language"], text.turn) == (
         "One. Two.",
@@ -702,7 +821,10 @@ async def test_a_failed_speech_service_ends_the_speech_with_the_error_instead_of
 
     synthesizer.speak = speak
     outputs = await drain(synthesizer, [speech_call("One. Two.")])
-    assert control_type(outputs[-1]) == TURN_DONE
+    assert [control_type(output) for output in outputs[-2:]] == [
+        REPLY_SYNTHESIZED,
+        TURN_DONE,
+    ]
     assert "refused" in outputs[-1].payload[SPEECH_ERROR]
     # The failure says where the speech stopped, since the dialog may read reply.progress after it.
     [progress] = [
@@ -850,6 +972,76 @@ async def test_the_generator_joins_call_fragments_into_one_chunk_and_leaves_the_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "final, prefetch_fails, requests_of_final",
+    [("question", False, 1), ("question and more", False, 1), ("question", True, 2)],
+    ids=["same", "different", "failed"],
+)
+async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_request(
+    final: str, prefetch_fails: bool, requests_of_final: int
+):
+    generator = tool_generator()
+    requests = []
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        requests.append(messages[-1].content)
+        if prefetch_fails and len(requests) == 1:
+            raise httpx.ConnectError("refused")
+        else:
+            pass
+        yield ChatChoice(delta=ChatDelta(content=f"About {messages[-1].content}."))
+
+    def prompt(text: str) -> TimedChunk:
+        return messages_chunk(
+            [ChatMessage(role="user", content=text)], 1, None, "required"
+        )
+
+    generator.complete = complete
+    outputs = await drain(
+        generator,
+        [prefetch_chunk(prompt("question")), lambda: asyncio.sleep(0), prompt(final)],
+    )
+    assert [(output.format, output.turn) for output in outputs] == [
+        (TEXT_DELTA, 1),
+        (SESSION_CONTROL, 1),
+    ]
+    assert outputs[0].payload["text"] == f"About {final}."
+    assert requests.count(final) == requests_of_final
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_early_transcript_closes_a_prefetched_completion():
+    """A prefetched completion kept decoding after the dialog withdrew it."""
+    generator = tool_generator()
+    requested, closed = asyncio.Event(), asyncio.Event()
+    closed_before_the_end = []
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        try:
+            requested.set()
+            await asyncio.Event().wait()
+            yield ChatChoice(delta=ChatDelta(content="Hi."))
+        finally:
+            closed.set()
+
+    async def check() -> None:
+        closed_before_the_end.append(closed.is_set())
+
+    prompt = messages_chunk([ChatMessage(role="user", content="question")], 1)
+    generator.complete = complete
+    await drain(
+        generator,
+        [
+            prefetch_chunk(prompt),
+            requested.wait,
+            early_transcript_withdrawn_chunk(),
+            check,
+        ],
+    )
+    assert closed_before_the_end == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_call_the_token_budget_cut_keeps_its_raw_text_for_the_dialog_to_refuse():
     generator = tool_generator()
 
@@ -915,7 +1107,7 @@ async def test_a_completion_the_token_budget_cut_flags_its_end(
 
 
 def speech_profile(**changes: dict[str, object]) -> StreamingCascadePipelineConfig:
-    """The speech tool profile's declaration with the options of its nodes replaced by `changes`."""
+    """The speech tool profile's declaration with the options of its nodes replaced by changes."""
     data = yaml.safe_load(SPEECH_PROFILE.read_text())
     return StreamingCascadePipelineConfig(
         model_path="m",
@@ -1113,6 +1305,52 @@ async def test_a_streamed_call_the_token_budget_cut_keeps_the_text_that_was_spok
 
 
 @pytest.mark.asyncio
+async def test_a_cut_screen_does_not_truncate_the_spoken_reply():
+    """The token limit on a card marked the completed speech incomplete."""
+    dialog = speech_dialog()
+    cut = '{"text":"Hello","screen":"Par'
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            *speech_pieces([cut]),
+            tool_call_chunk(
+                [ToolCall(id="call_1", name="tts_start", arguments=cut)],
+                1,
+                is_truncated=True,
+            ),
+        ],
+    )
+    assert completed_calls(outputs) == ["Hello"]
+    assert not any(output.payload.get(REPLY_TRUNCATED) for output in outputs)
+    assert not any(control_type(output) == REPLY_SCREEN for output in outputs)
+    await drain(dialog, [control_chunk(TURN_DONE, turn=1)])
+    assert answers(dialog.messages) == {"call_1": COMPLETED}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_an_oversized_screen_does_not_fill_the_next_prompt(streaming):
+    """A rejected screen still counted against the next turn's history budget."""
+    dialog = speech_dialog(max_text_chars=100, max_history_chars=250)
+    arguments = {"text": "Hello", "screen": "x" * 300}
+    call = ToolCall(id="call_1", name="tts_start", arguments=arguments)
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            *(speech_pieces([json.dumps(arguments)]) if streaming else []),
+            tool_call_chunk([call], 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("next", True),
+        ],
+    )
+    assert not any(control_type(output) == REPLY_SCREEN for output in outputs)
+    _, prompt = prompts(outputs)
+    assert json.loads(prompt[2].tool_calls[0].function.arguments) == {"text": "Hello"}
+
+
+@pytest.mark.asyncio
 async def test_a_second_call_beside_a_streamed_speech_is_refused():
     dialog = speech_dialog()
     calls = [
@@ -1173,6 +1411,78 @@ def spoken_pieces(texts: list[str], turn: int = 1) -> list[TimedChunk]:
     ]
     whole = ToolCall(id="call_1", name="tts_start", arguments={"text": "".join(texts)})
     return [*pieces, tool_call_chunk([whole], turn, "English")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quote_alone", [False, True])
+async def test_a_closed_text_field_speaks_without_waiting_for_the_screen_argument(
+    quote_alone,
+):
+    """A one-sentence speech stayed silent while the model wrote the screen-only argument that followed its text."""
+    dialog = speech_dialog()
+    synth = speech_synthesizer()
+    audio_done = asyncio.Event()
+    heard, events = [], []
+
+    async def speak(sentence, language, style):
+        heard.append(sentence)
+        yield np.ones(240, dtype="<f4")
+
+    synth.speak = speak
+    pieces = (
+        ['{"text":"Hello', ' there"']
+        if not quote_alone
+        else ['{"text":"Hello there', '"']
+    )
+
+    async def inputs():
+        for chunk in await drain(
+            dialog, [transcript_chunk("question", True), *speech_pieces(pieces)]
+        ):
+            if chunk.format == TOOL_CALL:
+                yield chunk
+            else:
+                pass
+        await asyncio.wait_for(audio_done.wait(), timeout=2)
+        assert PCM_F32 in events
+        call = ToolCall(
+            id="call_1",
+            name="tts_start",
+            arguments={"text": "Hello there", "screen": "Do not speak this."},
+        )
+        outputs = await drain(
+            dialog,
+            [
+                control_chunk(SPEECH_STARTED),
+                control_chunk(SPEECH_STOPPED),
+                transcript_chunk("next", True),
+                *speech_pieces([',"screen":"Do not speak this."}']),
+                tool_call_chunk([call], 1),
+            ],
+        )
+        assert turn_events(outputs) == [
+            (TURN_QUEUED, 2),
+            (REPLY_SCREEN, 1),
+            (TURN_STARTED, 2),
+        ]
+        assert outputs[1].payload["text"] == "Do not speak this."
+        assert spoken(outputs) == []
+        [prompt] = prompts(outputs)
+        assert answers(prompt) == {"call_1": COMPLETED}
+        assert json.loads(prompt[2].tool_calls[0].function.arguments) == call.arguments
+
+    try:
+        async for chunk in synth.run(inputs()):
+            events.append(control_type(chunk) or chunk.format)
+            if control_type(chunk) == TURN_DONE:
+                await drain(dialog, [chunk])
+                audio_done.set()
+            else:
+                pass
+    finally:
+        await synth.close()
+    assert heard == ["Hello there"]
+    assert events.count(TURN_DONE) == 1
 
 
 @pytest.mark.asyncio

@@ -182,6 +182,7 @@ func normalize(s Settings) Settings {
 		}
 	}
 	ap.Scale = best
+	ap.Font = NormalizeFont(ap.Font)
 	if !slices.Contains(OpeningLengths, ap.OpeningMillis) {
 		ap.OpeningMillis = DefaultOpeningMillis
 	}
@@ -240,6 +241,10 @@ func normalize(s Settings) Settings {
 	if f.Note.Keys != "" {
 		f.Note = normalizeHotkey(f.Note)
 		f.Note.Trigger = TriggerTap
+	}
+	if f.Task.Keys != "" {
+		f.Task = normalizeHotkey(f.Task)
+		f.Task.Trigger = TriggerTap
 	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {

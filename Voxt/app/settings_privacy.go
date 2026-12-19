@@ -25,17 +25,17 @@ type settingsPrivacyLocalUI struct {
 
 func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI, historyLocal *historyAccessLocalUI) {
 	t := c.Theme()
-	sectionTitle(c, i18n.T("What leaves this Mac"))
+	sectionTitle(c, i18n.Platform("What leaves this Mac", "What leaves this PC"))
 	ui.Column(c.Key("priv-list")).Gap(px(t, sp1)).Children(func() {
 		for _, s := range []string{
-			i18n.T("Your recordings are recognised on this Mac. If a feature uses a speech service you set up in Settings → Speech models, its recordings go to that service. Voxt has no server of its own."),
+			i18n.Platform("Your recordings are recognised on this Mac. If a feature uses a speech service you set up in Settings → Speech models, its recordings go to that service. Voxt has no server of its own.", "Your recordings are recognised on this PC. If a feature uses a speech service you set up in Settings → Speech models, its recordings go to that service. Voxt has no server of its own."),
 			i18n.T("The language model you set up in Settings → Language models can get text Voxt recognised, text you selected or typed, meeting transcripts and earlier conversation content, your speech context, your rules and enabled dictionary content. With the switches below on, it can also get a screenshot of the window or an image you copied."),
-			i18n.T("A request to a language-model server on this Mac, such as Ollama, stays on this Mac. A request to an external API goes to the provider handling it. If Translate uses your fallback model, or Switch models when one fails picks another configured model, that provider gets the same request too."),
+			i18n.Platform("A request to a language-model server on this Mac, such as Ollama, stays on this Mac. A request to an external API goes to the provider handling it. If Translate uses your fallback model, or Switch models when one fails picks another configured model, that provider gets the same request too.", "A request to a language-model server on this PC, such as Ollama, stays on this PC. A request to an external API goes to the provider handling it. If Translate uses your fallback model, or Switch models when one fails picks another configured model, that provider gets the same request too."),
 			i18n.T("With ChatGPT (Codex), that text goes to OpenAI under your account and its terms."),
 			state.Online,
 			i18n.T("Voxt reads the address of the current browser tab only to pick your app enhancement rules. The language model never sees it, only the app's name."),
 			i18n.T("Voxt collects no usage data, crash reports or identifiers."),
-			i18n.T("If you let programs on this Mac read the history (below), where that text goes next is up to them."),
+			i18n.Platform("If you let programs on this Mac read the history (below), where that text goes next is up to them.", "If you let programs on this PC read the history (below), where that text goes next is up to them."),
 		} {
 			ui.Text(c, "• "+s).FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
 		}
@@ -57,17 +57,17 @@ func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions sett
 		}
 	})
 
-	sectionTitle(c, i18n.T("Kept on this Mac"))
-	historyHelp := i18n.T("When off, the menu bar and Dock menus do not list cards to reopen.")
+	sectionTitle(c, i18n.Platform("Kept on this Mac", "Kept on this PC"))
+	historyHelp := i18n.T("When off, the menu bar and Dock menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 	if state.SessionsOn {
-		historyHelp = i18n.T("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too.")
+		historyHelp = i18n.T("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 	}
 	settingRow(c, "priv-history", i18n.T("Keep a history"), historyHelp, func() {
 		if ui.Switch(c.Key("priv-history"), &local.keepHistory).Label(i18n.T("Save each result")).Changed() {
 			actions.setKeepHistory(local.keepHistory)
 		}
 	})
-	settingRow(c, "priv-audio", i18n.T("Keep recordings"), i18n.T("When off, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
+	settingRow(c, "priv-audio", i18n.T("Keep recordings"), i18n.T("Long dictations use a temporary file on this Mac even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
 		if ui.Switch(c.Key("priv-audio"), &local.keepAudio).Label(i18n.T("Save each recording")).Disabled(!state.KeepAudioEnabled).Changed() {
 			actions.setKeepAudio(local.keepAudio)
 		}
@@ -99,7 +99,7 @@ func clearHistoryDialog(c *ui.Context, actions settingsPrivacyActions, local *se
 	t := c.Theme()
 	ui.Modal(c.Key("priv-clear-ask"), &local.clearHistoryAsk, func() {
 		ui.Text(c, i18n.T("Clear history?")).Bold()
-		ui.Text(c, i18n.T("All transcriptions, translations and rewrites are deleted, with their recordings. This cannot be undone.")).Width(px(t, 380))
+		ui.Text(c, i18n.T("All transcriptions, translations and rewrites are deleted, with their recordings, and every task that is not at work; the files tasks made stay. This cannot be undone.")).Width(px(t, 380))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("priv-clear-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
 				local.clearHistoryAsk = false

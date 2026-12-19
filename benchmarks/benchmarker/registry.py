@@ -20,6 +20,7 @@ from benchmarks.dataset.stt_benchmark import (
 from benchmarks.tasks.asr_benchmark import ASR_TASK
 from benchmarks.tasks.audio_understanding import DEFAULT_PROMPT as MMSU_PROMPT
 from benchmarks.tasks.omni_benchmark import OMNI_UNDERSTANDING_TASK
+from benchmarks.tasks.omni_seedtts_benchmark import OMNI_SEEDTTS_TASK
 from benchmarks.tasks.transcribe_diarize import (
     AISHELL4_REPO_ID,
     GOOGLETIME_REPO_ID,
@@ -28,10 +29,14 @@ from benchmarks.tasks.transcribe_diarize import (
     REQUEST_TIMEOUT_S,
 )
 from benchmarks.tasks.transcribe_diarize_benchmark import TRANSCRIBE_DIARIZE_TASK
+from benchmarks.tasks.tts_benchmark import TTS_SEEDTTS_TASK
+from benchmarks.tasks.tts_seedtts import DEFAULT_TTS_BENCHMARK_CONCURRENCY
 
 LIBRISPEECH_DATASET_ID = "openslr/librispeech_asr"
 LIBRISPEECH_DATASET_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
 TRANSCRIBE_DIARIZE_SPLIT = "validation"
+TALKER_MAX_TOKENS = 256
+TALKER_TEMPERATURE = 0.7
 OMNI_TIMEOUT_S = 300
 MMAU_MMAR_PROMPT = (
     "Listen to the audio and answer the multiple-choice question. "
@@ -159,6 +164,50 @@ BENCHMARKS: dict[str, Benchmark] = {
                 ("aishell4-long", AISHELL4_REPO_ID, 20, LONG_AUDIO_MAX_NEW_TOKENS),
                 ("googletime", GOOGLETIME_REPO_ID, 25, LONG_AUDIO_MAX_NEW_TOKENS),
             )
+        ),
+        # note (wilsonzheng0327): one pass generates and saves audio; score rates it afterwards. The rows are the SeedTTS set the ASR benchmarks transcribe, unpinned here as the script left it.
+        *(
+            Benchmark(
+                id=f"tts/seedtts-{language}",
+                family="tts",
+                task=TTS_SEEDTTS_TASK,
+                dataset=DatasetSpec(
+                    loader="seedtts_speech",
+                    source=SEEDTTS_DATASET_ID,
+                    revision=None,
+                    split=language,
+                    language=language,
+                    fingerprint_namespace="tts-seedtts",
+                ),
+                concurrency=(DEFAULT_TTS_BENCHMARK_CONCURRENCY,),
+                repeats=1,
+                warmup=None,
+                monitor=False,
+            )
+            for language in ("en", "zh")
+        ),
+        # note (wilsonzheng0327): the same rows spoken by an omni model's talker through chat completions.
+        *(
+            Benchmark(
+                id=f"omni/seedtts-{language}",
+                family="talker",
+                task=OMNI_SEEDTTS_TASK,
+                dataset=DatasetSpec(
+                    loader="seedtts_speech",
+                    source=SEEDTTS_DATASET_ID,
+                    revision=None,
+                    split=language,
+                    language=language,
+                    fingerprint_namespace="omni-seedtts",
+                ),
+                concurrency=(DEFAULT_TTS_BENCHMARK_CONCURRENCY,),
+                repeats=1,
+                warmup=None,
+                max_tokens=TALKER_MAX_TOKENS,
+                temperature=TALKER_TEMPERATURE,
+                monitor=False,
+            )
+            for language in ("en", "zh")
         ),
         # note (wilsonzheng0327): the omni understanding sets keep their scripts' defaults and are unpinned, as they were.
         *(

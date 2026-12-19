@@ -1,0 +1,170 @@
+"""Quartz mouse, keyboard and user takeover for the macOS desktop."""
+
+from __future__ import annotations
+
+import os
+import threading
+from typing import Protocol
+
+import Quartz as Q
+from playwright.async_api import Error as PlaywrightError
+
+# Virtual key codes are positions on the ANSI keyboard. Text bypasses the key map.
+KEYS = {
+    **dict(zip("asdfhgzxcv", range(10))),
+    **dict(zip("bqweryt123465=97-80]ou[ip", range(11, 36))),
+    **dict(zip("lj'k;\\,/nm.", range(37, 48))),
+    "return": 36,
+    "enter": 36,
+    "tab": 48,
+    "space": 49,
+    "\u0060": 50,
+    "backspace": 51,
+    "delete": 51,
+    "escape": 53,
+    "esc": 53,
+    "home": 115,
+    "pageup": 116,
+    "forwarddelete": 117,
+    "end": 119,
+    "pagedown": 121,
+    "arrowleft": 123,
+    "arrowright": 124,
+    "arrowdown": 125,
+    "arrowup": 126,
+    **{
+        f"f{number}": code
+        for number, code in enumerate(
+            (122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111), 1
+        )
+    },
+}
+MODIFIERS = {
+    "cmd": Q.kCGEventFlagMaskCommand,
+    "command": Q.kCGEventFlagMaskCommand,
+    "meta": Q.kCGEventFlagMaskCommand,
+    "control": Q.kCGEventFlagMaskControl,
+    "ctrl": Q.kCGEventFlagMaskControl,
+    "option": Q.kCGEventFlagMaskAlternate,
+    "alt": Q.kCGEventFlagMaskAlternate,
+    "shift": Q.kCGEventFlagMaskShift,
+}
+EVENT_MASK = sum(
+    1 << kind
+    for kind in (
+        Q.kCGEventKeyDown,
+        Q.kCGEventLeftMouseDown,
+        Q.kCGEventRightMouseDown,
+        Q.kCGEventOtherMouseDown,
+        Q.kCGEventScrollWheel,
+    )
+)
+MARKER = int.from_bytes(b"SGLive", "big")
+
+
+def post(event: Q.CGEventRef) -> None:
+    Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, MARKER)
+    Q.CGEventPost(Q.kCGHIDEventTap, event)
+
+
+def keypress(combo: str) -> None:
+    *modifiers, key = [part.strip().lower() for part in combo.split("+")]
+    if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
+        raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
+    flags = 0
+    for name in modifiers:
+        flags |= MODIFIERS[name]
+    for down in (True, False):
+        event = Q.CGEventCreateKeyboardEvent(None, KEYS[key], down)
+        Q.CGEventSetFlags(event, flags)
+        post(event)
+
+
+def click(x: float, y: float, double: bool) -> None:
+    post(
+        Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
+        )
+    )
+    for count in range(1, 3 if double else 2):
+        for kind in (Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp):
+            event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
+            Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
+            post(event)
+
+
+def scroll(pixels: int) -> None:
+    post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
+
+
+class OnInput(Protocol):
+    def __call__(self, is_escape: bool, /) -> None: ...
+
+
+class InputMonitor:
+    """Listen on a dedicated run loop. Never suppress physical input."""
+
+    def __init__(self, callback: OnInput) -> None:
+        self.callback = callback
+        self.generation = 0
+        error, current, _ = Q.CGGetEventTapList(256, None, None)
+        if error:
+            raise RuntimeError("Could not inspect event taps")
+        existing = {tap.eventTapID for tap in current}
+        self.tap = Q.CGEventTapCreate(
+            Q.kCGSessionEventTap,
+            Q.kCGHeadInsertEventTap,
+            Q.kCGEventTapOptionListenOnly,
+            EVENT_MASK,
+            self.receive,
+            None,
+        )
+        if not self.tap:
+            raise RuntimeError(
+                "Allow Input Monitoring for the launching app and restart"
+            )
+        # macOS may silently remove keyboard events from a successfully created tap.
+        error, installed, _ = Q.CGGetEventTapList(256, None, None)
+        if error or not any(
+            tap.eventTapID not in existing
+            and tap.tappingProcess == os.getpid()
+            and tap.tapPoint == Q.kCGSessionEventTap
+            and tap.options == Q.kCGEventTapOptionListenOnly
+            and tap.eventsOfInterest & EVENT_MASK == EVENT_MASK
+            for tap in installed
+        ):
+            Q.CFMachPortInvalidate(self.tap)
+            raise RuntimeError(
+                "Missing keyboard or mouse events; check Input Monitoring"
+            )
+        self.ready = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+        if not self.ready.wait(2):
+            Q.CFMachPortInvalidate(self.tap)
+            raise RuntimeError("Could not start the input monitor")
+
+    def receive(self, proxy, kind: int, event: Q.CGEventRef, context) -> None:
+        if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
+            self.generation += 1
+            self.callback(True)
+        elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
+            self.generation += 1
+            self.callback(
+                kind == Q.kCGEventKeyDown
+                and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+                == KEYS["escape"]
+            )
+
+    def run(self) -> None:
+        self.loop = Q.CFRunLoopGetCurrent()
+        source = Q.CFMachPortCreateRunLoopSource(None, self.tap, 0)
+        Q.CFRunLoopAddSource(self.loop, source, Q.kCFRunLoopCommonModes)
+        Q.CGEventTapEnable(self.tap, True)
+        self.ready.set()
+        Q.CFRunLoopRun()
+
+    def stop(self) -> None:
+        Q.CFMachPortInvalidate(self.tap)
+        Q.CFRunLoopStop(self.loop)
+        self.thread.join(timeout=2)

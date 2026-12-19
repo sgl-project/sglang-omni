@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import torch
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
@@ -25,6 +26,9 @@ class RetainedKV(Protocol):
     kv_allocated_len: int
 
     def set_row_len(self, end: int) -> None:
+        pass
+
+    def truncate_committed(self, end: int) -> None:
         pass
 
 
@@ -215,6 +219,10 @@ def check_retained_kv_cut(
     max_shift_distance = max_key_shift_distance(cut, kv.kv_committed_len)
     checked_pools: list[tuple[LayerKVBuffers, KeyPositionShifter]] = []
     for pool, shifter in session_kv_pools(kv_cache, shift_key_positions, draft_kv):
+        if pool.size + pool.page_size < kv_cache.size + kv_cache.page_size:
+            raise ValueError("draft KV pool cannot address all target slots")
+        else:
+            pass
         buffers = layer_kv_buffers(pool)
         assert all(
             keys.shape[0] == values.shape[0] == pool.size + pool.page_size
@@ -288,12 +296,7 @@ def cut_retained_kv(
             continue
         else:
             move_retained_kv(buffers, source_slots, target_slots, distances, shifter)
-    tail_start = ceil_align(kept_token_count, rows.page_size)
-    if tail_start < kv.kv_allocated_len:
-        rows.free_kv_row(kv, [(tail_start, kv.kv_allocated_len)])
-    else:
-        pass
-    kv.set_row_len(kept_token_count)
+    truncate_kv_row(rows, kv, kept_token_count)
 
 
 def move_retained_kv(
@@ -318,3 +321,50 @@ def move_retained_kv(
         value_rows.index_copy_(
             0, target_slots, value_rows.index_select(0, source_slots)
         )
+
+
+def truncate_kv_row(rows: SessionRows, kv: RetainedKV, kept_length: int) -> None:
+    """Free the row past kept_length tokens and shrink the row's lengths to it.
+
+    A paged free returns whole pages, so a partial page past the kept tokens stays with the row.
+    """
+    tail_start = ceil_align(kept_length, rows.page_size)
+    if tail_start < kv.kv_allocated_len:
+        rows.free_kv_row(kv, [(tail_start, kv.kv_allocated_len)])
+    else:
+        pass
+    previous_committed = kv.kv_committed_len
+    kv.set_row_len(kept_length)
+    if previous_committed < kept_length:
+        kv.truncate_committed(previous_committed)
+    else:
+        pass
+
+
+def keep_extended_prefix(
+    schedule_batch: ScheduleBatch,
+    row: int,
+    *,
+    prompt_token_count: int,
+    kept_token_count: int,
+) -> None:
+    """Retain verified outputs after a whole-prompt prefill; KV lengths count logical tokens, including in paged allocators.
+
+    It rewrites the native request and its KV record, like the cuts above, and no model state.
+    """
+    request = schedule_batch.reqs[row]
+    assert not request.output_ids, f"extended request {request.rid} already has outputs"
+    assert request.kv.kv_allocated_len == len(request.origin_input_ids)
+    # note (bianyutong): A streaming session's request shares one array as its prompt and its unpadded prompt, and builds its fill ids as a separate prompt plus outputs, so trimming the prompt and the fill ids covers all three.
+    assert request.origin_input_ids_unpadded is request.origin_input_ids
+    request.output_ids.extend(
+        request.origin_input_ids[prompt_token_count:kept_token_count]
+    )
+    del request.full_untruncated_fill_ids[kept_token_count:]
+    del request.origin_input_ids[prompt_token_count:]
+    request.extend_end = kept_token_count
+    truncate_kv_row(schedule_batch.tree_cache, request.kv, kept_token_count)
+    schedule_batch.seq_lens[row] = kept_token_count
+    schedule_batch.seq_lens_cpu[row] = kept_token_count
+    schedule_batch.orig_seq_lens[row] = kept_token_count
+    schedule_batch.seq_lens_sum = int(schedule_batch.seq_lens_cpu.sum())

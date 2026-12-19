@@ -8,6 +8,8 @@ from typing import Protocol
 
 import torch
 
+from sglang_omni.platforms import current_platform
+
 try:
     import triton
     import triton.language as tl
@@ -239,7 +241,10 @@ def prepare_triton_kv_cut(
     buffers: LayerKVBuffers, cos_sin_cache: torch.Tensor
 ) -> TritonKVCutPlan | None:
     """Accept CUDA layouts the kernel can address with shared, non-overlapping row strides."""
-    first_key_buffer, first_value_buffer = buffers[0]
+    if not buffers or not current_platform.is_cuda():
+        return None
+    else:
+        first_key_buffer, first_value_buffer = buffers[0]
     device = first_key_buffer.device
     if (
         move_and_shift_neox_kv_kernel is None
