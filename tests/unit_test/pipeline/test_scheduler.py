@@ -4578,7 +4578,7 @@ def schedulable_request_ids(scheduler: OmniScheduler) -> list[str]:
     return queued + running
 
 
-def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
+def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
     published: dict[str, bytes] = {}
 
     def broadcast_pyobj(
@@ -4591,6 +4591,33 @@ def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
             return pickle.loads(published["messages"])
 
     monkeypatch.setattr(omni_scheduler_module, "broadcast_pyobj", broadcast_pyobj)
+    return published
+
+
+def test_tp_broadcast_compacts_relay_views(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TP broadcast used to pickle the entire relay buffer once per distinct view."""
+    published = install_tp_broadcast(monkeypatch)
+    entry = tp_rank_scheduler(0, 2, "waiting")
+    follower = tp_rank_scheduler(1, 2, "waiting")
+    transfer_buffer = torch.arange(4096, dtype=torch.float32)
+    views = transfer_buffer.view(4, 32, 32).unbind()
+    payload = new_stage_payload("req-relay")
+    payload.data = {"features": views, "shared": views[0]}
+    payload.prefetched_stream_done = True
+    message = IncomingMessage(payload.request_id, "new_request", payload)
+    entry.inbox.put(message)
+
+    (sent,) = entry.recv_scheduler_messages()
+    (received,) = follower.recv_scheduler_messages()
+
+    assert len(published["messages"]) < 2 * transfer_buffer.nbytes
+    assert message.data is payload
+    assert payload.data["features"] is views
+    for forwarded in (sent.data, received.data):
+        assert forwarded.prefetched_stream_done
+        features = forwarded.data["features"]
+        assert forwarded.data["shared"] is features[0]
+        torch.testing.assert_close(features, views, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("tp_size", [1, 2])
