@@ -404,4 +404,6 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             patch.object(agent, "ask_model", ask_model),
         ):
             await agent.run("scroll the list")
-        self.assertEqual(emit.await_args.args[0]["type"], "done")
+        event = emit.await_args.args[0]
+        self.assertEqual(event["type"], "done")
+        self.assertEqual(event["reason"], "step_limit")

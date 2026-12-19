@@ -964,6 +964,7 @@ class Executor:
             {
                 "type": "done",
                 "answer": f"Reached the limit of {MAX_STEPS} steps before finishing.",
+                "reason": "step_limit",
             }
         )
         return None
