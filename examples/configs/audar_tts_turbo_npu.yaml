@@ -1,0 +1,10 @@
+# Ascend NPU: the GGUF engine runs on llama.cpp's CANN backend with the Q8_0 weights that backend covers, while NeuCodec stays on the device.
+# The default audar_tts_turbo.yaml keeps the Q4_K_M weights, which the CANN backend does not cover, so it leaves the backbone on the host CPU.
+# Needs a llama-cpp-python build with GGML_CANN=on; see docs/other_platforms/installation_npu.md.
+config_cls: AudarTTSPipelineConfig
+model_path: audarai/Audar-TTS-V1-Turbo
+
+stages:
+  tts_engine:
+    factory:
+      gguf_filename: Audar-TTS-V1-Turbo-Q8_0.gguf
