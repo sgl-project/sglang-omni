@@ -41,11 +41,7 @@ from sglang_omni.models.gpt_sovits.decode_kernels import (
     write_prefix_attention,
 )
 from sglang_omni.models.gpt_sovits.sglang_model import GPTSoVITSTextToSemanticModel
-from sglang_omni.models.gpt_sovits.top_k import (
-    SEMANTIC_VOCAB_SIZE,
-    TOP_K_LIMIT,
-    draw_top_k,
-)
+from sglang_omni.models.gpt_sovits.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
@@ -373,7 +369,6 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         else:
             pass
         if self.sampler_graph_batch_sizes:
-            # note (XXXXRT666): both captures read the same live history, so a row can move between the general and top-k graphs.
             self.draw_distribution = pool_row_semantic_probabilities
             self.sorted_draw_distribution = (
                 torch.compile(pool_row_sorted_semantic_probabilities, dynamic=True)
@@ -424,15 +419,15 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         self.burst_host_slot = 0
         memory_pool = torch.cuda.graph_pool_handle()
         capture_stream = torch.cuda.Stream(device=device)
-        draws = [(self.sampler_graphs, self.draw_graph_rows)]
+        # note (XXXXRT666): the top-k kernel applies every top_k and top_p, so the sorted sampler is captured only where the kernel is not
         if compile_sampler and vocab_size == SEMANTIC_VOCAB_SIZE:
-            draws.append((self.top_k_graphs, self.draw_top_k_rows))
+            draws = [(self.top_k_graphs, self.draw_top_k_rows)]
             if self.prefill_graphs:
                 draws.append((self.decode_graphs, self.decode_top_k_rows))
             else:
                 pass
         else:
-            pass
+            draws = [(self.sampler_graphs, self.draw_graph_rows)]
         with torch.no_grad():
             for batch_size, (graphs, draw) in product(
                 reversed(self.sampler_graph_batch_sizes), draws
@@ -806,15 +801,6 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             can_run_cuda_graph=used_graph,
         )
 
-    @staticmethod
-    def uses_top_k(requests: list[SchedulerRequest]) -> bool:
-        return all(
-            (state := request.data.text_to_semantic) is not None
-            and state.top_p == 1.0
-            and state.top_k <= TOP_K_LIMIT
-            for request in requests
-        )
-
     def build_forward_batch(
         self, scheduler_output: SchedulerOutput
     ) -> tuple[ForwardBatch | None, ScheduleBatch, bool] | None:
@@ -824,7 +810,6 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             and self.decode_graphs
             and batch.forward_mode.is_decode()
             and 0 < len(scheduler_output.requests) <= self.sampler_graph_batch_sizes[-1]
-            and self.uses_top_k(scheduler_output.requests)
         ):
             # note (XXXXRT666): the execution bridge has already resolved input_ids. The graph consumes the scheduler tensors directly and owns position and attention metadata.
             torch.cuda.set_device(self.device)
@@ -991,7 +976,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 )
             else:
                 pass
-            if self.top_k_graphs and self.uses_top_k(requests):
+            if self.top_k_graphs:
                 self.top_k_graphs[batch_size].replay()
             else:
                 self.sampler_graphs[batch_size].replay()

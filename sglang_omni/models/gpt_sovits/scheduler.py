@@ -28,7 +28,6 @@ from sglang_omni.models.gpt_sovits.payload_types import (
     HandoffEvents,
     SentenceStream,
 )
-from sglang_omni.models.gpt_sovits.top_k import TOP_K_LIMIT
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
@@ -194,8 +193,6 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             if (
                 not isinstance(request_data, GPTSoVITSRequestData)
                 or request_data.text_to_semantic is None
-                or request_data.text_to_semantic.top_p != 1.0
-                or request_data.text_to_semantic.top_k > TOP_K_LIMIT
             ):
                 return 1
             else:

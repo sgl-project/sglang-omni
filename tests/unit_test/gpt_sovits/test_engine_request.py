@@ -135,21 +135,6 @@ def build_request(
     )
 
 
-def test_one_nucleus_or_wide_draw_switches_the_whole_decode_batch() -> None:
-    first = build_request(64, 1536, (6, 7))
-    second = first.other_sentences[0]
-    requests = [SimpleNamespace(data=row) for row in (first, second)]
-    assert second.text_to_semantic is not None
-    state = second.text_to_semantic
-    state.top_k = 16
-    assert GPTSoVITSModelRunner.uses_top_k(requests)
-    state.top_p = 0.9
-    assert not GPTSoVITSModelRunner.uses_top_k(requests)
-    state.top_p = 1.0
-    state.top_k = 17
-    assert not GPTSoVITSModelRunner.uses_top_k(requests)
-
-
 @pytest.mark.parametrize("max_new_tokens,expected", [(90_000, 768), (1, 1)])
 def test_each_sentence_fits_both_the_request_and_checkpoint_limits(
     max_new_tokens: int, expected: int
@@ -780,7 +765,8 @@ def test_burst_decode_steps_respects_context_kv_and_remaining_limits(
     assert scheduler.decode_burst_steps(batch) == 2
     scheduler.async_pending = None
     request.text_to_semantic.top_p = 0.9
-    assert scheduler.decode_burst_steps(batch) == 1
+    request.text_to_semantic.top_k = 200
+    assert scheduler.decode_burst_steps(batch) == min(SMALL_BATCH_BURST_STEPS, 3)
 
 
 @pytest.mark.accelerator
