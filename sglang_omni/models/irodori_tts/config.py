@@ -43,8 +43,8 @@ class IrodoriGenerationFactoryArgs(FactoryArgs):
     max_admit_requests: int = Field(default=16, ge=1)
     # note (XXXXRT666): a step whose row frames (rows x padded frames, all groups) stay at or below this is launch-bound and replays CUDA graphs; 0 disables graphs
     cuda_graph_max_row_frames: int = Field(default=4096, ge=0)
-    # note (XXXXRT666): steps of at least this many packed frames run the diffusion transformer's projections in FP8 (activations scaled per row, weights per output channel) on GPUs with FP8 tensor cores; 0 keeps bfloat16. On an H200 they took 0.70 to 0.74 of the bfloat16 time from 4096 rows, 0.86 at 1024 and longer below 1024
-    fp8_min_rows: int = Field(default=1024, ge=0)
+    # note (XXXXRT666): steps of at least this many packed frames run the diffusion transformer's projections in FP8 (activations scaled per row, weights per output channel) on GPUs with FP8 tensor cores; 0 keeps bfloat16, unset means 1024 for rectified-flow checkpoints and 0 for MeanFlow ones. On an H200 they took 0.70 to 0.74 of the bfloat16 time from 4096 rows, 0.86 at 1024 and longer below 1024
+    fp8_min_rows: int | None = Field(default=None, ge=0)
 
 
 class IrodoriGenerationStageConfig(StageConfig):

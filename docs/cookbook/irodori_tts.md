@@ -88,7 +88,7 @@ On an H200, its output for the same latents differed from the original's decoder
 
 ### FP8
 
-Steps of at least 1024 packed frames, which come with concurrency, run the diffusion transformer's projections in FP8 on GPUs with FP8 tensor cores (Ada and later) when sgl-kernel is installed: each row of activations and each output channel of a weight gets its own scale. Smaller steps stay in bfloat16, where FP8 is not faster. On the 80-text set below, with the fast decoder, an H200 served 93.3 requests per second at concurrency 32 against 76.9 in bfloat16, with a Whisper character error rate of 9.47% against 9.73% and a WavLM speaker similarity of 0.944 against 0.943 between the cloned voices and their references. `--generation.factory.fp8_min_rows 0` keeps bfloat16.
+Steps of at least 1024 packed frames, which come with concurrency, run the diffusion transformer's projections in FP8 on GPUs with FP8 tensor cores (Ada and later) when sgl-kernel is installed: each row of activations and each output channel of a weight gets its own scale. Smaller steps stay in bfloat16, where FP8 is not faster. On the 80-text set below, with the fast decoder, an H200 served 93.3 requests per second at concurrency 32 against 76.9 in bfloat16, with a Whisper character error rate of 9.47% against 9.73% and a WavLM speaker similarity of 0.944 against 0.943 between the cloned voices and their references. `--generation.factory.fp8_min_rows 0` keeps bfloat16. The MeanFlow checkpoint stays in bfloat16 unless the flag is set: with four steps the FP8 error reaches the audio, and on 16 MeanFlow texts at concurrency 16 one clip came out as noise and the error rate rose from 4.1% to 7.0%.
 
 ## Batching
 
@@ -100,7 +100,7 @@ Requests join and leave the running batch between any two Euler steps, so a new 
 | `--generation.factory.max_admit_requests` | 16 | Requests whose conditions are encoded together when they join |
 | `--generation.factory.cuda_graph_max_row_frames` | 4096 | Largest step, in rows times frames, replayed from a CUDA graph; `0` turns graphs off |
 | `--generation.factory.dtype` | `bfloat16` | Precision of the diffusion transformer and the condition encoders |
-| `--generation.factory.fp8_min_rows` | 1024 | Packed frames from which a step runs the transformer's projections in [FP8](#fp8); `0` keeps `dtype` |
+| `--generation.factory.fp8_min_rows` | 1024, `0` for MeanFlow | Packed frames from which a step runs the transformer's projections in [FP8](#fp8); `0` keeps `dtype` |
 | `--preprocessing.factory.max_chunk_characters` | 100 | Spoken characters per chunk of a long text; `0` never splits |
 | `--preprocessing.factory.max_one_pass_seconds` | 60 | A long text the Duration Predictor places within this many seconds is generated whole; `0` always splits |
 | `--decoder.factory.codec_path` | `Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder` | Codec weights; `Aratako/Semantic-DACVAE-Japanese-32dim` selects the DACVAE decoder (48 kHz) |

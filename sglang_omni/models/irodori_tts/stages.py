@@ -52,6 +52,8 @@ CODEC_WARMUP_FRAMES = 8
 DECODE_WARMUP_FRAMES = 512
 # note (XXXXRT666): silence between the chunks of a split text, after each chunk's trailing silence is trimmed
 CHUNK_PAUSE_SECONDS = 0.3
+# note (XXXXRT666): packed frames from which rectified-flow steps run in FP8 unless the configuration says otherwise; MeanFlow checkpoints stay in bfloat16 by default, since their four steps leave the FP8 error in the audio (at concurrency 16 one of 16 test clips came out as noise and the error rate rose from 3.4% to 7.0%)
+DEFAULT_FP8_MIN_ROWS = 1024
 
 TORCH_DTYPES: dict[ModelDtype, torch.dtype] = {
     "float32": torch.float32,
@@ -160,13 +162,17 @@ def create_generation_executor(
     max_running_requests: int,
     max_admit_requests: int,
     cuda_graph_max_row_frames: int,
-    fp8_min_rows: int,
+    fp8_min_rows: int | None = None,
 ) -> IrodoriGenerationScheduler:
     resolved_device = resolve_concrete_device(device, gpu_id)
     with device_guard(resolved_device):
         model, pad_id = load_generation_model(
             model_path, resolved_device, TORCH_DTYPES[dtype]
         )
+        if fp8_min_rows is None:
+            fp8_min_rows = 0 if model.config.is_meanflow else DEFAULT_FP8_MIN_ROWS
+        else:
+            pass
         if fp8_min_rows > 0 and fp8_supported(resolved_device):
             model.use_fp8(fp8_min_rows)
             logger.info(
