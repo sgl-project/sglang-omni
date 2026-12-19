@@ -34,11 +34,15 @@ def sample_top_k_top_p(
     stream_id: int,
     *,
     keep_top_p_crossing_token: bool = False,
+    noise: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Sample one token per row in fp32.
 
     Acoustic heads exclude the top-p crossing token. Semantic draws retain it;
-    both policies respect top-k and always keep rank 0.
+    both policies respect top-k and always keep rank 0. ``noise`` is optional
+    exponential noise for the retained columns; callers that slice the logits
+    pass full-width noise sliced to the same width to keep the RNG stream
+    unchanged.
     """
     if sampler is not None:
         return sample_codebook_head(
@@ -71,7 +75,10 @@ def sample_top_k_top_p(
     probabilities = torch.softmax(
         sorted_logits.masked_fill(is_dropped, float("-inf")), dim=-1
     )
-    exponential_noise = torch.empty_like(probabilities).exponential_(1)
+    if noise is None:
+        exponential_noise = torch.empty_like(probabilities).exponential_(1)
+    else:
+        exponential_noise = noise
     sorted_choice = torch.argmax(
         probabilities / exponential_noise, dim=-1, keepdim=True
     )

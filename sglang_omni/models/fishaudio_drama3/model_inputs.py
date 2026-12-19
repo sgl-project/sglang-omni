@@ -28,6 +28,9 @@ class Drama3StepInputs:
     temperature: torch.Tensor
     top_k: torch.Tensor
     top_p: torch.Tensor
+    # True for a request with no sampled frame yet (a fresh prefill); False for a
+    # retracted request resuming with already generated frames.
+    first_frame_mask: torch.Tensor | None = None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

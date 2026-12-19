@@ -2,7 +2,7 @@
 """Drama 3 checkpoint quantizations.
 
 bsgemm-moe: block-FP8 routed experts, every other layer unquantized.
-drama3-int4: W4A16 GPTQ-Marlin routed experts and the dense linears the
+drama3-int4: W4A16 GPTQ routed experts and the dense linears the
 checkpoint lists, every other layer unquantized.
 """
 
@@ -19,11 +19,15 @@ from sglang.srt.layers.quantization.base_config import (
 )
 from sglang.srt.layers.quantization.fp8 import Fp8Config
 from sglang.srt.layers.quantization.gptq.gptq import (
+    GPTQAscendConfig,
     GPTQMarlinConfig,
     GPTQMarlinLinearMethod,
     GPTQMarlinMoEMethod,
+    GPTQMoEMethod,
 )
 from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
+
+from sglang_omni.platforms import current_platform
 
 QUANTIZATION_METHOD = "bsgemm-moe"
 EXPERT_WEIGHT_BLOCK_SIZE = [128, 128]
@@ -32,6 +36,8 @@ EXPERT_ACTIVATION_SCHEME = "dynamic"
 INT4_QUANTIZATION_METHOD = "drama3-int4"
 INT4_EXPERT_METHOD = "gptq"
 INT4_DENSE_METHOD = "gptq_marlin"
+# note (suxing77): GPTQ v1 stores the symmetric 4-bit zero point minus one.
+GPTQ_V1_SYMMETRIC_INT4_PACKED_ZERO = 0x77777777
 # The engine's fused linears, by their last two prefix parts, and the checkpoint
 # projections each one loads.
 INT4_DENSE_MODULE_PROJECTIONS: dict[str, tuple[str, ...]] = {
@@ -104,14 +110,24 @@ class ExpertFp8Config(QuantizationConfig):
         return []
 
 
+class ExpertAscendMoEMethod(GPTQMoEMethod):
+    """Supply the symmetric zero points omitted from the expert tensors."""
+
+    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        assert isinstance(layer, FusedMoE)
+        for packed_zero_points in (layer.w13_qzeros, layer.w2_qzeros):
+            packed_zero_points.fill_(GPTQ_V1_SYMMETRIC_INT4_PACKED_ZERO)
+        super().process_weights_after_loading(layer)
+
+
 class ExpertDenseInt4Config(QuantizationConfig):
-    """FusedMoE experts and the listed dense linears run GPTQ-Marlin."""
+    """FusedMoE experts and the listed dense linears use W4A16 GPTQ."""
 
     def __init__(
         self,
         *,
-        expert_config: GPTQMarlinConfig,
-        dense_config: GPTQMarlinConfig,
+        expert_config: GPTQMarlinConfig | GPTQAscendConfig,
+        dense_config: GPTQMarlinConfig | GPTQAscendConfig,
         quantized_dense_modules: frozenset[str],
     ) -> None:
         super().__init__()
@@ -192,11 +208,31 @@ class ExpertDenseInt4Config(QuantizationConfig):
         else:
             # The experts block omits desc_act: its tensors carry no g_idx, so there
             # is no activation order.
+            if current_platform.is_npu():
+                if (
+                    expert_quantization.get("bits") != 4
+                    or expert_quantization.get("sym") is not True
+                    or expert_quantization.get("desc_act", False) is not False
+                    or expert_quantization.get("checkpoint_format") == "gptq_v2"
+                ):
+                    raise ValueError(
+                        "Drama 3 Ascend experts require symmetric GPTQ v1 INT4 "
+                        "without activation ordering"
+                    )
+                else:
+                    config_class = GPTQAscendConfig
+                    # note (suxing77): the dense checkpoint stores zero point 8 directly.
+                    dense_config = GPTQAscendConfig.from_config(
+                        {"checkpoint_format": "gptq_v2", **dense_quantization}
+                    )
+            else:
+                config_class = GPTQMarlinConfig
+                dense_config = GPTQMarlinConfig.from_config(dense_quantization)
             return cls(
-                expert_config=GPTQMarlinConfig.from_config(
+                expert_config=config_class.from_config(
                     {"desc_act": False, **expert_quantization}
                 ),
-                dense_config=GPTQMarlinConfig.from_config(dense_quantization),
+                dense_config=dense_config,
                 quantized_dense_modules=quantized_dense_modules,
             )
 
@@ -205,12 +241,18 @@ class ExpertDenseInt4Config(QuantizationConfig):
     ) -> QuantizeMethodBase | None:
         module_name = ".".join(prefix.split(".")[-2:])
         if isinstance(layer, FusedMoE):
-            return GPTQMarlinMoEMethod(self.expert_config)
+            if isinstance(self.expert_config, GPTQAscendConfig):
+                return ExpertAscendMoEMethod(self.expert_config)
+            else:
+                return GPTQMarlinMoEMethod(self.expert_config)
         elif (
             isinstance(layer, LinearBase)
             and module_name in self.quantized_dense_modules
         ):
-            return GPTQMarlinLinearMethod(self.dense_config)
+            if isinstance(self.dense_config, GPTQAscendConfig):
+                return self.dense_config.get_quant_method(layer, prefix)
+            else:
+                return GPTQMarlinLinearMethod(self.dense_config)
         elif isinstance(layer, LinearBase):
             return UnquantizedLinearMethod()
         else:

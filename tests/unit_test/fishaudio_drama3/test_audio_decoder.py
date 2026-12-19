@@ -17,9 +17,10 @@ import pytest
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend, set_fused_op_backend
 from sglang.kernels.spec import KernelBackend
+from sglang.srt.layers.layernorm import GemmaRMSNorm
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 
-from sglang_omni.models.fishaudio_drama3 import decoder_layers
+from sglang_omni.models.fishaudio_drama3 import decoder_layers, weights
 from sglang_omni.models.fishaudio_drama3.audio_decoder import (
     CODEBOOK_TOP_K,
     AudioDecoder,
@@ -718,9 +719,13 @@ def test_main_token_takes_the_request_top_k_and_codebook_heads_at_most_30(
         top_p: torch.Tensor,
         sampler: CodebookSampler | None,
         stream_id: int,
+        *,
+        noise: torch.Tensor | None = None,
     ) -> torch.Tensor:
         codebook_top_ks.append(top_k.tolist())
-        return sample_top_k_top_p(logits, temperature, top_k, top_p, sampler, stream_id)
+        return sample_top_k_top_p(
+            logits, temperature, top_k, top_p, sampler, stream_id, noise=noise
+        )
 
     monkeypatch.setattr(
         f"{AudioDecoder.__module__}.sample_semantic_with_ras", recorded_main_token_draw
@@ -746,6 +751,39 @@ def test_main_token_takes_the_request_top_k_and_codebook_heads_at_most_30(
     assert (
         codebook_top_ks == [[CODEBOOK_TOP_K, CODEBOOK_TOP_K, 5]] * RESIDUAL_LAYER_COUNT
     )
+
+
+@torch_fused_op_backend()
+def test_residual_sampling_drops_an_out_of_range_highest_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The small test decoder has eight codebook columns; shrink the retained range
+    # to four so a high-scoring column 4 is out of range.
+    monkeypatch.setattr(
+        "sglang_omni.models.fishaudio_drama3.audio_decoder.RESIDUAL_CODEBOOK_SIZE",
+        4,
+    )
+    decoder = loaded_decoder(random_checkpoint(seed=0), torch.float32, "cpu")
+
+    def out_of_range_head(hidden_states: torch.Tensor) -> torch.Tensor:
+        logits = torch.full((hidden_states.shape[0], CODEBOOK_SIZE), -10.0)
+        logits[:, 4] = 10.0
+        return logits
+
+    monkeypatch.setattr(decoder.codebook_heads[0], "forward", out_of_range_head)
+    prefill_hidden, decode_hidden, semantic_logits = random_inputs(seed=1)
+    _, frames = run_decoder(
+        decoder,
+        DenseAttention(
+            head_count=HEAD_COUNT, kv_head_count=KV_HEAD_COUNT, head_dim=HEAD_DIM
+        ),
+        prefill_hidden,
+        decode_hidden,
+        semantic_logits,
+        [1, 1, 1],
+    )
+
+    assert (frames[:, 2] < 4).all()
 
 
 def test_frame_embeddings() -> None:
@@ -893,6 +931,21 @@ def test_loading_rejects_incomplete_or_foreign_weights(
 
     with pytest.raises(ValueError, match=error):
         load_audio_decoder_weights(decoder, broken_checkpoint(problem))
+
+
+def test_loading_refreshes_the_gemma_norm_buffer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The NPU residual path reads gemma_weight, which must stay at weight + 1."""
+    monkeypatch.setattr(weights.current_platform, "is_npu", lambda: True)
+    decoder = AudioDecoder(small_config())
+    load_audio_decoder_weights(decoder, random_checkpoint(seed=0).items())
+    layer_norms = [
+        module for module in decoder.modules() if isinstance(module, GemmaRMSNorm)
+    ]
+    assert len(layer_norms) == 7 * (SHARED_LAYER_COUNT + RESIDUAL_LAYER_COUNT)
+    for layer_norm in layer_norms:
+        assert torch.equal(layer_norm.gemma_weight, layer_norm.weight + 1.0)
 
 
 def test_checkpoint_keys_route_by_namespace() -> None:
