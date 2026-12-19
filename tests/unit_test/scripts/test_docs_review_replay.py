@@ -60,6 +60,10 @@ from scripts.docs_review.transport import ReviewerError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CASES_PATH = REPO_ROOT / "scripts/docs_review/replay_cases"
+# The case files hold the benchmark's answers and are kept outside the repository.
+needs_dataset = pytest.mark.skipif(
+    not CASES_PATH.exists(), reason="the benchmark case files are not in this checkout"
+)
 GUIDE = "docs/cookbook/guide.md"
 GUIDE_TEXT = (
     "# Guide cookbook\n"
@@ -672,6 +676,7 @@ def test_cases_reject_duplicate_ids_and_reversed_lines(tmp_path: Path) -> None:
         load_cases(cases_path)
 
 
+@needs_dataset
 def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
     cases = load_cases(CASES_PATH)
 
@@ -1683,6 +1688,7 @@ def test_the_labels_fingerprint_follows_labels_and_not_other_fields() -> None:
     assert labels_fingerprint([case]) != before
 
 
+@needs_dataset
 def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
     manifest_file = manifest_path(CASES_PATH)
     if not manifest_file.exists():
@@ -2064,6 +2070,7 @@ def test_export_xlsx_writes_every_sheet(tmp_path: Path) -> None:
     assert truth[1][7] == "docs/cookbook/guide.md:20-21"
 
 
+@needs_dataset
 def test_reviewed_commits_do_not_contain_the_benchmark_answers() -> None:
     """The reviewer reads its commit through git; that tree must not hold labels or baselines."""
     leaked = []

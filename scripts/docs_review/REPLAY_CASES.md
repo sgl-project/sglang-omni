@@ -7,6 +7,12 @@ written, and what the review found. `python -m scripts.review_docs replay`
 runs the reviewer on every case and reports precision, recall, false
 positives per pull request, cost and latency, in total and per split.
 
+The case files, their manifest and the baseline records are not in this
+repository, because they hold the benchmark's answers. To run the
+benchmark, put `replay_cases/` and `replay_cases.manifest.json` next to
+this file. The tests that read the cases are skipped without them. Do not
+commit these files here.
+
 ## Where the cases come from
 
 `python -m scripts.review_docs mine` reads the review history of merged
@@ -97,7 +103,7 @@ review comment is a `pr<number>-clean` case: its final head at the merge
 time, the description and comments as of then, and no labeled defect.
 Every finding on it is a false positive, so these cases measure the false
 positive rate on ordinary pull requests. `mine --clean --pull-request N`
-adds one; the 24 checked in are the clean pull requests of the #5254 set.
+adds one; the first 24 are the clean pull requests of the #5254 set.
 
 ## AI-assisted labeling
 
@@ -317,7 +323,7 @@ python -m scripts.review_docs compare --run replay-out-a --run replay-out-b \
 A version is a frozen set of cases. `replay_cases.manifest.json` records
 its name, a fingerprint of the cases' content and the case ids per
 split; every run records the version it scored, and a test fails if the
-checked-in cases no longer match the manifest. A frozen version is never
+cases no longer match the manifest. A frozen version is never
 edited in place: corrections and new cases go into the next version,
 frozen with
 
@@ -330,21 +336,19 @@ The manifest also names the annotation and scoring protocol the version
 follows, and the version it replaced with the git revision that still
 holds it. Only one version is active: `replay_cases/`.
 
-**v1, active in this repository, frozen 2026-12-19.** 193 cases from 162
-pull requests: dev 124 cases, holdout 69 cases from 63 pull requests.
-Fingerprint `46debc065142`.
-
-**v1.2, frozen 2026-12-20, not published yet.** 243 cases from 207 pull
-requests: dev 162 cases, holdout 81 cases, 209 defects. Fingerprint
+**v1.2, active, frozen 2026-12-20.** 243 cases from 207 pull requests:
+dev 162 cases, holdout 81 cases, 209 defects. Fingerprint
 `47e635bd0f95`. It corrects v1 and takes in the candidates that were
-planned as a separate v2. Its case files and baseline record join this
-repository once the blind reviews are done, so that no blind reviewer can
-see the answers here.
+planned as a separate v2.
+
+**v1, archived, frozen 2026-12-19.** 193 cases from 162 pull requests:
+dev 124 cases, holdout 69 cases from 63 pull requests. Fingerprint
+`46debc065142`.
 
 ## Baselines
 
-`baselines/<date>-<reviewer>-<config>/` keeps the summary of a reference
-run: `baseline.json` (model, settings, prompt and policy versions,
+`baselines/<date>-<reviewer>-<config>/`, stored with the case files, keeps
+the summary of a reference run: `baseline.json` (model, settings, prompt and policy versions,
 matching, spend), `evaluation.json`, `cases.json` and `replay.md`. The
 endpoint URL is redacted and no API key is ever recorded. A new run is
 gated against it with
@@ -354,7 +358,7 @@ python -m scripts.review_docs compare --run scripts/docs_review/baselines/2026-1
   --run replay-out --output comparison.md
 ```
 
-**2026-12-19, main reviewer (#5254), 20 rounds.** Model
+**2026-12-19, main reviewer (#5254), 20 rounds, on v1.** Model
 `deepseek-v4-1-flash-1017-new-eiqjko`, reasoning effort `low`, 8192
 output tokens, prompt `5e5a37e5`, policy `2026-12-14.1`, matching by
 file and lines. 192 of 193 cases completed; #4102 cannot be collected on
@@ -400,5 +404,5 @@ adds every qualifying pull request merged since the date, by merge date
 so a pull request opened long before it merged is found too;
 `--pull-request <number>` adds a specific one and `--clean` makes a clean
 case of one without documentation review comments. Then label the new
-comments and run the unit tests, which check that every checked-in case
-is pinned, adjudicated and split.
+comments and run the unit tests, which check that every case is
+pinned, adjudicated and split.
