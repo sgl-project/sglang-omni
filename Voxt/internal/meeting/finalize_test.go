@@ -667,13 +667,15 @@ func TestFinalizeTrustsEmptySileroOnNoiseTrack(t *testing.T) {
 }
 
 // TestFinalizeCutsAsDictation: a track's final pass is cut into the
-// model's pieces (TrackASR.Pieces): 100 s of speech without a pause is 5
-// requests with pieces of at most 25 s, 2 with the meeting's own 60 s.
+// model's pieces (TrackASR.Pieces), as dictation cuts a recording: 100 s
+// of a steady tone, with no pause and no quieter moment, is cut at the
+// first quietest window past Min (10 s) until the rest fits in Max (25 s),
+// 9 requests; the meeting's own 60 s chunks make 2.
 func TestFinalizeCutsAsDictation(t *testing.T) {
 	for _, c := range []struct {
 		pieces asr.Pieces
 		want   int
-	}{{asr.Pieces{}, 2}, {asr.Pieces{Min: 10 * time.Second, Max: 25 * time.Second, PauseMin: 300 * time.Millisecond}, 5}} {
+	}{{asr.Pieces{}, 2}, {asr.Pieces{Min: 10 * time.Second, Max: 25 * time.Second, PauseMin: 300 * time.Millisecond}, 9}} {
 		ctx := context.Background()
 		root := t.TempDir()
 		db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))

@@ -18,7 +18,7 @@ import (
 // or below zero keeps Voxt's, so a document without them cleans as before.
 func TestCleanTuning(t *testing.T) {
 	defaults := cleanTuning{partWords: compose.PieceWords, partsTogether: partsTogether, turnsAfter: earlyCleanAfter,
-		liveBlockChars: compose.PieceChars, contextChars: compose.PieceChars, headPauseMS: headHangover, headAsks: headAsks,
+		liveBlockChars: compose.PieceChars, contextChars: compose.PieceChars, headPauseMS: headHangover, headAsks: HeadAsks,
 		headKeep: headKeep, liveMaxTerms: compose.GlossaryAllUpTo}
 	if got := (&run{}).clean(); got != defaults {
 		t.Errorf("unset: %+v, want %+v", got, defaults)

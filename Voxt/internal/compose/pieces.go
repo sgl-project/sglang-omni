@@ -163,6 +163,39 @@ func PiecesOf(text string, most int) []Piece {
 	return pack(text, 0, most)
 }
 
+// Head is the start of text of at most most words, cut where Pieces cuts:
+// after the last sentence that fits, else inside the first sentence at a
+// clause, then a space, then anywhere.
+func Head(text string, most int) string {
+	text = strings.TrimSpace(text)
+	if words(text) <= most {
+		return text
+	}
+	return head(text, 0, most)
+}
+
+func head(text string, level, most int) string {
+	var b strings.Builder
+	n := 0
+	for _, u := range units(text, level) {
+		w := words(u.Text)
+		if n+w <= most {
+			b.WriteString(u.Text + u.After)
+			n += w
+			continue
+		}
+		if n == 0 { // the first unit alone is too long: cut it finer
+			if level+1 < len(boundaries) {
+				return head(u.Text, level+1, most)
+			}
+			r := []rune(u.Text)
+			return string(r[:min(most, len(r))])
+		}
+		break
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // LanguagePieces is Pieces, also cut wherever whole sentences change
 // language, at any length: runs of sentences whose words are mostly
 // Chinese, Japanese or Korean apart from runs of other sentences (a
@@ -213,49 +246,84 @@ func isCJK(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }
 
-// pack cuts text at the boundaries of level and below.
-func pack(text string, level, most int) []Piece {
-	total := words(text)
-	n := (total + most - 1) / most
-	target := total / n
-	var out []Piece
-	var cur strings.Builder
-	size, after := 0, ""
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, Piece{Text: cur.String(), After: after})
-		}
-		cur.Reset()
-		size, after = 0, ""
+// Words is text's length in words as the pieces count it (see words).
+func Words(text string) int { return words(text) }
+
+// Batches groups units of these sizes, in order, the way a long text's
+// pieces are grouped: into about ceil(total/most) groups of about the same
+// size, none above most unless one unit alone is. It returns how many
+// units each group has. A meeting's correction groups its lines with it.
+func Batches(sizes []int, most int) []int { return batches(sizes, nil, most) }
+
+// batches is Batches; a unit marked in para ends a paragraph, where a
+// group may end once it is half as long as planned.
+func batches(sizes []int, para []bool, most int) []int {
+	total := 0
+	for _, s := range sizes {
+		total += s
 	}
-	for _, u := range units(text, level) {
-		un := words(u.Text)
+	most = max(most, 1)
+	target := total / max((total+most-1)/most, 1)
+	var out []int
+	count, size := 0, 0
+	flush := func() {
+		if count > 0 {
+			out = append(out, count)
+		}
+		count, size = 0, 0
+	}
+	for i, un := range sizes {
 		if un > most {
 			flush()
-			var sub []Piece
-			if level+1 < len(boundaries) {
-				sub = pack(u.Text, level+1, most)
-			} else {
-				sub = hardCut(u.Text, most)
-			}
-			sub[len(sub)-1].After = u.After
-			out = append(out, sub...)
+			out = append(out, 1)
 			continue
 		}
 		if size+un > most {
 			flush()
 		}
-		if cur.Len() > 0 {
-			cur.WriteString(after)
-		}
-		cur.WriteString(u.Text)
+		count++
 		size += un
-		after = u.After
-		if size >= target || strings.Contains(after, "\n\n") && size >= target/2 {
+		if size >= target || para != nil && para[i] && size >= target/2 {
 			flush()
 		}
 	}
 	flush()
+	return out
+}
+
+// pack cuts text at the boundaries of level and below, grouping its units
+// with batches; a unit longer than most is cut at the next level.
+func pack(text string, level, most int) []Piece {
+	us := units(text, level)
+	sizes, para := make([]int, len(us)), make([]bool, len(us))
+	for i, u := range us {
+		sizes[i], para[i] = words(u.Text), strings.Contains(u.After, "\n\n")
+	}
+	var out []Piece
+	i := 0
+	for _, k := range batches(sizes, para, most) {
+		group := us[i : i+k]
+		i += k
+		if k == 1 && sizes[i-1] > most {
+			var sub []Piece
+			if level+1 < len(boundaries) {
+				sub = pack(group[0].Text, level+1, most)
+			} else {
+				sub = hardCut(group[0].Text, most)
+			}
+			sub[len(sub)-1].After = group[0].After
+			out = append(out, sub...)
+			continue
+		}
+		var b strings.Builder
+		for j, u := range group {
+			if j > 0 {
+				b.WriteString(group[j-1].After)
+			}
+			b.WriteString(u.Text)
+		}
+		out = append(out, Piece{Text: b.String(), After: group[k-1].After})
+	}
 	if len(out) > 0 {
 		out[len(out)-1].After = ""
 	}

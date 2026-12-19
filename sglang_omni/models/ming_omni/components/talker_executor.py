@@ -295,7 +295,7 @@ class MingTalkerExecutor:
     ) -> None:
         """Resolve relative prompt-wav paths and validate the manifest.
 
-        Mutates ``voice_dict`` in place so each entry's ``prompt_wav_path``
+        Mutates voice_dict in place so each entry's prompt_wav_path
         becomes an absolute path on disk.
         """
         if self.voice is not None and self.voice not in voice_dict:

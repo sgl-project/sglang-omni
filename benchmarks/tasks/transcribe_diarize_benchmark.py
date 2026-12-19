@@ -24,13 +24,12 @@ from benchmarks.tasks.transcribe_diarize import (
 class TranscribeDiarizeTask:
     """Transcribe a multi-speaker clip per request and score who said what, and when."""
 
+    # note (wilsonzheng0327): every row is its own clip and the request has no fallback, so neither --inputs nor the asr options apply.
+    accepts = frozenset({"request_rate", "max_tokens"})
+
     def check(self, benchmark: Benchmark, options: RunOptions) -> None:
         if options.subset is not None or options.revision is not None:
             raise ValueError(f"{benchmark.id} takes no --subset or --revision")
-        elif options.inputs is not None or options.asr.fallback_percentage:
-            raise ValueError(
-                f"{benchmark.id} takes no --inputs or --fallback-percentage: every row is its own clip, and its request has no fallback"
-            )
         else:
             pass
 

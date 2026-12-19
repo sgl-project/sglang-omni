@@ -85,7 +85,7 @@ def load_generator(
     generator.load_state_dict(weights, strict=True)
     generator.to(
         device=device,
-        dtype=torch.bfloat16 if device.type == "cuda" else torch.float32,
+        dtype=torch.bfloat16 if device.type in ("cuda", "xpu") else torch.float32,
     )
     generator.restore_rope_precision()
     return generator.eval(), config

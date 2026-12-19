@@ -23,7 +23,7 @@ from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
     import torch
-    from sglang.srt.managers.schedule_batch import ScheduleBatch
+    from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 else:
     pass
 
@@ -70,6 +70,15 @@ class SchedulerOutput:
     def request_ids(self) -> list[str]:
         return [r.request_id for r in self.requests]
 
+    @property
+    def chunked_request(self) -> Req | None:
+        """The request whose prompt chunk this step runs before its last chunk."""
+        # note (ratish): a decode batch that began as a prefill batch keeps that batch's chunked_req.
+        if self.batch_data.forward_mode.is_extend():
+            return self.batch_data.chunked_req
+        else:
+            return None
+
 
 @dataclass
 class RequestOutput:
@@ -102,6 +111,54 @@ class SpecTokensDetailsDict(TypedDict):
     spec_num_proposed_drafts: NotRequired[int]
     spec_verify_ct: int
     spec_correct_drafts_histogram: list[int]
+
+
+def chunked_spec_tokens_details(
+    chunk_details: list[SpecTokensDetailsDict | None],
+) -> SpecTokensDetailsDict | None:
+    """Speculative decoding statistics of a chunked upload: the counts of its kept chunks, summed.
+
+    A chunk reports none when it is silent or no verify decoded it, and so does the upload when every chunk does.
+    """
+    reported_details = [details for details in chunk_details if details is not None]
+    if not reported_details:
+        return None
+    else:
+        pass
+    verify_count = sum(details["spec_verify_ct"] for details in reported_details)
+    correct_draft_count = sum(
+        details["spec_num_correct_drafts"] for details in reported_details
+    )
+    # A request's histogram grows to the most drafts one of its verifies accepted, so chunks differ in length.
+    histogram = [0] * max(
+        len(details["spec_correct_drafts_histogram"]) for details in reported_details
+    )
+    for details in reported_details:
+        for accepted_draft_count, verify_rounds in enumerate(
+            details["spec_correct_drafts_histogram"]
+        ):
+            histogram[accepted_draft_count] += verify_rounds
+    upload_details = SpecTokensDetailsDict(
+        # A chunk's accept length is its output tokens over its verifies, so weighting by verifies gives the upload's tokens over its verifies.
+        spec_accept_length=sum(
+            details["spec_accept_length"] * details["spec_verify_ct"]
+            for details in reported_details
+        )
+        / verify_count,
+        spec_num_correct_drafts=correct_draft_count,
+        spec_verify_ct=verify_count,
+        spec_correct_drafts_histogram=histogram,
+    )
+    # A chunk leaves the proposed count out under an adaptive draft width, and the upload's rate needs every chunk's.
+    if all("spec_num_proposed_drafts" in details for details in reported_details):
+        proposed_draft_count = sum(
+            details["spec_num_proposed_drafts"] for details in reported_details
+        )
+        upload_details["spec_num_proposed_drafts"] = proposed_draft_count
+        upload_details["spec_accept_rate"] = correct_draft_count / proposed_draft_count
+    else:
+        pass
+    return upload_details
 
 
 MAX_BEAM_WIDTH = 16
@@ -141,6 +198,7 @@ class BeamSearchSettings:
 @dataclass(frozen=True, kw_only=True)
 class BeamHypothesis:
     token_ids: list[int]
+    token_logprobs: list[float]
     cumulative_logprob: float
     score: float
     finish_reason: Literal["stop", "length"]
@@ -193,6 +251,14 @@ class StreamOutputBuilder(Protocol[RequestDataInput]):
         request_output: RequestOutput,
         /,
     ) -> Iterable[OutgoingMessage]: ...
+
+
+def speculative_presence_penalty_of(request: Req) -> float:
+    """The presence_penalty select_decode_path took over from SGLang for this request, or zero.
+
+    SamplingParams is a slotted msgspec struct, so the value cannot live beside presence_penalty, and a request SGLang builds without passing through admission carries no attribute at all.
+    """
+    return getattr(request, "speculative_presence_penalty", 0.0)
 
 
 def sampled_logprobs_to_list(

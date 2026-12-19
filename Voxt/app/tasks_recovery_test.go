@@ -1,0 +1,169 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+)
+
+// Read the document without calling quit: a crash gets no final save.
+func TestTaskRecovery(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "edit the report")
+	read := func() []byte {
+		t.Helper()
+		data, ok, err := a.lib.store.Documents().Get(t.Context(), tasksKey)
+		if err != nil || !ok {
+			t.Fatalf("checkpoint missing: %v", err)
+		}
+		return data
+	}
+	change(a, item, func(s *harness.Snapshot) { s.ID = "assigned-later" })
+	if !bytes.Contains(read(), []byte(`"session":"assigned-later"`)) {
+		t.Fatal("the handshake did not save the session ID")
+	}
+	change(a, item, func(s *harness.Snapshot) {
+		s.Steps = []harness.Step{{Tool: "edit", Input: "private-input"}}
+		s.Todos = []harness.Todo{{Text: "edit", Status: "in_progress"}}
+		s.Agents = []string{"child"}
+	})
+	change(a, item, func(s *harness.Snapshot) {
+		s.Steps = []harness.Step{{Tool: "edit", Done: true, Input: "private-input"}}
+		s.Todos = []harness.Todo{{Text: "edit", Status: "completed"}}
+		s.Said = []harness.Said{{Text: "Updated the report."}}
+	})
+	change(a, item, func(s *harness.Snapshot) {
+		s.State = harness.Asking
+		s.Asks = []harness.Ask{{ID: "pending", Step: harness.Step{Input: "private-input"}}}
+	})
+	data := read()
+	var saved []savedTask
+	if err := json.Unmarshal(data, &saved); err != nil || len(saved) != 1 || saved[0].State != harness.Asking || bytes.Contains(data, []byte("private-input")) {
+		t.Fatalf("checkpoint: %s, %v", data, err)
+	}
+	b, _, runs := newTasksApp(t)
+	if err := b.lib.store.Documents().Put(t.Context(), tasksKey, data); err != nil {
+		t.Fatal(err)
+	}
+	b.tasks.loaded = false
+	b.openTasks()
+	restored := b.task(item.id)
+	if restored == nil || restored.run != nil || len(*runs) != 0 {
+		t.Fatal("expected a restored, idle task")
+	}
+	s := restored.snap
+	if s.State != taskInterrupted || s.CompletedTodos() != 1 || len(s.Steps) != 1 || !s.Steps[0].Done || len(s.Asks) != 0 || !slices.Contains(restored.sessions, "child") {
+		t.Fatalf("restored: %+v", s)
+	}
+	view := buildTaskViewState(i18n.CurrentTranslator(), b.taskInput(restored, time.Now()))
+	if view.Status != "Result unconfirmed" || view.Lead != "Updated the report." || view.CanInsert || !view.CanContinue || view.Running || view.Note == "" {
+		t.Fatalf("card: %+v", view)
+	}
+	b.continueTask(item.id)
+	b.continueTask(item.id)
+	if len(*runs) != 1 {
+		t.Fatalf("%d sessions started", len(*runs))
+	}
+	run := (*runs)[0]
+	if run.cfg.ID != "assigned-later" || run.cfg.Dir != item.dir || len(run.said) != 1 || run.said[0].words == "edit the report" {
+		t.Fatalf("resumed %+v", run)
+	}
+}
+
+func TestTaskRecoveryBeforeFirstStep(t *testing.T) {
+	a, _, runs := newTasksApp(t)
+	s := savedTask{ID: "task", Dir: a.tasksDir(), Words: []string{"send the report"}, State: harness.Working}
+	item := s.item()
+	a.tasks.items = []*taskItem{item}
+	view := buildTaskViewState(i18n.CurrentTranslator(), a.taskInput(item, time.Now()))
+	a.continueTask(item.id)
+	if view.CanContinue || len(*runs) != 0 {
+		t.Fatal("continued without a session")
+	}
+	s.Session = "s1"
+	a.tasks.items = []*taskItem{s.item()}
+	// A saved session must not silently restart in a newly made empty folder.
+	a.continueTask(item.id)
+	if len(*runs) != 0 || a.tasks.problem == nil {
+		t.Fatal("resumed without the original folder")
+	}
+	if err := os.MkdirAll(s.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a.continueTask(item.id)
+	if len(*runs) != 1 || (*runs)[0].cfg.ID != "s1" || (*runs)[0].said[0].words == "send the report" {
+		t.Fatal("replayed the original request or did not resume the saved session")
+	}
+	for _, saved := range []savedTask{{State: harness.Stopping}, {State: harness.Stopped, Reason: "quit"}, {State: "unknown"}} {
+		if saved.item().snap.State != taskInterrupted {
+			t.Errorf("misreported %+v", saved)
+		}
+	}
+	if (savedTask{State: harness.Stopped}).item().snap.State != harness.Stopped {
+		t.Error("lost a confirmed stop")
+	}
+}
+
+func TestTaskRecoveryRespectsHistory(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "started before disabling")
+	late := a.savingTasks()
+	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = false })
+	late()
+	private := send(t, a, tt, "started while disabled")
+	docs := a.lib.store.Documents()
+	if _, ok, err := docs.Get(t.Context(), tasksKey); ok || err != nil {
+		t.Fatalf("checkpoint with history off: %v", err)
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = true })
+	answer(a, item, "private")
+	answer(a, private, "private")
+	send(t, a, tt, "public")
+	data, _, err := docs.Get(t.Context(), tasksKey)
+	if err != nil || bytes.Contains(data, []byte("started ")) || bytes.Contains(data, []byte("private")) || !bytes.Contains(data, []byte("public")) {
+		t.Fatalf("after enabling history: %s, %v", data, err)
+	}
+}
+
+// The session can be established just before quit, before watchTask posts it.
+func TestTaskRecoveryOnQuit(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "check notes")
+	run := item.run.(*fakeTask)
+	run.mu.Lock()
+	run.snap.ID = "at-quit"
+	run.mu.Unlock()
+	a.quit()
+	data, ok, err := a.lib.store.Documents().Get(t.Context(), tasksKey)
+	if err != nil || !ok || !bytes.Contains(data, []byte(`"session":"at-quit"`)) {
+		t.Fatalf("lost the latest session: %s, %v", data, err)
+	}
+}
+
+func TestTaskRecoveryWhileHistoryIsCleared(t *testing.T) {
+	a, _, _ := newTasksApp(t)
+	docs := a.lib.store.Documents()
+	if err := docs.Put(t.Context(), tasksKey, []byte(`[{"id":"old","state":"working"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	a.tasks.loaded = false
+	var pending []func()
+	a.postQueue = func(f func()) { pending = append(pending, f) }
+	a.openTasks()
+	a.postQueue = nil
+	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = false })
+	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = true })
+	for _, f := range pending {
+		f()
+	}
+	if a.task("old") != nil {
+		t.Fatal("an outstanding read brought back cleared history")
+	}
+}

@@ -1,6 +1,7 @@
 # Qwen3-ASR transcribes each utterance through its transcription endpoint, Qwen3.8-27B answers with thinking off and Qwen3-TTS Base speaks it in the voice of one Vivian recording, cloned with its transcript, each a service of its own, with the VAD node beside the cascade.
 config_cls: StreamingCascadePipelineConfig
 model_path: examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-vivian-dflash
+service_startup_policy: gpu_aware
 
 services:
   - name: chat

@@ -11,7 +11,10 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPie
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTurnsBounded	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
+Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
@@ -31,7 +34,18 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrecti
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsTogether	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPlanPiecesAsDictation	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalizeCutsAsDictation	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSystemTrackLiveWithoutMTD	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecePunctuationOnlyDropped	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalPassLogsItsSteps	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveSystemTrackSkipsMTD	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesForMeetings	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesLeaveTheRestToTheFinalPass	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePieceLines	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTrackPiecesReachTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesPlacedInTheArchive	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesStopAtAGap	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesOff	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFeedCorrection	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
 Language model output limit and warm-up	L	TestOutputPerInput	none
@@ -71,13 +85,27 @@ Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrect
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none
 Expand and collapse long notes	L	TestNotesExpandAndCollapse	none
+Tasks: a spoken task waits for the user	L	TestSessionTask	none
+Tasks: what is said later goes to the same conversation	L	TestTasksPageIsOneConversation	the real runtime is not driven
+Tasks: Stop, and Continue	L	TestTasksPageStops	the real runtime is not driven
+Tasks: stop one background service and keep talking	L	TestTasksLeftRunning	the real runtime is not driven
+Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime is not driven
+Tasks: with Ask first on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
+Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field
+Tasks: conversations are kept between starts	L	TestTasksAreKept	none
+Tasks: the panel beside another app	L	TestTaskPanelSpeaksToTheTaskAtWork	the panel on a real screen, in another app
+Tasks: speak a follow-up on the card and review it before sending	L	TestTaskCardVoice	a physical microphone and the native window
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
+Presentation captions	L	TestPresentationStartsWithCaptions	Check the microphone, model quality and projector in docs/manual-test.md
+Presentation captions	L	TestPresentationDoesNotExposeDrafts	none
 Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
 Meeting speakers and clean-up	L	TestCorrectTranscript	none
+Meeting speakers and clean-up	L	TestMeetingSpeakerLabelsOffByDefault	none
 Meeting speakers and clean-up	E	TestEvalMTDSpeakers	none
 Meeting detection	L	TestMeetingDetectedAsksOnce	Which real apps hold the microphone during a meeting is checked by hand only
 Meeting detection	L	TestMeetingDetectedInBrowser	Reading a real browser's tab is checked by hand only
@@ -102,6 +130,7 @@ Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessR
 Local speech models	L	TestKeepIdle	none
 Local speech models	L	TestModelsPageMatchesCatalogue	none
 Local speech models	L	TestModelsMemory	none
+Local speech models	L	TestModelsViewStateNoRuntime	none
 Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
@@ -130,10 +159,12 @@ In-app update	M	scripts/mac-update-e2e.sh	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingDemoActionControls	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingWalk	none
 First use: opening, setup guide, import from 1.x	L	TestLegacyImportAsksForOptionalKey	none
+Library exports include API keys only by request and imports preserve existing keys	L	TestStorageLibraryExportImport	none
 Opening at each start of the app	L	TestOpeningPlaysAtEachStart	A real quit and relaunch of Voxt.app is checked by hand only
 Opening at each start of the app	L	TestOpeningOff	none
 Opening at each start of the app	L	TestOpeningLength	none
 Settings and appearance	L	TestWindowTransparencySettings	none
+Settings and appearance	L	TestAppearanceFont	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestFeaturePagesInSidebar	none
@@ -160,10 +191,73 @@ Home Insights	L	TestInsightsNumbers	none
 The insights cards to share	L	TestInsightsFaces	How the cards look and move is checked by hand only
 Home Looking back folds to its title row and stays folded	L	TestLookingBackFolds	none
 Session list: switch sessions on the card, each keeping its card and conversation	L	TestSessionSlotSwitchKeepsConversations	A real-app pass over the session row and the parked cards is checked by hand only
+Keep the session row when returning to an existing translation	L	TestDeleteSessionReturnsToSavedTranslation	none
+Clear all sessions without deleting history	L	TestClearSessionsKeepsHistory	Presentation of the native confirmation dialog is checked by hand
 Sessions come back after a restart while history is kept	L	TestSessionsSurviveRestart	none
 Sidebar update control (bar and icon-rail button) and menu bar tray update action	L	TestSidebarUpdateControlAndTray	none
 Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom microphone test or meeting, or Chrome using its microphone on the chosen tab (docs/manual-test.md, 15.3a)
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
 Meeting detection	L	TestMeetingsHintWithPendingCard	none
 Meeting detection	L	TestMeetingDetectOff	none
-Meeting summary types out	L	TestMeetingSummaryTypesOutOnce	The pace is checked on screenshots only
+Meeting summary shows as it is written	L	TestMeetingSummaryDraftShows	The fade-in is checked on screenshots only
+Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryPendingShowsTheTimer	The spinner and the ticking are checked on screenshots only
+Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
+Meeting detail shows the work left and how long it has taken	L	TestSummaryStreamsItsDraft	none
+Meeting detail shows the work left and how long it has taken	L	TestPartialSummary	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryDraftShows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWholeMeetingInOneRequest	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryFallsBackToWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryJoinReadsPartsAsText	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLocalModelGoesByWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryTakesTheLastWord	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryDropsRepeatedTodos	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLengthFollowsTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsWriteShort	none
+Live meeting speaker labels	L	TestManagerSpeakersWhileRecording	none
+Live meeting speaker labels	E	TestEvalMeetingLiveSpeakers	Short similar female voices can merge; more real meetings needed
+Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
+Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
+Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
+Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Storage export privacy notice in both languages	L	TestStorageLibraryExportNotice	none
+Settings transfer controls, conflict review and stopping sync	L	TestSettingsTransferPanel	Native file pickers need a desktop
+Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
+Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
+Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
+Meeting preview restarts after pause	L	TestLivePreviewCannotSpanPause	none
+Meeting speaker labels on unsure first lines	L	TestUnsureFramesDoNotHideAVoice	A voice the model splits in two keeps two numbers
+Meeting speaker names by hand	L	TestRenameSpeakersDuringAndAfter	none
+Meeting speaker names by hand	L	TestMeetingDemoActionControls	Not yet tried in a real meeting
+Meeting summary names in speaker colours	L	TestMeetingNamePartsColourSpeakers	A name the summary spells differently stays plain
+Meeting live previews require speech evidence	L	TestTrackOpensSpeechDetectorAndGuardsPreview	none
+Meeting file utterances require speech evidence	L	TestFileTrackRejectsNoiseBeforeRecognition	none
+Meeting speaker setup respects download and reuse intent	L	TestMeetingSpeakerDownloadIntent	none
+Meeting audio speakers bypass blocked ASR	L	TestCaptureFeedsSpeakersWhileASRSendIsBlocked	none
+Meeting speaker queue bounds	L	TestSpeakerQueueIsBoundedWhileModelLoads	none
+Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
+Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
+Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
+Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
+Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
+Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Tasks: switch from a recording draft to Rewrite and back	L	TestTaskSessionRoundTrip	native focus across apps
+Tasks: undo one file from the last turn after confirmation	L	TestTasksUndoConfirmation	the real runtime is not driven
+Encrypted Rewrite prompt export and read-only comparison	L	TestSettingsCLIRewrite	none
+Apply or undo a reviewed Rewrite prompt	L	TestSettingsCLIReviewedWrite	none
+Selective settings import, preview and local undo	L	TestSettingsTransferReview	Native file pickers require a desktop
+Encrypted settings exchange between clients	L	TestSettingsTransferClientExchange	none
+Separate confirmation for legacy unencrypted settings	L	TestSettingsTransferExplicitUnencryptedImport	none
+Folder sync, device selection and conflict review	L	TestSettingsTransferPeerCycle	A live cloud provider is checked separately
+Restart and removal of a saved sync password	L	TestSettingsTransferAuto	none
+Failed preference writes and password removal when disabling sync	L	TestSettingsTransferStopFailures	none
+Locked credential store leaves both sides unchanged	L	TestSettingsTransferLockedStore	none
+Storage operations and sync exclude each other	L	TestSettingsTransferStorageInterlock	none
+Shared folder and local library stay separate	L	TestSyncSeparationSurvivesStorageMoves	none
+Provider addresses cannot inherit existing credentials	L	TestGuardProviderUntilCommit	none
+Dictionary edits across named and legacy profiles	L	TestOlderDictionaryChoiceAndView	none
+Offline migration with an encrypted preview and rollback	L	TestCLIReviewEncryptedAndRollback	none
+Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSourceUntilLocalEdit	none
+Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
+Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host

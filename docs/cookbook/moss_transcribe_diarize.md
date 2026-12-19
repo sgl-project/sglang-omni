@@ -152,7 +152,7 @@ SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 `mem_fraction_static=0.70` to leave enough memory for all eight encoder graph
 buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
-**Ascend NPU**
+### Ascend NPU
 
 ```bash
 sgl-omni serve \
@@ -256,7 +256,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-The selector takes its top 16 with FlashInfer's top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer's prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with `uv pip install flashinfer-jit-cache==0.7.2 --index-url https://flashinfer.ai/whl/cu130` to skip the compile.
+The selector takes its top 16 with FlashInfer's top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer's prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with `uv pip install flashinfer-jit-cache==0.7.4 --index-url https://flashinfer.ai/whl/cu130` to skip the compile.
 
 The notes below apply to both drafts:
 
@@ -268,7 +268,7 @@ The notes below apply to both drafts:
 - **Sampling.** `repetition_penalty` applies as ordinary decoding does: each verified position is penalized over the transcript so far and the drafted tokens before it. On one H200 with every `movies800times` clip sent at 1.2, no request failed, and transcripts differed from a synchronous server without the draft about as often as they do with no penalty (79 and 35 of 400 at 1 and 16 concurrent requests, against 100 and 28), while the penalty itself changes 392 of 400. Throughput fell 4% at one request and 10% at 16, and the logged acceptance length 6%. Requests with `frequency_penalty`, `presence_penalty` or `min_p` are rejected, because the draft worker applies those penalties once per verify block and drops `min_p`. Logprobs come from the verify rows, computed as decoding without the draft computes them.
 - **Scheduling.** By default each verify round overlaps with host work (speculative overlap), and the scheduler processes every prefill's result before it chooses the next batch, so a new request's first token does not wait for the verify round launched after its prefill. Decode rounds still overlap. Add `--asr.factory.enable_async_decode false` to run the synchronous verify loop instead; plain fallback always runs it. `--asr.factory.prefill_drain_below_batch_size N` drains a prefill only while fewer than N requests are decoding, and 0 never drains. It applies only with the draft and overlap; otherwise the scheduler ignores it without a warning. On one H200 with the DFlash draft on streamed `movies800times`, the default ran at 1.10x to 1.17x the synchronous verify loop's throughput from 1 to 32 requests, with first output p95 0.0 to 1.2 ms later than synchronous and 3.7 to 3.9 ms earlier than the server without a draft at 16 requests. Overlap without the drain (N = 0) had up to 4% more throughput, but its first output p95 was 2.8 to 3.0 ms later than the default at 16 requests. Async prefill stays off under the draft. Setting `enable_mixed_chunk` is rejected.
 
-Gain over the same server without a draft, on one H200 with SGLang 0.5.23, the default server config and the prefix cache off (`python -m benchmarks.eval.speculative_sweep`). Each draft ran on its own GPU of one node, against its own server without a draft. `movies800times` is the mean of 3 passes per load and `aishell4_long` one pass over its first 8 recordings (`--max-samples 8`):
+Gain over the same server without a draft, on one H200 with SGLang 0.5.23, the default server config and the prefix cache off (`python -m benchmarks ab`). Each draft ran on its own GPU of one node, against its own server without a draft. `movies800times` is the mean of 3 passes per load and `aishell4_long` one pass over its first 8 recordings (`--max-samples 8`):
 
 | Dataset | Draft | Scheduling | Concurrency 1 | 4 | 16 | 64 |
 |---|---|---|---:|---:|---:|---:|

@@ -206,7 +206,7 @@ def start_server_from_cmd(
         )
     elif tee:
         # Tee (file + stdout): TP=2 fixture wants the file for grep + live
-        # output for `pytest -s`. Pattern from sglang's popen_launch_server.
+        # output for pytest -s. Pattern from sglang's popen_launch_server.
         # Keep the log open after return; the tee thread closes it in finally.
         with ExitStack() as stack:
             log_handle = stack.enter_context(open(log_file, "w"))
@@ -273,7 +273,7 @@ def managed_omni_server(
     timeout: int = STARTUP_TIMEOUT,
     wait_for_gpu_release: bool = True,
 ) -> Iterator[None]:
-    """Start an ``sglang_omni.cli serve`` process and clean it up on exit."""
+    """Start an sglang_omni.cli serve process and clean it up on exit."""
     _ensure_port_available(host, port)
     model_path = _pinned_model_path(model_path, server_config)
     cmd = [

@@ -19,6 +19,14 @@ from sglang_omni.models.ellsa2.loading import load_motion_models
 from sglang_omni.models.ellsa2.motion import MotionDecoder, style_codes
 from sglang_omni.models.ellsa2.session import MotionHooks, MotionSession
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
+from sglang_omni.utils.device import has_device_streams
+
+
+def synchronize(device: torch.device) -> None:
+    if has_device_streams(device):
+        torch.get_device_module(device).synchronize(device)
+    else:
+        pass
 
 
 def read_wav(path: Path) -> np.ndarray:
@@ -149,7 +157,7 @@ def main() -> None:
         "--cudnn-attention",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="let the backbone's attention, and the encoder's under sdpa, use cuDNN, as the reference does; bit-for-bit parity needs it",
+        help="let the backbone's attention, and the encoder's under sdpa, use cuDNN, as the reference does; bit-for-bit parity needs it, and off CUDA it only leaves torch its own choice",
     )
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--save-outputs", action="store_true")
@@ -216,7 +224,7 @@ def main() -> None:
             min(len(target), len(partner)) // BLOCK_SAMPLES * BLOCK_SAMPLES,
             BLOCK_SAMPLES,
         ):
-            torch.cuda.synchronize(models.device)
+            synchronize(models.device)
             began = time.perf_counter()
             motion.append(
                 hooks.generate(
@@ -225,7 +233,7 @@ def main() -> None:
                     partner[start : start + BLOCK_SAMPLES],
                 )
             )
-            torch.cuda.synchronize(models.device)
+            synchronize(models.device)
             block_ms.append((time.perf_counter() - began) * 1000)
             codes.append(session.history[-1].codes.cpu().numpy())
         codes = np.concatenate(codes)
@@ -253,6 +261,8 @@ def main() -> None:
         else:
             pass
     summary = {
+        "device": str(models.device),
+        "dtype": str(next(models.generator.parameters()).dtype),
         "encoder_attn_implementation": args.encoder_attn_implementation,
         "cudnn_attention": args.cudnn_attention,
         "style_codes": args.style_codes,

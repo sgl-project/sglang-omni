@@ -9,10 +9,13 @@ import pytest
 from sglang_omni.client.client import Client
 from sglang_omni.models.haru.config import INPUT_FRAME_SAMPLES, HaruPipelineConfig
 from sglang_omni.models.haru.realtime import (
+    QUIET_FRAME_RMS,
+    TURN_END_QUIET_FRAMES,
+    HaruOutput,
     build_session_request,
     create_realtime_deployment,
 )
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.serve.realtime.control import Accepted, Drained, Updated
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
@@ -21,15 +24,19 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
+from sglang_omni.serve.realtime.types import RuntimeLimits
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 
 FRAME_PCM = bytes(2 * INPUT_FRAME_SAMPLES)
 
 
 class HaruSessionClient(FakeSessionClient):
-    def __init__(self, delayed_sequence: int | None = None) -> None:
+    def __init__(
+        self, delayed_sequence: int | None = None, first_frame_text: str = "hello"
+    ) -> None:
         super().__init__(auto_done=False)
         self.delayed_sequence = delayed_sequence
+        self.first_frame_text = first_frame_text
         self.delayed_output = asyncio.Event()
 
     async def append_session(
@@ -53,7 +60,10 @@ class HaruSessionClient(FakeSessionClient):
             self.emit(
                 "audio",
                 "haru",
-                {"pcm": FRAME_PCM, "text": "hello" if chunk.seq == 0 else ""},
+                {
+                    "pcm": FRAME_PCM,
+                    "text": self.first_frame_text if chunk.seq == 0 else "",
+                },
                 input_seq=chunk.seq,
             )
         else:
@@ -169,6 +179,38 @@ async def test_cancelling_an_in_flight_frame_only_ends_the_current_reply() -> No
         await runtime.close("test_finished")
 
 
+@pytest.mark.asyncio
+async def test_a_response_past_the_default_text_limit_keeps_the_session_open() -> None:
+    """Haru-122B can write text on every frame without going quiet, so the default limit closed the call."""
+    text = "x" * (RuntimeLimits().max_history_chars + 1)
+    coordinator = HaruSessionClient(first_frame_text=text)
+    deployment = create_realtime_deployment(
+        Client(coordinator), HaruPipelineConfig(model_path="Haru-4B")
+    )
+    runtime = SessionRuntime(
+        "Haru-4B",
+        deployment.capabilities,
+        deployment.adapter_factory,
+        deployment.limits,
+    )
+    try:
+        async with asyncio.timeout(5), aclosing(runtime.outputs()) as outputs:
+            await runtime.update(
+                {"sglang": {"sampling": {"speak_first": True}}}, "initial_update"
+            )
+            assert isinstance((await anext(outputs)).event, Updated)
+            assert isinstance((await anext(outputs)).event, ResponseStarted)
+            assert isinstance((await anext(outputs)).event, AudioDelta)
+            transcript = (await anext(outputs)).event
+            assert isinstance(transcript, TextDelta) and transcript.text == text
+
+            await runtime.append(FRAME_PCM, 0, None, "next_input")
+            assert isinstance((await anext(outputs)).event, Accepted)
+            assert isinstance((await anext(outputs)).event, AudioDelta)
+    finally:
+        await runtime.close("test_finished")
+
+
 def test_a_session_request_always_carries_its_seed() -> None:
     pipeline_config = HaruPipelineConfig(model_path="Haru-4B")
     drawn = [
@@ -181,3 +223,61 @@ def test_a_session_request_always_carries_its_seed() -> None:
     assert all(type(seed) is int and 0 <= seed < 2**63 for seed in drawn)
     assert drawn[0] != drawn[1]
     assert chosen == 7
+
+
+def test_a_response_ends_once_haru_has_been_quiet_for_2_s_after_speaking() -> None:
+    """A call kept one response, so nothing marked where one of Haru's turns ended."""
+    haru_output = HaruOutput()
+    speech_pcm = (10 * QUIET_FRAME_RMS).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
+    quiet_pcm = (QUIET_FRAME_RMS - 1).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
+    finished: list[ResponseFinished] = []
+
+    def frame(pcm: bytes, text: str = "") -> list[str]:
+        events = haru_output(
+            OutputChunk(
+                session_identity=SessionIdentity("call"),
+                seq=0,
+                input_seq=0,
+                modality="audio",
+                t_start_ms=0.0,
+                duration_ms=0.0,
+                payload={"pcm": pcm, "text": text},
+            )
+        )
+        finished.extend(
+            event for event in events if isinstance(event, ResponseFinished)
+        )
+        return [type(event).__name__ for event in events]
+
+    # Quiet audio before Haru first speaks does not end the response it opened.
+    assert frame(quiet_pcm) == ["ResponseStarted", "AudioDelta"]
+    for _ in range(2 * TURN_END_QUIET_FRAMES):
+        assert frame(quiet_pcm) == ["AudioDelta"]
+    assert frame(speech_pcm, "Hi, how are you?") == ["AudioDelta", "TextDelta"]
+    # Speech that outlasts its text, and a pause under 2 s, stay in the turn.
+    for _ in range(2 * TURN_END_QUIET_FRAMES):
+        assert frame(speech_pcm) == ["AudioDelta"]
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        assert frame(quiet_pcm) == ["AudioDelta"]
+    assert frame(speech_pcm) == ["AudioDelta"]
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        assert frame(quiet_pcm) == ["AudioDelta"]
+    assert frame(quiet_pcm) == [
+        "AudioDelta",
+        "TextFinished",
+        "AudioFinished",
+        "ResponseFinished",
+    ]
+    assert [(event.status, event.reason, event.text) for event in finished] == [
+        ("completed", "pause", "Hi, how are you?")
+    ]
+    # The next response stays open through quiet audio until Haru speaks again.
+    assert frame(quiet_pcm) == ["ResponseStarted", "AudioDelta"]
+    for _ in range(2 * TURN_END_QUIET_FRAMES):
+        assert frame(quiet_pcm) == ["AudioDelta"]
+    assert frame(speech_pcm, "Again.") == ["AudioDelta", "TextDelta"]
+
+    events = haru_output.finish("completed", "stop")
+    assert isinstance(events[-1], ResponseFinished)
+    assert events[-1].response_id == "call-o1-r1"
+    assert events[-1].text == "Again."

@@ -24,10 +24,8 @@ class Qwen3ASRModel : public asr_service::ServedModel {
 public:
   Qwen3ASRModel(const std::filesystem::path &model_directory,
                 qwen3_asr::RealtimeSettings realtime,
-                const omni_common::DraftOptions &draft,
-                omni_common::DraftPolicy draft_policy)
-      : transcriber_(model_directory, draft, draft_policy),
-        realtime_(realtime) {
+                const omni_common::DraftOptions &draft)
+      : transcriber_(model_directory, draft), realtime_(realtime) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
   }
 
@@ -273,7 +271,7 @@ int main(int argc, char **argv) {
   long long cache_limit_mb = -1;
   int max_batch = 1;
   omni_common::DraftOptions draft;
-  omni_common::DraftPolicy draft_policy = omni_common::DraftPolicy::kAdaptive;
+  draft.policy = omni_common::DraftPolicy::kAdaptive;
   asr_service::ServedKind qwen3_asr;
   qwen3_asr.model_kind = "qwen3_asr";
   qwen3_asr.flags = draft.Flags();
@@ -292,10 +290,6 @@ int main(int argc, char **argv) {
        [&](const std::string &value) { cache_limit_mb = std::stoll(value); }},
       {"--max-batch",
        [&](const std::string &value) { max_batch = std::stoi(value); }},
-      {"--draft-policy",
-       [&](const std::string &value) {
-         draft_policy = omni_common::ParseDraftPolicy(value);
-       }},
   });
   qwen3_asr.check_flags = [&]() {
     const double max_segment_samples =
@@ -324,7 +318,7 @@ int main(int argc, char **argv) {
         model_directory,
         qwen3_asr::MakeRealtimeSettings(decode_interval_ms, first_decode_ms,
                                         max_segment_seconds),
-        draft, draft_policy);
+        draft);
     // Note (hehehai): within one long Final MLX keeps every freed buffer
     // for reuse (the growing KV cache, the encoder's activations), several
     // GB beside the weights; a client can bound it. Decoding reuses buffers
