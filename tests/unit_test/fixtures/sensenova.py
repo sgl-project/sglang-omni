@@ -19,8 +19,12 @@ from transformers import PreTrainedTokenizerFast
 from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import NEOChatConfig
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
 
+TINY_HEAD_DIM = 8
 
-def tiny_sensenova_config(num_hidden_layers: int = 1) -> NEOChatConfig:
+
+def tiny_sensenova_config(
+    num_hidden_layers: int = 1, *, head_dim: int = TINY_HEAD_DIM
+) -> NEOChatConfig:
     return NEOChatConfig(
         vision_config={
             "hidden_size": 32,
@@ -36,7 +40,7 @@ def tiny_sensenova_config(num_hidden_layers: int = 1) -> NEOChatConfig:
             "num_hidden_layers": num_hidden_layers,
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
-            "head_dim": 8,
+            "head_dim": head_dim,
             "max_position_embeddings": 2048,
             "max_position_embeddings_hw": 64,
         },
@@ -52,10 +56,13 @@ def tiny_sensenova_config(num_hidden_layers: int = 1) -> NEOChatConfig:
     )
 
 
-def tiny_sensenova_model(num_hidden_layers: int = 1) -> NEOChatModel:
+def tiny_sensenova_model(
+    num_hidden_layers: int = 1, *, head_dim: int = TINY_HEAD_DIM
+) -> NEOChatModel:
     """Build the same weights on every call, so separate models can be compared."""
     torch.manual_seed(0)
-    return NEOChatModel(tiny_sensenova_config(num_hidden_layers)).eval()
+    config = tiny_sensenova_config(num_hidden_layers, head_dim=head_dim)
+    return NEOChatModel(config).eval()
 
 
 def tiny_sensenova_tokenizer() -> PreTrainedTokenizerFast:
