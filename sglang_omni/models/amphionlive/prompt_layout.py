@@ -71,11 +71,6 @@ class SessionPromptLayout:
         self.tools_without_memory: list[ToolDefinition] = [
             tool for tool in self.frontend_tools if tool["function"]["name"] != "memory"
         ]
-        self.delegate_mode: Literal["steer"] | None = (
-            "steer"
-            if not training and contract.delegate_tool_override is not None
-            else None
-        )
         self.chinese_system_prompts: dict[str, str] = {
             **DEFAULT_CHINESE_SYSTEM_PROMPTS,
             **(dict(chinese_system_prompts) if chinese_system_prompts else {}),

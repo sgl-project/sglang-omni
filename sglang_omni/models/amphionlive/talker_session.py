@@ -14,7 +14,7 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_DURATION_MS,
     ThinkerFramePayload,
 )
-from sglang_omni.models.amphionlive.json_fields import read_float, read_int
+from sglang_omni.models.amphionlive.json_fields import read_float
 from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES
 from sglang_omni.models.amphionlive.talker_runner import (
     SpeechReply,
@@ -95,8 +95,6 @@ class SpeechAdapter(ARSessionAdapter):
             and decode_overrides.get("eos_threshold") is not None
         ):
             eos_threshold = read_float(decode_overrides, "eos_threshold")
-        elif session_parameters.get("eos_threshold") is not None:
-            eos_threshold = read_float(session_parameters, "eos_threshold")
         else:
             eos_threshold = self.eos_threshold
         if not 0 <= eos_threshold <= 1:
@@ -113,11 +111,7 @@ class SpeechAdapter(ARSessionAdapter):
             guidance_scale=DEFAULT_GUIDANCE_SCALE,
             eos_threshold=eos_threshold,
             num_steps=self.ode_steps,
-            seed=(
-                read_int(session_parameters, "seed")
-                if session_parameters.get("seed") is not None
-                else None
-            ),
+            seed=None,
         )
         self.sessions[session_identity] = SpeechSession(state)
 

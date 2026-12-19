@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import time
 from array import array
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -25,7 +24,10 @@ from sglang_omni.models.amphionlive.prefill_fusion import (
 from sglang_omni.models.amphionlive.prompt_layout import SessionPromptLayout
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 from sglang_omni.models.amphionlive.thinker_backbone import AmphionLiveBackboneModel
-from sglang_omni.models.amphionlive.thinker_state import AmphionLiveSessionState
+from sglang_omni.models.amphionlive.thinker_state import (
+    DEFAULT_MAX_TOOL_TOKENS,
+    AmphionLiveSessionState,
+)
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import SessionUnit
@@ -129,7 +131,7 @@ class SessionRequestsMixin:
             int(tensor.shape[1]) for tensor in state.pending_replay_users or []
         )
         insert_tokens = sum(map(len, state.pending_inserts))
-        burst_tokens = len(self.layout.header_ids) + state.max_tool_tokens + 4
+        burst_tokens = len(self.layout.header_ids) + DEFAULT_MAX_TOOL_TOKENS + 4
         return system_tokens + replay_tokens + insert_tokens + 1, burst_tokens
 
     def queue_insert_if_present(
@@ -160,14 +162,6 @@ class SessionRequestsMixin:
                     return False
                 else:
                     state.pending_inserts.append(message_ids)
-                if (
-                    raw_role == "tool"
-                    and state.force_result_frames > 0
-                    and raw_text.startswith(("result done", "result failed"))
-                ):
-                    state.result_wait_frames = 0
-                else:
-                    pass
                 state.is_idle_paused = False
                 state.quiet_frames_since_reply = 0
                 self.sync_coalesce_target()
@@ -178,9 +172,8 @@ class SessionRequestsMixin:
         state: AmphionLiveSessionState,
         payload_mapping: PerceptionFramePayload,
     ) -> None:
-        is_listening, is_talking_over = self.extract_vad_flags(state, payload_mapping)
-        state.block_listening.append(is_listening)
-        state.block_talking_over.append(is_talking_over)
+        state.block_listening.append(payload_mapping["is_listening_speech"])
+        state.block_talking_over.append(payload_mapping["is_talking_over_speech"])
 
     @torch.inference_mode()
     def make_request(
@@ -212,7 +205,6 @@ class SessionRequestsMixin:
         chunk: TimedChunk,
         payload: StagePayload,
     ) -> AmphionLiveUnitRequestData:
-        unit_start_seconds = time.perf_counter()
         state = self.states[session_identity]
         if chunk is state.opening_chunk:
             self.checkpoints[session_identity].begin(state, chunk)
@@ -266,18 +258,6 @@ class SessionRequestsMixin:
         else:
             pass
         self.checkpoints[session_identity].begin(state, chunk)
-        raw_talker_speaking = payload_mapping.get("talker_speaking")
-        if isinstance(raw_talker_speaking, bool):
-            raw_talker_reply_id = payload_mapping.get("talker_speaking_reply_id")
-            if isinstance(raw_talker_reply_id, int) and not isinstance(
-                raw_talker_reply_id, bool
-            ):
-                talker_reply_id: int | None = raw_talker_reply_id
-            else:
-                talker_reply_id = None
-            state.update_talker_speaking(raw_talker_speaking, reply_id=talker_reply_id)
-        else:
-            pass
         raw_frame = payload_mapping.get("encoder_frame")
         assert isinstance(raw_frame, torch.Tensor)
         self.record_vad_flags(state, payload_mapping)
@@ -332,8 +312,6 @@ class SessionRequestsMixin:
             is_closed_slot=is_closed_slot,
             yield_consumed=consumed,
             unit_eos=unit_eos,
-            upstream_micro_timings=self.extract_micro_timings(payload_mapping),
-            unit_start_seconds=unit_start_seconds,
         )
 
     def on_abort(self, session_identity: SessionIdentity, unit: SessionUnit) -> None:

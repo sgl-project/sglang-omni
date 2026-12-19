@@ -164,41 +164,6 @@ class CausalAudioYieldHead(nn.Module):
                     window_states = layer(window_states, src_mask=base_mask)
             return window_states[:, -frame_count:]
 
-    def encode_audio(
-        self,
-        encoder_frames: torch.Tensor,
-        audio_history: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Run the causal audio window over physical encoder frames."""
-        assert (
-            encoder_frames.ndim == 3 and encoder_frames.shape[1] != 0
-        ), "yield head expects non-empty encoder frames with shape [B, T, D]"
-        projected_audio = self.audio_proj(
-            encoder_frames.to(self.audio_proj[1].weight.dtype)
-        )
-        if audio_history is not None:
-            assert (
-                audio_history.ndim == 3
-                and audio_history.shape[0] == projected_audio.shape[0]
-                and audio_history.shape[2] == projected_audio.shape[2]
-            ), "invalid yield audio history shape"
-            projected_sequence = torch.cat(
-                [audio_history.to(projected_audio), projected_audio], dim=1
-            )
-        else:
-            projected_sequence = projected_audio
-
-        frame_count = int(encoder_frames.shape[1])
-        audio_context = self.run_audio_layers(
-            projected_sequence, frame_count=frame_count, valid_start=None
-        )
-        keep_frames = self.window_frames - 1
-        if keep_frames > 0:
-            updated_history = projected_sequence[:, -keep_frames:]
-        else:
-            updated_history = projected_sequence[:, :0]
-        return audio_context, updated_history
-
     def encode_audio_batched_histories(
         self,
         encoder_frames: torch.Tensor,
@@ -290,23 +255,6 @@ class CausalAudioYieldHead(nn.Module):
         )
         combined_features = torch.cat([thinker_context, audio_context], dim=-1)
         return self.readout(combined_features).squeeze(-1)
-
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        encoder_frames: torch.Tensor,
-        audio_history: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        assert (
-            hidden_states.ndim == 3
-            and encoder_frames.ndim == 3
-            and hidden_states.shape[:2] == encoder_frames.shape[:2]
-        ), "yield head expects aligned hidden and audio tensors [B, T, D]"
-        audio_context, updated_history = self.encode_audio(
-            encoder_frames, audio_history
-        )
-        residual_logits = self.score_audio_context(hidden_states, audio_context)
-        return residual_logits, updated_history
 
 
 __all__ = ["CausalAudioYieldHead"]

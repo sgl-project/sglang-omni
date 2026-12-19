@@ -268,7 +268,6 @@ class AmphionLivePipelineConfig(PipelineConfig):
             )
             return {
                 "max_open_sessions": self.max_sessions,
-                "idle_pause": self.idle_pause,
                 "quantization": self.quantization,
                 "enable_prefill_cuda_graph": self.enable_cuda_graph,
                 "prefill_coalesce_wait_ms": self.coalesce_ms,

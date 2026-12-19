@@ -118,10 +118,6 @@ class AmphionLiveSpec:
     frontend_contract_sha256: str | None = None
 
     @property
-    def left_context_frames(self) -> int:
-        return self.att_context_size[0]
-
-    @property
     def num_lookahead_tokens(self) -> int:
         return self.att_context_size[1]
 

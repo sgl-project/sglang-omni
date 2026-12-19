@@ -7,9 +7,6 @@ from collections.abc import Mapping
 
 from pydantic import StrictBool, StrictFloat, StrictInt, TypeAdapter, ValidationError
 
-from sglang_omni.utils.json import JsonValue
-
-JsonObject = dict[str, JsonValue]
 INTEGER_FIELD = TypeAdapter(StrictInt)
 FLOAT_FIELD = TypeAdapter(StrictFloat)
 BOOLEAN_FIELD = TypeAdapter(StrictBool)

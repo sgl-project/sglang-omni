@@ -39,7 +39,6 @@ class StreamingMelExtractor:
             local_files_only=True,
         )
         self.device: torch.device = device
-        self.sample_rate_hz: int = int(feature_extractor.sampling_rate)
         self.hop_length_samples: int = int(feature_extractor.hop_length)
         self.n_fft: int = int(feature_extractor.n_fft)
         self.half_window_samples: int = self.n_fft // 2
@@ -49,7 +48,6 @@ class StreamingMelExtractor:
             if feature_extractor.preemphasis is not None
             else 0.0
         )
-        self.num_mel_bins: int = int(feature_extractor.feature_size)
         self.mel_filters: torch.Tensor = feature_extractor.mel_filters.to(
             device=device, dtype=torch.float32
         )
@@ -103,8 +101,6 @@ class StreamingMelExtractor:
 class BlockSpeechActivity:
     """Speech activity decision for one 80 ms microphone block."""
 
-    block_rms: float
-    speech_probability: float | None
     is_listening_speech: bool
     is_talking_over_speech: bool
 
@@ -123,8 +119,6 @@ class SpeechActivityDetector:
         block_rms = float(np.sqrt(np.mean(block_samples * block_samples)))
         if self.silero_model is None:
             return BlockSpeechActivity(
-                block_rms=block_rms,
-                speech_probability=None,
                 is_listening_speech=block_rms >= LISTENING_RMS_THRESHOLD,
                 is_talking_over_speech=block_rms >= TALKING_OVER_RMS_THRESHOLD,
             )
@@ -141,8 +135,6 @@ class SpeechActivityDetector:
                     pass
                 self.window_buffer = self.window_buffer[VAD_FRAME_SAMPLES:]
             return BlockSpeechActivity(
-                block_rms=block_rms,
-                speech_probability=max_probability,
                 is_listening_speech=(
                     max_probability >= SPEECH_PROBABILITY_THRESHOLD
                     and block_rms >= LISTENING_RMS_THRESHOLD

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, replace
 
 import torch
@@ -42,7 +41,6 @@ class ThinkerInputsMixin:
     """Prepare fused inputs and replay captured graphs."""
 
     decision_with_word: bool
-    forward_start_seconds: float
     fusion_history_frames: int
     header_graph: HeaderFusionGraph | None
     header_tail: list[int]
@@ -62,17 +60,6 @@ class ThinkerInputsMixin:
             extract_unit_request_data(scheduler_request)
             for scheduler_request in requests
         ]
-        prefill_start_seconds = time.perf_counter()
-        for unit_data in units:
-            if (
-                unit_data.prefill_plan is not None
-                and not unit_data.prefill_plan.is_materialized
-            ):
-                unit_data.build_to_prefill_ms = (
-                    prefill_start_seconds - unit_data.unit_start_seconds
-                ) * 1000.0
-            else:
-                pass
         materialize_prefill_fusion_batch(
             units,
             embed_layer=self.embedding_layer(),
@@ -103,7 +90,6 @@ class ThinkerInputsMixin:
                 input_embeds_are_projected=True,
             ),
         )
-        self.forward_start_seconds = time.perf_counter()
 
     def cleanup_prefill(
         self,
@@ -241,7 +227,6 @@ class ThinkerInputsMixin:
         token_embedding_layer = self.embedding_layer()
         device = token_embedding_layer.weight.device
         fusion = self.heads.fusion
-        fusion_start_seconds = time.perf_counter()
         histories: list[torch.Tensor] = []
         for unit in units:
             state = unit.session_state
@@ -284,7 +269,6 @@ class ThinkerInputsMixin:
                 fused_rows, projected_rows = fusion.fuse_open_text(
                     text_embeddings, torch.cat(histories)
                 )
-        elapsed_ms = (time.perf_counter() - fusion_start_seconds) * 1000.0
         for index, unit in enumerate(units):
             state = unit.session_state
             assert state is not None
@@ -296,7 +280,6 @@ class ThinkerInputsMixin:
             unit.header_embeddings = fused_rows[index].to(
                 token_embedding_layer.weight.dtype, copy=True
             )
-            unit.fusion_window_ms += elapsed_ms
 
     def before_decode(
         self,
@@ -345,4 +328,3 @@ class ThinkerInputsMixin:
         self.backbone_model().set_decode_input_embeddings(
             rows[0] if len(rows) == 1 else torch.cat(rows)
         )
-        self.forward_start_seconds = time.perf_counter()
