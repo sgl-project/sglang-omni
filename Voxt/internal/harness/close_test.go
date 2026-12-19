@@ -52,7 +52,7 @@ func checkCloseVerification(t *testing.T, warm bool) {
 }
 
 func TestCloseWithApprovalQueued(t *testing.T) {
-	s := fake(t, func(c *Config) { c.Approve = true })
+	s := fake(t, func(c *Config) { c.Approve, c.Aloud = true, true })
 	path := filepath.Join(t.TempDir(), "pending.txt")
 	if err := os.WriteFile(path, []byte("pending"), 0600); err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestCloseWithApprovalQueued(t *testing.T) {
 	done := s.beginClose()
 	close(gate)
 	<-done
-	if _, err := os.Stat(filepath.Join(s.cfg.Dir, ".trash")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(s.cfg.Home, "Versions")); !os.IsNotExist(err) {
 		t.Error("queued approval reached the backup step during shutdown")
 	}
 	if n := s.Snapshot(); n.State != Stopped || len(n.Asks) != 0 {

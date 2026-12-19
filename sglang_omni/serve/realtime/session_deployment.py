@@ -30,4 +30,9 @@ def build_realtime_deployment(
         adapter_factory=lambda: SessionBridge(client, ports, limits=limits),
         limits=runtime_limits_for_pipeline(pipeline_config),
         session_limits=limits,
+        # Only the local page proxy checks the browser origin before forwarding audio.
+        allow_browser_connections=not any(
+            getattr(node, "kind", None) == "task_link"
+            for node in pipeline_config.session_nodes.values()
+        ),
     )

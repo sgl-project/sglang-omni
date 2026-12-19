@@ -118,7 +118,7 @@ export class DuplexSession {
     this.responseId = null;
     // Turn-based servers report the user's speech from their VAD.
     this.userSpeaking = false;
-    this.transcript = "";
+    this.transcriptLines = [];
     this.lastLatencyMs = null;
     this.errors = [];
     this.drained = null;
@@ -203,6 +203,23 @@ export class DuplexSession {
     return { text: "", earlier: false };
   }
 
+  get transcript() {
+    return this.transcriptLines.join("");
+  }
+
+  // A late playback report can still revise an earlier line. Keep its full
+  // text on the reply so a correction never slices into the following line.
+  updateTranscript(reply, delta = "") {
+    if (!reply) return;
+    const cut = reply.stopped || (reply.status !== null && reply.status !== "completed");
+    const end = cut ? this.captionParts(reply.id).heard.length : reply.text.length;
+    let line = reply.text.slice(0, end);
+    if (reply.done && line && !line.endsWith("\n")) line += "\n";
+    if (this.transcriptLines[reply.line] === line) return;
+    this.transcriptLines[reply.line] = line;
+    this.emit("text", cut ? "" : delta);
+  }
+
   // The player's count of a reply's audio; a cut reply tells the server how much was heard.
   played(responseId, playedMs, cut) {
     const reply = this.reply(responseId);
@@ -210,6 +227,7 @@ export class DuplexSession {
     reply.playedMs = Math.max(reply.playedMs, playedMs);
     if (cut) {
       reply.stopped = true;
+      this.updateTranscript(reply);
       if (this.state === "ready" && this.granted.supports_truncate && reply.itemId) {
         this.send("conversation.item.truncate", { item_id: reply.itemId, content_index: 0, audio_end_ms: reply.playedMs });
       }
@@ -412,7 +430,8 @@ export class DuplexSession {
       case "response.created":
         this.responseOpen = true;
         this.responseId = (event.response && event.response.id) || null;
-        this.replies.set(this.responseId, { text: "", screen: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null, keptEnd: null });
+        this.replies.set(this.responseId, { id: this.responseId, line: this.transcriptLines.length, done: false, text: "", screen: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null, keptEnd: null });
+        this.transcriptLines.push("");
         this.lastReplyId = this.responseId;
         if (this.replies.size > MAX_REPLIES_KEPT) this.replies.delete(this.replies.keys().next().value);
         this.emit("response", { open: true, id: this.responseId });
@@ -427,15 +446,23 @@ export class DuplexSession {
         break;
       }
       case "response.output_text.delta":
-      case "response.output_audio_transcript.delta":
-        this.transcript += event.delta || "";
-        if (this.reply(event.response_id)) this.reply(event.response_id).text += event.delta || "";
-        this.emit("text", event.delta || "");
+      case "response.output_audio_transcript.delta": {
+        const reply = this.reply(event.response_id || this.responseId);
+        const text = event.delta || "";
+        if (reply) {
+          reply.text += text;
+          this.updateTranscript(reply, text);
+        } else if (!event.response_id) {
+          this.transcriptLines.push(text);
+          this.emit("text", text);
+        }
         break;
+      }
       case "sglang.response.progress": {
         const reply = this.reply(event.response_id);
         if (reply) {
           reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms, aligned: event.aligned === true });
+          if (reply.stopped) this.updateTranscript(reply);
         }
         this.emit("progress", event.response_id);
         break;
@@ -451,15 +478,19 @@ export class DuplexSession {
       case "sglang.response.heard": {
         const reply = this.reply(event.response_id);
         if (reply) reply.keptEnd = event.text_end;
+        this.updateTranscript(reply);
         this.emit("progress", event.response_id);
         break;
       }
       case "response.done": {
         const reply = this.reply(event.response && event.response.id);
-        if (reply) reply.status = event.response.status || null;
+        if (reply) {
+          reply.status = event.response.status || null;
+          reply.done = true;
+          this.updateTranscript(reply);
+        }
         this.responseOpen = false;
         this.responseId = null;
-        if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
         this.emit("response", { open: false, id: event.response && event.response.id, status: event.response && event.response.status });
         break;
       }
@@ -562,7 +593,10 @@ export class DuplexSession {
       this.state = "error";
       this.emit("state", this.state);
     }
-    this.emit("warning", `${error.code || "error"}: ${error.message || "unknown error"}`);
+    const message = error.code === "context_exhausted"
+      ? "This conversation is full. Start a new conversation and check any running tasks before repeating a request."
+      : `${error.code || "error"}: ${error.message || "unknown error"}`;
+    this.emit("warning", message);
   }
 
   fail(message) {

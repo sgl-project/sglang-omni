@@ -3,7 +3,6 @@ package harness
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -46,10 +45,10 @@ type Session struct {
 	before   children   // services from earlier requests
 	retired  []*process // earlier services whose dsh was unresponsive
 	asks     map[string]asked
-	turn     bool     // a turn runs
-	prompted bool     // a prompt is in, and its turn has not started
-	held     []string // words for that turn
-	passed   int      // how many of the Snapshot's Words dsh was given
+	turn     bool       // a turn runs
+	prompted bool       // a prompt is in, and its turn has not started
+	held     []delivery // words for that turn
+	passed   int        // how many of the Snapshot's Words dsh was given
 	end      endReason
 	looking  bool // a look is on its way
 	quiet    int  // looks in a row that found nothing running
@@ -103,7 +102,7 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 	}
 	if s.snap.State.Busy() {
 		s.snap.Words = append(s.snap.Words, words)
-		s.doLocked(func() { s.tell(text) })
+		s.doLocked(func() { s.tell(delivery{text: text}) })
 	} else {
 		if s.snap.State == Stopped {
 			reminder := afterStop
@@ -194,6 +193,16 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 				if err := s.backupApproved(a.Step); err != nil {
 					s.backupErr = &turnError{ReasonVersion, err.Error()}
 					result = allowed(false)
+				}
+			}
+			// Freeze writes before replying. Otherwise the model can immediately
+			// retry the refused change as a different tool in this same turn.
+			if s.cfg.Aloud && result == allowed(false) {
+				reply, err := s.p.plugin(2*time.Second, "declined", s.Snapshot().ID, "")
+				if err != nil || !reply.OK {
+					s.giveUp()
+					s.fail(errors.New("could not confirm that file changes were blocked"))
+					return
 				}
 			}
 			if s.Snapshot().State == Stopping {
@@ -351,7 +360,20 @@ func (s *Session) begin(text, backupDir string) {
 		}
 		s.p.versions = enabled
 	}
-	before, err := s.p.children()
+	// Only a new reviewed turn can lift a refusal. Never silently downgrade.
+	if s.cfg.Aloud && s.cfg.Approve {
+		mode := ""
+		if s.cfg.Bare {
+			mode = "confined"
+		}
+		reply, err := s.p.plugin(2*time.Second, "review-turn", s.Snapshot().ID, mode)
+		if err != nil || !reply.OK {
+			s.giveUp()
+			s.fail(errors.New("could not enable command and deletion approvals"))
+			return
+		}
+	}
+	before, err := s.turnBaseline(s.p.children)
 	if err != nil {
 		s.fail(err)
 		return
@@ -533,6 +555,9 @@ func (s *Session) fail(err error) {
 
 // rest ends the work in state.
 func (s *Session) rest(state State, reason Reason, err error) {
+	for _, d := range s.held {
+		d.finish(false)
+	}
 	s.drop()
 	s.prompted, s.held, s.quiet, s.missed = false, nil, 0, 0
 	s.update(func(now *Snapshot) {
@@ -562,6 +587,8 @@ func (s *Session) ended(p *process) {
 		if err != nil {
 			s.retired = append(s.retired, p)
 		}
-		s.fail(errors.Join(fmt.Errorf("DeepSeek Harness ended by itself: %s", p.stderr()), err))
+		// Earlier stderr lines can mention credentials even after a successful sign-in.
+		exit := &turnError{ReasonExit, "DeepSeek Harness ended by itself: " + p.stderr()}
+		s.fail(errors.Join(exit, err))
 	}
 }

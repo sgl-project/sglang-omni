@@ -126,3 +126,6 @@ report	fix	symptom	level	check
 #5289	#5289	A filtered list loses results started from the panel	L	TestTaskListPanelResult
 #5289	#5289	Direct sends duplicate the conversation on the Tasks page	L	TestTaskListDirectSend
 #5289	#5289	Sending a voice follow-up after refusing an automatically opened approval hides Stop	L	TestTaskCardVoiceAfterRefusal
+#5295	#5295	A patch moves a file into place but the voice task still reports an unconfirmed output	L	TestPatchCreationChecksTheOutput
+#5295	#5295	Restarting the bridge loses the active session of a reviewed task	L	TestReviewedBridgeShutdownKeepsTheRecord
+#5295	#5295	A directory listing hides a missing file after a voice task reports a successful patch	L	TestMissingNamedOutput

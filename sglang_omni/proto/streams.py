@@ -36,6 +36,9 @@ TRANSCRIPT_FORMAT = "transcript"
 TOOL_CALL = "tool_call"
 # {"responses": [{"id": str, "name": str, "response": object}, ...]}
 TOOL_RESPONSE = "tool_response"
+# A message to a task that runs while the conversation goes on, {"type": "start" | "say" | "answer" | "stop", "id": str, ...}, and one from it, {"type": "running" | "progress" | "ask" | "stopped" | "end", "id": str, ...}. Neither carries a turn: an interrupt of a reply does not touch the task.
+TASK_CALL = "task_call"
+TASK_NEWS = "task_news"
 SESSION_CONTROL = "session"  # {"type": <control type>, ...}
 SESSION_CONTROL_INTERNAL = (
     "session_internal"  # a control routed between graph nodes, not published

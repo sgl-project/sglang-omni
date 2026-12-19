@@ -334,6 +334,7 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-qwen3-tts-base-clone-motion` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the `qwen3-asr-qwen3-tts-base-clone` directory, with ELLSA 2 body and face motion (`motion`, stage `ellsa2_motion`) | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tasks` ([Mac tasks](#tasks-on-the-users-computer)) | As above | As above | As above | 1 | Alignment worker on 8010 and a private pairing file |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` (avatar demo) | As above | As above | As above | 1: every model and the `speech_video` stage on GPU 0, the speech models started before the language model | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` | As above | As above | As above, with a `speech_video` node running the [`flashhead` stage](#stage-flashhead), FlashHead Lite in process, and publishing `jpeg_frame` | 2, as above, the `flashhead` stage on GPU 1 | Alignment worker on 8010 |
@@ -583,6 +584,90 @@ An empty field falls back to the deployment's default, which lives here:
 | PersonaPlex | `PersonaPlexSessionSampling` in `sglang_omni/models/personaplex/config.py` (`--sampling.<field>`); a field left unset there keeps the offline value in `sglang_omni/models/personaplex/architecture.py` and `request_builders.py` | No turn detection. Voice `NATF2` unless the deployment sets `voice` |
 | Qwen3-Omni | `QwenSessionSampling` in `sglang_omni/models/qwen3_omni/session_preprocessing.py`; the deployment has no override, only a session changes them | `silence_duration_ms` 800 from the standalone `vad` stage in `sglang_omni/models/vad/node.py`; `--vad.factory.silence_duration_ms` changes it |
 | Streaming cascade | The profile's node options; `--session_nodes.llm.<option>` changes one. `max_tokens` is 512 in the bundled profiles, and a `temperature` the profile leaves unset is not sent, so the chat service applies its own | The standalone `vad` stage as above unless the profile uses fused `turn_detection`: `qwen3-asr-qwen3-tts-base-clone` runs candidate boundaries at 160 ms, including when a client selects server VAD. `eagerness` `medium` from `sglang_omni/models/turn_detection/node.py`; `--turn_detection.factory.eagerness` changes it |
+
+(tasks-on-the-users-computer)=
+
+### Tasks on the User's Computer
+
+Ask for a task by voice and keep talking while [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (dsh) works on your Mac. The browser shows progress and results. You can copy code and stop a task from its card.
+
+Use a dedicated server per user. The Mac connects over SSH. The task connection also requires a private pairing file on both ends. This pairing covers the task port only. Keep the voice server private. The conversation and files dsh reads are sent to DeepSeek. Use an empty work folder and the same revision of the server, bridge and local page.
+
+**On the server**, generate one short-lived pairing file per Mac in a private directory. Keep the key outside the work folder, source tree and Harness home. Replace the pair on both ends when it expires. In the same shell, run the following commands.
+
+```bash
+export SGLANG_TASK_PEM="$HOME/.sglang-task.pem"
+(umask 077
+  openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=localhost \
+    -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+    -keyout "$SGLANG_TASK_PEM" -out "$SGLANG_TASK_PEM"
+)
+```
+
+Install the chat service as for {ref}`Inkling-2-Mini <inkling-2-mini-the-default-chat-model>`, start the alignment worker on port 8010, then start the cascade:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tasks/launch.yaml --enable-realtime --host 127.0.0.1 --port 8765
+```
+
+**On the Mac**, run these commands from the repository root in three terminals. Keep each process running.
+
+**Terminal 1** — Forward the voice and task ports. Replace `USER@SERVER` with your SSH destination.
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 -L 30082:127.0.0.1:30082 USER@SERVER
+```
+
+**Terminal 2** — Use DeepSeek Harness 0.3.0-rc.2 in /Applications or ~/Applications. Voxt can install it for you on Apple silicon. Build the bridge with Go. Keep credentials and task files outside the repository.
+
+```bash
+task_dir="$(mktemp -d "$HOME/dsh-test.XXXXXXXX")"
+mkdir "$task_dir/home" "$task_dir/work"
+export SGLANG_TASK_PEM="$task_dir/pair.pem"
+scp USER@SERVER:.sglang-task.pem "$SGLANG_TASK_PEM"
+chmod 600 "$SGLANG_TASK_PEM"
+echo https://127.0.0.1:30082 > "$task_dir/server-address"
+(cd Voxt && go build -o "$task_dir/harness-bridge" ./cmd/harness-bridge)
+touch "$task_dir/home/.credentials.yaml"
+chmod 600 "$task_dir/home/.credentials.yaml"
+echo "$task_dir"
+```
+
+In the printed directory, paste the following YAML into the empty `home/.credentials.yaml` file. Replace `YOUR_KEY` with a dedicated test API key. The sandbox allows dsh to read its own home directory, including this file.
+
+```yaml
+version: 1
+refs:
+  DEEPSEEK_API_KEY: YOUR_KEY
+```
+
+Start the bridge in the same terminal. The walkthrough uses `-confine` to restrict access to your home directory and `-review` to enable readback, local approvals and parallel tasks. The bridge can still write its own data and temporary files.
+
+```bash
+"$task_dir/harness-bridge" -confine -review -address "$task_dir/server-address" -dir "$task_dir/work" -home "$task_dir/home"
+```
+
+You can use either flag alone. With `-confine` alone, tasks can change or delete files in the work folder without approval. With `-review` alone, tasks can access files outside that folder. Use `-full-access` alone only for unrestricted execution without approval. The bridge requires an explicit choice.
+
+**Terminal 3** — Once the bridge prints `connected`, start the local page.
+
+```bash
+python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090 --tasks http://127.0.0.1:8801
+```
+
+Open <http://localhost:8090>. With `--tasks`, the page accepts requests only on `localhost` or `127.0.0.1`. Save any results you need from the temporary `work` directory before removing the test directory and its credentials.
+
+Try a task in an empty work folder. Ask “Write three travel tips in trip.txt, one per line. Ask me for the city before writing.” Wait for the assistant to read the request, check the card and click **Start**. If you interrupt the readback, click **Read again** and let it finish.
+
+When the assistant asks for the city, say “Write in English.” Then answer “Hangzhou.” Check that the same task produces one file with three English tips for Hangzhou. To try a follow-up, ask what the assistant wrote without starting another task.
+
+To start another task while the first one runs, click **New task**. **Talk to this task** directs follow-ups to that task. Both tasks share the work folder. Avoid editing the same file concurrently.
+
+Click **Stop** to cancel a running task. Wait for **Stopped** before assuming that work has ended. If the connection drops, check the task card and the work folder before repeating a request. Stopping a task leaves any files it has already written in place.
+
+If the bridge restarts while the voice server stays connected to your conversation, use the same `-review`, `-dir` and `-home` settings. The bridge stores the session ID and progress in `-home`. An interrupted task stays incomplete. Check the files, then give a new instruction in the same conversation and approve it on the local page. The bridge never repeats the interrupted instruction automatically.
+
+In review mode, the card asks before a shell command or a deletion. **Allow once** covers the entire displayed action. **Deny** cannot undo work already running. Ordinary writes inside the work folder can proceed without another prompt.
 
 (full-duplex-protocol)=
 

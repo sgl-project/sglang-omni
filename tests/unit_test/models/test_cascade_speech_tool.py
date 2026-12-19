@@ -915,7 +915,7 @@ def test_the_generator_sends_a_camera_frame_as_an_image_part_before_the_utteranc
 async def test_the_generator_joins_call_fragments_into_one_chunk_and_leaves_the_turn_open():
     generator = tool_generator()
 
-    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+    async def complete(*_: object):
         yield ChatChoice(delta=ChatDelta(content="Note. "))
         yield ChatChoice(
             delta=ChatDelta(
@@ -983,7 +983,12 @@ async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_re
     generator = tool_generator()
     requests = []
 
-    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+    async def complete(
+        messages: list[ChatMessage],
+        tool_choice: str | None,
+        without_tools: tuple[str, ...],
+    ):
+        assert without_tools == ()
         requests.append(messages[-1].content)
         if prefetch_fails and len(requests) == 1:
             raise httpx.ConnectError("refused")
@@ -1016,7 +1021,12 @@ async def test_a_withdrawn_early_transcript_closes_a_prefetched_completion():
     requested, closed = asyncio.Event(), asyncio.Event()
     closed_before_the_end = []
 
-    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+    async def complete(
+        messages: list[ChatMessage],
+        tool_choice: str | None,
+        without_tools: tuple[str, ...],
+    ):
+        assert without_tools == ()
         try:
             requested.set()
             await asyncio.Event().wait()
@@ -1045,7 +1055,7 @@ async def test_a_withdrawn_early_transcript_closes_a_prefetched_completion():
 async def test_a_call_the_token_budget_cut_keeps_its_raw_text_for_the_dialog_to_refuse():
     generator = tool_generator()
 
-    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+    async def complete(*_: object):
         yield ChatChoice(
             delta=ChatDelta(
                 tool_calls=[
@@ -1095,7 +1105,7 @@ async def test_a_completion_the_token_budget_cut_flags_its_end(
     """A completion that stopped at max_tokens ended like a whole one, so nothing after the generator could tell the reply was cut."""
     generator = tool_generator()
 
-    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+    async def complete(*_: object):
         yield ChatChoice(delta=delta, finish_reason="length")
 
     generator.complete = complete

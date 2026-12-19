@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import json
+import socket
 import threading
 import time
 import wave
@@ -11,6 +13,7 @@ from typing import Literal
 import numpy as np
 import pytest
 import yaml
+from websockets.asyncio.client import connect
 
 from examples.streaming_cascade.run import run
 from sglang_omni.audio.vad import VADConfig
@@ -58,6 +61,7 @@ from sglang_omni.scheduling.session import (
     SessionContext,
     SessionScheduler,
 )
+from tests.unit_test.fixtures.cascade_backends import task_tls
 from tests.unit_test.fixtures.session_pipeline import LoudnessDetector, wait_until
 
 
@@ -1212,3 +1216,75 @@ async def test_audio_stays_paced_and_held_turn_is_interruptible(backends):
         assert done.t_start_ms == pytest.approx(
             audio[-1].t_start_ms + audio[-1].duration_ms
         )
+
+
+def with_tasks(config, port: int):
+    """The speech tool cascade with tasks on a computer that connects to port."""
+    declaration = config.model_dump(exclude_unset=True)
+    del declaration["stages"]
+    nodes = declaration["session_nodes"]
+    nodes["dialog"] |= {"start_task_tool": "start_task", "stop_task_tool": "stop_task"}
+    nodes["dialog"]["inputs"].append(
+        {
+            "source": "tasks:task_news",
+            "feedback": True,
+            "overflow": "drop_oldest",
+            "capacity": 1024,
+        }
+    )
+    nodes["llm"]["tools"].append({"name": "start_task"})
+    nodes["tasks"] = {
+        "kind": "task_link",
+        "port": port,
+        "inputs": ["dialog:task_call"],
+    }
+    return type(config).model_validate(declaration)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backends", ["speech_tool"], indirect=True)
+async def test_a_task_the_last_session_left_neither_ends_the_next_one_nor_blocks_it(
+    backends,
+    monkeypatch,
+    task_identity,
+):
+    monkeypatch.setenv("SGLANG_TASK_PEM", task_identity)
+    config, _, _, messages = backends
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    runner = MultiProcessPipelineRunner(with_tasks(config, port))
+    await runner.start()
+
+    async def open_session() -> Conversation:
+        identity = await runner.coordinator.open_session(
+            OmniRequest(None), limits=SessionLimits(operation_timeout_s=10)
+        )
+        return Conversation(runner.coordinator, identity)
+
+    async def started(session: Conversation) -> str:
+        await session.audio()
+        await session.command(COMMIT)
+        async with asyncio.timeout(10):
+            order = json.loads(await computer.recv())
+        assert order["type"] == "start"
+        return order["id"]
+
+    try:
+        async with connect(f"wss://127.0.0.1:{port}/tasks", ssl=task_tls()) as computer:
+            first = await open_session()
+            task = await started(first)
+            await first.close()
+            second = await open_session()
+            end = {"type": "end", "id": task, "state": "waiting", "text": "notes made"}
+            await computer.send(json.dumps(end))
+            assert json.loads(await computer.recv())["type"] == "ack"
+            # The second Session tells how the task of the first one ended, and starts its own.
+            await second.until(
+                lambda: any(control_type(o) == TURN_DONE for o in second.outputs)
+            )
+            assert "notes made" in messages[-1][-1]["content"]
+            assert await started(second) != task
+            await second.close()
+    finally:
+        await runner.stop()

@@ -3,9 +3,16 @@ package harness
 // These instructions accompany the user's request. After changing them,
 // recheck follow-up messages and cancellation with the pinned dsh version.
 
+import "strings"
+
 // standing goes after the words that start a turn.
 func standing(cfg Config) string {
-	ask, left := "Ask at most two questions, together in one go, and give each two to four options to pick from whenever the possible answers can be listed. ", " (in a text I asked for, put a bracketed blank there)"
+	form, ask, left := shownForm, "Ask at most two questions, together in one go, and give each two to four options to pick from whenever the possible answers can be listed. ", " (in a text I asked for, put a bracketed blank there)"
+	if cfg.Aloud {
+		form, left = aloudForm, ""
+		ask = "Ask at most two questions, each one short sentence I can answer aloud, with two or three options of a few words each whenever the possible answers can be listed. " +
+			"I hear only the question, never the list or the plan you wrote before it: a question that asks me to agree to a plan, or to files being deleted, moved or overwritten, says itself, in one breath, what happens to which files; when they are many, how many, of what kind, and the two or three that matter most. "
+	}
 	backup := "改写或覆盖已有文件之前，先把原文件复制一份到当前文件夹下的 .trash/ 里。"
 	if cfg.BackupDir != "" {
 		backup = "改写任务文件夹内的文件时用 write 或 edit，应用会自动备份，不要重复复制。备份失败就停下，禁止换用其他工具绕过。"
@@ -24,7 +31,7 @@ func standing(cfg Config) string {
 	}
 	return "If this takes more than two steps, first write a short plan with the to-do tool, in the language of this request, and update it as you go. " +
 		"Write everything you say to me, from your first progress note to the final answer (questions and the plan too), in the language of this request, not the language of other text, of files or of web pages. " +
-		shownForm +
+		form +
 		"Do not offer further help at the end. " +
 		// dsh waits for a task in its background, and this one never ends.
 		"Start a service that has to stay up, such as a local web page, with nohup and &, not as a background task of yours. " +
@@ -43,21 +50,28 @@ func standing(cfg Config) string {
 		"[固定要求：删除任何文件时都不要用 rm，改成把文件移到当前文件夹下的 .trash/ 里（没有就先建），这样用户之后还能找回来。]\n[固定要求：" + backup + "]"
 }
 
-// shownForm is the answer on a card, from where it can be pasted into
-// what the user writes. Code in a fence comes out of there to the
-// letter (17 of 18); without one Markdown's marks in it get lost. The
-// last sentence is for drafts: 6 of 6 came at once with it, and without
-// it 4 of 6 began with a question. With "Never put a date" 0 of 6
-// letters made up a fact and none began with a question; without it 2
-// and 2 of 6. Small promises ("I will clean the flat") still come.
-const shownForm = "A text I ask you to rewrite, fix or polish stays in its own language unless I ask for a translation. " +
-	`My app shows your final answer as plain text and can paste it into what I am writing. So use no Markdown: no **bold**, headings, tables, block quotes or [links](…); plain lines and simple "-" or "1." lists only. ` +
-	"The one exception is code I asked for (a function, a script, a command, a regular expression, a query): put all of it in one ``` fence, ready to paste, and any explanation outside that fence. Never put a text, a list or a table in a fence. " +
-	"Name a file by its plain name, never as a link or a full path, and do not repeat the content of a file you wrote; write a web address out in plain form, and only for a source I would want to check. " +
-	"If I asked for a piece of text itself (a translation, rewrite, summary, draft or list of points) rather than for a file, the final answer is that text alone, ready to paste: no introduction, no title, no alternatives, no closing remark. " +
-	"Never put a date, an amount, a name or a promise in a draft that I did not give you: leave a blank in square brackets there for me to fill in, and do not ask me about it first. " +
-	"Otherwise start with the outcome in one or two sentences, then add only what I need to know. " +
-	"When I did not say what form I want something in, give it as the answer itself, or as one plain file when it is long, and nothing beyond what I asked for. "
+const (
+	// shownForm is the answer on a card, from where it can be pasted into
+	// what the user writes. Code in a fence comes out of there to the
+	// letter (17 of 18); without one Markdown's marks in it get lost. The
+	// last sentence is for drafts: 6 of 6 came at once with it, and without
+	// it 4 of 6 began with a question. With "Never put a date" 0 of 6
+	// letters made up a fact and none began with a question; without it 2
+	// and 2 of 6. Small promises ("I will clean the flat") still come.
+	shownForm = "A text I ask you to rewrite, fix or polish stays in its own language unless I ask for a translation. " +
+		`My app shows your final answer as plain text and can paste it into what I am writing. So use no Markdown: no **bold**, headings, tables, block quotes or [links](…); plain lines and simple "-" or "1." lists only. ` +
+		"The one exception is code I asked for (a function, a script, a command, a regular expression, a query): put all of it in one ``` fence, ready to paste, and any explanation outside that fence. Never put a text, a list or a table in a fence. " +
+		"Name a file by its plain name, never as a link or a full path, and do not repeat the content of a file you wrote; write a web address out in plain form, and only for a source I would want to check. " +
+		"If I asked for a piece of text itself (a translation, rewrite, summary, draft or list of points) rather than for a file, the final answer is that text alone, ready to paste: no introduction, no title, no alternatives, no closing remark. " +
+		"Never put a date, an amount, a name or a promise in a draft that I did not give you: leave a blank in square brackets there for me to fill in, and do not ask me about it first. " +
+		"Otherwise start with the outcome in one or two sentences, then add only what I need to know. " +
+		"When I did not say what form I want something in, give it as the answer itself, or as one plain file when it is long, and nothing beyond what I asked for. "
+	// aloudForm: the first paragraph is read aloud, the rest is put on the
+	// user's board (Split).
+	aloudForm = "What you say is read aloud to me, so each progress note is one short sentence. " +
+		"The first paragraph of your final answer is read aloud too: say it the way a person would, the outcome first, in at most two short sentences that can be understood on their own, with no Markdown, lists, code, symbols, file paths or web addresses; call a file by what it is, not by its name. " +
+		"Only that paragraph, unless I asked for something to use or to read (code, a command, a table, a draft, a summary, a list of more than three points): then leave an empty line after it and put that thing there, whole, with nothing else around it, code and commands in one ``` fence, also when you saved it in a file. The files you made are no such thing: never list them or link to them. "
+)
 
 // said goes around what the user says while dsh works: their words as
 // they are, and dsh finds out what they mean (348 of 348 taken as meant).
@@ -83,3 +97,20 @@ const saidMark = "[用户在你工作的时候又说了一句话"
 // these words 0 of 80. They carry their own condition, because a turn
 // that ended at the user's "wait" looks the same.
 const goOn = "[如果你刚才停下，是因为用户让你停下、等一下、先放一放或者不用做了，那就什么都不要做，只回答“好的”。否则：你的计划里还有没做完的，接着把剩下的做完，做完再告诉我。]"
+
+// Split takes an answer given Aloud apart: the sentence to say, and what
+// to put on the board ("" for nothing).
+func Split(answer string) (say, show string) {
+	answer = strings.TrimSpace(answer)
+	if strings.HasPrefix(answer, "```") {
+		return "", answer
+	}
+	cut := strings.Index(answer, "\n\n")
+	if fence := strings.Index(answer, "\n```"); fence >= 0 && (cut < 0 || fence < cut) {
+		cut = fence
+	}
+	if cut < 0 {
+		return answer, ""
+	}
+	return strings.TrimSpace(answer[:cut]), strings.TrimSpace(answer[cut:])
+}

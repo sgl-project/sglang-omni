@@ -350,6 +350,17 @@ function openGranted(interaction) {
   return { session, cancels: () => sent.filter((event) => event.type === "response.cancel").length };
 }
 
+test("a full conversation explains how to continue and keeps the original error for diagnostics", () => {
+  const warnings = [];
+  const session = new DuplexSession({ transport() {}, now: () => 0, listeners: { warning: (text) => warnings.push(text) } });
+  const error = { code: "context_exhausted", message: "conversation exceeds max_history_chars" };
+  session.handle({ type: "error", error, sglang: { fatal: true } });
+  assert.equal(session.state, "error");
+  assert.deepEqual(session.errors, [error]);
+  assert.match(warnings[0], /start a new conversation/i);
+  assert.doesNotMatch(warnings[0], /max_history_chars/);
+});
+
 test("a local interrupt cancels the open reply of a turn-based server only", () => {
   const { session, cancels } = openGranted("turn_based");
   session.cancelReply();
@@ -446,4 +457,41 @@ test("a rejected camera frame raises no warning, while another error still does"
   session.handle({ type: "error", error: { type: "invalid_request_error", code: "invalid_state", message: "frame unit already cut", event_id: frames()[0].event_id } });
   session.handle({ type: "error", error: { type: "invalid_request_error", code: "invalid_request", message: "bad append", event_id: "web-99" } });
   assert.deepEqual(warnings, ["invalid_request: bad append"]);
+});
+
+test("the transcript drops the unheard tail of an interrupted reply", () => {
+  const { session } = openSession("甲表完成。乙表也完成。", [{ textEnd: 5, audioMs: 500 }, { textEnd: 11, audioMs: 1500 }]);
+  interrupt(session, 512);
+  heard(session, 5);
+  assert.equal(session.captionParts("resp_0").heard, "甲表完成。");
+  assert.equal(session.transcript.trim(), "甲表完成。");
+});
+
+test("a late cut corrects only the intended transcript line, even with surrogate pairs", () => {
+  const { session } = openSession("A𠮷BC", [{ textEnd: 3, audioMs: 500 }]);
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  session.handle({ type: "response.created", response: { id: "resp_1" } });
+  session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_1", delta: "第二轮" });
+  session.played("resp_0", 512, true);
+  heard(session, 2);
+  assert.equal(session.transcript, "A𠮷\n第二轮");
+  heard(session, 3);
+  session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_0", delta: "旧尾巴" });
+  assert.equal(session.transcript, "A𠮷B\n第二轮");
+  session.played("resp_1", 0, true);
+  assert.equal(session.transcript.trim(), "A𠮷B");
+});
+
+test("transcript lines survive reply eviction without restoring unheard text", () => {
+  const { session } = openSession("unheard");
+  interrupt(session, 0);
+  heard(session, 0);
+  const ids = Array.from({ length: 25 }, (_, i) => "r" + (i + 1));
+  for (const id of ids) {
+    session.handle({ type: "response.created", response: { id } });
+    session.handle({ type: "response.output_audio_transcript.delta", response_id: id, delta: id });
+    session.handle({ type: "response.done", response: { id, status: "completed" } });
+  }
+  session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_0", delta: "too late" });
+  assert.equal(session.transcript.trim(), ids.join("\n"));
 });

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { ReplyMediaGate } from "./reply_media_gate.js";
 
@@ -148,4 +150,84 @@ test("a hidden page holds no reply: the held one plays when the page hides, and 
   mediaGate.audio(new Float32Array(4), "resp_3");
   assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"], ["push", "resp_2"], ["flush", "resp_2"]]);
   assert.deepEqual(released, [["reply_media.release", "resp_1", "hidden"]]);
+});
+
+function playback() {
+  const reports = [];
+  let Playback;
+  runInNewContext(readFileSync(new URL("./worklet.js", import.meta.url), "utf8"), {
+    sampleRate: 24000,
+    AudioWorkletProcessor: class {
+      port = { postMessage: ({ responseId, samples, cut }) => reports.push([responseId, samples, cut]) };
+    },
+    registerProcessor(name, processor) {
+      if (name === "playback-processor") Playback = processor;
+    },
+  });
+  const player = new Playback({ processorOptions: { initialSamples: 256 } });
+  const send = (type, responseId, size) => player.port.onmessage({ data: { type, responseId, samples: size && new Float32Array(size) } });
+  const draw = () => player.process([], [[new Float32Array(128)]]);
+  return { reports, send, draw };
+}
+
+test("clearing an unstarted reply removes it from heard history exactly once", () => {
+  const { reports, send, draw } = playback();
+  send("push", "a", 96);
+  draw();
+  send("clear");
+  send("clear");
+  assert.deepEqual(reports, [["a", 0, true]]);
+});
+
+test("an interruption reports the playing prefix and zero for each queued reply", () => {
+  const { reports, send, draw } = playback();
+  send("push", "a", 320);
+  send("push", "b", 32);
+  send("push", "b", 64);
+  send("push", "c", 128);
+  draw();
+  send("clear");
+  assert.deepEqual(reports, [["a", 128, true], ["b", 0, true], ["c", 0, true]]);
+});
+
+test("a drained reply stays complete when the next reply is cut during buffering", () => {
+  const { reports, send, draw } = playback();
+  send("push", "a", 85);
+  send("flush", "a");
+  draw();
+  send("push", "b", 32);
+  send("clear");
+  assert.deepEqual(reports, [["a", 85, false], ["b", 0, true]]);
+});
+
+test("adjacent replies each report their full duration across a shared output block", () => {
+  const { reports, send, draw } = playback();
+  send("push", "a", 36);
+  send("push", "a", 127);
+  send("push", "b", 100);
+  draw();
+  draw();
+  draw();
+  assert.deepEqual(reports, [["a", 163, false], ["b", 100, false]]);
+});
+
+test("the last block of a reply can land exactly on the render boundary", () => {
+  const { reports, send, draw } = playback();
+  send("push", "a", 128);
+  send("flush", "a");
+  draw();
+  send("push", "b", 96);
+  send("flush", "b");
+  draw();
+  assert.deepEqual(reports, [["a", 128, false], ["b", 96, false]]);
+});
+
+test("cancelling a queued reply keeps the playing reply and its sample offset", () => {
+  const { reports, send, draw } = playback();
+  send("push", "a", 196);
+  send("push", "b", 70);
+  draw();
+  send("cancel", "b");
+  draw();
+  assert.deepEqual(reports, [["b", 0, true], ["a", 196, false]]);
 });

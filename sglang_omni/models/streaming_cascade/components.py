@@ -42,6 +42,11 @@ from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
     OpenAISpeechSynthesizerConfig,
 )
+from sglang_omni.models.streaming_cascade.task_link import (
+    TaskLink,
+    TaskLinkConfig,
+    open_link,
+)
 from sglang_omni.proto.streams import (
     IMAGE_FRAME,
     MESSAGES,
@@ -52,6 +57,8 @@ from sglang_omni.proto.streams import (
     REPLY_SENTENCE,
     RUNNING_TEXT,
     SESSION_CONTROL,
+    TASK_CALL,
+    TASK_NEWS,
     TEXT_DELTA,
     TOOL_CALL,
     TRANSCRIPT_FORMAT,
@@ -202,10 +209,19 @@ COMPONENTS.register(
 COMPONENTS.register(
     DialogConfig,
     Dialog,
-    consumes=frozenset({TRANSCRIPT_FORMAT, TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
-    produces=frozenset({MESSAGES, TOOL_CALL, SESSION_CONTROL}),
+    consumes=frozenset(
+        {TRANSCRIPT_FORMAT, TEXT_DELTA, TOOL_CALL, TASK_NEWS, SESSION_CONTROL}
+    ),
+    produces=frozenset({MESSAGES, TOOL_CALL, TASK_CALL, SESSION_CONTROL}),
     opens_turns=True,
-    optional=frozenset({TOOL_CALL}),
+    optional=frozenset({TOOL_CALL, TASK_NEWS}),
+)
+COMPONENTS.register(
+    TaskLinkConfig,
+    TaskLink,
+    consumes=frozenset({TASK_CALL}),
+    produces=frozenset({TASK_NEWS}),
+    probe=open_link,
 )
 COMPONENTS.register(
     OpenAIChatGeneratorConfig,

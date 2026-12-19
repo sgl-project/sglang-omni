@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { CameraControl } from "../../../realtime/frontend/orb/camera.js";
+import { clock as formatClock } from "./tasks.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
 import { MotionView, PLAYOUT_DELAY_MS, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
@@ -27,6 +28,8 @@ function createApp(sessionOptions, capabilities = null, pageConfig = {}) {
   const documentListeners = {};
   const context = vm.createContext({
     DuplexSession,
+    clock: formatClock,
+    Tasks: class { notice = ""; tick() {} startOver() {} moveOn() { this.moved = true; } },
     drawsPluginFormat,
     registerPluginRenderer,
     ReplyMediaGate,
@@ -133,6 +136,7 @@ function createApp(sessionOptions, capabilities = null, pageConfig = {}) {
     },
     connect: () => vm.runInContext("connect()", context),
     settled: () => vm.runInContext("eventChain", context),
+    element: (id) => elements.get(id),
   };
 }
 
@@ -201,6 +205,19 @@ test("the card's copy button copies the blocks alone, not the card's label or th
   assert.equal(app.run("ui.screenCopy.textContent"), "Copied");
 });
 
+test("task output copies a single fenced block without its delimiters and preserves mixed results", () => {
+  const app = createApp({});
+  const code = "  print('你好')  \n\n  pass";
+  const block = "```python\n" + code + "\n```";
+  const copy = (result) => app.run(`showTaskScreen(${JSON.stringify(result)}); ui.screenCopy.listeners.click()`);
+  copy(block);
+  assert.equal(app.element("screenText").textContent, code);
+  copy("```\r\n  echo hi\r\n```\r\n");
+  const mixed = ["Before\n" + block, block + "\nAfter", block + "\n\n" + block, "```py\nx"];
+  mixed.forEach(copy);
+  assert.deepEqual(app.copied, [code, "  echo hi", ...mixed]);
+});
+
 test("the mute button shows the slashed microphone only while muted", () => {
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const micIcons = () => [...app.run('[ui.micOn.attributes.has("hidden"), ui.micOff.attributes.has("hidden")]')];
@@ -236,6 +253,32 @@ test("the page sends only output_modalities while the panel is empty and the cho
     audio: { input: { turn_detection: { type: "semantic_vad", eagerness: "high" } } },
     sglang: { sampling: { temperature: 0.2, max_new_tokens_per_unit: 128 } },
   });
+});
+
+test("the card keeps what came last, from a reply or a task, until a reply shows something new", () => {
+  const app = createApp({});
+  const card = () => [app.element("screenText").textContent, app.element("screen").hidden, app.element("screen").dataset.earlier];
+  app.run('session = { screen: { text: "a reply", earlier: false } }; renderHeard(); showTaskScreen("a script"); renderHeard()');
+  assert.deepEqual(card(), ["a script", false, "false"]);
+  app.run('session.screen = { text: "a reply", earlier: true }; renderHeard()');
+  assert.deepEqual(card(), ["a script", false, "false"], "an earlier reply's blocks do not take the place of a later result");
+  app.run('markTaskEarlier()');
+  assert.deepEqual(card(), ["a script", false, "true"]);
+  app.run('showTaskScreen("new code")');
+  assert.deepEqual(card(), ["new code", false, "false"]);
+  app.run('session.screen = { text: "a newer reply", earlier: false }; renderHeard()');
+  assert.deepEqual(card(), ["a newer reply", false, "false"]);
+});
+
+test("a new conversation starts without the last one's task result, and speaking moves the tasks on", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  app.run('showTaskScreen("from the conversation before")');
+  const { socket } = await firstSessionUpdate(app);
+  assert.equal(app.element("screen").hidden, true);
+  assert.equal(app.run("tasks.moved"), undefined);
+  socket.receive({ type: "input_audio_buffer.speech_started" });
+  await app.settled();
+  assert.equal(app.run("tasks.moved"), true);
 });
 
 test("a page whose server offers the ELLSA 2 motion port requests the body when it opens, and a page without the port requests none", async (t) => {
@@ -391,4 +434,100 @@ test("the status counts a call up when the deployment sets no cap, and down to a
     await app.settled();
     assert.equal(socket.sent.some((event) => event.type === "session.close"), !isCallOpen);
   }
+});
+
+test("a fatal warning survives socket closure until the next connection, and ordinary warnings expire", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } } } } });
+  await app.settled();
+  await new Promise((resolve) => setImmediate(resolve));
+  app.run("timers = new Map(); setTimeout = (callback, delay) => { timers.set(callback, delay); return callback; }; clearTimeout = (id) => timers.delete(id)");
+  socket.receive({ type: "error", error: { code: "temporary", message: "retry" }, sglang: { fatal: false } });
+  await app.settled();
+  assert.equal(app.run("ui.warning.hidden"), false);
+  assert.equal(app.run("Array.from(timers.values()).includes(7000)"), true);
+  app.run("for (const callback of timers.keys()) callback(); timers.clear()");
+  assert.equal(app.run("ui.warning.hidden"), true);
+  socket.receive({ type: "error", error: { code: "internal", message: "session ended" }, sglang: { fatal: true } });
+  await app.settled();
+  await socket.close();
+  app.run("for (const callback of timers.keys()) callback(); timers.clear()");
+  assert.equal(app.run("ui.warning.hidden"), false);
+  assert.match(app.run("ui.warning.textContent"), /session ended/);
+  app.run('warn("Could not stop it. Try again.")');
+  assert.match(app.run("ui.warning.textContent"), /Could not stop/);
+  app.run("for (const callback of timers.keys()) callback(); timers.clear()");
+  assert.equal(app.run("ui.warning.hidden"), false);
+  assert.match(app.run("ui.warning.textContent"), /session ended/);
+  await app.connect();
+  assert.equal(app.run("ui.warning.hidden"), true);
+});
+
+test("a temporary task warning cannot clear the server's close reason", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  app.run("timers = new Map(); setTimeout = (callback, delay) => { timers.set(callback, delay); return callback; }; clearTimeout = (id) => timers.delete(id)");
+  socket.readyState = 3;
+  await socket.listeners.close({ code: 4429 });
+  const expected = app.run("ui.warning.textContent");
+  assert.ok(expected);
+  app.run('warn("Task status lost."); for (const [callback, delay] of timers) if (delay === 7000) callback()');
+  assert.equal(app.run("ui.warning.textContent"), expected);
+});
+
+test("a repeated screen block from a new reply supersedes a task result", () => {
+  const app = createApp({});
+  app.run('session = { lastReplyId: "r1", reply: () => null, screen: { text: "A", earlier: false } }; renderHeard()');
+  app.run('showTaskScreen("B"); renderHeard(); ui.screenCopy.listeners.click()');
+  app.run('session.lastReplyId = "r2"; renderHeard(); ui.screenCopy.listeners.click()');
+  assert.deepEqual(app.copied, ["B", "A"]);
+});
+
+test("a pair of results can be selected and copied independently, then cleared", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  app.run(`
+    document.createElement = () => ({});
+    ui.screenSource.replaceChildren = (...options) => { ui.screenSource.options = options; ui.screenSource.value = options[0]?.value || ""; };
+    showTaskScreen("甲正文", { id: "a", title: "甲任务" });
+    showTaskScreen("乙正文", { id: "b", title: "乙任务" });
+    ui.screenCopy.listeners.click();
+  `);
+  const source = app.element("screenSource");
+  assert.equal(source.hidden, false);
+  assert.equal(source.value, "b");
+  assert.deepEqual(Array.from(source.options, (o) => o.textContent), ["1 · 甲任务", "2 · 乙任务"]);
+  app.run('showTaskScreen("乙正文", { id: "b", title: "乙任务" })');
+  assert.equal(source.value, "b");
+  source.value = "a";
+  source.listeners.change();
+  app.run("ui.screenCopy.listeners.click()");
+  assert.deepEqual(app.copied, ["乙正文", "甲正文"]);
+  app.run("markTaskEarlier()");
+  assert.equal(app.element("screen").dataset.earlier, "true");
+  app.run('showTaskScreen("甲正文修订", { id: "a", title: "甲任务" }); ui.screenCopy.listeners.click()');
+  assert.equal(source.options.length, 2);
+  assert.equal(app.copied.at(-1), "甲正文修订");
+  await firstSessionUpdate(app);
+  assert.equal(source.options.length, 0);
+  assert.equal(source.hidden, true);
+  source.value = "a";
+  source.listeners.change();
+  assert.equal(app.element("screenText").textContent, "");
+});
+
+test("a new reply never inherits a task title or its copy feedback", async () => {
+  const app = createApp({});
+  app.run(`
+    document.createElement = () => ({});
+    ui.screenSource.replaceChildren = () => {};
+    showTaskScreen("A", { id: "a", title: "甲任务" });
+    ui.screenCopy.listeners.click();
+    session = { lastReplyId: "r2", reply: () => null, screen: { text: "B", earlier: false } };
+    renderHeard();
+  `);
+  await Promise.resolve();
+  assert.equal(app.element("screenSource").hidden, true);
+  assert.equal(app.element("screenCopy").textContent, "Copy");
+  assert.equal(app.element("screenText").textContent, "B");
 });

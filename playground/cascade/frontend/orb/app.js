@@ -6,6 +6,7 @@ import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smpl
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
+import { Tasks, clock } from "./tasks.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
@@ -26,7 +27,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "screen", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset", "avatarView", "motionView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "taskList", "taskRow", "screen", "screenSource", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset", "avatarView", "motionView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -77,6 +78,11 @@ let serverUp = null;
 let sessionStart = null;
 let muted = false;
 let mutedResponse = false;
+// The card keeps what a task showed until a reply shows something new.
+let taskScreen = null;
+const taskResults = new Map();
+let copyAttempt = 0;
+let replyScreen = null;
 // Quiet output heard since a local interrupt; enough of it ends the mute.
 let mutedQuietMs = 0;
 // A response is open but has not produced audio yet.
@@ -85,6 +91,7 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
+let sessionNotice = "";
 const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
@@ -93,6 +100,9 @@ const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "
 // replies: the captions and conversation.item.truncate follow audio playback, so without audio the caption stays faint
 // and a barge-in truncates at 0 ms.
 const settings = new Settings(ui, { capabilitiesUrl, defaultInstructions: window.DEMO_INSTRUCTIONS || "", offersTextOnly: false });
+const tasks = new Tasks({ list: ui.taskList, template: ui.taskRow, show: showTaskScreen, markEarlier: markTaskEarlier, warn });
+// Only a page whose server passes /tasks on to a harness bridge has tasks.
+if (window.DEMO_TASKS) tasks.open();
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 
 // Deployment-specific text comes from config.js, so one page serves any duplex model.
@@ -123,7 +133,13 @@ function warn(message, sticky = false) {
   clearTimeout(warnTimer);
   ui.warning.textContent = message;
   ui.warning.hidden = !message;
-  if (message && !sticky) warnTimer = setTimeout(() => { ui.warning.hidden = true; }, 7000);
+  if (message && !sticky) warnTimer = setTimeout(() => warn(sessionNotice, true), 7000);
+}
+
+// A temporary task warning must not erase the reason the call ended.
+function showSessionNotice(message) {
+  sessionNotice = message;
+  warn(message, true);
 }
 
 function setButtons() {
@@ -210,12 +226,12 @@ function tick() {
   if (isOpen() && sessionStart !== null) {
     const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
     const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
-    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
+    label = clock(shownSeconds);
     pill = "live";
     if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
-      warn("Session time limit reached. Start a new conversation to continue.");
+      showSessionNotice("Session time limit reached. Start a new conversation to continue.");
     }
   } else if (inCall()) {
     label = "connecting";
@@ -235,7 +251,8 @@ function tick() {
   }
   ui.statusText.textContent = label;
   ui.statusPill.dataset.state = pill;
-  ui.hint.textContent = isOpen() && sessionStart !== null ? "Just talk. Interrupt it any time by speaking." : "";
+  ui.hint.textContent = tasks.notice || (isOpen() && sessionStart !== null ? "Just talk. Interrupt it any time by speaking." : "");
+  tasks.tick();
 }
 
 async function pollStatus() {
@@ -265,8 +282,7 @@ function renderTranscript() {
     ui.transcript.innerHTML = '<p class="empty">What the model says will appear here.</p>';
     ui.caption.textContent = "";
     delete ui.caption.dataset.key;
-    ui.screen.hidden = true;
-    ui.screenText.textContent = "";
+    renderHeard();
     return;
   }
   ui.transcript.replaceChildren(...paragraphs.map((line) => {
@@ -278,13 +294,61 @@ function renderTranscript() {
   renderHeard();
 }
 
+// Keep results separate when a single snapshot completes several tasks.
+ui.screenSource.addEventListener("change", () => {
+  const result = taskResults.get(ui.screenSource.value);
+  if (!result) return;
+  taskScreen = result;
+  renderHeard();
+});
+
+function showTaskScreen(text, source) {
+  // Display and copy the same code. Leave prose and multiple blocks intact.
+  const block = /^```[^`\r\n]*\r?\n([\s\S]*?)\r?\n```[ \t]*(?:\r?\n)?$/.exec(text);
+  if (block && !/^[ \t]*```/m.test(block[1])) text = block[1];
+  taskScreen = { text, earlier: false, id: source?.id };
+  if (source?.id) {
+    const previous = taskResults.get(source.id);
+    const option = previous?.option || document.createElement("option");
+    option.value = source.id;
+    const number = previous?.number ?? taskResults.size + 1;
+    option.textContent = `${number} · ${source.title || "Task"}`;
+    taskResults.set(source.id, { ...taskScreen, number, option });
+    ui.screenSource.replaceChildren(...Array.from(taskResults.values(), (result) => result.option));
+  }
+  renderHeard();
+}
+
+function markTaskEarlier() {
+  const changed = taskScreen && !taskScreen.earlier;
+  for (const result of taskResults.values()) result.earlier = true;
+  if (!changed) return;
+  taskScreen.earlier = true;
+  renderHeard();
+}
+
 // The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
 // The screen shows the blocks a played progress point has passed, so it follows playback too. An earlier reply's blocks stay for follow-up questions, dimmed so that a newer reply without blocks never seems to own them.
 function renderHeard() {
-  const screen = session ? session.screen : { text: "", earlier: false };
+  let screen = session ? session.screen : { text: "", earlier: false };
+  if (screen.earlier || !screen.text) replyScreen = null;
+  if (screen.text && !screen.earlier && (screen.text !== replyScreen?.text || session.lastReplyId !== replyScreen?.id)) {
+    replyScreen = { text: screen.text, id: session.lastReplyId };
+    taskScreen = null;
+  }
+  if (taskScreen) screen = taskScreen;
   ui.screen.hidden = !screen.text;
   ui.screen.dataset.earlier = String(screen.earlier);
-  if (ui.screenText.textContent !== screen.text) ui.screenText.textContent = screen.text;
+  ui.screenSource.hidden = !taskScreen?.id;
+  const source = taskScreen?.id || "";
+  if (source && ui.screenSource.value !== source) ui.screenSource.value = source;
+  if (ui.screenText.textContent !== screen.text || ui.screen.dataset.source !== source) {
+    ui.screen.dataset.source = source;
+    ui.screenText.textContent = screen.text;
+    ui.screenText.scrollTop = 0;
+    ++copyAttempt;
+    ui.screenCopy.textContent = "Copy";
+  }
   const id = session && session.lastReplyId;
   const reply = id && session.reply(id);
   if (!reply || !reply.text) return;
@@ -435,7 +499,8 @@ function sessionListeners() {
     progress: renderHeard,
     played: renderHeard,
     drained: () => {},
-    warning: (message) => warn(message),
+    // note (Xinhao Tan): a fatal error ends the conversation, so its notice stays until the next one starts.
+    warning: (message) => session.state === "error" ? showSessionNotice(message) : warn(message),
   };
 }
 
@@ -447,9 +512,14 @@ async function connect() {
   stopCamera();
   sessionStart = null;
   muted = false;
+  taskScreen = null;
+  replyScreen = null;
+  taskResults.clear();
+  ui.screenSource.replaceChildren?.();
+  tasks.startOver();
   session = null;
   renderTranscript();
-  warn("");
+  showSessionNotice("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
   mediaGate.clear();
   videoView.reset();
@@ -487,20 +557,23 @@ async function connect() {
     activeSocket.addEventListener("message", (message) => {
       eventChain = eventChain.then(async () => {
         if (socket !== activeSocket) return;
-        activeSession.handle(JSON.parse(message.data));
+        const event = JSON.parse(message.data);
+        activeSession.handle(event);
+        if (event.type === "input_audio_buffer.speech_started") tasks.moveOn();
       }).catch((error) => warn(`Server event: ${error.message}`));
     });
     activeSocket.addEventListener("error", () => {
       if (socket !== activeSocket) return;
-      warn("Could not reach the demo server. It may be offline; please try again later.", true);
+      showSessionNotice("Could not reach the demo server. It may be offline; please try again later.");
     });
     activeSocket.addEventListener("close", async (event) => {
       if (socket !== activeSocket) return;
       connecting = false;
       socket = null;
       await stopInput();
+      if (connecting || session !== activeSession) return;
       stopCamera();
-      if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
+      if (CLOSE_MESSAGES[event.code]) showSessionNotice(CLOSE_MESSAGES[event.code]);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
       mediaGate.clear();
@@ -511,7 +584,7 @@ async function connect() {
     connecting = false;
     if (activeSocket && activeSocket.readyState < WebSocket.CLOSING) activeSocket.close();
     socket = null;
-    warn(error.message, true);
+    showSessionNotice(error.message);
     setButtons();
   }
 }
@@ -616,13 +689,17 @@ ui.endBtn.addEventListener("click", () => closeNow().catch((error) => warn(error
 ui.transcriptBtn.addEventListener("click", () => setSheet(ui.sheet.dataset.open !== "true"));
 // A browser that refuses the clipboard gets the card's text selected instead, for the user to copy.
 ui.screenCopy.addEventListener("click", () => {
+  const attempt = ++copyAttempt;
   navigator.clipboard.writeText(ui.screenText.textContent).then(
-    () => { ui.screenCopy.textContent = "Copied"; },
+    () => { if (attempt === copyAttempt) ui.screenCopy.textContent = "Copied"; },
     () => {
+      if (attempt !== copyAttempt) return;
       document.getSelection().selectAllChildren(ui.screenText);
       ui.screenCopy.textContent = "Selected";
     },
-  ).then(() => setTimeout(() => { ui.screenCopy.textContent = "Copy"; }, COPY_LABEL_MS));
+  ).then(() => setTimeout(() => {
+    if (attempt === copyAttempt) ui.screenCopy.textContent = "Copy";
+  }, COPY_LABEL_MS));
 });
 ui.sheetClose.addEventListener("click", () => setSheet(false));
 ui.themeBtn.addEventListener("click", () => {
