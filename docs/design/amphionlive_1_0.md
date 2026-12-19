@@ -20,7 +20,7 @@ AmphionLive-1.0 listens to 16 kHz PCM16 input in 80 ms units while streaming 48 
 
 All three sizes default to `max_sessions: 1`. Set `max_sessions: 2` in YAML or pass `--max_sessions 2` to admit two sessions. To place the speech node on a second GPU, set `gpu: 1` for both `talker` and `vocoder` under `stages`.
 
-The Thinker shares `max(16384, max_sessions * 4096)` KV positions across sessions. At the default limit, audio alone fills this budget in 21.8 minutes at 12.5 Hz. Prompts, replayed tokens and generated bursts also consume positions.
+The Thinker shares `max(16384, max_sessions * 4096)` KV positions across sessions. At 12.5 Hz, the default 16,384-position limit holds about 21 minutes of audio. Prompts, replayed or inserted tokens, and generated bursts also consume positions.
 
 ### Model modules
 
@@ -64,6 +64,8 @@ The acoustic tail stores conditional and unconditional DiT rows together. It bat
 ### Export a Serving Bundle
 
 Choose an empty or new output directory. The exporter writes a standard dots.tts model under `talker/`. By default the exporter uses absolute symlinks to the source assets. Add `--copy-assets` to make the bundle portable.
+
+Pass `--voices-dir` to package default voices; otherwise each session supplies `reference_audio`.
 
 ```bash
 python scripts/export_amphionlive.py \
