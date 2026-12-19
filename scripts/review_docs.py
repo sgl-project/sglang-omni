@@ -61,6 +61,7 @@ from scripts.docs_review.models import (
 )
 from scripts.docs_review.replay import (
     compare_runs,
+    freeze_dataset,
     load_cases,
     load_run,
     rescore_run,
@@ -98,6 +99,11 @@ def run_command(argv: list[str] | None) -> int:
     add_replay_arguments(replay_parser)
     mine_parser = subcommands.add_parser("mine")
     add_mine_arguments(mine_parser)
+    freeze_parser = subcommands.add_parser("freeze")
+    freeze_parser.add_argument("--cases", required=True, type=Path)
+    freeze_parser.add_argument(
+        "--version", required=True, help="Dataset version name, such as v1."
+    )
     rescore_parser = subcommands.add_parser("rescore")
     rescore_parser.add_argument("--cases", required=True, type=Path)
     rescore_parser.add_argument(
@@ -172,6 +178,14 @@ def run_command(argv: list[str] | None) -> int:
         return run_mine_command(parsed)
     elif parsed.command == "compare":
         return run_compare_command(parsed)
+    elif parsed.command == "freeze":
+        manifest = freeze_dataset(parsed.cases, parsed.version, SystemClock().now())
+        print(
+            f"{manifest['version']}: {manifest['case_count']} cases from "
+            f"{manifest['pull_request_count']} pull requests, "
+            f"{str(manifest['cases_sha256'])[:12]}"
+        )
+        return 0
     elif parsed.command == "rescore":
         return run_rescore_command(parsed)
     elif parsed.command == "split":
@@ -426,6 +440,7 @@ def run_replay_command(parsed: argparse.Namespace) -> int:
         judge=judge_model(parsed.judge_model_file),
         workers=parsed.workers,
         require_rule=parsed.require_rule,
+        cases_path=parsed.cases,
     )
     print(parsed.output_directory / "replay.md")
     return 0
@@ -446,6 +461,7 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
             recall_minimum=parsed.recall_minimum,
         ),
         latency_from=parsed.latency_from,
+        cases_path=parsed.cases,
     )
     print(parsed.output_directory / "replay.md")
     return 0
