@@ -25,7 +25,7 @@ ios/
 │   └── cabi/          Go: its C ABI (VoxtCoreCall, VoxtCoreCancel, VoxtCoreFree), built as a static library
 ├── VoxtKit/           Swift package
 │   ├── Sources/CVoxtCore/   the C ABI's header
-│   ├── Sources/VoxtKit/     the bridge (VoxtCore), settings, Keychain, recording, speech engines, the session, history, the keyboard's host (Dictation/)
+│   ├── Sources/VoxtKit/     the bridge (VoxtCore), settings, Keychain, recording, speech engines, the session, history, the keyboard's host (Dictation/), the local models' downloader (Download/)
 │   ├── Sources/VoxtUI/      the SwiftUI screens and their strings (en, zh-Hans)
 │   ├── Sources/VoxtBridge/  what the keyboard and the app share: commands and state through the App Group
 │   ├── Sources/VoxtKeyboard/ the keyboard's model and view and their strings (no Go core)
