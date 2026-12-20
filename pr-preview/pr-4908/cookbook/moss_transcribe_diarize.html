@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 271a882e1aba. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 42bd7dfdfddf. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -663,6 +663,7 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#model-usage">Model Usage</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#launching-commands">Launching Commands</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#sending-requests">Sending Requests</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request Parameters</a></li>
@@ -913,6 +914,35 @@ BF16 on one Intel Arc Pro B60 with 24 GB of memory:</p>
 SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.70</span></code> to leave enough memory for all eight encoder graph
 buckets; <code class="docutils literal notranslate"><span class="pre">0.80</span></code> leaves too little graph-capture headroom on a 24 GB card.</p>
+</section>
+<section id="intel-cpu">
+<h3>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h3>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> with the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>, then serve with the CPU engine:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>On CPU the engine runs eager with no decode, prefill, or encoder graphs, decodes synchronously, serves no DFlash draft, and uses the <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> attention backend. The ASR stage defaults to 4 running requests, and the engine caps the KV pool at one full 131,072-token context for each: 524,288 tokens, or 56 GiB of host RAM, where the uncapped pool would be sized from free host RAM. <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code> resizes the pool with it, and <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--asr.engine.kv_cache_bytes</span></code> replaces the cap.</p>
+<p>This has been validated in BF16 on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0. Transcripts match the checkpoint’s own transformers implementation, every response format and streaming work unchanged, and a 10 minute four-speaker meeting excerpt transcribes in one request.</p>
+<p>That validation needed a workaround. Until <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4733">#4733</a> lands, SGLang’s <code class="docutils literal notranslate"><span class="pre">init_cpu_threads_env</span></code> binds the calling stage thread to one core, and the encoder worker and request-build pool started after it inherit that mask, so the command above does not report ready within 10 minutes. The validation started the server in the background and widened every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine’s memory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="p">&amp;</span>
+<span class="nv">SERVER_PID</span><span class="o">=</span><span class="nv">$!</span>
+<span class="nv">NODE0_CPUS</span><span class="o">=</span><span class="k">$(</span>cat<span class="w"> </span>/sys/devices/system/node/node0/cpulist<span class="k">)</span>
+<span class="k">while</span><span class="w"> </span><span class="nb">kill</span><span class="w"> </span>-0<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span>pid<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="k">$(</span>pgrep<span class="w"> </span>-P<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span>task<span class="w"> </span><span class="k">in</span><span class="w"> </span>/proc/<span class="s2">"</span><span class="nv">$pid</span><span class="s2">"</span>/task/*<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">      </span>grep<span class="w"> </span>-qx<span class="w"> </span><span class="s1">$'Cpus_allowed_list:\t0'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$task</span><span class="s2">/status"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">        </span>taskset<span class="w"> </span>-cp<span class="w"> </span><span class="s2">"</span><span class="nv">$NODE0_CPUS</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">task</span><span class="p">##*/</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span>/dev/null
+<span class="w">    </span><span class="k">done</span>
+<span class="w">  </span><span class="k">done</span>
+<span class="w">  </span>sleep<span class="w"> </span><span class="m">2</span>
+<span class="k">done</span>
+</pre></div>
+</div>
+<p>Widen only those threads: resetting every thread’s mask also moves the engine’s other threads onto node 0 and slows decode about tenfold.</p>
 </section>
 <section id="ascend-npu">
 <h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
@@ -1357,6 +1387,7 @@ pass every worker serve URL with a comma-separated <code class="docutils literal
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#model-usage">Model Usage</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#launching-commands">Launching Commands</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#sending-requests">Sending Requests</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request Parameters</a></li>
