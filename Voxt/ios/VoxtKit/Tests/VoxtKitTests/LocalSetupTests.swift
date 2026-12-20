@@ -421,4 +421,145 @@ extension LocalEnginesTests {
         #expect(fixture.site.requests.count == requests, "no download again")
     }
 }
+/// Writes `parts` of `files` into `dir` with a manifest.json listing them, as a Files import or the download has them.
+func writeSet(_ dir: URL, _ files: [String: Data], _ parts: [String]) throws {
+    let listed = files.filter { f in parts.contains { f.key == $0 || f.key.hasPrefix($0 + "/") } }
+    for (path, data) in listed {
+        let url = dir.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+    try JSONSerialization.data(withJSONObject: listed.mapValues { [$0.count, sha256Hex($0)] }).write(to: dir.appendingPathComponent("manifest.json"))
+}
+
+/// Another release of the same models: its ASR, 4B and tokenizer each differ in one file.
+func olderRelease(_ files: [String: Data]) -> [String: Data] {
+    var old = files
+    old["qasr06am/vocab.bin"] = Data("old vocab".utf8)
+    old["coreml-4b-am/embed.f16"] = Data("old embed".utf8)
+    old["q4b.gguf"] = Data("old tokenizer".utf8)
+    return old
+}
+
+/// The ASR, 4B and tokenizer installed from two releases: none of them may run beside a part of another release.
+extension LocalEnginesTests {
+    struct Releases {
+        let dir = scratchDirectory()
+        var models: URL { dir.appendingPathComponent("Models") }
+        var ready: URL { dir.appendingPathComponent("v2") }  // the download's ready folder, named by its version
+        var incoming: URL { dir.appendingPathComponent("Import") }
+        let new: [String: Data], old: [String: Data]
+        init() throws {
+            new = try makeDownloadableModels(dir.appendingPathComponent("package"))
+            old = olderRelease(new)
+        }
+        func installed(_ path: String) -> Data? { try? Data(contentsOf: models.appendingPathComponent(path)) }
+        var vocab: Data? { installed("qasr06am/vocab.bin") }
+        var embed: Data? { installed("coreml-4b-am/embed.f16") }
+        func prepare() { _ = LocalEngines.prepare?(AppSettings().speech) }  // not local: an install loads nothing
+    }
+
+    func withReleases(_ body: (Releases) async throws -> Void) async throws {
+        let r = try Releases(), strain = LocalEngines.deviceStrain
+        defer { try? FileManager.default.removeItem(at: r.dir); LocalEngines.deviceStrain = strain; LocalEngines.factory = nil; LocalEngines.prepare = nil }
+        LocalEngines.deviceStrain = { nil }
+        try await body(r)
+    }
+
+    /// The known gap: an older ASR copied in with the Files app, then the download. The download's ASR replaces it
+    /// before its 4B installs, so the set that runs is the download's.
+    @Test func aDownloadReplacesAnASROfAnotherRelease() async throws {
+        try await withReleases { r in
+            try writeSet(r.models, r.old, [LocalInstall.asr])
+            try writeSet(r.ready, r.new, [LocalInstall.asr])
+            LocalInstall.register(models: r.models, downloaded: r.ready)
+            r.prepare()
+            await waitUntil(seconds: 5) { r.vocab == r.new["qasr06am/vocab.bin"] }
+            #expect(r.vocab == r.new["qasr06am/vocab.bin"])
+            try writeSet(r.ready, r.new, LocalInstall.parts)
+            r.prepare()
+            await waitUntil(seconds: 5) { r.embed == r.new["coreml-4b-am/embed.f16"] }
+            #expect(LocalInstall.problem(r.models, LocalInstall.parts) == nil)
+        }
+    }
+
+    /// A working ASR and 4B of one release stay until the download has its whole 4B, then all three are replaced.
+    @Test func aWorkingSetStaysUntilTheDownloadHasItsWhole4B() async throws {
+        try await withReleases { r in
+            try writeSet(r.models, r.old, LocalInstall.parts)
+            try writeSet(r.ready, r.new, [LocalInstall.asr])
+            LocalInstall.register(models: r.models, downloaded: r.ready)
+            r.prepare()
+            try await Task.sleep(nanoseconds: 200_000_000)
+            #expect(r.vocab == r.old["qasr06am/vocab.bin"], "not split")
+            #expect(LocalInstall.problem(r.models, LocalInstall.parts) == nil, "an old set keeps working")
+            try writeSet(r.ready, r.new, LocalInstall.parts)
+            r.prepare()
+            await waitUntil(seconds: 5) { r.installed("q4b.gguf") == r.new["q4b.gguf"] && LocalInstall.problem(r.models, LocalInstall.parts) == nil }
+            #expect(r.vocab == r.new["qasr06am/vocab.bin"] && r.embed == r.new["coreml-4b-am/embed.f16"] && r.installed("q4b.gguf") == r.new["q4b.gguf"])
+            #expect(LocalInstall.problem(r.models, LocalInstall.parts) == nil, "\(LocalInstall.problem(r.models, LocalInstall.parts) ?? "")")
+        }
+    }
+
+    /// An older 4B copied into Import beside the download's ASR installs but does not load; recognition goes on, and
+    /// the download's 4B replaces it.
+    @Test func a4BOfAnotherReleaseDoesNotLoadBesideTheASR() async throws {
+        try await withReleases { r in
+            try writeSet(r.ready, r.new, [LocalInstall.asr])
+            LocalInstall.register(models: r.models, incoming: r.incoming, downloaded: r.ready)
+            r.prepare()
+            await waitUntil(seconds: 5) { LocalInstall.problem(r.models, [LocalInstall.asr]) == nil }
+            try writeSet(r.incoming, r.old, LocalInstall.parts)  // models_manifest.py lists the whole set
+            try FileManager.default.removeItem(at: r.incoming.appendingPathComponent(LocalInstall.asr))  // only the 4B copied
+            r.prepare()
+            await waitUntil(seconds: 5) { !FileManager.default.fileExists(atPath: r.incoming.path) }
+            #expect(!FileManager.default.fileExists(atPath: r.incoming.path), "nothing left to install")
+            #expect(LocalInstall.missing(r.models).isEmpty && LocalInstall.problem(r.models, [LocalInstall.asr]) == nil)
+            #expect(LocalInstall.problem(r.models, LocalInstall.cleanParts) == LocalInstall.mixedRelease)
+            #expect(PackageProblem(LocalInstall.mixedRelease) == .versionMismatch)
+            try writeSet(r.ready, r.new, LocalInstall.parts)
+            r.prepare()
+            await waitUntil(seconds: 5) { LocalInstall.problem(r.models, LocalInstall.cleanParts) == nil }
+            #expect(r.embed == r.new["coreml-4b-am/embed.f16"] && LocalInstall.problem(r.models, LocalInstall.parts) == nil)
+        }
+    }
+
+    /// A whole set copied into Import replaces the download's ASR with its own, and the download, whose ASR has moved
+    /// out, does not split it.
+    @Test func aWholeSetFromFilesReplacesTheDownloadsASR() async throws {
+        try await withReleases { r in
+            try writeSet(r.ready, r.new, [LocalInstall.asr])
+            LocalInstall.register(models: r.models, incoming: r.incoming, downloaded: r.ready)
+            r.prepare()
+            await waitUntil(seconds: 5) { LocalInstall.problem(r.models, [LocalInstall.asr]) == nil }
+            try writeSet(r.incoming, r.old, LocalInstall.parts)
+            r.prepare()
+            await waitUntil(seconds: 5) { r.embed == r.old["coreml-4b-am/embed.f16"] && LocalInstall.problem(r.models, LocalInstall.parts) == nil }
+            #expect(r.vocab == r.old["qasr06am/vocab.bin"] && r.embed == r.old["coreml-4b-am/embed.f16"])
+            #expect(LocalInstall.problem(r.models, LocalInstall.parts) == nil)
+            try writeSet(r.ready, r.new, LocalInstall.parts)
+            try FileManager.default.removeItem(at: r.ready.appendingPathComponent(LocalInstall.asr))
+            r.prepare()
+            try await Task.sleep(nanoseconds: 200_000_000)
+            #expect(r.vocab == r.old["qasr06am/vocab.bin"] && r.embed == r.old["coreml-4b-am/embed.f16"])
+            #expect(LocalInstall.problem(r.models, LocalInstall.parts) == nil && LocalEngines.readiness.asr == .released(.idle))
+        }
+    }
+
+    /// An import whose ASR cannot install (a file wrong) while its 4B moved in: the 4B does not load beside the old
+    /// ASR, though Models' manifest.json does not list it yet.
+    @Test func aHalfInstalledSetRunsNo4B() async throws {
+        try await withReleases { r in
+            try writeSet(r.models, r.old, [LocalInstall.asr])
+            try writeSet(r.incoming, r.new, LocalInstall.parts)
+            try Data("cut".utf8).write(to: r.incoming.appendingPathComponent("qasr06am/vocab.bin"))
+            LocalInstall.register(models: r.models, incoming: r.incoming)
+            r.prepare()
+            func asrDamaged() -> Bool { if case .damaged = LocalEngines.readiness.asr { true } else { false } }
+            await waitUntil(seconds: 5) { asrDamaged() }
+            #expect(asrDamaged() && LocalInstall.missing(r.models).isEmpty, "the 4B moved in, the ASR did not")
+            #expect(LocalInstall.problem(r.models, LocalInstall.cleanParts) == LocalInstall.mixedRelease)
+        }
+    }
+}
 #endif

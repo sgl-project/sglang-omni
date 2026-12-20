@@ -21,7 +21,9 @@ public enum LocalInstall {
             if s != "ready" { return (p, s) }
             return content(folder, part: p, want: entries(listed, p)).map { (p, $0) }
         }
-        guard !bad.isEmpty else { return nil }
+        guard !bad.isEmpty else {
+            return wanted.contains(cleanFolder) && Set(parts.map { release(folder, $0) }).count > 1 ? mixedRelease : nil
+        }
         // a half-copied part says so: the fix is to wait for the copy or copy again, not to look for a lost folder
         let plain = ["missing", "incomplete"].compactMap { k -> String? in
             let ps = bad.filter { $0.1 == k }.map(\.0)
@@ -45,6 +47,14 @@ public enum LocalInstall {
         return m
     }
     static let manifestDamaged = "manifest.json is damaged (cannot be read)"
+    static let mixedRelease = "qasr06am, coreml-4b-am and q4b.gguf are not one set (another version of one of them)"
+
+    /// The release a part was installed from (Models/.<part>.release, written by `prepare`): a download's catalog
+    /// version or an import's manifest digest. "" for parts installed before releases were recorded: those match only
+    /// each other, so an old set keeps working and anything installed beside it must bring its own ASR.
+    static func release(_ folder: URL, _ part: String) -> String {
+        (try? String(contentsOf: folder.appendingPathComponent(".\(part).release"), encoding: .utf8)) ?? ""
+    }
 
     /// One part's manifest entries, keyed by the path inside the part ("" for a one-file part).
     static func entries(_ m: [String: (Int, String)]?, _ part: String) -> [String: (Int, String)] {
@@ -125,9 +135,11 @@ public enum LocalInstall {
     /// interrupted copy or install resumes from the files already complete. Source files that do not match yet are
     /// left where they are (a copy may still be writing them) and returned. Only `only` parts, when given.
     /// `keepSource`: the folder is the downloader's, which may be moving the next part in; it stays.
+    /// `release`: recorded for each installed part once all are in (see `release(_:_:)`); a part whose files start to
+    /// change before that is marked as its own, so it matches no other part meanwhile.
     @discardableResult
     static func prepare(from source: URL, to folder: URL, only: Set<String>? = nil, keepSource: Bool = false,
-                        progress: (Double) -> Void = { _ in }) throws -> [String] {
+                        release: String? = nil, progress: (Double) -> Void = { _ in }) throws -> [String] {
         guard let want = try manifest(source) else { return [] }
         let fm = FileManager.default, manifestURL = folder.appendingPathComponent("manifest.json")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -144,14 +156,18 @@ public enum LocalInstall {
         if !fm.fileExists(atPath: manifestURL.path) { try installManifest() }
         let total = max(todo.flatMap(\.1.values).reduce(0) { $0 + $1.0 }, 1)
         var done = 0, left: [String] = []
+        func record(_ part: String, _ r: String) throws {
+            try r.write(to: folder.appendingPathComponent(".\(part).release"), atomically: true, encoding: .utf8)
+        }
         for (part, files) in todo {
-            var ok = stamped(folder, part)
+            var ok = stamped(folder, part), marked = false
             for p in files.keys.sorted() {
                 let key = p.isEmpty ? part : part + "/" + p, dst = folder.appendingPathComponent(key), src = source.appendingPathComponent(key)
                 if !verified(dst, p, files[p]!, &ok, folder, part) {
                     // the stamp line holds for dst too: a move keeps the size and the modification time
                     guard verified(src, p, files[p]!, &ok, folder, part) else { left.append(key); continue }
                     try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if release != nil, !marked { try record(part, "installing \(part)"); marked = true }
                     if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
                     try fm.moveItem(at: src, to: dst)
                 }
@@ -168,6 +184,7 @@ public enum LocalInstall {
                 try fm.createDirectory(at: folder.appendingPathComponent(part + "/" + p), withIntermediateDirectories: true)
             }
         }
+        if let release { for (part, _) in todo { try record(part, release) } }
         try installManifest()
         if keepSource { return [] }
         // nothing of the set is left: the import folder goes, so it is not offered again (anything else in it stays)
@@ -207,7 +224,10 @@ public enum LocalInstall {
     /// holds a manifest.json, the next preload (launch, foreground) installs it without a tap.
     /// P0 LOAD: `downloaded` is the in-app download's ready folder (ModelDownloader.readyFolder). A part installs from it
     /// once its manifest.json lists the part: the ASR first, so dictation works before the 4B arrives; the 4B and its
-    /// tokenizer together.
+    /// tokenizer together. Each part records its release (the folder's name, ModelDownloader's catalog version; an
+    /// import's manifest digest): a downloaded part replaces one of another release, but an installed ASR and 4B of
+    /// one release are replaced only all at once, and `problem` keeps a 4B from loading beside an ASR or
+    /// tokenizer of another release.
     public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil) {
         let cache = Cache(), preparer = Preparer(), disk = status(folder)
         LocalEngines.update {
@@ -216,17 +236,25 @@ public enum LocalInstall {
         }
         LocalEngines.prepare = { s in
             LocalEngines.installHeld = nil
-            let notReady = missing(folder)
-            guard !notReady.isEmpty else { return false }
-            let source: URL, need: [String]
-            if let incoming, FileManager.default.fileExists(atPath: incoming.appendingPathComponent("manifest.json").path) {
-                (source, need) = (incoming, notReady)
+            let notReady = missing(folder), source: URL, need: [String], from: String
+            /// Whether `source` brings part `p`: its manifest lists it and the part is there (an installed part's files have moved out).
+            func brings(_ source: URL, _ m: [String: (Int, String)]?, _ p: String) -> Bool {
+                !entries(m, p).isEmpty && FileManager.default.fileExists(atPath: source.appendingPathComponent(p).path)
+            }
+            if !notReady.isEmpty, let incoming, let data = try? Data(contentsOf: incoming.appendingPathComponent("manifest.json")) {
+                // a part it brings replaces (or, the same files, re-records) one installed from elsewhere
+                from = "import " + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                let listed = (try? manifest(incoming)) ?? nil
+                (source, need) = (incoming, parts.filter { notReady.contains($0) || (brings(incoming, listed, $0) && release(folder, $0) != from) })
             } else if let downloaded, let listed = (try? manifest(downloaded)) ?? nil {
-                let has = { (p: String) in listed.keys.contains { $0 == p || $0.hasPrefix(p + "/") } }
-                need = notReady.filter { p in (cleanParts.contains(p) ? cleanParts.filter(notReady.contains) : [p]).allSatisfy(has) }
-                guard !need.isEmpty else { return false }
-                source = downloaded
+                from = downloaded.lastPathComponent
+                let stale = parts.filter { notReady.contains($0) || release(folder, $0) != from }
+                let ready = stale.filter { p in (cleanParts.contains(p) ? cleanParts.filter(stale.contains) : [p]).allSatisfy { brings(downloaded, listed, $0) } }
+                // a working set of one release is replaced whole or not at all (its ASR waits for the new 4B)
+                let whole = ready == parts || !notReady.isEmpty || Set(parts.map { release(folder, $0) }).count > 1
+                (source, need) = (downloaded, whole ? ready : [])
             } else { return false }
+            guard !need.isEmpty else { return false }
             // H4: only the 4B waits for the strain to pass; without the ASR nothing works, so its install goes ahead
             if !need.contains(asr), let strain = LocalEngines.strain() {
                 if preparer.progress == nil { LocalEngines.installHeld = strain; CoreMLDecoder.trace?("import held: \(strain.rawValue)") }
@@ -234,7 +262,7 @@ public enum LocalInstall {
             }
             let asrNeeded = need.contains(asr), cleanupNeeded = need.contains(where: cleanParts.contains)
             preparer.start({ progress in
-                try prepare(from: source, to: folder, only: Set(need), keepSource: source == downloaded) { done in
+                try prepare(from: source, to: folder, only: Set(need), keepSource: source == downloaded, release: from) { done in
                     progress(done)
                     LocalEngines.update {
                         if asrNeeded { $0.asr = .installing(done) }
