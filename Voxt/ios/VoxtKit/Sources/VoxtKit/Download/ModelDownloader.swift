@@ -65,6 +65,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private struct Settings: Codable {
         var paused = false
         var allowCellular = false
+        /// switchesWhenReady; optional so that a settings.json from before it still decodes.
+        var switchWhenReady: Bool?
     }
     private var current = DownloadState()
     private var settings = Settings()
@@ -166,6 +168,17 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     /// The user's pause, saved across launches (read before the first start too).
     public var isPaused: Bool { queue.sync { settings.paused } }
+
+    /// The user asked for the local models with another engine in use: the app switches to them once their ASR is ready
+    /// (AppModel.wantsLocal). Saved across launches, apart from the download itself, which may be long finished.
+    public var switchesWhenReady: Bool { queue.sync { settings.switchWhenReady == true } }
+
+    public func switchWhenReady(_ on: Bool) {
+        queue.async {
+            self.settings.switchWhenReady = on
+            self.saveSettings()
+        }
+    }
 
     /// Free bytes the rest of the download lacks now (0 when it fits), as start() and resume() check it. Main thread.
     public var shortfall: Int64 { max(0, neededBytes(state) - freeBytes(root)) }

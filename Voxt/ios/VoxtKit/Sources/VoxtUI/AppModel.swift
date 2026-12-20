@@ -18,11 +18,12 @@ public final class AppModel: ObservableObject {
         didSet {
             guard settings != oldValue else { return }
             snapshot.current = settings
-            if settings.speech.engine != oldValue.speech.engine, settings.speech.engine != .local,
-               downloader?.wasStarted == true, !modelsInstalled {
-                // another engine chosen while the local models download: their choice; the pause keeps it across a relaunch
-                wantsLocal = false
-                downloader?.pause()
+            if settings.speech.engine != oldValue.speech.engine {
+                wantsLocal = false  // an engine chosen, or the switch made: nothing waits to switch any more
+                if settings.speech.engine != .local, downloader?.wasStarted == true, !modelsInstalled {
+                    // another engine chosen while the local models download: their choice; the pause keeps it across a relaunch
+                    downloader?.pause()
+                }
             }
             if settings.speech != oldValue.speech { LocalEngines.preload(preparedSpeech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
@@ -49,8 +50,11 @@ public final class AppModel: ObservableObject {
     private var modelsInstalled = false
     private var models: URL?
     /// The user asked for the local models and chose no other engine since: the engine they use stays until the local
-    /// ASR is ready, then becomes .local (switchWhenReady). Not saved: a relaunch reads it from the download.
-    @Published private(set) var wantsLocal = false
+    /// ASR is ready, then becomes .local (switchWhenReady). Saved with the download's settings: a relaunch goes on
+    /// waiting only for this choice, never because an earlier download is on disk.
+    @Published private(set) var wantsLocal = false {
+        didSet { if wantsLocal != oldValue { downloader?.switchWhenReady(wantsLocal) } }
+    }
     /// The speech settings the local models load for: the user's, with engine .local while they wait for them.
     private var preparedSpeech: AppSettings.Speech {
         var s = settings.speech
@@ -206,7 +210,7 @@ public final class AppModel: ObservableObject {
             }
         }
         guard downloader.wasStarted, !modelsInstalled else { return }
-        wantsLocal = settings.speech.engine != .local && !downloader.isPaused
+        wantsLocal = downloader.switchesWhenReady && settings.speech.engine != .local && !downloader.isPaused
         // a paused download opens too, so the card can say how far it got and offer Resume
         downloader.start()
     }

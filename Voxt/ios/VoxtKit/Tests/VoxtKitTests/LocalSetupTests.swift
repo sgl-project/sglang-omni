@@ -392,6 +392,75 @@ extension LocalEnginesTests {
         #expect(try Data(contentsOf: downloader.readyFolder.appendingPathComponent(damaged)) == sampleModels[damaged])
         #expect(!fm.fileExists(atPath: installed.path), "no longer installed: the repaired file installs in its place")
     }
+
+    /// A download on disk is not a pending switch: after the switch, an install and the user's own choice of another
+    /// engine, a 4B file gone from Models is fetched again on a relaunch and the engine stays theirs. A relaunch while a
+    /// first "Use Voxt on this iPhone" still waits for the ASR switches once it is ready.
+    @MainActor @Test func onlyAPendingOptInSwitchesTheEngineAfterARelaunch() async throws {
+        let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
+        let fixture = try makeModelsFixture(dir, files: sampleModels), asr = "qasr06am/model/weights.bin"
+        let roots = ["finished", "pending"].map { dir.appendingPathComponent($0) }
+        // the stand-in loader answers once a download's ASR is there
+        LocalEngines.factory = { _ in
+            guard roots.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent(fixture.catalog.version).appendingPathComponent(asr).path) })
+                || fm.fileExists(atPath: models.appendingPathComponent(asr).path) else { throw LocalEngineError.unavailable("missing qasr06am") }
+            return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil)
+        }
+        LocalEngines.update { $0.asr = .notInstalled }
+        defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil }
+        func launch(_ root: URL, settings: URL) -> (AppModel, ModelDownloader) {
+            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: settings,
+                               saveDelay: .zero, microphoneAllowed: { true })
+            let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
+            app.attach(downloader, models: models)
+            return (app, downloader)
+        }
+
+        // opted in with Apple's recognition: switched once the ASR was ready, then installed
+        let finishedSettings = scratchDirectory()
+        let (app, download) = launch(roots[0], settings: finishedSettings)
+        app.perform(.prepare)
+        await waitFor(download) { $0.phase == .ready }
+        await waitUntil(seconds: 10) { app.settings.speech.engine == .local }
+        #expect(app.settings.speech.engine == .local)
+        download.invalidate()
+        try fm.copyItem(at: download.readyFolder, to: models)
+        for path in sampleModels.keys { try fm.removeItem(at: download.readyFolder.appendingPathComponent(path)) }
+        // a later launch: the user chooses another engine
+        let (choosing, idle) = launch(roots[0], settings: finishedSettings)
+        choosing.settings.speech.engine = .remote
+        await choosing.waitForSave()
+        idle.invalidate()
+        let lost = "coreml-4b-am/dec.mlmodelc/weight.bin"
+        try fm.removeItem(at: models.appendingPathComponent(lost))
+        let requests = fixture.site.requests.count
+        let (later, repairing) = launch(roots[0], settings: finishedSettings)
+        await waitFor(repairing) { $0.phase == .ready }
+        #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(lost), "the repair runs")
+        later.retryLocalModels()  // the ASR loads: nothing may switch now
+        await waitUntil(seconds: 1) { LocalEngines.readiness.asr == .ready }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(LocalEngines.readiness.asr == .ready && later.settings.speech.engine == .remote && !later.wantsLocal)
+        repairing.invalidate()
+
+        // a first opt-in that waits for the ASR when the app ends: the relaunch still switches once it is ready
+        LocalEngines.update { $0.asr = .notInstalled }
+        for installed in [models, roots[0]] { try fm.removeItem(at: installed) }
+        let asrChunks = Set(fixture.catalog.files.filter { $0.part == ModelCatalog.firstPart }.flatMap(\.chunks))
+        fixture.site.lock.withLock { fixture.site.held = asrChunks }
+        let pendingSettings = scratchDirectory()
+        let (opting, waiting) = launch(roots[1], settings: pendingSettings)
+        opting.perform(.prepare)
+        await waitFor(waiting) { $0.phase == .downloading }
+        waiting.invalidate()
+        #expect(opting.settings.speech.engine == .onDevice)
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        let (relaunched, again) = launch(roots[1], settings: pendingSettings)
+        #expect(relaunched.wantsLocal)
+        await waitUntil(seconds: 10) { relaunched.settings.speech.engine == .local }
+        #expect(relaunched.settings.speech.engine == .local)
+        again.invalidate()
+    }
 }
 
 #if canImport(VoxtLocal)
