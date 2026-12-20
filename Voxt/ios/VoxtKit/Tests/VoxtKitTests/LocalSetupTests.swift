@@ -448,12 +448,21 @@ extension LocalEnginesTests {
         }
         LocalEngines.update { $0.asr = .notInstalled }
         defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil }
+        var launched: [(AppModel, ModelDownloader)] = []
         func launch(_ root: URL, settings: URL) -> (AppModel, ModelDownloader) {
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: settings,
                                saveDelay: .zero, microphoneAllowed: { true })
             let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
             app.attach(downloader, models: models)
+            launched.append((app, downloader))
             return (app, downloader)
+        }
+        // an earlier launch still takes its download's last states and preloads for them: once that load ends it marks
+        // the ASR ready, so a section resets readiness only after every launch so far has seen its last state
+        func settle() async {
+            for (app, d) in launched { await waitUntil(seconds: 10) { d.state == d.snapshot && app.download == d.state } }
+            await waitUntil(seconds: 10) { !LocalEngines.loading }
+            LocalEngines.update { $0.asr = .notInstalled }
         }
 
         // opted in with Apple's recognition: switched once the ASR was ready, then installed
@@ -484,7 +493,7 @@ extension LocalEnginesTests {
         repairing.invalidate()
 
         // a first opt-in that waits for the ASR when the app ends: the relaunch still switches once it is ready
-        LocalEngines.update { $0.asr = .notInstalled }
+        await settle()
         for installed in [models, roots[0]] { try fm.removeItem(at: installed) }
         let asrChunks = Set(fixture.catalog.files.filter { $0.part == ModelCatalog.firstPart }.flatMap(\.chunks))
         fixture.site.lock.withLock { fixture.site.held = asrChunks }
@@ -503,7 +512,7 @@ extension LocalEnginesTests {
 
         // the whole pack reached Models, the app ended before the ASR loaded: the relaunch loads it and switches, or
         // switches at once when the ASR is already ready
-        LocalEngines.update { $0.asr = .notInstalled }
+        await settle()
         try fm.removeItem(at: roots[1])
         let completeSettings = scratchDirectory()
         let chooser = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: completeSettings,
