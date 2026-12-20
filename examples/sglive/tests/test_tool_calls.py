@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from gateway import executor, server
+from gateway import executor, router, server
 from gateway.executor import Executor, Tabs
 from gateway.router import route_request
 from pydantic import JsonValue
@@ -372,3 +372,113 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "finished")
         page.keyboard.type.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
+
+    async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
+        self,
+    ) -> None:
+        http_requests: list[str] = []
+        fallback_reply = {
+            "choices": [
+                {
+                    "message": {"content": "<function=look></function>"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            http_requests.append(str(request.url))
+            return httpx.Response(200, json=fallback_reply)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with (
+                patch.object(router, "DESKTOP", False),
+                patch.object(router, "MACOS", False),
+            ):
+                for utterance, expected_route in (
+                    ("Switch to tab 2", {"action": "switch_tab", "index": 2}),
+                    ("Please go to tab three.", {"action": "switch_tab", "index": 3}),
+                    ("Undo", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("Arrow left", {"action": "press_key", "key": "ArrowLeft"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
+                self.assertEqual(http_requests, [])
+
+                compound_tab_route = await route_request(
+                    client,
+                    "https://example.org/v1",
+                    "test",
+                    "Switch to tab 2 and click submit",
+                    [],
+                    "",
+                    "",
+                )
+                self.assertEqual(compound_tab_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 1)
+
+            http_requests.clear()
+            with (
+                patch.object(router, "DESKTOP", True),
+                patch.object(router, "MACOS", True),
+            ):
+                for utterance, expected_name in (
+                    ("Open Safari", "Safari"),
+                    ("打开 Safari", "Safari"),
+                    ("Please open Calculator.", "Calculator"),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(
+                            actual_route,
+                            {"action": "open_app", "name": expected_name},
+                        )
+                self.assertEqual(http_requests, [])
+
+                compound_open_route = await route_request(
+                    client,
+                    "https://example.org/v1",
+                    "test",
+                    "Open Safari and search SGLang",
+                    [],
+                    "",
+                    "",
+                )
+                self.assertEqual(compound_open_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 1)
+
+            http_requests.clear()
+            with (
+                patch.object(router, "DESKTOP", True),
+                patch.object(router, "MACOS", False),
+            ):
+                windows_route = await route_request(
+                    client,
+                    "https://example.org/v1",
+                    "test",
+                    "Open Notepad",
+                    [],
+                    "",
+                    "",
+                )
+                self.assertEqual(
+                    windows_route, {"action": "open_app", "name": "notepad"}
+                )
+                self.assertEqual(http_requests, [])
