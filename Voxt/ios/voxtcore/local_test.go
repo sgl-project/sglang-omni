@@ -198,3 +198,26 @@ func TestLocalKeptPartLeavesCommonWords(t *testing.T) {
 		}
 	}
 }
+
+// English speech under a Chinese main language gets the English rules (the 4B translated it under the Chinese ones);
+// Chinese speech, with or without English words, keeps the Chinese rules.
+func TestLocalRulesFollowTheSpeechLanguage(t *testing.T) {
+	for _, c := range []struct {
+		text, lang string
+		english    bool
+	}{
+		{"Wait, not the new folder. The current folder. Send it by five.", "zh", true},
+		{"把文件放到当前文件夹，五点前发出去。", "zh", false},
+		{"先用 post 再 put 到 github 的 api。", "zh", false},
+		{"把文件放到当前文件夹，五点前发出去。", "en", false},
+		{"Send it by five.", "en", true},
+	} {
+		prep, err := Prepare(context.Background(), ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: c.lang, Feature: Feature{Cleanup: true}})
+		if err != nil || len(prep.Parts) != 1 {
+			t.Fatalf("prepare: %+v %v", prep, err)
+		}
+		if got := strings.HasPrefix(prep.Parts[0][0].Content, "You "); got != c.english {
+			t.Errorf("%q (%s): English rules %v, want %v", c.text, c.lang, got, c.english)
+		}
+	}
+}
