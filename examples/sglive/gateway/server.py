@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
+import importlib.util
 import io
 import json
 import os
@@ -86,9 +87,12 @@ VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
-# Desktop mode shows what was heard and what the agent is doing in a bar above every window.
+# Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
 STATUS_BAR = os.environ.get("STATUS_BAR") != "0"
-BAR_MODULE = "gateway.bar_macos" if MACOS else "gateway.bar_windows"
+HEADED = os.environ.get("HEADED") == "1"
+BAR_MODULES = {"darwin": "gateway.bar_macos", "win32": "gateway.bar_windows"}
+# What the bar's window is drawn with. Desktop mode requires these; browser mode runs without them, and then without the bar.
+BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 
 
 class Gateway:
@@ -147,6 +151,20 @@ class Gateway:
                 await client.send_text(text)
             except Exception:
                 self.clients.discard(client)
+
+    def start_bar(self) -> None:
+        self.bar = BarProcess(
+            subprocess.Popen(
+                [sys.executable, "-m", BAR_MODULES[sys.platform]],
+                stdin=subprocess.PIPE,
+                cwd=ROOT,
+            )
+        )
+
+    async def close_bar(self) -> None:
+        if self.bar:
+            bar, self.bar = self.bar, None
+            await asyncio.to_thread(bar.close)
 
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
@@ -645,11 +663,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             loop.call_soon_threadsafe(on_input, is_escape)
 
         if STATUS_BAR:
-            gateway.bar = BarProcess(
-                subprocess.Popen(
-                    [sys.executable, "-m", BAR_MODULE], stdin=subprocess.PIPE, cwd=ROOT
-                )
-            )
+            gateway.start_bar()
         if MACOS:
             monitor = InputMonitor(notify)
             try:
@@ -674,9 +688,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             for listener in listeners:
                 listener.stop()
             await gateway.stop("shutdown")
-            if gateway.bar:
-                bar, gateway.bar = gateway.bar, None
-                await asyncio.to_thread(bar.close)
+            await gateway.close_bar()
             frames.cancel()
             await asyncio.gather(frames, return_exceptions=True)
             await gateway.close_front()
@@ -690,9 +702,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if os.environ.get("CDP_PORT")
         else []
     )
-    browser = await playwright.chromium.launch(
-        headless=os.environ.get("HEADED") != "1", args=debug
-    )
+    browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
     context = await browser.new_context(viewport=VIEWPORT)
     pages = []
     for url in START_URL.split(","):
@@ -700,10 +710,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await pages[-1].goto(url)
     gateway.tabs = Tabs(pages)
     await pages[0].bring_to_front()
+    # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
+    if (
+        HEADED
+        and STATUS_BAR
+        and sys.platform in BAR_MODULES
+        and all(
+            importlib.util.find_spec(package) for package in BAR_PACKAGES[sys.platform]
+        )
+    ):
+        gateway.start_bar()
     frames = asyncio.create_task(gateway.frame_loop())
     try:
         yield
     finally:
+        await gateway.close_bar()
         frames.cancel()
         await asyncio.gather(frames, return_exceptions=True)
         await playwright.stop()
