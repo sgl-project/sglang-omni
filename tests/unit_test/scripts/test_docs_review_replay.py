@@ -34,6 +34,7 @@ from scripts.docs_review.matching import (
 from scripts.docs_review.mine import (
     PullRequestRecord,
     ReviewComment,
+    TextHistory,
     clean_case,
     discover_clean_pull_requests,
     discover_pull_requests,
@@ -849,7 +850,11 @@ class FakeGitHub:
         return comments
 
     def graphql(self, query: str, variables: dict[str, object]) -> dict[str, object]:
-        if "userContentEdits" in query:
+        if "node(id:" in query:
+            histories = self.record.get("comment_histories", {})
+            assert isinstance(histories, dict)
+            return {"node": histories.get(variables["id"])}
+        elif "userContentEdits" in query:
             return {"repository": {"pullRequest": self.record["pull"]}}
         else:
             self.searches = getattr(self, "searches", [])
@@ -867,9 +872,12 @@ def review_comment(
     start_line: int | None = None,
     body: str = "This flag does not exist.",
     in_reply_to: int | None = None,
+    updated_at: str | None = None,
 ) -> dict[str, object]:
     return {
         "id": comment_id,
+        "node_id": f"review-comment-{comment_id}",
+        "updated_at": updated_at or created_at,
         "user": {"login": author, "type": "User"},
         "created_at": created_at,
         "original_commit_id": commit,
@@ -960,16 +968,19 @@ def pull_record(head: str, later_head: str) -> dict[str, object]:
             {
                 "user": {"login": "maintainer", "type": "User"},
                 "created_at": "2026-11-20T00:00:00Z",
+                "updated_at": "2026-11-20T00:00:00Z",
                 "body": "Please also check the port.",
             },
             {
                 "user": {"login": "sglang-bot", "type": "Bot"},
                 "created_at": "2026-11-20T00:00:01Z",
+                "updated_at": "2026-11-20T00:00:01Z",
                 "body": "CI suggestion",
             },
             {
                 "user": {"login": "maintainer", "type": "User"},
                 "created_at": "2026-11-23T09:30:00Z",
+                "updated_at": "2026-11-23T09:30:00Z",
                 "body": "LGTM",
             },
         ],
@@ -1198,7 +1209,7 @@ def test_a_pull_request_without_review_comments_becomes_a_clean_case(
             path=GUIDE,
             line_start=1,
             line_end=1,
-            body="x",
+            body=TextHistory(current="x"),
             url="",
         )
     ]
@@ -1219,13 +1230,12 @@ def test_review_rounds_order_by_first_comment() -> None:
     record = PullRequestRecord(
         repo="o/r",
         number=7,
-        title="t",
+        title=TextHistory(current="t"),
         author="writer",
         created_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
         merged_at=None,
         base_ref="main",
-        current_body="current",
-        body_edits=[],
+        body=TextHistory(current="current"),
         review_comments=[
             ReviewComment(
                 comment_id=2,
@@ -1235,7 +1245,7 @@ def test_review_rounds_order_by_first_comment() -> None:
                 path=GUIDE,
                 line_start=1,
                 line_end=1,
-                body="later",
+                body=TextHistory(current="later"),
                 url="",
             ),
             ReviewComment(
@@ -1246,14 +1256,13 @@ def test_review_rounds_order_by_first_comment() -> None:
                 path=GUIDE,
                 line_start=1,
                 line_end=1,
-                body="first",
+                body=TextHistory(current="first"),
                 url="",
             ),
         ],
     )
 
     assert [r.commit_sha[0] for r in review_rounds(record)] == ["a", "b"]
-    assert record.body_at(datetime(2026, 11, 20, tzinfo=timezone.utc)) == "current"
 
 
 def test_cases_are_written_one_file_per_pull_request_and_loaded_together(

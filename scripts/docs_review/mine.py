@@ -94,14 +94,30 @@ query($owner: String!, $name: String!, $number: Int!) {
       title
       body
       createdAt
+      lastEditedAt
       mergedAt
       baseRefName
       author { login }
+      userContentEdits(first: 100) { nodes { editedAt diff } }
+      timelineItems(first: 100, itemTypes: [RENAMED_TITLE_EVENT]) {
+        nodes { ... on RenamedTitleEvent { createdAt previousTitle currentTitle } }
+      }
+    }
+  }
+}
+"""
+COMMENT_EDITS_QUERY = """
+query($id: ID!) {
+  node(id: $id) {
+    ... on Comment {
+      lastEditedAt
       userContentEdits(first: 100) { nodes { editedAt diff } }
     }
   }
 }
 """
+# On a case whose title, description or a comment was edited after the cutoff and could not be restored.
+OMITTED_TEXT_TAG = "omitted-edited-text"
 
 
 class GitHubClient(Protocol):
@@ -158,6 +174,29 @@ class GhClient:
 
 
 @dataclass(kw_only=True)
+class TextHistory:
+    """A text on GitHub and what is known of its earlier versions.
+
+    Each revision is the full text from that time on, or None when GitHub no longer has it.
+    """
+
+    current: str
+    edited_at: datetime | None = None
+    revisions: list[tuple[datetime, str | None]] = field(default_factory=list)
+
+    def at(self, cutoff: datetime) -> str | None:
+        """The text as it stood at the cutoff, or None when that cannot be known."""
+        if self.edited_at is None or self.edited_at <= cutoff:
+            return self.current
+        else:
+            visible = [revision for revision in self.revisions if revision[0] <= cutoff]
+        if visible:
+            return max(visible, key=lambda revision: revision[0])[1]
+        else:
+            return None
+
+
+@dataclass(kw_only=True)
 class ReviewComment:
     comment_id: int
     author: str
@@ -166,7 +205,7 @@ class ReviewComment:
     path: str
     line_start: int | None
     line_end: int | None
-    body: str
+    body: TextHistory
     url: str
     side: str = "RIGHT"
 
@@ -175,41 +214,21 @@ class ReviewComment:
 class IssueComment:
     author: str
     created_at: datetime
-    body: str
+    body: TextHistory
 
 
 @dataclass(kw_only=True)
 class PullRequestRecord:
     repo: str
     number: int
-    title: str
+    title: TextHistory
     author: str
     created_at: datetime
     merged_at: datetime | None
     base_ref: str
-    current_body: str
-    body_edits: list[tuple[datetime, str]]
+    body: TextHistory
     review_comments: list[ReviewComment] = field(default_factory=list)
     issue_comments: list[IssueComment] = field(default_factory=list)
-
-    def body_at(self, cutoff: datetime) -> str:
-        """The description as it stood at the cutoff.
-
-        The oldest edit is the text at creation. Without an edit history
-        the current text is all there is.
-        """
-        edits = sorted(self.body_edits)
-        if not edits:
-            return self.current_body
-        else:
-            pass
-        body = edits[0][1]
-        for edited_at, text in edits:
-            if edited_at <= cutoff:
-                body = text
-            else:
-                break
-        return body
 
 
 @dataclass(kw_only=True)
@@ -239,6 +258,70 @@ def login_of(user: object) -> tuple[str, object]:
         return "", "User"
 
 
+def edit_history(current: str, edited: object) -> TextHistory:
+    """Read lastEditedAt and userContentEdits of a GraphQL object."""
+    if not isinstance(edited, dict):
+        raise RuntimeError("graphql: no edit history in the response")
+    else:
+        pass
+    edits = edited.get("userContentEdits")
+    nodes = edits.get("nodes", []) if isinstance(edits, dict) else []
+    revisions = [
+        (
+            parse_time(node["editedAt"]),
+            node["diff"] if isinstance(node.get("diff"), str) else None,
+        )
+        for node in nodes
+        if isinstance(node, dict) and node.get("editedAt")
+    ]
+    if edited.get("lastEditedAt"):
+        edited_at: datetime | None = parse_time(edited["lastEditedAt"])
+    else:
+        edited_at = max((time for time, _ in revisions), default=None)
+    return TextHistory(current=current, edited_at=edited_at, revisions=revisions)
+
+
+def title_history(pull: dict[str, object]) -> TextHistory:
+    timeline = pull.get("timelineItems")
+    nodes = timeline.get("nodes", []) if isinstance(timeline, dict) else []
+    renames = sorted(
+        (
+            parse_time(node["createdAt"]),
+            str(node["previousTitle"]),
+            str(node["currentTitle"]),
+        )
+        for node in nodes
+        if isinstance(node, dict) and node.get("createdAt")
+    )
+    if not renames:
+        return TextHistory(current=str(pull.get("title") or ""))
+    else:
+        return TextHistory(
+            current=str(pull.get("title") or ""),
+            edited_at=renames[-1][0],
+            revisions=[
+                (parse_time(pull["createdAt"]), renames[0][1]),
+                *((renamed_at, title) for renamed_at, _, title in renames),
+            ],
+        )
+
+
+def comment_history(client: GitHubClient, raw: dict[str, object]) -> TextHistory:
+    """The comment's text with its edit history, which is asked for only when it changed."""
+    current = str(raw.get("body") or "")
+    updated_at = parse_time(raw["updated_at"])
+    if updated_at == parse_time(raw["created_at"]):
+        return TextHistory(current=current)
+    else:
+        node = client.graphql(COMMENT_EDITS_QUERY, {"id": raw.get("node_id")}).get(
+            "node"
+        )
+    if isinstance(node, dict):
+        return edit_history(current, node)
+    else:
+        return TextHistory(current=current, edited_at=updated_at)
+
+
 def fetch_record(client: GitHubClient, repo: str, number: int) -> PullRequestRecord:
     owner, name = repo.split("/", 1)
     data = client.graphql(EDITS_QUERY, {"owner": owner, "name": name, "number": number})
@@ -248,24 +331,16 @@ def fetch_record(client: GitHubClient, repo: str, number: int) -> PullRequestRec
         raise RuntimeError(f"{repo}#{number}: not found")
     else:
         pass
-    edits_node = pull.get("userContentEdits")
-    edit_nodes = edits_node.get("nodes", []) if isinstance(edits_node, dict) else []
-    body_edits = [
-        (parse_time(edit["editedAt"]), str(edit.get("diff") or ""))
-        for edit in edit_nodes
-        if isinstance(edit, dict) and edit.get("editedAt")
-    ]
     author, _ = login_of(pull.get("author"))
     record = PullRequestRecord(
         repo=repo,
         number=number,
-        title=str(pull.get("title") or ""),
+        title=title_history(pull),
         author=author,
         created_at=parse_time(pull["createdAt"]),
         merged_at=parse_time(pull["mergedAt"]) if pull.get("mergedAt") else None,
         base_ref=str(pull.get("baseRefName") or "main"),
-        current_body=str(pull.get("body") or ""),
-        body_edits=body_edits,
+        body=edit_history(str(pull.get("body") or ""), pull),
     )
     for raw in client.rest(f"repos/{repo}/pulls/{number}/comments?per_page=100"):
         login, user_type = login_of(raw.get("user"))
@@ -287,7 +362,7 @@ def fetch_record(client: GitHubClient, repo: str, number: int) -> PullRequestRec
                 path=path,
                 line_start=int(str(line_start)) if line_start is not None else None,
                 line_end=int(str(line_end)) if line_end is not None else None,
-                body=str(raw.get("body") or ""),
+                body=comment_history(client, raw),
                 url=str(raw.get("html_url") or ""),
                 side=str(raw.get("side") or "RIGHT"),
             )
@@ -301,7 +376,7 @@ def fetch_record(client: GitHubClient, repo: str, number: int) -> PullRequestRec
                 IssueComment(
                     author=login,
                     created_at=parse_time(raw["created_at"]),
-                    body=str(raw.get("body") or ""),
+                    body=comment_history(client, raw),
                 )
             )
     return record
@@ -408,21 +483,76 @@ def changed_documentation(repository: Path, base: str, head: str) -> list[str]:
     return [path for path in output.splitlines() if is_documentation(path)]
 
 
-def comment_material(comment: ReviewComment) -> ReplayMaterial:
-    where = comment.path
-    if comment.line_end is not None:
-        where += f":{comment.line_end}"
-    else:
-        pass
-    return ReplayMaterial(
-        kind="comment",
-        available_at=comment.created_at,
-        body=f"{comment.author} commented on {where}:\n\n{comment.body}",
+@dataclass(kw_only=True)
+class VisibleText:
+    """What a reviewer could read on the pull request at the cutoff."""
+
+    title: str
+    materials: list[ReplayMaterial]
+    tags: list[str]
+
+
+def text_at_cutoff(
+    record: PullRequestRecord,
+    cutoff: datetime,
+    earlier_comments: list[ReviewComment],
+    sample_id: str,
+    warn: "callable[[str], None]",
+) -> VisibleText:
+    """Restore every text to the cutoff; leave out and report one that was edited later and cannot be restored."""
+    texts = [
+        ("pull_request", record.created_at, "the description", "", record.body),
+        *(
+            (
+                "comment",
+                comment.created_at,
+                f"a comment by {comment.author}",
+                f"{comment.author} commented:\n\n",
+                comment.body,
+            )
+            for comment in record.issue_comments
+        ),
+        *(
+            (
+                "comment",
+                comment.created_at,
+                f"review comment {comment.comment_id}",
+                f"{comment.author} commented on {comment.path}"
+                + (f":{comment.line_end}" if comment.line_end is not None else "")
+                + ":\n\n",
+                comment.body,
+            )
+            for comment in earlier_comments
+        ),
+    ]
+    title = record.title.at(cutoff)
+    omitted = ["the title"] if title is None else []
+    materials: list[ReplayMaterial] = []
+    for kind, created_at, name, prefix, history in texts:
+        if kind == "comment" and created_at >= cutoff:
+            continue
+        else:
+            text = history.at(cutoff)
+        if text is None:
+            omitted.append(f"{name} of {created_at.isoformat()}")
+        else:
+            materials.append(
+                ReplayMaterial(kind=kind, available_at=created_at, body=prefix + text)
+            )
+    for name in omitted:
+        warn(
+            f"{sample_id}: left out {name}, edited after the cutoff and its earlier "
+            "text is not available"
+        )
+    return VisibleText(
+        title=title or "",
+        materials=sorted(materials, key=lambda material: material.available_at),
+        tags=[OMITTED_TEXT_TAG] if omitted else [],
     )
 
 
 def candidate(comment: ReviewComment, path: str) -> ReplayDefect:
-    note = comment.body.strip()
+    note = comment.body.current.strip()
     if len(note) > NOTE_LIMIT:
         note = note[: NOTE_LIMIT - 1] + "…"
     else:
@@ -480,29 +610,13 @@ def draft_cases(
             continue
         else:
             pass
-        materials = [
-            ReplayMaterial(
-                kind="pull_request",
-                available_at=record.created_at,
-                body=record.body_at(round_.cutoff),
-            )
-        ]
-        materials.extend(
-            ReplayMaterial(
-                kind="comment",
-                available_at=c.created_at,
-                body=f"{c.author} commented:\n\n{c.body}",
-            )
-            for c in record.issue_comments
-            if c.created_at < round_.cutoff
+        visible = text_at_cutoff(
+            record,
+            round_.cutoff,
+            [c for earlier in rounds[: index - 1] for c in earlier.comments],
+            sample_id,
+            warn,
         )
-        for earlier in rounds[: index - 1]:
-            materials.extend(
-                comment_material(c)
-                for c in earlier.comments
-                if c.created_at < round_.cutoff
-            )
-        materials.sort(key=lambda m: m.available_at)
         cases.append(
             ReplayCase(
                 sample_id=sample_id,
@@ -511,7 +625,7 @@ def draft_cases(
                 head_commit_sha=round_.commit_sha,
                 review_cutoff_time=round_.cutoff,
                 split=split_for(record.merged_at, split_date),
-                title=record.title,
+                title=visible.title,
                 merged_at=record.merged_at,
                 labeled_defects=[
                     candidate(
@@ -519,7 +633,8 @@ def draft_cases(
                     )
                     for c in round_.comments
                 ],
-                materials=materials,
+                materials=visible.materials,
+                tags=visible.tags,
                 ignored_rule_ids=list(ignored_rule_ids),
                 source=round_.comments[0].url,
             )
@@ -705,23 +820,7 @@ def clean_case(
     else:
         pass
     cutoff = record.merged_at
-    materials = [
-        ReplayMaterial(
-            kind="pull_request",
-            available_at=record.created_at,
-            body=record.body_at(cutoff),
-        )
-    ]
-    materials.extend(
-        ReplayMaterial(
-            kind="comment",
-            available_at=c.created_at,
-            body=f"{c.author} commented:\n\n{c.body}",
-        )
-        for c in record.issue_comments
-        if c.created_at < cutoff
-    )
-    materials.sort(key=lambda m: m.available_at)
+    visible = text_at_cutoff(record, cutoff, [], sample_id, warn)
     return ReplayCase(
         sample_id=sample_id,
         pull_request_number=record.number,
@@ -729,10 +828,11 @@ def clean_case(
         head_commit_sha=head,
         review_cutoff_time=cutoff,
         split=split_for(record.merged_at, split_date),
-        title=record.title,
+        title=visible.title,
         merged_at=record.merged_at,
         labeled_defects=[],
-        materials=materials,
+        materials=visible.materials,
+        tags=visible.tags,
         ignored_rule_ids=list(ignored_rule_ids),
         source=f"https://github.com/{record.repo}/pull/{record.number}",
     )
