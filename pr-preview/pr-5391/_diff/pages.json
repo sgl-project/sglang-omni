@@ -1,0 +1,18 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/sglive.html",
+      "title": "SGLive: Voice Computer Use",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "other_platforms/installation_xpu.html",
+      "title": "Installation \u2014 Intel XPU",
+      "added": 16,
+      "removed": 0
+    }
+  ],
+  "added": [],
+  "removed": []
+}
