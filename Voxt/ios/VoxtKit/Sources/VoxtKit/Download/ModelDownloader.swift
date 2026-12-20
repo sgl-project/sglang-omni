@@ -155,6 +155,9 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Whether start() ever ran here: the user asked for the models, so a relaunch may continue without asking again.
     public var wasStarted: Bool { FileManager.default.fileExists(atPath: readyFolder.path) }
 
+    /// The user's pause, saved across launches (read before the first start too).
+    public var isPaused: Bool { queue.sync { settings.paused } }
+
     /// Free bytes the rest of the download lacks now (0 when it fits), as start() and resume() check it. Main thread.
     public var shortfall: Int64 { max(0, neededBytes(state) - freeBytes(root)) }
 

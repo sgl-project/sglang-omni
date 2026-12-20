@@ -18,7 +18,13 @@ public final class AppModel: ObservableObject {
         didSet {
             guard settings != oldValue else { return }
             snapshot.current = settings
-            if settings.speech != oldValue.speech { LocalEngines.preload(settings.speech, busy: dictating) }
+            if settings.speech.engine != oldValue.speech.engine, settings.speech.engine != .local,
+               downloader?.wasStarted == true, !modelsInstalled {
+                // another engine chosen while the local models download: their choice; the pause keeps it across a relaunch
+                wantsLocal = false
+                downloader?.pause()
+            }
+            if settings.speech != oldValue.speech { LocalEngines.preload(preparedSpeech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
                 try? channel?.setLanguage(settings.general.language)
                 languages.sort { $0.displayName(chinese: showsChinese) < $1.displayName(chinese: showsChinese) }
@@ -42,6 +48,15 @@ public final class AppModel: ObservableObject {
     /// The download's version is in Models already: listed, and each file there with its size (read at launch and on a retry).
     private var modelsInstalled = false
     private var models: URL?
+    /// The user asked for the local models and chose no other engine since: the engine they use stays until the local
+    /// ASR is ready, then becomes .local (switchWhenReady). Not saved: a relaunch reads it from the download.
+    @Published private(set) var wantsLocal = false
+    /// The speech settings the local models load for: the user's, with engine .local while they wait for them.
+    private var preparedSpeech: AppSettings.Speech {
+        var s = settings.speech
+        if wantsLocal { s.engine = .local }
+        return s
+    }
 
     public let session: VoiceSession
     /// The keyboard's session, when the app has its App Group.
@@ -109,6 +124,7 @@ public final class AppModel: ObservableObject {
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
                 self?.dictation?.localReadinessChanged(LocalEngines.readiness)
+                self?.switchWhenReady()
             }
         }
     }
@@ -139,7 +155,7 @@ public final class AppModel: ObservableObject {
     /// Back in the foreground: load the local models a memory warning let go, so the first dictation after it does not
     /// pay the load, and ready the keyboard.
     public func cameToForeground() async {
-        LocalEngines.preload(settings.speech, busy: dictating)
+        LocalEngines.preload(preparedSpeech, busy: dictating)
         await readyKeyboard()
     }
 
@@ -161,12 +177,12 @@ public final class AppModel: ObservableObject {
             modelsInstalled = false
             downloader.start()
         }
-        LocalEngines.retry(settings.speech, busy: dictating)
+        LocalEngines.retry(preparedSpeech, busy: dictating)
     }
 
     /// Set once at launch by a build with the local models and a download source (`models`: the installed Models). A
-    /// download the user asked for goes on at launch while the local models are chosen, unless its version is in
-    /// Models already (a file missing or cut short there is fetched again); nothing else changes the user's choices.
+    /// download the user asked for goes on at launch, unless its version is in Models already (a file missing or cut
+    /// short there is fetched again) or the user paused it or chose another engine; nothing else changes their choices.
     public func attach(_ downloader: ModelDownloader, models: URL) {
         guard self.downloader == nil else { return }  // the launch task may run again
         self.downloader = downloader
@@ -179,30 +195,44 @@ public final class AppModel: ObservableObject {
                 let arrived = state.readyParts != self.download?.readyParts
                 self.download = state
                 // P0 LOAD: a part that arrived installs now, the ASR first; a load waits for the take in progress
-                if arrived { LocalEngines.preload(self.settings.speech, busy: self.dictating) }
+                if arrived { LocalEngines.preload(self.preparedSpeech, busy: self.dictating) }
             }
         }
-        if settings.speech.engine == .local, downloader.wasStarted, !modelsInstalled { downloader.start() }
+        guard downloader.wasStarted, !modelsInstalled else { return }
+        wantsLocal = settings.speech.engine != .local && !downloader.isPaused
+        // a paused download opens too, so the card can say how far it got and offer Resume
+        downloader.start()
     }
 
-    /// "Use Voxt on this iPhone": the local models from the next recording, downloaded and prepared without another tap.
+    /// "Use Voxt on this iPhone": downloaded and prepared without another tap; the engine in use stays until the local
+    /// ASR is ready, so a download that waits for room, the network or a resume never leaves the user without one.
     func useLocalModels() {
+        wantsLocal = settings.speech.engine != .local
+        downloader?.resume()
+        LocalEngines.preload(preparedSpeech, busy: dictating)
+        switchWhenReady()
+    }
+
+    private func switchWhenReady() {
+        guard wantsLocal, localReadiness.asr == .ready else { return }
+        wantsLocal = false
         settings.speech.engine = .local
-        downloader?.start()
     }
 
     /// What the Voice screen's "Use Voxt on this iPhone" card shows; nil: nothing (or no local models in this build).
     var localSetup: LocalSetup? {
         guard LocalEngines.available else { return nil }
+        var speech = preparedSpeech
+        if download?.phase == .paused, !modelsInstalled { speech.engine = .local }  // a paused download offers Resume
         return LocalSetup.make(download: download, installed: modelsInstalled, started: downloader?.wasStarted ?? false,
-                               shortfall: downloader?.shortfall ?? 0, readiness: localReadiness, speech: settings.speech)
+                               shortfall: downloader?.shortfall ?? 0, readiness: localReadiness, speech: speech)
     }
 
     func perform(_ action: LocalSetup.Action) {
         switch action {
         case .prepare: useLocalModels()
         case .pause: downloader?.pause()
-        case .resume, .retryDownload: downloader?.resume()
+        case .resume, .retryDownload: useLocalModels()
         case .retryModels: retryLocalModels()
         }
     }
