@@ -41,7 +41,7 @@ import Testing
         let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
         model.insertionVerifyDelay = .milliseconds(40)
         model.appear()
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: id, result: result, command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: id, result: result, command: 1).named(model.ask(channel)))
         model.refresh()
         await Self.settled(model)
         return model
@@ -71,10 +71,11 @@ import Testing
         let channel = testChannel(), host = Host()
         try channel.publish(KeyboardModelTests.alive(.ready))
         let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
+        let asked = model.ask(channel)  // its press and release lines are not insert events
         model.eventStream = EventStream(url: url)
         model.insertionVerifyDelay = .milliseconds(40)
         model.appear()
-        try channel.publish(KeyboardModelTests.alive(.done, resultID: 7, result: Self.answer, command: 1))
+        try channel.publish(KeyboardModelTests.alive(.done, resultID: 7, result: Self.answer, command: 1).named(asked))
         model.refresh()
         await Self.settled(model)
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
@@ -174,7 +175,7 @@ import Testing
         let host = Host()
         let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
         model.appear()
-        try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1))
+        try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1).named(model.ask(channel)))
         model.refresh()
         await Self.settled(model)
         #expect(host.text == Self.answer && channel.acknowledgedResultID() == 0)
@@ -198,11 +199,12 @@ import Testing
         let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
         model.appear()
         let second = "另一句话，第二次录音。"
-        try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1))
+        try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1).named(model.ask(channel)))
         model.refresh()
+        let again = model.ask(channel)
         try channel.publish(KeyboardModelTests.alive(.recording, resultID: 2, command: 2))
         model.refresh()
-        try channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: second, command: 3))
+        try channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: second, command: 3).named(again))
         model.refresh()
         await eventually { host.calls >= 2 }
         #expect(host.text == Self.answer + second && host.calls == 2 && model.recoveryText == nil)
@@ -216,8 +218,9 @@ import Testing
         let host = Host()
         let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
         model.appear()
-        try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1))
-        try channel.publish(KeyboardModelTests.alive(.recording, resultID: 2, result: Self.answer, command: 2))  // missed "done"
+        let asked = model.ask(channel)
+        try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1).named(asked))
+        try channel.publish(KeyboardModelTests.alive(.recording, resultID: 2, result: Self.answer, command: 2).named(asked))  // missed "done"
         model.refresh()
         await eventually { host.calls >= 1 }
         #expect(host.text == Self.answer && host.calls == 1)

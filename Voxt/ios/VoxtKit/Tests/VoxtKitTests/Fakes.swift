@@ -1,5 +1,6 @@
 import Foundation
 import VoxtBridge
+import VoxtKeyboard
 @testable import VoxtKit
 
 final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
@@ -257,4 +258,25 @@ final class MemoryKeyStore: KeyStore, @unchecked Sendable {
 extension DictationCommand {
     /// The command without its request, a UUID the keyboard makes at random.
     var unnamed: DictationCommand { DictationCommand(id: id, action: action, feature: feature, take: take) }
+}
+
+extension KeyboardModel {
+    /// For stubs that play the app: the press and the Finish tap a user makes, so the answer published next can name
+    /// this keyboard's own request (a real UUID). An answer that names none is of unknown owner and only offered.
+    func ask(_ channel: DictationChannel) -> DictationCommand? {
+        press()
+        release()
+        release()
+        return channel.command()
+    }
+}
+
+extension DictationState {
+    /// This answer, named for the request of asked (the keyboard's last command) and past it.
+    func named(_ asked: DictationCommand?) -> DictationState {
+        var state = self
+        state.resultFor = asked?.request
+        state.command = max(command, asked?.id ?? 0)
+        return state
+    }
 }

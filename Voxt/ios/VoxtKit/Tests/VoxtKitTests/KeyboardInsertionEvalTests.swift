@@ -90,7 +90,7 @@ struct KeyboardInsertionEvalTests {
         input.isReadyForInput = false
         model.appear() // viewWillAppear (window == nil)
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 1, result: "你好世界", command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 1, result: "你好世界", command: 1).named(model.ask(channel)))
         model.refresh()
         #expect(input.text == "" && channel.acknowledgedResultID() == 0)
 
@@ -106,7 +106,7 @@ struct KeyboardInsertionEvalTests {
         model.release()
         model.disappear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: "回到同一个输入框", command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: "回到同一个输入框", command: 1).named(channel.command()))
         // viewWillAppear: window == nil -> proxy & documentIdentifier nil
         input.isReadyForInput = false
         model.appear()
@@ -123,7 +123,7 @@ struct KeyboardInsertionEvalTests {
         input.mode = .dropFirst(1)
         model.appear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: "插入结果不明就不重试", command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: "插入结果不明就不重试", command: 1).named(model.ask(channel)))
         model.refresh()
         #expect(input.text == "" && input.insertCalls.count == 1)
 
@@ -139,7 +139,7 @@ struct KeyboardInsertionEvalTests {
         input.mode = .dropAll
         model.appear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 4, result: "绝对不能静默丢失", command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 4, result: "绝对不能静默丢失", command: 1).named(model.ask(channel)))
         model.refresh()
 
         await eventually { model.recoveryText == "绝对不能静默丢失" }
@@ -159,7 +159,7 @@ struct KeyboardInsertionEvalTests {
         input.mode = .deferredReadBack
         model.appear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 5, result: "不重复插入", command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 5, result: "不重复插入", command: 1).named(model.ask(channel)))
         model.refresh()
         #expect(input.insertCalls == ["不重复插入"] && !model.canUndo)
 
@@ -178,7 +178,7 @@ struct KeyboardInsertionEvalTests {
         let longText = String(repeating: "这是一段包含 English words 和换行的长语音转写测试内容。\n", count: 14)
         #expect(longText.count > 400)
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 6, result: longText, command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 6, result: longText, command: 1).named(model.ask(channel)))
         model.refresh()
         #expect(input.text == longText && channel.acknowledgedResultID() == 6)
     }

@@ -753,6 +753,20 @@ public final class KeyboardModel: ObservableObject {
             show(.off)
             return
         }
+        // Session first: an answer for a request whose session is gone is late, never typed.
+        if let session = state.session, let sent = workingSession, session != sent {
+            // The app was relaunched or turned on again: the request went to a session that is gone.
+            eventStream?.append("retired", id: state.command, ["request": working ?? NSNull(), "reason": "session"])
+            if stage != nil || awaitingStop != nil || waking != nil {
+                send(.cancel)  // the new session may have taken the start after all: nobody waits for that recording
+            } else {
+                retire()
+            }
+            stage = nil
+            awaitingStop = nil
+            waking = nil
+            recordingDocumentID = nil
+        }
         if state.resultID < lastTyped {
             lastTyped = state.resultID // the app's state started over
         }
@@ -763,15 +777,16 @@ public final class KeyboardModel: ObservableObject {
             } else {
                 lastTyped = state.resultID
                 lastFor = state.resultFor
-                // nil: an app that does not name the dictation, typed as before
-                let own = state.resultFor == nil || state.resultFor == working
+                // Only an answer named for this keyboard's request is its own; an unnamed one (an older build's, left
+                // on disk across an update) is of unknown owner and only offered.
+                let own = state.resultFor != nil && state.resultFor == working
                 if !state.result.isEmpty {
                     let field = Field(input)
                     log(.received, chars: state.result.count)
                     if let request = state.resultFor, retired.contains(request) {
                         log(.late, chars: state.result.count)  // the user cancelled it, or its session is gone
                     } else if !own || (recordingDocumentID != nil && field.id != recordingDocumentID)
-                                || state.resultFor.map({ !channel.takePendingRequest($0) }) == true {
+                                || !channel.takePendingRequest(state.resultFor ?? "") {
                         // another dictation's (or one this keyboard cannot place), the user left the field, or another
                         // keyboard took it or it could not be taken (a rebuilt keyboard could type it again): offer it
                         recoveryText = state.result
@@ -790,19 +805,6 @@ public final class KeyboardModel: ObservableObject {
                     retire()
                 }
             }
-        }
-        if let session = state.session, let sent = workingSession, session != sent {
-            // The app was relaunched or turned on again: the request went to a session that is gone.
-            eventStream?.append("retired", id: state.command, ["request": working ?? NSNull(), "reason": "session"])
-            if stage != nil || awaitingStop != nil || waking != nil {
-                send(.cancel)  // the new session may have taken the start after all: nobody waits for that recording
-            } else {
-                retire()
-            }
-            stage = nil
-            awaitingStop = nil
-            waking = nil
-            recordingDocumentID = nil
         }
         let alive = state.isAlive(at: now)
         // Late beats with no dictation under way, or a press the app has not taken yet: the app may only be busy.

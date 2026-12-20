@@ -10,8 +10,9 @@ import Testing
         Setup(state: KeyboardModelTests.alive(.ready))
     }
 
+    /// The user dictates text: the answer the app publishes names this keyboard's request.
     private func answer(_ text: String, message: String = "", in s: Setup) {
-        s.publish(KeyboardModelTests.alive(.done, resultID: 7, result: text, message: message, command: 1))
+        s.publish(KeyboardModelTests.alive(.done, resultID: 7, result: text, message: message, command: 1).named(s.model.ask(s.channel!)))
     }
 
     @Test func undoRemovesOnlyTheInsertedCharacters() {
@@ -224,7 +225,7 @@ import Testing
         s.record()
         s.model.release()
         s.model.disappear()
-        try! s.channel!.publish(KeyboardModelTests.alive(.done, resultID: 7, result: "After brief dismiss"))
+        try! s.channel!.publish(KeyboardModelTests.alive(.done, resultID: 7, result: "After brief dismiss").named(s.channel!.command()))
 
         // 1) viewWillAppear: view.window is still nil so proxy/documentIdentifier are nil.
         s.input.isReadyForInput = false

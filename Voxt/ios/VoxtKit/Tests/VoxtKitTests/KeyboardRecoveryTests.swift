@@ -175,7 +175,7 @@ struct KeyboardAndHost {
     @Test func anAnswerThisKeyboardDidNotAskForIsOfferedNotTyped() async throws {
         let k = await KeyboardAndHost()
         await k.record("Earlier.")
-        try FileManager.default.removeItem(at: k.channel.directory.appendingPathComponent("request.json"))
+        try FileManager.default.removeItem(at: k.channel.directory.appendingPathComponent("requests"))
         let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
         rebuilt.refresh()
         await k.session.settled()

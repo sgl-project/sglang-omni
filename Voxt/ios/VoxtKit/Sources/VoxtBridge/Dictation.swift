@@ -212,7 +212,9 @@ public final class DictationChannel: @unchecked Sendable {
     private var stateURL: URL { directory.appendingPathComponent("state.json") }
     private var ackURL: URL { directory.appendingPathComponent("ack.json") }
     private var languageURL: URL { directory.appendingPathComponent("language.json") }
-    private var requestURL: URL { directory.appendingPathComponent("request.json") }
+    /// One file per pending request, so taking one never touches another: two keyboards hold separate channels
+    /// (shared() makes a new one each time), and this instance's lock does not guard the other's.
+    private var requestsURL: URL { directory.appendingPathComponent("requests", isDirectory: true) }
 
     private struct ResultAck: Codable {
         var resultID: Int
@@ -251,23 +253,39 @@ public final class DictationChannel: @unchecked Sendable {
     }
 
     /// The keyboard's own record of the dictation it waits for, kept here so that a keyboard rebuilt meanwhile types
-    /// its answer. The app never reads it.
+    /// its answer. The app never reads it. A newer press supersedes the older ones: their answers are only offered.
     public func setPendingRequest(_ pending: PendingRequest) throws {
-        try write(pending, to: requestURL)
-    }
-
-    public func pendingRequest() -> PendingRequest? {
-        read(PendingRequest.self, from: requestURL)
-    }
-
-    /// Removes the pending request if it is request: true for the one caller that removed it, so of two keyboards
-    /// (one rebuilt, one not yet gone) only one types the answer, and a later request is never removed for an older one.
-    public func takePendingRequest(_ request: String) -> Bool {
-        lock.withLock {
-            guard let data = try? Data(contentsOf: requestURL),
-                  (try? JSONDecoder().decode(PendingRequest.self, from: data))?.request == request else { return false }
-            return (try? FileManager.default.removeItem(at: requestURL)) != nil
+        let file = requestFile(pending.request)
+        try FileManager.default.createDirectory(at: requestsURL, withIntermediateDirectories: true)
+        try write(pending, to: file)
+        for other in requestFiles() where other.lastPathComponent != file.lastPathComponent {
+            try? FileManager.default.removeItem(at: other)  // gone already: another keyboard took or superseded it
         }
+    }
+
+    /// The newest pending request.
+    public func pendingRequest() -> PendingRequest? {
+        let newest = requestFiles().max { modified($0) < modified($1) }
+        return newest.flatMap { read(PendingRequest.self, from: $0) }
+    }
+
+    /// Removes request's record: true for the one caller, in any process, whose unlink removed it, so of two keyboards
+    /// (one rebuilt, one not yet gone) only one types the answer, and no request is removed for another.
+    public func takePendingRequest(_ request: String) -> Bool {
+        (try? FileManager.default.removeItem(at: requestFile(request))) != nil
+    }
+
+    private func requestFile(_ request: String) -> URL {
+        let name = request.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "request"
+        return requestsURL.appendingPathComponent("\(name).json")
+    }
+
+    private func requestFiles() -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: requestsURL, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+    }
+
+    private func modified(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
     }
 
     /// The highest resultID acknowledged by the keyboard, or 0 when none.

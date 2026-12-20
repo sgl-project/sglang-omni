@@ -955,17 +955,19 @@ final class FakeInput: TextInput {
     @Test func eachAnswerIsTypedOnce() {
         let s = Setup(state: Self.alive(.done, resultID: 3, result: "old"))
         #expect(s.input.typed == []) // typed before this keyboard showed
-        s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key"))
-        s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key"))
+        let asked = s.model.ask(s.channel!)
+        s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key").named(asked))
+        s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key").named(asked))  // a repeated notification
         #expect(s.input.typed == ["Hello."] && s.model.status == .ready && s.model.note == "Add the key")
         #expect(s.channel!.acknowledgedResultID() == 4)
         s.model.press()
         #expect(s.model.note == "" && s.input.typed.count == 1)
         s.model.cancel()
         // The app's state started over: its numbers count from there.
-        s.publish(Self.alive(.done, resultID: 1, result: "Again."))
+        let again = s.model.ask(s.channel!)
+        s.publish(Self.alive(.done, resultID: 1, result: "Again.").named(again))
         #expect(s.input.typed == ["Hello."])
-        s.publish(Self.alive(.done, resultID: 2, result: "Again."))
+        s.publish(Self.alive(.done, resultID: 2, result: "Again.").named(again))
         #expect(s.input.typed == ["Hello.", " Again."])  // one space after English text
         s.publish(Self.alive(.done, resultID: 3, result: ""))
         #expect(s.input.typed.count == 2)
@@ -1037,7 +1039,7 @@ final class FakeInput: TextInput {
         try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Done."))
         s.model.cancelProcessing()
         #expect(s.channel!.command()?.id == 1 && !s.model.isRecording && s.model.stage == nil)
-        #expect(s.input.typed == ["Done."] && s.model.status == .ready)
+        #expect(s.input.typed.isEmpty && s.model.recoveryText == "Done." && s.model.status == .ready, "no request of its own: offered")
         // Heartbeat expired: refresh to .off, never open the app.
         try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-60)))
         s.model.cancelProcessing()
@@ -1076,7 +1078,7 @@ final class FakeInput: TextInput {
         same.record()
         same.model.release()
         same.model.disappear()
-        try! same.channel!.publish(Self.alive(.done, resultID: 1, result: "Back in same field."))
+        try! same.channel!.publish(Self.alive(.done, resultID: 1, result: "Back in same field.").named(same.channel!.command()))
         same.model.appear()
         #expect(same.input.typed == ["Back in same field."] && same.model.recoveryText == nil && same.model.status == .ready)
 
@@ -1087,7 +1089,7 @@ final class FakeInput: TextInput {
         moved.model.release()
         moved.model.disappear()
         moved.input.id = UUID() // user switched to a different text field
-        try! moved.channel!.publish(Self.alive(.done, resultID: 1, result: "For the other field."))
+        try! moved.channel!.publish(Self.alive(.done, resultID: 1, result: "For the other field.").named(moved.channel!.command()))
         moved.model.appear()
         #expect(moved.input.typed == [] && moved.model.recoveryText == "For the other field." && moved.model.status == .ready)
     }
@@ -1101,7 +1103,7 @@ final class FakeInput: TextInput {
         s.model.appear()
         s.record()
         s.model.finish()
-        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Auto inserted on 2nd open.", command: s.channel!.command()?.id ?? 0))
+        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Auto inserted on 2nd open.").named(s.channel!.command()))
         await eventually { !s.input.typed.isEmpty }
         #expect(s.input.typed == ["Auto inserted on 2nd open."])
     }
@@ -1111,11 +1113,12 @@ final class FakeInput: TextInput {
         s.model.poll = .milliseconds(10)
         s.model.appear()
         s.model.appear() // once
-        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Typed."))
+        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Typed.").named(s.model.ask(s.channel!)))
         await eventually { !s.input.typed.isEmpty }
         #expect(s.input.typed == ["Typed."])
+        let asked = s.model.ask(s.channel!)
         s.model.disappear()
-        try! s.channel!.publish(Self.alive(.done, resultID: 2, result: "Not now."))
+        try! s.channel!.publish(Self.alive(.done, resultID: 2, result: "Not now.").named(asked))
         try? await Task.sleep(for: .milliseconds(50))
         #expect(s.input.typed == ["Typed."])
     }
