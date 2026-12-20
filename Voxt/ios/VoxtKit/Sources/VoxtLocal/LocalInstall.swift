@@ -436,7 +436,9 @@ public enum LocalInstall {
             let mine = generation
             LocalEngines.update { $0.cleanup = .loading }
             Thread.detachNewThread { [self] in
-                defer { lock.withLock { loadInFlight = false } }
+                // how the load ended, traced once the flag is down: a request that follows the trace may load again
+                var ended: String?
+                defer { lock.withLock { loadInFlight = false }; ended.map { CoreMLDecoder.trace?($0) } }
                 let current = { self.generation == mine && self.loaded?.models === models }
                 if let why = LocalInstall.problem(folder, LocalInstall.cleanParts) {
                     lock.withLock {
@@ -444,13 +446,13 @@ public enum LocalInstall {
                         cleanup = .unusable
                         LocalEngines.update { $0.cleanup = LocalReadiness.Model(problem: why) }
                     }
-                    CoreMLDecoder.trace?("4B not loaded: \(why)")
+                    ended = "4B not loaded: \(why)"
                     return
                 }
                 do {
                     let c = try LocalModels.cleanup(folder.appendingPathComponent(cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path)
                     guard lock.withLock({ cleanupFailure = nil; return current() }) else {
-                        CoreMLDecoder.trace?("4B load dropped: ended after a newer state"); return
+                        ended = "4B load dropped: ended after a newer state"; return
                     }
                     models.attach(c)
                     // the 4B may have been let go between the check and the attach: report only if still current
@@ -459,7 +461,7 @@ public enum LocalInstall {
                         cleanup = .attached
                         LocalEngines.update { $0.cleanup = .ready }
                         return true
-                    }) else { models.detach(); CoreMLDecoder.trace?("4B load dropped: ended after a newer state"); return }
+                    }) else { models.detach(); ended = "4B load dropped: ended after a newer state"; return }
                 } catch {
                     let reported = lock.withLock { () -> Bool in
                         let count = (cleanupFailure?.count ?? 0) + 1
@@ -469,7 +471,7 @@ public enum LocalInstall {
                         LocalEngines.update { $0.cleanup = .failed("\(error)", retryAt: Cache.retryAt(now(), count)) }
                         return true
                     }
-                    CoreMLDecoder.trace?("4B load failed: \(error)" + (reported ? "" : " (after a newer state: not reported)"))
+                    ended = "4B load failed: \(error)" + (reported ? "" : " (after a newer state: not reported)")
                 }
             }
         }
