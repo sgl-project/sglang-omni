@@ -485,21 +485,26 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private func startEngine(_ path: String) throws {
         do {
             try startInputTap()
-        } catch let error as NSError where error.code == Int(kAudioUnitErr_FormatNotSupported)
-            && (error.domain == "com.apple.coreaudio.avfaudio" || error.domain == NSOSStatusErrorDomain) {
-            report("engine_start", path, error)
-            // A reset can retain the previous route's audio graph. Try a fresh graph once.
+        } catch {
+            let e = error as NSError
+            let zeroFormat = error as? RecorderError == .noInput
+            guard zeroFormat || e.code == Int(kAudioUnitErr_FormatNotSupported)
+                && (e.domain == "com.apple.coreaudio.avfaudio" || e.domain == NSOSStatusErrorDomain) else {
+                report("engine_start", path, error)
+                throw error
+            }
+            report(zeroFormat ? "input_format" : "engine_start", path, error)
+            // An engine kept across a route change can still read the previous route's input format (0 Hz after a
+            // Bluetooth input goes, or one the new route rejects). Try a fresh graph once.
             rebuildEngineObserver()
             do {
                 try startInputTap()
             } catch {
-                trace?("mic_rebuild", ["ok": false, "domain": (error as NSError).domain, "code": (error as NSError).code])
+                let e = error as NSError
+                trace?("mic_rebuild", ["ok": false, "domain": e.domain, "code": e.code])
                 throw error
             }
             trace?("mic_rebuild", ["ok": true])
-        } catch {
-            report(error as? RecorderError == .noInput ? "input_format" : "engine_start", path, error)
-            throw error
         }
         trace?("mic_started", audioFields().merging(["path": path]) { $1 })
     }

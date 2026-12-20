@@ -387,7 +387,7 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
                 #expect(failed.first?["domain"] as? String == "test.audio" && failed.first?["code"] as? Int == -50)
             }
             #expect(failed.first?["in"] as? String == "BluetoothHFP" && failed.first?["node_rate"] as? Double == 48_000)
-            #expect(!trace.events().contains("mic_rebuild"), "only a format error rebuilds")
+            #expect(trace.events().contains("mic_rebuild") == (inject == 2), "only an invalid or unsupported input format rebuilds")
         }
     }
 
@@ -458,8 +458,22 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
             Issue.record("unexpected error: \(error)")
         }
         #expect(session.lock.withLock { session.activeObserverCount } == 0)
-        #expect(engine.rebuildCount == 0)
+        #expect(engine.rebuildCount == 1, "a zero input format gets one fresh engine, then gives up")
         #expect(session.lock.withLock { session.activeHistory } == [true, false])
+    }
+
+    /// After a Bluetooth input goes, the kept engine can read a 0 Hz input; a fresh engine reads the new route.
+    @Test func aZeroInputFormatRebuildsTheEngineOnce() async throws {
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        let trace = TraceLines()
+        recorder.trace = trace.sink
+        engine.errorUntilRebuild = RecorderError.noInput
+        try await recorder.hold { _ in }
+        #expect(engine.rebuildCount == 1 && engine.isRunning)
+        #expect(trace.fields("mic_failed").first?["stage"] as? String == "input_format")
+        #expect(trace.fields("mic_rebuild").first?["ok"] as? Bool == true)
+        recorder.release()
     }
 }
 
