@@ -230,13 +230,23 @@ int SocketData(mg_connection *connection, int bits, char *data, size_t length,
     return 0;
   } else {
   }
+  bool keep = false;
   try {
-    return socket->session->Handle(event) ? 1 : 0;
+    keep = socket->session->Handle(event);
   } catch (const std::exception &error) {
     // Note (Jiaxin Deng): log the type alone, never audio or text.
     std::cerr << "realtime session failed: " << typeid(error).name() << "\n";
-    return 0;
+    keep = false;
   }
+  if (!keep) {
+    // End the socket with a close frame, so the client sees a clean close
+    // rather than a dropped connection.
+    mg_lock_connection(connection);
+    mg_websocket_write(connection, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+    mg_unlock_connection(connection);
+  } else {
+  }
+  return keep ? 1 : 0;
 }
 
 void SocketClosed(const mg_connection *connection, void *) {
