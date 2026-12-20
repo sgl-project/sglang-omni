@@ -40,6 +40,8 @@ struct MeaningShapeTests {
         ("在 B 座三楼开会。", "在三楼开会。", "designator dropped: B"),
         ("Meet me at Gate B after lunch.", "Meet me at Gate D after lunch.", "value changed: D"),
         ("Meet me at Gate 5 after lunch.", "Meet me after lunch.", "designator dropped: 5"),
+        // 不用 run into the value excludes it: the roles swapped in the answer's own words.
+        ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，用PUT不用POST，可以吗？", "correction reversed: wrote PUT, said POST"),
         ("能不能把会议改到周四。", "把会议改到周四。", "question dropped"),
         ("这个接口是不是已经废弃了。", "这个接口已经废弃了。", "question dropped"),
         ("can you send me the file by Friday.", "Send the file by Friday.", "question dropped"),
@@ -63,6 +65,8 @@ struct MeaningShapeTests {
         ("明天下午三点不改成四点了，还是三点。", "明天下午3点不改成4点了，还是3点。"),
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST而非PUT，可以吗？"),
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，PUT不行，可以吗？"),
+        ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，不要PUT，可以吗？"),
+        ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，用POST不用PUT，可以吗？"),
         // A value taken back is no exclusion; neither is either-or, nor a plain word after "not".
         ("明天下午三点，不对，不是三点，是四点，会议室 B。", "明天下午4点，会议室B。"),
         ("不是 PUT 就是 POST，你定。", "PUT或POST，你定。"),
@@ -88,6 +92,13 @@ struct MeaningShapeTests {
     ])
     func kept(_ input: String, _ answer: String) {
         #expect(Self.why(input, answer) == nil)
+    }
+
+    /// 不要 / 不用 run into a value rules it out; set off by a comma it is still a correction cue.
+    @Test func dontRunIntoAValueExcludesIt() {
+        #expect(Correction.choices("用POST不用PUT").map(\.0) == ["POST"])
+        #expect(Correction.choices("八十，不要，八十五").map(\.0) == ["85"])
+        #expect(Correction.choices("三点，不，改成四点").map(\.0) == ["4"])
     }
 
     @Test func onlyAPlaceLetterIsADesignator() {

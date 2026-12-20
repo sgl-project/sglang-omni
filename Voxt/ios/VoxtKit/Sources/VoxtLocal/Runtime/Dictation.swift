@@ -366,7 +366,8 @@ enum Correction {
     /// A lone numeral counts before 点 (an hour: "三点，不，改成四点"); 一点 is mostly "a bit".
     static let value = AddedNumbers.re(#"\d+(?:\.\d+)?|(?:百分之)?["# + cn + #"]{2,}|百分之["# + cn + #"]|(?:十[一二]?|[二两三四五六七八九])(?=点)|(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{1,}(?![A-Za-z0-9_])"#)  // \b treats CJK as word characters
     static let forward = AddedNumbers.re(#"不对|错了|说错了?|我是说|应该是|更正|(?<![不别没])改成|不是[，,。.\s]|(?<!没有|还)不(?![到止少多超够过是对错改换变])|\bno\b|\bwait\b|\bsorry\b|\bactually\b|\bI mean\b|\bmake (?:that|it)\b|\bscratch that\b"#, [.caseInsensitive])
-    static let reverse = AddedNumbers.re(#"(?:而)?不是$|\bnot$|\brather than$|\binstead of$"#, [.caseInsensitive])
+    /// 不要 / 不用 run straight into the value excludes it too ("用POST不用PUT"), not a cue: "八十，不要，八十五" stays forward.
+    static let reverse = AddedNumbers.re(#"(?:而)?不是$|(?<![要])不(?:要|用)\s*(?:用|选|走)?$|\bnot$|\brather than$|\binstead of$"#, [.caseInsensitive])
     static let gap = 16
 
     /// The value a token stands for: an Int for numbers, the identifier itself otherwise.
