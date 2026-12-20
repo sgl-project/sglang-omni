@@ -30,6 +30,9 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.config import ResolvedAudioChunking
+from sglang_omni.models.nemotron3_5_asr.request_builders import (
+    make_nemotron3_5_asr_request_builder,
+)
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
@@ -62,7 +65,10 @@ from sglang_omni.serve.transcriptions import (
     build_transcription_generate_request,
     transcribe_audio_chunks,
 )
-from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
+from tests.unit_test.fixtures.pipeline_fakes import (
+    RecordingCoordinatorControlPlane,
+    make_stage_payload,
+)
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
 
 MODEL_FAMILIES = {"qwen3-omni": "code2wav"}
@@ -4647,6 +4653,42 @@ def test_transcription_endpoint_maps_unsupported_language_error_to_400() -> None
     assert response.status_code == 400
     assert "Unsupported language:" in response.json()["detail"]
     assert "Use a supported language code" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("temperature", 0.5),
+        ("prompt", "context"),
+        ("language", "zz-ZZ"),
+    ],
+)
+def test_nemotron_asr_invalid_transcription_params_return_400(
+    field: str, value: str | float, stream: bool
+) -> None:
+    """Nemotron returned 500 for invalid parameters before the first SSE event."""
+    model = "nvidia/nemotron-3.5-asr-streaming-0.6b"
+    audio = wav_bytes(0.5)
+    builder = make_nemotron3_5_asr_request_builder(prompt_dictionary={"en-US": 0})
+    with pytest.raises(ValueError) as raised:
+        builder(make_stage_payload(inputs=audio, params={field: value}))
+
+    detail = str(raised.value)
+    coordinator = FaultInjectingCoordinator("asr", error=detail, partial_output=False)
+    client = TestClient(create_app(Client(coordinator), model_name=model))
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": model, "stream": stream, field: value},
+        files={"file": ("sample.wav", audio, "audio/wav")},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == detail
+
+    _, _, submission = coordinator.control_plane.submitted[0]
+    assert submission.data.request.params[field] == value
+    assert submission.data.request.params["stream"] is stream
 
 
 @pytest.mark.parametrize(
