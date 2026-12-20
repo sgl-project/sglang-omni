@@ -200,8 +200,9 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	return res, nil
 }
 
-// caseWords are written so in a part of Chinese speech kept as
-// recognised, where a Latin word is a term ("post" is the HTTP verb).
+// caseWords are written so in a part of Chinese speech, cleaned or kept as
+// recognised, where a Latin word is a term ("post" is the HTTP verb): the
+// recogniser writes "改成post" and the 4B copies it.
 var caseWords = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "API", "URL", "PR", "iOS"}
 
 // rawCase is a part kept as recognised with the case of the user's terms
@@ -226,7 +227,7 @@ var takenBack = regexp.MustCompile(`不对|不是|错了|等等|说错|我是说
 // dictionary (F2, QUAL-01), or an error naming a term the part says and
 // the answer left out (translated, respelled or dropped): the part is
 // then kept as recognised. A term with a correction cue in the 50 bytes
-// after it may go.
+// after it may go. Chinese speech also gets the case of caseWords.
 func keptTerms(part, answer string, list []Term) (string, error) {
 	words := make([]string, 0, len(list))
 	for _, t := range list {
@@ -237,6 +238,9 @@ func keptTerms(part, answer string, list []Term) (string, error) {
 		if !word {
 			words = append(words, t.Term)
 		}
+	}
+	if isPredominantlyChinese(part) {
+		words = append(words, caseWords...)
 	}
 	return dict.FixCase(answer, words), nil
 }

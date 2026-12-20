@@ -129,11 +129,12 @@ func TestLocalNeverCallsTheProvider(t *testing.T) {
 
 // C2: a part kept as recognised gets the case of the user's terms back,
 // and of the HTTP verbs and acronyms in Chinese speech; English speech
-// keeps its common words, and a cleaned part gets only the terms' case (F2).
+// keeps its common words. A cleaned part gets the same case (F2): the
+// recogniser writes "改成post" and the 4B copies it.
 func TestLocalKeptPartRestoresTermCase(t *testing.T) {
-	for _, c := range []struct{ text, lang, want string }{
-		{"先用 post 再 put 到 github 的 api，然后提 pr。", "zh", "先用 POST 再 PUT 到 GitHub 的 API，然后提 PR。"},
-		{"please post it on github", "en", "please post it on GitHub"},
+	for _, c := range []struct{ text, lang, want, cleaned string }{
+		{"先用 post 再 put 到 github 的 api，然后提 pr。", "zh", "先用 POST 再 PUT 到 GitHub 的 API，然后提 PR。", "POST GitHub"},
+		{"please post it on github", "en", "please post it on GitHub", "post GitHub"},
 	} {
 		req := ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: c.lang, Feature: Feature{Cleanup: true}, Terms: []Term{{Term: "GitHub"}}}
 		prep, err := Prepare(context.Background(), req)
@@ -145,7 +146,7 @@ func TestLocalKeptPartRestoresTermCase(t *testing.T) {
 			t.Errorf("%q: %+v %v, want %q", c.text, res, err, c.want)
 		}
 		res, err = Finalize(context.Background(), FinalizeRequest{Request: req, Digest: prep.Digest, Answers: []LocalAnswer{{Text: "<output>post github</output>", FinishReason: llm.FinishStop}}})
-		if err != nil || res.Text != "post GitHub" {
+		if err != nil || res.Text != c.cleaned {
 			t.Errorf("cleaned %q: %+v %v", c.text, res, err)
 		}
 	}

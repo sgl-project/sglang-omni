@@ -1030,8 +1030,8 @@ struct NegatedChangeTests {
     }
 
     /// S1 on real models, through the Go core's prompt (main zh) and the release rules: the hold before 改成, the
-    /// excluded value and the closing 可以吗 stay, so the 4B's answer is adopted; a real self-correction still keeps
-    /// only the last value.
+    /// excluded value and the closing 可以吗 stay, so the 4B's answer is adopted, with POST and PUT in capitals where
+    /// the recogniser wrote "改成post"; a real self-correction still keeps only the last value.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
     func aHoldAndAClosingRequestForApprovalAreKept() async throws {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
@@ -1047,6 +1047,10 @@ struct NegatedChangeTests {
         for speech in ["先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，不是PUT，可以吗？", "先不要合并，改成 squash，可以吗？"] {
             let r = try await clean(speech)
             #expect(r.local?.source == "adopted" && r.text.hasPrefix("先") && r.text.hasSuffix("可以吗？"), "\(speech) -> \(r)")
+        }
+        for (speech, words) in [("先别发，改成post，不是put，可以吗？", ["POST", "PUT"]), ("这个ios的api改完提个pr，url发我。", ["iOS", "API", "PR", "URL"])] {
+            let r = try await clean(speech)
+            #expect(r.local?.source == "adopted" && words.allSatisfy(r.text.contains), "\(speech) -> \(r)")
         }
         let fixed = try await clean("明天下午三点，不，改成四点，会议室 B。")
         #expect(fixed.local?.source == "adopted" && !fixed.text.contains("三") && !fixed.text.contains("3"), "\(fixed)")
