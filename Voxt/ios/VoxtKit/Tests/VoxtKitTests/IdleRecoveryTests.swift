@@ -73,6 +73,30 @@ import Testing
         #expect(s.state.resultFor == "r3" && s.harness.recorder.heldCount == 3)
     }
 
+    /// A press cancelled while the microphone reopens, then the next press: the first one ending must not clear the
+    /// second one's start, or the stop sent before the second records is lost and that recording never ends.
+    @Test func aCancelledStartDoesNotLoseTheNextStartsStop() async throws {
+        let s = Setup()
+        await s.host.activate()
+        defer { s.host.end() }
+        s.harness.recorder.loseMicrophone()
+        await eventually { s.state.phase == .failed }
+        s.harness.recorder.gatesHold = true
+        try s.command(1, .start)
+        await eventually { s.harness.recorder.waitingHolds == 1 }
+        try s.command(2, .cancel)
+        try s.command(3, .start)
+        await eventually { s.harness.recorder.waitingHolds == 2 }
+        s.harness.recorder.openHold()  // the cancelled press ends first
+        await eventually { s.harness.recorder.heldCount == 1 }
+        await waitUntil { false }  // yields until the cancelled press's task has ended on the main actor
+        try s.command(4, .stop, .transcribe)  // before the second press records
+        s.harness.recorder.openHold()
+        await waitUntil { s.state.phase == .done }
+        await s.session.settled()
+        #expect(s.state.phase == .done && s.state.resultFor == "r3" && s.session.state != .recording)
+    }
+
     /// Voxt opened again after idle (its Open button, or the app's own foreground): it holds the microphone again and
     /// runs the press still within its deadline once, not a start the keyboard gave up on.
     @Test func openingVoxtAfterIdleHoldsTheMicrophoneAndRunsTheStillValidPress() async throws {

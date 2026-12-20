@@ -78,9 +78,23 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     private var lost: (@Sendable (Error?) -> Void)?
     var isHeld: Bool { heldCount > releases }
 
+    /// When set, each hold waits until openHold(), first come first served.
+    var gatesHold = false
+    private var holdWaiters: [CheckedContinuation<Void, Never>] = []
+    var waitingHolds: Int { lock.withLock { holdWaiters.count } }
+
+    func openHold() {
+        lock.withLock { holdWaiters.removeFirst() }.resume()
+    }
+
     func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {
         if let holdError {
             throw holdError
+        }
+        if gatesHold {
+            await withCheckedContinuation { continuation in
+                lock.withLock { holdWaiters.append(continuation) }
+            }
         }
         heldCount += 1
         lock.withLock { lost = onLost }

@@ -45,6 +45,8 @@ public final class DictationHost: ObservableObject {
     private var turningOn: Task<Void, Never>?
     private var activationGeneration: UInt = 0
     private var pendingStart: Task<Void, Never>?
+    /// Which start pendingStart is: a cancelled one ending later leaves a newer one in place.
+    private var startGeneration: UInt = 0
     private var pendingStopAfterStart = false
     /// The request (DictationCommand.request) the session is working for: the answer it gives is named for it.
     private var work: String?
@@ -331,9 +333,11 @@ public final class DictationHost: ObservableObject {
                 dropDeliveredResult()
                 state.message = ""
                 pendingStopAfterStart = false
+                startGeneration &+= 1
+                let generation = startGeneration
                 pendingStart = Task { [weak self] in
                     guard let self else { return }
-                    defer { self.pendingStart = nil }
+                    defer { if self.startGeneration == generation { self.pendingStart = nil } }
                     let reopens = !self.holding
                     if reopens {
                         do {
