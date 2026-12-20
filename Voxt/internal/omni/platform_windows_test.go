@@ -1,12 +1,17 @@
 package omni
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/omni/omnitest"
 )
 
 func TestPlatformEnvKernelCache(t *testing.T) {
@@ -16,21 +21,112 @@ func TestPlatformEnvKernelCache(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "mlx.dll"), []byte("one build"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stale := filepath.Join(cache, "Voxt", "mlx-kernels", "another-build")
-	if err := os.MkdirAll(stale, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env := platformEnv(nil, filepath.Join(bin, "qwen3_asr_server.exe"))
+	server := filepath.Join(bin, "qwen3_asr_server.exe")
+	env := platformEnv(nil, server)
 	root := filepath.Join(cache, "Voxt", "mlx-kernels") + string(filepath.Separator)
 	if len(env) != 1 || !strings.HasPrefix(env[0], "MLX_PTX_CACHE_DIR="+root) {
 		t.Fatalf("env %q", env)
 	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Errorf("another build's kernels kept: %v", err)
+	current := strings.TrimPrefix(env[0], "MLX_PTX_CACHE_DIR=")
+	install := strings.SplitN(filepath.Base(current), "-", 2)[0]
+	older := filepath.Join(root, install+"-older-build")
+	other := filepath.Join(root, "0badc0de-another-install")
+	for _, d := range []string{older, other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if env := platformEnv(nil, server); len(env) != 1 || env[0] != "MLX_PTX_CACHE_DIR="+current {
+		t.Fatalf("same build, env %q", env)
+	}
+	if _, err := os.Stat(older); !os.IsNotExist(err) {
+		t.Errorf("an older build's kernels kept: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("another install's kernels removed: %v", err)
 	}
 	if env := platformEnv([]string{"mlx_ptx_cache_dir=C:\\mine"}, bin); env != nil {
 		t.Errorf("overrode the user's folder: %q", env)
 	}
+}
+
+// TestShortPath: a folder named in a script the ANSI code page lacks
+// reaches the servers as its ASCII 8.3 name.
+func TestShortPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "\u0e01\u0e02")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skipNo83(t, dir)
+	short := shortPath(dir)
+	if !isASCII(short) || !sameFile(t, short, dir) {
+		t.Errorf("shortPath(%q) = %q", dir, short)
+	}
+	if ascii := t.TempDir(); shortPath(ascii) != ascii {
+		t.Errorf("an ASCII path changed: %q", shortPath(ascii))
+	}
+}
+
+// TestLaunchNonASCIIModel: the launch passes the model folder's ASCII
+// name.
+func TestLaunchNonASCIIModel(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, nil)
+	dir := filepath.Join(t.TempDir(), "\u0e01", ASRFast)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skipNo83(t, dir)
+	a, err := NewASR(f.rt, ASRFast, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm", SampleRate: 16000}); err != nil {
+		t.Fatal(err)
+	}
+	launches := f.records("launch")
+	if len(launches) != 1 {
+		t.Fatalf("%d launches", len(launches))
+	}
+	args := launches[0].Args
+	for i, a := range args {
+		if a == "--model-directory" && i+1 < len(args) {
+			if got := args[i+1]; !isASCII(got) || !sameFile(t, got, dir) {
+				t.Errorf("--model-directory %q", got)
+			}
+			return
+		}
+	}
+	t.Errorf("no --model-directory in %q", args)
+}
+
+// skipNo83 skips a test on a volume that makes no 8.3 names (fsutil
+// 8dot3name), where dir keeps its own.
+func skipNo83(t *testing.T, dir string) {
+	t.Helper()
+	u, _ := syscall.UTF16FromString(dir)
+	buf := make([]uint16, len(u))
+	if n, err := syscall.GetShortPathName(&u[0], &buf[0], uint32(len(buf))); err != nil || syscall.UTF16ToString(buf[:n]) == dir {
+		t.Skip("no 8.3 names on this volume")
+	}
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func sameFile(t *testing.T, a, b string) bool {
+	t.Helper()
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // TestRunsOnWindows: Windows offers only what qwen3_asr_server serves.

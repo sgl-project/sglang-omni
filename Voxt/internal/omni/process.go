@@ -61,7 +61,7 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 		return nil, nil, fmt.Errorf("no model directory %s", dir)
 	}
 	args := []string{"--supervised", "--host", "127.0.0.1", "--port", "0",
-		"--model-directory", dir, "--startup-timeout-s", ftoa(cfg.StartTimeout.Seconds())}
+		"--model-directory", shortPath(dir), "--startup-timeout-s", ftoa(cfg.StartTimeout.Seconds())}
 	bin := cfg.Binary
 	if spec.Binary != "" {
 		// A runtime without Silero's copy (built before it, or sglang's
@@ -76,13 +76,13 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	}
 	args = append(args, spec.launchArgs(cacheLimit)...)
 	if draft != "" {
-		args = append(args, "--draft-model-path", draft)
+		args = append(args, "--draft-model-path", shortPath(draft))
 		if spec.Kind == kindQwen3ASR {
 			// Qwen3-ASR's 8-bit drafts matched bf16 on the eval set (#3874).
 			args = append(args, "--draft-bits", "8")
 		}
 	}
-	cmd := exec.Command(bin, args...)
+	cmd := exec.Command(shortPath(bin), args...)
 	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -251,7 +251,7 @@ func serverEnv(env []string, binary string) []string {
 func knowsCacheLimit(cfg Config) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cfg.Binary, "--model-kind", kindQwen3ASR,
+	cmd := exec.CommandContext(ctx, shortPath(cfg.Binary), "--model-kind", kindQwen3ASR,
 		"--model-directory", os.DevNull, "--cache-limit-mb", "-2")
 	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
 	out, _ := cmd.CombinedOutput()

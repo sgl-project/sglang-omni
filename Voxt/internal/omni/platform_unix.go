@@ -12,6 +12,9 @@ const DefaultStartTimeout = 180 * time.Second
 // nothing.
 func platformEnv(env []string, binary string) []string { return nil }
 
+// shortPath is p: the servers take paths in UTF-8.
+func shortPath(p string) string { return p }
+
 // Runs reports whether this platform's runtime serves model id: every
 // model.
 func Runs(id string) bool { return true }

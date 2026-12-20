@@ -5,15 +5,17 @@
 # plus scripts/mlx-patches-windows. cuDNN is needed to build MLX but is not shipped.
 #
 #   build_runtime_windows.ps1 -Output <dir> [-Work <dir>] [-CudnnDir <dir>]
-#                             [-CudaArchitectures "75-real;86-real;89-real;120a-real"]
+#                             [-CudaArchitectures "75-real;86-real;89-real;120a-real;75-virtual"]
 #
+# Note (Jiaxin Deng): SASS for the GeForce generations; compute_75 PTX lets the driver
+# compile the rest (sm_80, sm_90, later GPUs) on their first run.
 # Needs Visual Studio 2022 or later (C++), the CUDA Toolkit 13 ($env:CUDA_PATH), CMake,
 # Ninja and Git on PATH. Without -CudnnDir the cuDNN archive is downloaded.
 param(
   [Parameter(Mandatory = $true)][string]$Output,
   [string]$Work = "",
   [string]$CudnnDir = "",
-  [string]$CudaArchitectures = "75-real;86-real;89-real;120a-real"
+  [string]$CudaArchitectures = "75-real;86-real;89-real;120a-real;75-virtual"
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
