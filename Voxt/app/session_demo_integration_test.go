@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -37,7 +38,7 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 	host.sessionCardUI.langOpen = true
 	host.sessionCardUI.quotesOpen = map[int]bool{99: true}
 	host.sessionMemory = sessionOverlayLayoutMemory{LiveID: "stale", LiveWidth: 999, StreamHeight: 99}
-	host.sessionMeasurements[liveTextKey("stale")] = ovMeasured{w: 99, h: 99}
+	host.sessionMeasurements[liveTextKey("stale", "")] = ovMeasured{w: 99, h: 99}
 	host.sessionLayout.Width = 999
 	initial := host.selected
 	host.selectMeetingFixture(1)
@@ -137,8 +138,18 @@ func TestSessionOverlayDemoMatchesProduction(t *testing.T) {
 				t.Fatal(err)
 			}
 			selectMeetingDemoFixture(t, host, "en/"+name)
-			if !reflect.DeepEqual(*generated, host.sessionState) {
-				t.Fatal("JSON round trip changed the production DTO")
+			// The fixture was written with macOS-rendered texts; compare
+			// platform-neutralized JSON on every platform.
+			if data, err := json.Marshal(host.sessionState); err != nil {
+				t.Fatal(err)
+			} else {
+				normalized := *generated
+				if err := json.Unmarshal([]byte(platformText(string(data))), &host.sessionState); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(normalized, host.sessionState) {
+					t.Fatal("JSON round trip changed the production DTO")
+				}
 			}
 			a.measureHook = nil
 			a.ov.live.id, a.ov.live.w = "", 0

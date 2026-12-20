@@ -25,6 +25,7 @@ type settingsStorageUsageViewState struct {
 }
 
 type settingsStorageViewState struct {
+	Transfer             *settingsTransferViewState      `json:"transfer,omitempty"`
 	ImportKeptName       string                          // the replaced library's file name after an import
 	DataDirectory        string                          `json:"data_directory"`
 	DataPath             string                          `json:"data_path"`

@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, TypeAdapter
 
 from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
 from benchmarks.dataset.seedtts import load_seedtts_samples
-from benchmarks.eval.benchmark_tts_seedtts import DEFAULT_MAX_NEW_TOKENS
+from benchmarks.tasks.tts_seedtts import DEFAULT_MAX_NEW_TOKENS
 from sglang_omni.serve.protocol import (
     CreateSpeechRequest,
     SpeechReference,

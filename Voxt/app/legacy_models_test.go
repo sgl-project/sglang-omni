@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,4 +83,112 @@ func TestLegacyLocalSpeech(t *testing.T) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestLinkModelFilesPreservesSharedBlob(t *testing.T) {
+	t.Run("reuses shared blob when source is symlink", func(t *testing.T) {
+		hub := t.TempDir()
+		rev := "0123456789abcdef0123456789abcdef01234567"
+		otherRev := "fedcba9876543210fedcba9876543210fedcba98"
+		content := []byte("shared-model-weights-data")
+		sum := sha256.Sum256(content)
+		digest := hex.EncodeToString(sum[:])
+
+		mod := models.Model{
+			ID:       "asr.shared",
+			Repo:     "owner/shared",
+			Revision: rev,
+			Files: []models.File{
+				{Path: "weights.npz", Size: int64(len(content)), SHA256: digest, LFS: true},
+			},
+		}
+
+		dst := models.SnapshotDir(hub, mod, rev)
+		repoDir := filepath.Dir(filepath.Dir(dst))
+		blob := filepath.Join(repoDir, "blobs", digest)
+		if err := os.MkdirAll(filepath.Dir(blob), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(blob, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		blobBefore, err := os.Stat(blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		otherFile := filepath.Join(models.SnapshotDir(hub, mod, otherRev), "weights.npz")
+		if err := os.MkdirAll(filepath.Dir(otherFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(blob, otherFile); err != nil {
+			t.Skipf("symlinks unavailable on this host: %v", err)
+		}
+
+		src := t.TempDir()
+		legacyLink := filepath.Join(src, "weights.npz")
+		if err := os.Symlink(blob, legacyLink); err != nil {
+			t.Skipf("symlinks unavailable on this host: %v", err)
+		}
+
+		if _, err := linkModelFiles(src, dst, mod); err != nil {
+			t.Fatalf("linkModelFiles: %v", err)
+		}
+
+		lstat, err := os.Lstat(blob)
+		if err != nil {
+			t.Fatalf("blob disappeared: %v", err)
+		}
+		if lstat.Mode()&fs.ModeSymlink != 0 || !os.SameFile(blobBefore, lstat) {
+			t.Fatalf("shared blob was replaced or turned into symlink: mode=%v sameFile=%v", lstat.Mode(), os.SameFile(blobBefore, lstat))
+		}
+		if got, err := os.ReadFile(otherFile); err != nil || string(got) != string(content) {
+			t.Fatalf("other snapshot damaged: got=%q err=%v", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dst, "weights.npz")); err != nil || string(got) != string(content) {
+			t.Fatalf("imported snapshot mismatch: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("failed import keeps existing shared blob intact", func(t *testing.T) {
+		hub := t.TempDir()
+		rev := "0123456789abcdef0123456789abcdef01234567"
+		content := []byte("existing-shared-blob")
+		sum := sha256.Sum256(content)
+		digest := hex.EncodeToString(sum[:])
+
+		mod := models.Model{
+			ID:       "asr.fail",
+			Repo:     "owner/fail",
+			Revision: rev,
+			Files: []models.File{
+				{Path: "missing.bin", Size: 10, SHA256: digest, LFS: true},
+			},
+		}
+
+		dst := models.SnapshotDir(hub, mod, rev)
+		repoDir := filepath.Dir(filepath.Dir(dst))
+		blob := filepath.Join(repoDir, "blobs", digest)
+		if err := os.MkdirAll(filepath.Dir(blob), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(blob, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		blobBefore, err := os.Stat(blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := linkModelFiles(t.TempDir(), dst, mod); err == nil {
+			t.Fatal("expected error for missing source file")
+		}
+		blobAfter, err := os.Stat(blob)
+		if err != nil || !os.SameFile(blobBefore, blobAfter) {
+			t.Fatalf("existing blob lost or replaced on failed import: err=%v", err)
+		}
+		if got, err := os.ReadFile(blob); err != nil || string(got) != string(content) {
+			t.Fatalf("existing blob contents changed: got=%q err=%v", got, err)
+		}
+	})
 }

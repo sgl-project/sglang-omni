@@ -22,7 +22,7 @@
     "starting": false,
     "status_text": "会议进行中",
     "elapsed_text": "1:05:02",
-    "mode_title": "字幕",
+    "mode_title": "仅系统音频",
     "mode_hint": "仅系统音频",
     "finishing_text": "正在结束会议…",
     "problem_key": "",
@@ -43,6 +43,7 @@
       {
         "key": "segment-mic",
         "who": "你",
+        "speaker_id": "me",
         "text": "First part",
         "me": true,
         "live": false,
@@ -52,6 +53,7 @@
       {
         "key": "segment-system",
         "who": "说话人 1",
+        "speaker_id": "s1",
         "text": "A complete answer.",
         "me": false,
         "live": false,
@@ -61,6 +63,7 @@
       {
         "key": "live/mic",
         "who": "你",
+        "speaker_id": "me",
         "text": "still listening",
         "me": true,
         "live": true,
@@ -70,6 +73,7 @@
       {
         "key": "live/system",
         "who": "对方",
+        "speaker_id": "",
         "text": "system live",
         "me": false,
         "live": true,
@@ -85,10 +89,16 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "translate",
+        "title": "实时翻译",
+        "hint": "每句附上译文",
+        "selected": false
+      },
+      {
+        "id": "captions",
         "title": "字幕",
-        "hint": "仅系统音频",
-        "selected": true
+        "hint": "字幕条，原文和译文，像屏幕上的字幕",
+        "selected": false
       },
       {
         "id": "recording",
@@ -98,12 +108,6 @@
       }
     ],
     "more_items": [
-      {
-        "id": "translate",
-        "label": "实时翻译",
-        "selected": false,
-        "danger": false
-      },
       {
         "id": "cancel",
         "label": "取消会议",

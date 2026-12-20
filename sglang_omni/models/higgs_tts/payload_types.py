@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Per-request pipeline state for Higgs TTS.
 
-Carried between stages via :class:`sglang_omni.proto.StagePayload.data`.
+Carried between stages via sglang_omni.proto.StagePayload.data.
 """
 
 from __future__ import annotations

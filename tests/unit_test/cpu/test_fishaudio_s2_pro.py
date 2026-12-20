@@ -16,7 +16,7 @@ from sglang_omni.models.fishaudio_s2_pro import engine_builder as engine_builder
 from sglang_omni.models.fishaudio_s2_pro.engine_builder import FishS2ProEngineBuilder
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic.audio_decoder import (  # noqa: E501
     FishQwen3AudioDecoder,
-    cpu_kvcache_attention,
+    sdpa_kvcache_attention,
 )
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic.configuration import (  # noqa: E501
     FishQwen3AudioDecoderConfig,
@@ -134,7 +134,7 @@ def test_cpu_fast_ar_attention_matches_written_out_attention() -> None:
         k = torch.randn(batch_size, 1, NUM_KV_HEADS, HEAD_DIM)
         v = torch.randn(batch_size, 1, NUM_KV_HEADS, HEAD_DIM)
 
-        output = cpu_kvcache_attention(
+        output = sdpa_kvcache_attention(
             q=q,
             k_cache=k_cache,
             v_cache=v_cache,
@@ -162,15 +162,15 @@ def test_cpu_fast_ar_attention_rejects_what_it_cannot_serve() -> None:
     v_cache = torch.zeros(1, NUM_CODEBOOKS + 1, NUM_KV_HEADS, HEAD_DIM)
 
     with pytest.raises(ValueError, match="requires k and v"):
-        cpu_kvcache_attention(
+        sdpa_kvcache_attention(
             q=q, k_cache=k_cache, v_cache=v_cache, k=None, v=None, cache_position=0
         )
     with pytest.raises(ValueError, match="requires cache_position"):
-        cpu_kvcache_attention(
+        sdpa_kvcache_attention(
             q=q, k_cache=k_cache, v_cache=v_cache, k=k, v=k, cache_position=-1
         )
     with pytest.raises(ValueError, match="single-token query"):
-        cpu_kvcache_attention(
+        sdpa_kvcache_attention(
             q=torch.randn(1, 2, NUM_HEADS, HEAD_DIM),
             k_cache=k_cache,
             v_cache=v_cache,

@@ -86,9 +86,10 @@ type sessionState struct {
 	// restores the chosen one's (session_slots.go, #4005). slotSeq is the
 	// last id given. emptyCard: the current session has no card and
 	// shows the empty one, until it is closed.
-	slot, slotSeq int
-	slots         []parkedSlot
-	emptyCard     bool
+	slot, slotSeq    int
+	clearingSessions bool
+	slots            []parkedSlot
+	emptyCard        bool
 	// slotPin: where a switch found the card window, kept for the next one.
 	slotPin *mygo.Rectangle
 	// renaming: session renameID's title is being typed on the session
@@ -135,6 +136,9 @@ type sessionState struct {
 
 // answerCard is the answer card's state (overlay_card.go draws it).
 type answerCard struct {
+	// A fallback result shown instead of pasting stays outside the session,
+	// even if the user changes the card preference while it is open.
+	temporary  bool
 	open       bool
 	id         string // the session whose result it shows
 	conv       string // the first session of its conversation (store.Entry.Conversation)
@@ -143,6 +147,7 @@ type answerCard struct {
 	highlights []dict.Span
 	title      string // Rewrite's answer title ("" for none)
 	target     proto.App
+	taskField  string
 	inserting  bool   // Insert pastes: the card is hidden meanwhile (Voxt's)
 	msg        string // a line under the text: why Insert, or another language, did not work
 	// why says why the result is in the card and not in place (Insert's
@@ -332,7 +337,9 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		a.historyChanged() // a try keeps nothing, but the pages may show it
 		return
 	}
-	a.titleSession(s)
+	if !s.Task {
+		a.titleSession(s)
+	}
 	if a.prefs.General.CopyResult && s.Card && s.Result != "" && s.State != session.Failed {
 		a.copyRecent(s.Result, false) // tray.go: the clipboard keeps each result
 	}
@@ -393,11 +400,24 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		// One short line: a notice is one line, cut past NoticeW2.
 		copied = &sessionNotice{text: i18n.T("Not inserted. Copied: press ⌘V to paste."), warn: true, over: back}
 	}
-	if s.ID != "" && a.followUp != "" && !s.Card {
+	if s.ID != "" && a.followUp != "" && !s.Card && !s.Task {
 		a.followUp = "" // a follow-up that ended without an answer: the card keeps the last one
 	}
 	if s.Note && s.State == session.Done && s.Result != "" {
 		a.loadNotes() // notes_page.go: the page shows it
+	}
+	if s.Task && s.State == session.Done && s.Result != "" {
+		if s.ID != "" && s.ID == a.panel.micSession {
+			if a.tasks.to == "" && a.tasks.spoken {
+				s.Target, s.TaskField = a.tasks.target, a.tasks.field
+			} else if item := a.task(a.tasks.heardFor); item != nil {
+				s.Target, s.TaskField = item.target, item.field
+				if a.tasks.to == item.id && a.tasks.spoken {
+					s.Target, s.TaskField = a.tasks.target, a.tasks.field
+				}
+			}
+		}
+		a.taskSpoken(s.Result, s.Selection, s.Target, s.TaskField, a.tasks.heardFor) // tasks_controller.go: the user checks it first
 	}
 	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {
 		text, more, action := sessionProblemText(p)

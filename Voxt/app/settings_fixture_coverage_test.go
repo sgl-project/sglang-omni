@@ -58,6 +58,9 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	knownSections := map[string]bool{}
 	var expectedIDs, actualIDs []string
 	for _, section := range sections {
+		if section.id == "tasks" && sectionID != "tasks" && sectionID != "experimental" {
+			continue
+		}
 		knownSections[section.id] = true
 		expectedIDs = append(expectedIDs, section.id)
 	}
@@ -76,7 +79,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
-		"experimental": state.Experimental != nil, "about": state.About != nil,
+		"tasks": state.Tasks != nil, "experimental": state.Experimental != nil, "about": state.About != nil,
 	}
 	for id, present := range sectionStates {
 		if want := id == sectionID; present != want {
@@ -299,7 +302,7 @@ func checkSettingsExperimentalFixtures(t *testing.T, locale string, fixtures map
 	if len(experimental.Sessions) != 1 {
 		t.Fatalf("%s: experimental fixture has %d session rows, want Next session only", locale, len(experimental.Sessions))
 	}
-	if next := experimental.Sessions[0]; next.Slot != 3 || next.Title != translator.T("Next session") || next.Recorder.DisplayedKeys != "⌥Tab" {
+	if next := experimental.Sessions[0]; next.Slot != 3 || next.Title != translator.T("Next session") || next.Recorder.DisplayedKeys != platformText("⌥Tab") {
 		t.Errorf("%s: next-session row is %+v", locale, next)
 	}
 }
@@ -418,6 +421,18 @@ func checkSettingsMeetingAndPromptFixtures(t *testing.T, locale string, fixtures
 	}
 	if !normal.CorrectionStyleResetDisabled {
 		t.Errorf("%s: the default correction style should disable Reset", locale)
+	}
+	liveSpeakers := requireSettingsFixture(t, locale, fixtures, "meeting-settings-live-speakers").MeetingSettings
+	if !liveSpeakers.LiveSpeakers || !liveSpeakers.SpeakerReady || liveSpeakers.ASRDisabled || liveSpeakers.ASRSelected != "Fixture Speech Two" {
+		t.Errorf("%s: live speaker fixture replaced the selected ASR", locale)
+	}
+	downloading := requireSettingsFixture(t, locale, fixtures, "meeting-speakers-downloading").MeetingSettings
+	if !downloading.SpeakerDownloading || downloading.SpeakerReady || downloading.SpeakerProgress != 42 {
+		t.Errorf("%s: speaker download status missing", locale)
+	}
+	failed := requireSettingsFixture(t, locale, fixtures, "meeting-speakers-download-failed").MeetingSettings
+	if !failed.SpeakerFailed || failed.SpeakerReady || failed.SpeakerDownloading {
+		t.Errorf("%s: speaker retry status missing", locale)
 	}
 	customCorrection := requireSettingsFixture(t, locale, fixtures, "meeting-settings-custom-style").MeetingSettings
 	if customCorrection.CorrectionStyleResetDisabled || customCorrection.CorrectionStyle == "" {

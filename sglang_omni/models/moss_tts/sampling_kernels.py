@@ -302,7 +302,7 @@ def sample_seeded_fused(
 ) -> torch.Tensor:
     """Single-kernel seeded sampler for vocab <= 2048.
 
-    Numerically equivalent to :func:`sample_seeded_branchless` rather than bit
+    Numerically equivalent to sample_seeded_branchless rather than bit
     identical by construction: the in-kernel softmax and cumsum reduce in a
     different order than aten, so at an exact nucleus boundary the kept set may
     differ by the boundary token. The tie order (input order), the greedy and
