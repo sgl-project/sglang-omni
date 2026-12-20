@@ -258,10 +258,16 @@ public final class DictationChannel: @unchecked Sendable {
         let file = requestFile(pending.request)
         try FileManager.default.createDirectory(at: requestsURL, withIntermediateDirectories: true)
         try write(pending, to: file)
-        for other in requestFiles() where other.lastPathComponent != file.lastPathComponent {
+        beforePrune?()
+        // Only strictly older records go: a keyboard that wrote earlier but prunes later must not remove a newer press.
+        let written = modified(file)
+        for other in requestFiles() where modified(other) < written {
             try? FileManager.default.removeItem(at: other)  // gone already: another keyboard took or superseded it
         }
     }
+
+    /// Tests only: runs inside setPendingRequest between the write and the prune, so a test can put another keyboard's press there.
+    var beforePrune: (() -> Void)?
 
     /// The newest pending request.
     public func pendingRequest() -> PendingRequest? {

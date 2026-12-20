@@ -96,4 +96,18 @@ import Testing
         #expect(new.pendingRequest()?.request == b)
         #expect(new.takePendingRequest(b) && !old.takePendingRequest(b))
     }
+
+    /// Two keyboards press at once: A writes its record and pauses before pruning, B writes and prunes, then A prunes.
+    /// A must not remove B, the newer press, which is claimable exactly once.
+    @Test func anOlderPressPruningLateKeepsTheNewerRequest() throws {
+        let dir = scratchDirectory()
+        let older = DictationChannel(directory: dir, name: "voxt.tests.\(UUID().uuidString)")
+        let newer = DictationChannel(directory: dir, name: older.name)
+        let a = UUID().uuidString, b = UUID().uuidString
+        older.beforePrune = { try? newer.setPendingRequest(PendingRequest(request: b, session: nil, document: nil)) }
+        try older.setPendingRequest(PendingRequest(request: a, session: nil, document: nil))
+        older.beforePrune = nil
+        #expect(older.pendingRequest()?.request == b)
+        #expect(newer.takePendingRequest(b) && !older.takePendingRequest(b) && !newer.takePendingRequest(b))
+    }
 }
