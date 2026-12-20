@@ -74,10 +74,10 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     var holdError: Error?
     private(set) var heldCount = 0
     private(set) var releases = 0
-    private var lost: (@Sendable () -> Void)?
+    private var lost: (@Sendable (Error?) -> Void)?
     var isHeld: Bool { heldCount > releases }
 
-    func hold(onLost: @escaping @Sendable () -> Void) async throws {
+    func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {
         if let holdError {
             throw holdError
         }
@@ -87,9 +87,9 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
 
     func release() { releases += 1 }
 
-    func loseMicrophone() {
+    func loseMicrophone(_ error: Error? = nil) {
         let cb = lock.withLock { lost }
-        cb?()
+        cb?(error)
     }
 }
 
@@ -206,6 +206,15 @@ extension VoiceSession {
 func waitUntil(_ done: () -> Bool) async {
     for _ in 0..<10_000 where !done() {
         await Task.yield()
+    }
+}
+
+/// Waits for done() however long a busy machine takes: there is no deadline to miss, and the suite's
+/// time limit bounds a run where it never holds. The 1 ms pause only keeps the loop from spinning.
+@MainActor
+func eventually(_ done: () -> Bool) async {
+    while !done() && !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(1))
     }
 }
 

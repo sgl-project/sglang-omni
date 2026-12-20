@@ -16,6 +16,8 @@ public final class AppModel: ObservableObject {
         }
         didSet {
             guard settings != oldValue else { return }
+            snapshot.current = settings
+            if settings.speech != oldValue.speech { LocalEngines.preload(settings.speech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
                 try? channel?.setLanguage(settings.general.language)
                 languages.sort { $0.displayName(chinese: showsChinese) < $1.displayName(chinese: showsChinese) }
@@ -45,6 +47,8 @@ public final class AppModel: ObservableObject {
     private let retrying: VoiceSession
     private var pendingSave: Task<Void, Never>?
     private let saveDelay: Duration
+    /// The settings for LocalSwitchCore, which answers off the main actor.
+    private let snapshot: SettingsSnapshot
 
     public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder & MicrophoneHolder, directory: URL,
                 saveDelay: Duration = .milliseconds(500), channel: DictationChannel? = nil,
@@ -61,8 +65,13 @@ public final class AppModel: ObservableObject {
         UILanguage.current = loaded.general.language
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
+        let snapshot = SettingsSnapshot(loaded)
+        self.snapshot = snapshot
+        // Dictation runs on the local models only while the settings choose them (engine .local).
+        let routed: CoreService = (core as? CoreService & LocalProcessing)
+            .map { LocalSwitchCore(base: $0, settings: { snapshot.current }) } ?? core
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
-        var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
+        var env = SessionEnvironment(core: routed, recorder: recorder, keys: keys, history: historyStore,
                                      speech: SessionEnvironment.speechEngine(core: core, scratch: scratch),
                                      microphoneAllowed: microphoneAllowed)
         env.takes = takes
@@ -77,6 +86,12 @@ public final class AppModel: ObservableObject {
             DictationHost(channel: $0, session: keyboard, microphone: recorder, microphoneAllowed: microphoneAllowed,
                           describe: { $0.message })
         }
+        // AU2: the microphone's stage diagnostics go to the keyboard session's event file, in order, on the main thread
+        if let mic = recorder as? MicRecorder, let host = dictation {
+            mic.trace = { [weak host] event, fields in
+                DispatchQueue.main.async { MainActor.assumeIsolated { host?.audioEvent(event, fields) } }
+            }
+        }
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
         retrying.settings = session.settings
@@ -84,6 +99,7 @@ public final class AppModel: ObservableObject {
         keyboard.onHistoryChange = session.onHistoryChange
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
+        LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone
@@ -96,7 +112,7 @@ public final class AppModel: ObservableObject {
             return AppModel(
                 core: VoxtCore(),
                 keys: KeychainStore(),
-                recorder: FileAudioRecorder(url: URL(fileURLWithPath: testAudioPath)),
+                recorder: FileAudioRecorder(paths: testAudioPath),
                 directory: support,
                 channel: DictationChannel.shared(),
                 microphoneAllowed: { true }
@@ -109,10 +125,26 @@ public final class AppModel: ObservableObject {
 
     /// The app came to the screen: turns the keyboard's session on when the
     /// user opted into Ready when Voxt opens in Settings → Voxt keyboard.
+    /// Back in the foreground: load the local models an idle release let go (MEM-01), so the first dictation after it
+    /// does not pay the load, and ready the keyboard.
+    public func cameToForeground() async {
+        LocalEngines.preload(settings.speech, busy: dictating)
+        await readyKeyboard()
+    }
+
+    /// A take is recording or being processed, in the app or from the keyboard.
+    /// M2: the system warned of low memory: the local models let go of the 4B first, never under a take.
+    public func memoryWarning() { LocalEngines.memoryWarning(busy: dictating) }
+
+    var dictating: Bool { session.isBusy || retrying.isBusy || dictation?.isBusy == true }
+
     public func readyKeyboard() async {
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
     }
+
+    /// Try again after the local models failed to load.
+    func retryLocalModels() { LocalEngines.retry(settings.speech) }
 
     /// Turns the keyboard's session off and disables auto-ready on future
     /// foreground launches until the user enables it again.

@@ -4,7 +4,7 @@ import Testing
 @testable import VoxtKeyboard
 @testable import VoxtKit
 
-@Suite struct DictationChannelTests {
+@Suite(.timeLimit(.minutes(1))) struct DictationChannelTests {
     @Test func anOlderStateHasNoSavedTake() throws {
         let old = #"{"phase":"failed","feature":"translate","level":0,"result":"","resultID":2,"message":"offline","command":7,"aliveUntil":0}"#
         let state = try JSONDecoder().decode(DictationState.self, from: Data(old.utf8))
@@ -64,14 +64,14 @@ import Testing
         let count = Count()
         let observation = channel.observe(.state) { count.value += 1 }
         try channel.publish(DictationState(phase: .ready))
-        await waitUntil(seconds: 2) { count.value > 0 }
+        await eventually { count.value > 0 }
         #expect(count.value == 1)
         withExtendedLifetime(observation) {}
     }
 }
 
 @MainActor
-@Suite struct DictationHostTests {
+@Suite(.timeLimit(.minutes(1))) struct DictationHostTests {
     @MainActor
     struct Setup {
         let harness: Harness
@@ -337,12 +337,16 @@ import Testing
         #expect(!denied.host.active && denied.state.phase == .off && denied.state.message == "problem: microphoneDenied")
 
         let broken = Setup()
-        broken.harness.recorder.holdError = RecorderError.noInput
-        await broken.host.activate()
-        #expect(!broken.host.active && broken.state.message.hasPrefix("problem: other"))
         broken.harness.recorder.holdError = RecorderError.microphoneDenied
         await broken.host.activate()
-        #expect(broken.state.message == "problem: microphoneDenied")
+        #expect(!broken.host.active && broken.state.message == "problem: microphoneDenied")
+        // APP-04: a call holding the microphone says so, and the next activation after it ends works.
+        broken.harness.recorder.holdError = NSError(domain: NSOSStatusErrorDomain, code: 561_017_449)
+        await broken.host.activate()
+        #expect(!broken.host.active && broken.state.message == "problem: microphoneInUse")
+        broken.harness.recorder.holdError = nil
+        await broken.host.activate()
+        #expect(broken.host.active)
         #expect(await !broken.host.open(URL(string: "voxt://other")!))
     }
 
@@ -366,12 +370,35 @@ import Testing
         #expect(s.state.phase == .off && s.state.message == "")
     }
 
-    @Test func losingTheMicrophoneEndsIt() async throws {
+    /// AU2: a microphone that does not start, at turning on or lost later, leaves ready for the retry prompt (never the
+    /// system's error) and stays on, so the keyboard's tap tries again there.
+    @Test func aMicrophoneThatDoesNotStartShowsTheRetryPromptInsteadOfReady() async throws {
         let s = Setup()
         await s.host.activate()
         s.harness.recorder.loseMicrophone()
-        await waitUntil { !s.host.active }
-        #expect(!s.host.active && s.state.phase == .off)
+        await waitUntil { s.state.phase == .failed }
+        #expect(s.host.active && s.state.phase == .failed && s.state.message == "problem: microphoneUnavailable")
+
+        let broken = Setup()
+        broken.harness.recorder.holdError = NSError(domain: "com.apple.coreaudio.avfaudio", code: -10868)
+        await broken.host.activate()
+        #expect(broken.host.active && broken.state.phase == .failed && broken.state.message == "problem: microphoneUnavailable")
+        #expect(broken.state.isAlive(at: Date()))
+    }
+
+    @Test func aCallTakingTheReadyMicrophoneSaysSo() async throws {
+        // APP-03: the held microphone lost to a call ends the session with the microphone-in-use message.
+        let s = Setup()
+        await s.host.activate()
+        s.harness.recorder.loseMicrophone(NSError(domain: NSOSStatusErrorDomain, code: 561_017_449))
+        await waitUntil { !s.host.active && s.state.message != "" }
+        #expect(!s.host.active && s.state.message == "problem: microphoneInUse")
+        // AU2: any other loss shows the retry prompt
+        let t = Setup()
+        await t.host.activate()
+        t.harness.recorder.loseMicrophone(RecorderError.noInput)
+        await waitUntil { t.state.phase == .failed }
+        #expect(t.host.active && t.state.message == "problem: microphoneUnavailable")
     }
 
     @Test func itStaysOnAndBeatsUntilTurnedOff() async throws {
@@ -379,7 +406,7 @@ import Testing
         s.host.beat = .milliseconds(10)
         await s.host.activate()
         let first = s.state.aliveUntil
-        await waitUntil(seconds: 2) { s.state.aliveUntil > first }
+        await eventually { s.state.aliveUntil > first }
         #expect(s.state.aliveUntil > first && s.host.active && s.state.phase == .ready)
         s.host.end()
         let last = s.state.aliveUntil
@@ -415,13 +442,160 @@ import Testing
         #expect(s.state.resultID == 5 && s.state.result == "done")
     }
 
+    /// APP-02: the host was killed while recording; the relaunch shows ready, not a recording nobody makes, and records again.
+    @Test func aRelaunchAfterAKillMidRecordingIsReady() async throws {
+        let channel = testChannel()
+        try channel.send(DictationCommand(id: 3, action: .start))
+        try channel.publish(DictationState(phase: .recording, command: 3))
+        let s = Setup(channel: channel)
+        await s.host.activate()
+        s.host.handleCommand()
+        #expect(s.state.phase == .ready && s.session.state == .idle && s.harness.recorder.started == 0)
+        try await s.dictate(4, .transcribe)
+        #expect(s.state.result == "done")
+    }
+
+    /// A3: a new recording keeps an answer the keyboard never acknowledged, and drops one it did.
+    @Test func aStartKeepsAnAnswerTheKeyboardHasNotAcknowledged() async throws {
+        let s = Setup()
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.resultID == 1 && s.state.result == "done")
+        try s.command(2, .start)
+        await waitUntil { s.session.state == .recording }
+        #expect(s.state.result == "done", "the unacknowledged answer was cleared")
+        try s.command(3, .cancel)
+        await waitUntil { s.session.state == .idle }
+        #expect(s.state.result == "done")
+        try s.channel.acknowledge(1)
+        try s.command(4, .start)
+        await waitUntil { s.session.state == .recording }
+        #expect(s.state.result == "")
+    }
+
+    /// E2: the app appends one "published" per answer and a "cleared" with its reason, to its own event file.
+    @Test func theAppWritesPublishAndClearToItsEventStream() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("app-events-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let s = Setup()
+        s.host.eventStream = EventStream(url: url)
+        s.host.appState = { "background" }
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        try s.channel.acknowledge(1)
+        try s.command(2, .start)
+        await waitUntil { s.session.state == .recording }
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        let kinds = lines.map { "\($0["e"]!)/\($0["id"]!)" }
+        #expect(kinds.filter { $0 == "published/1" }.count == 1, "one publish line per answer, not one per beat: \(kinds)")
+        #expect(kinds.contains("cleared/1") && lines.first { $0["e"] as? String == "cleared" }?["reason"] as? String == "acknowledged", "\(kinds)")
+        #expect(lines.allSatisfy { $0["t"] is Double })
+        // D7: the hash of the published answer is what the test host must see inserted (SHA-256 of "done", 16 hex).
+        #expect(lines.first { $0["e"] as? String == "published" }?["sha"] as? String == "a4c3ed04a95a3da1", "\(lines)")
+        // D7: each start command logs when the app took it and in which state; the answer names its command.
+        let started = lines.filter { $0["e"] as? String == "work_started" }
+        #expect(started.contains { $0["id"] as? Int == 1 && $0["app_state"] as? String == "background" }, "\(lines)")
+        #expect(lines.first { $0["e"] as? String == "published" }?["command"] is Int, "\(lines)")
+    }
+
+    /// MEAS-01/05: recognition's end is logged under the stop command, and the answer carries its local source and
+    /// clean-up times; an answer from another route says "unknown" with no times, never a guess.
+    @Test func theAppLogsRecognitionDoneAndTheAnswersSource() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("app-src-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let s = Setup()
+        s.host.eventStream = EventStream(url: url)
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)  // FakeCore: no local outcome
+        try s.channel.acknowledge(1)
+        s.harness.core.answer = ProcessResult(text: "done", latencyMillis: 1, local: LocalOutcome(source: "rejected", cleanStart: 5.0, cleanDone: 6.5, skip: .refused(.number)))
+        try await s.dictate(3, .transcribe)
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        #expect(lines.filter { $0["e"] as? String == "asr_done" }.map { $0["id"] as? Int } == [2, 4], "\(lines)")
+        let published = lines.filter { $0["e"] as? String == "published" }
+        #expect(published.map { $0["source"] as? String } == ["unknown", "rejected"], "\(published)")
+        #expect(published[0]["clean_start"] is NSNull && published[1]["clean_start"] as? Double == 5.0 && published[1]["clean_done"] as? Double == 6.5)
+        #expect(published.map { $0["command"] as? Int } == [2, 4])
+        // H4: the degraded-result reason is logged by name, so the daily report can count guard families
+        #expect(published[0]["skip"] is NSNull && published[1]["skip"] as? String == "refused:number", "\(published)")
+    }
+
+    /// D7/MEAS-01: every answer the app publishes names the command it was made for, on each local route and after a
+    /// retry; the keyboard's retry and cancel name the dictation they follow, so a tool never joins by time alone.
+    @Test func everyPublishedAnswerNamesItsCommand() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = Setup(takes: TakeStore(directory: dir))
+        s.host.eventStream = EventStream(url: dir.appendingPathComponent("app.jsonl"))
+        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        keyboard.eventStream = EventStream(url: dir.appendingPathComponent("keyboard.jsonl"))
+        await s.host.activate()
+        defer { s.host.end() }
+        var start = 1
+        for source in [nil, "fallback", "raw_only", "not_attached", "rejected"] {
+            s.harness.core.answer = ProcessResult(text: "done", latencyMillis: 1, local: source.map { LocalOutcome(source: $0, cleanStart: nil, cleanDone: nil) })
+            try await s.dictate(start, .transcribe)
+            try s.channel.acknowledge(s.state.resultID)
+            start += 2
+        }
+        s.harness.core.answer = ProcessResult(text: "done", latencyMillis: 1)
+        s.harness.core.error = CoreError(code: CoreError.untranslated, message: "unchanged")
+        try await s.dictate(start, .translate)  // the error path publishes no answer, it keeps a take
+        keyboard.refresh()
+        s.harness.core.error = nil
+        keyboard.retry()
+        let retry = try #require(s.channel.command())
+        s.host.handleCommand()
+        await waitUntil { s.state.phase == .done }
+        keyboard.refresh()
+        keyboard.press()
+        let pressed = try #require(s.channel.command())
+        keyboard.release()
+        keyboard.cancel()
+        let read = { (name: String) in try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] } }
+        let published = try read("app.jsonl").filter { $0["e"] as? String == "published" }
+        #expect(published.map { $0["for"] as? Int } == [1, 3, 5, 7, 9, retry.id], "\(published)")
+        #expect(published.map { $0["source"] as? String } == ["unknown", "fallback", "raw_only", "not_attached", "rejected", "unknown"])
+        let kb = try read("keyboard.jsonl")
+        #expect(kb.first { $0["e"] as? String == "retry" }?["id"] as? Int == retry.id, "\(kb)")
+        let cancelled = kb.filter { $0["e"] as? String == "cancelled" }
+        #expect(cancelled.count == 1 && cancelled[0]["for"] as? Int == pressed.id, "\(kb)")
+    }
+
+    /// D7: a shipped build writes no event files; a local test build turns them on for both processes at once.
+    @Test func eventFilesExistOnlyAfterATestBuildTurnsThemOn() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chan-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let channel = DictationChannel(directory: dir, name: "test")
+        #expect(channel.events("app") == nil)
+        channel.turnEventsOn()
+        #expect(channel.events("keyboard")?.url.lastPathComponent == "events-keyboard.jsonl")
+    }
+
+    /// A3: the next answer still being made keeps the last one the keyboard has not acknowledged.
+    @Test func processingKeepsAnAnswerTheKeyboardHasNotAcknowledged() async throws {
+        let s = Setup()
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        s.harness.core.hang = true
+        try s.command(3, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(4, .stop, .transcribe)
+        await waitUntil { s.state.phase == .processing }
+        #expect(s.state.phase == .processing && s.state.result == "done", "the unacknowledged answer was cleared")
+        s.session.cancel()
+    }
+
     @Test func anIdleSessionEndsAfterIdleTimeout() async throws {
         let s = Setup()
         s.host.beat = .milliseconds(10)
         s.host.idleTimeout = .milliseconds(45)
         await s.host.activate()
         #expect(s.host.active)
-        await waitUntil(seconds: 2) { !s.host.active }
+        await eventually { !s.host.active }
         #expect(!s.host.active && s.state.phase == .off && s.harness.recorder.releases == 1)
     }
 
@@ -473,7 +647,7 @@ import Testing
         // Unacknowledged result expires after resultRetention on the heartbeat.
         try await s.dictate(1, .transcribe)
         #expect(s.state.resultID == 1)
-        await waitUntil(seconds: 2) { s.state.result.isEmpty }
+        await eventually { s.state.result.isEmpty }
         #expect(s.state.result == "" && s.state.resultID == 1 && s.host.active)
     }
 }
@@ -540,7 +714,7 @@ final class FakeInput: TextInput {
     var documentIdentifier: UUID? { isReadyForInput ? id : nil }
     var documentContextBeforeInput: String? {
         guard isReadyForInput else { return nil }
-        return reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
+        return reportsContext ? (reportedBefore.map { text.isEmpty ? "" : $0 } ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
     }
     var documentContextAfterInput: String? {
         guard isReadyForInput else { return nil }
@@ -551,8 +725,11 @@ final class FakeInput: TextInput {
         return selection.map { String(text.dropFirst($0.lowerBound).prefix($0.count)) }
     }
 
+    /// E2: a host that takes this long to insert (blocks like a slow app would).
+    var insertDelay: TimeInterval = 0
     func insertText(_ text: String) {
         guard isReadyForInput else { return }
+        if insertDelay > 0 { Thread.sleep(forTimeInterval: insertDelay) }
         typed.append(text)
         guard !dropInserts else { return }
         replace(selection ?? (caret..<caret), with: text)
@@ -571,7 +748,7 @@ final class FakeInput: TextInput {
 }
 
 @MainActor
-@Suite struct KeyboardModelTests {
+@Suite(.timeLimit(.minutes(1))) struct KeyboardModelTests {
     @MainActor
     struct Setup {
         let channel: DictationChannel?
@@ -628,6 +805,37 @@ final class FakeInput: TextInput {
         state.take = UUID()
         s.publish(state)
         #expect(s.model.saved == state.take)
+    }
+
+    /// D7: a press that sends a start command logs it with that command's id, the id the app's work_started carries.
+    @Test func aPressLogsItsStartCommand() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kb-press-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let s = Setup(state: Self.alive(.ready))
+        s.model.eventStream = EventStream(url: url)
+        s.model.press()
+        let command = try #require(s.channel?.command())
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        #expect(lines.filter { $0["e"] as? String == "pressed" }.map { $0["id"] as? Int } == [command.id], "\(lines)")
+    }
+
+    /// MEAS-01: the Finish tap is logged under the stop command's id (the id the app's answer names) with its press.
+    @Test func theFinishTapLogsItsStopCommand() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kb-release-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let s = Setup(state: Self.alive(.ready))
+        s.model.eventStream = EventStream(url: url)
+        s.model.press()
+        let start = try #require(s.channel?.command())
+        s.model.release()  // finger up after choosing: recording goes on
+        s.model.release()  // the Finish tap
+        let stop = try #require(s.channel?.command())
+        #expect(stop.action == .stop && stop.id != start.id)
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        let released = lines.filter { $0["e"] as? String == "released" }
+        #expect(released.map { $0["id"] as? Int } == [stop.id] && released.first?["start"] as? Int == start.id, "\(lines)")
     }
 
     @Test func withoutFullAccessItSaysSo() {
@@ -760,7 +968,7 @@ final class FakeInput: TextInput {
         s.publish(Self.alive(.done, resultID: 1, result: "Again."))
         #expect(s.input.typed == ["Hello."])
         s.publish(Self.alive(.done, resultID: 2, result: "Again."))
-        #expect(s.input.typed == ["Hello.", "Again."])
+        #expect(s.input.typed == ["Hello.", " Again."])  // one space after English text
         s.publish(Self.alive(.done, resultID: 3, result: ""))
         #expect(s.input.typed.count == 2)
     }
@@ -896,7 +1104,7 @@ final class FakeInput: TextInput {
         s.record()
         s.model.finish()
         try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Auto inserted on 2nd open.", command: s.channel!.command()?.id ?? 0))
-        await waitUntil(seconds: 2) { !s.input.typed.isEmpty }
+        await eventually { !s.input.typed.isEmpty }
         #expect(s.input.typed == ["Auto inserted on 2nd open."])
     }
 
@@ -906,11 +1114,25 @@ final class FakeInput: TextInput {
         s.model.appear()
         s.model.appear() // once
         try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Typed."))
-        await waitUntil(seconds: 2) { !s.input.typed.isEmpty }
+        await eventually { !s.input.typed.isEmpty }
         #expect(s.input.typed == ["Typed."])
         s.model.disappear()
         try! s.channel!.publish(Self.alive(.done, resultID: 2, result: "Not now."))
         try? await Task.sleep(for: .milliseconds(50))
         #expect(s.input.typed == ["Typed."])
+    }
+}
+
+extension DictationHostTests {
+    /// H4: a local result that is not the full clean-up carries one short reason to the keyboard and the history entry,
+    /// in place of the core's raw warning.
+    @Test func aLocalResultTellsTheKeyboardAndTheHistoryWhyItWasKept() async throws {
+        let s = Setup()
+        s.harness.core.answer = ProcessResult(text: "hello there", degraded: true, warning: "piece 1 of 1 kept as recognised: refused: digits changed: 12",
+                                              latencyMillis: 1, local: LocalOutcome(source: "rejected", skip: .refused(.number)))
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.phase == .done && s.state.message == "problem: cleanupSkipped(VoxtKit.CleanupSkip.refused(VoxtKit.CleanupSkip.Guard.number))")
+        #expect(s.harness.history.entries().first?.cleanupSkip == .refused(.number))
     }
 }

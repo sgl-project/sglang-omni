@@ -80,9 +80,13 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var take: UUID?
     /// Live streaming partial transcript while recording (optional, backwards-compatible).
     public var partial: String?
+    /// The start or retry command whose work the answer is, so the keyboard types only its own dictation's answer;
+    /// nil from an app that does not say.
+    public var resultFor: Int?
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
-                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil) {
+                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
+                resultFor: Int? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -93,6 +97,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.aliveUntil = aliveUntil
         self.take = take
         self.partial = partial
+        self.resultFor = resultFor
     }
 
     /// Whether the app is there to answer a command at now.
@@ -136,6 +141,18 @@ public final class DictationChannel: @unchecked Sendable {
     public static func shared(group: String? = appGroup) -> DictationChannel? {
         guard let group, let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
         return DictationChannel(directory: container.appendingPathComponent("Dictation", isDirectory: true), name: group)
+    }
+
+    /// E2/D7: one process's event file in the shared container ("app", "keyboard"), or nil until a local test build
+    /// called turnEventsOn(), so a shipped build writes none. Ids, kinds, lengths, hashes and times only.
+    public func events(_ process: String) -> EventStream? {
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("events-on").path) else { return nil }
+        return EventStream(url: directory.appendingPathComponent("events-\(process).jsonl"))
+    }
+
+    public func turnEventsOn() {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: directory.appendingPathComponent("events-on").path, contents: nil)
     }
 
     let directory: URL

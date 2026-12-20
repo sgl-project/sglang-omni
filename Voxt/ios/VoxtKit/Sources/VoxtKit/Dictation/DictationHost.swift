@@ -14,6 +14,8 @@ import VoxtBridge
 public final class DictationHost: ObservableObject {
     /// Whether the keyboard's session is on (the app holds the microphone).
     @Published public private(set) var active = false
+    /// A keyboard take is recording or being processed.
+    public var isBusy: Bool { session.isBusy }
 
     private let channel: DictationChannel
     /// The keyboard's: every change of it is the keyboard's.
@@ -44,7 +46,12 @@ public final class DictationHost: ObservableObject {
     private var activationGeneration: UInt = 0
     private var pendingStart: Task<Void, Never>?
     private var pendingStopAfterStart = false
+    /// The start or retry command the session is working for: the answer it gives is named for it (resultFor).
+    private var work: Int?
     private var watching: Set<AnyCancellable> = []
+    /// AU2: whether the microphone is held; false after it could not open or was lost, so the next start opens it again
+    /// first (mixable, as a hold is) instead of reporting a ready that cannot record.
+    private var holding = false
 
     deinit {
         heartbeat?.cancel()
@@ -104,15 +111,19 @@ public final class DictationHost: ObservableObject {
         }
         guard generation == activationGeneration else { return }
         do {
-            try await microphone.hold(onLost: { [weak self] in
-                Task { @MainActor in self?.end() }
-            })
+            try await holdMicrophone()
         } catch {
             guard generation == activationGeneration else { return }
-            fail(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
-            return
+            let problem = Self.problem(error)
+            // AU2: a microphone that did not start keeps the session on with the retry prompt, so a tap in the keyboard tries again
+            guard problem == .microphoneUnavailable else {
+                fail(problem)
+                return
+            }
+            audioEvent("mic_prompt", ["problem": "unavailable", "from": "hold"])
         }
         guard generation == activationGeneration else {
+            holding = false
             microphone.release()
             return
         }
@@ -121,14 +132,58 @@ public final class DictationHost: ObservableObject {
             Task { @MainActor in self?.handleCommand() }
         }
         startHeartbeat()
-        state.phase = .ready
-        state.message = ""
+        state.phase = holding ? .ready : .failed
+        state.message = holding ? "" : describe(.microphoneUnavailable)
         publish()
         handleCommand()
     }
 
+    private func holdMicrophone() async throws {
+        try await microphone.hold(onLost: { [weak self] error in
+            Task { @MainActor in self?.lost(error) }
+        })
+        holding = true
+    }
+
+    private static func problem(_ error: Error) -> SessionProblem {
+        error as? RecorderError == .microphoneDenied ? .microphoneDenied
+            : VoiceSession.microphoneTaken(error) ? .microphoneInUse : .microphoneUnavailable
+    }
+
+    /// The held microphone could not open again. APP-03: a call taking it says so and ends; AU2: any other loss leaves
+    /// the ready state for the retry prompt (a recording or answer in progress finishes first; the next start reopens).
+    private func lost(_ error: Error?) {
+        holding = false
+        if VoiceSession.microphoneTaken(error) {
+            end(because: .microphoneInUse)
+            return
+        }
+        guard active, !session.isBusy else { return }
+        audioEvent("mic_prompt", ["problem": "unavailable", "from": "lost"])
+        state.phase = .failed
+        state.take = nil
+        state.message = describe(.microphoneUnavailable)
+        publish()
+    }
+
+    /// AU2: a start after the microphone was lost opens it again. Commands come from the keyboard in another app, so
+    /// Voxt is in the background: when that fails, only Voxt on screen can open it, and the keyboard's tap opens Voxt.
+    private func reopenFailed(_ error: Error) {
+        let problem = Self.problem(error)
+        audioEvent("mic_prompt", ["problem": problem == .microphoneUnavailable ? "needs_app" : "\(problem)", "from": "start"])
+        end(because: problem == .microphoneUnavailable ? .microphoneNeedsApp : problem)
+    }
+
+    /// AU2: an audio diagnostics line (MicRecorder.trace) in this process's event file, under the current command.
+    public func audioEvent(_ event: String, _ fields: [String: any Sendable]) {
+        eventStream?.append(event, id: state.command, fields)
+    }
+
     /// Turns the keyboard's session off and lets the microphone go.
-    public func end() {
+    public func end() { end(because: nil) }
+
+    /// Ends the session; `problem`, when given, is the message the keyboard shows for why it went off.
+    private func end(because problem: SessionProblem?) {
         activationGeneration &+= 1
         turningOn?.cancel()
         turningOn = nil
@@ -137,6 +192,7 @@ public final class DictationHost: ObservableObject {
         pendingStopAfterStart = false
         guard active else { return }
         active = false
+        holding = false
         if session.isBusy {
             session.cancel()
         }
@@ -147,10 +203,20 @@ public final class DictationHost: ObservableObject {
         state.phase = .off
         state.level = 0
         state.partial = nil
+        if !state.result.isEmpty { eventStream?.append("cleared", id: state.resultID, ["reason": "off"]) }
         state.result = ""
         resultPublishedAt = nil
-        state.message = "" // a last failure is not why it is off
+        state.message = problem.map(describe) ?? "" // a last failure is not why it is off
         publish()
+    }
+
+    /// A start, cancel or retry drops the last answer only once the keyboard has acknowledged it (A3): a keyboard that
+    /// missed "done" still finds the answer to type or offer. A newer answer replaces it as before.
+    private func dropDeliveredResult() {
+        guard channel.acknowledgedResultID() >= state.resultID else { return }
+        if !state.result.isEmpty { eventStream?.append("cleared", id: state.resultID, ["reason": "acknowledged"]) }
+        state.result = ""
+        resultPublishedAt = nil
     }
 
     /// Removes any lingering answer or partial text from state.json (e.g. when clearing history).
@@ -158,6 +224,7 @@ public final class DictationHost: ObservableObject {
         let disk = channel.state()
         let hasText = !state.result.isEmpty || state.partial != nil || !(disk?.result.isEmpty ?? true) || disk?.partial != nil
         guard hasText else { return }
+        if !state.result.isEmpty { eventStream?.append("cleared", id: state.resultID, ["reason": "history"]) }
         state.result = ""
         state.partial = nil
         resultPublishedAt = nil
@@ -177,6 +244,7 @@ public final class DictationHost: ObservableObject {
     func handleCommand() {
         var changed = false
         if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {
+            eventStream?.append("cleared", id: state.resultID, ["reason": "acknowledged"])
             state.result = ""
             resultPublishedAt = nil
             changed = true
@@ -195,20 +263,29 @@ public final class DictationHost: ObservableObject {
         }
         switch command.action {
         case .start:
+            eventStream?.append("work_started", id: command.id, ["app_state": appState()])  // D7: id is the command id
             if !session.isBusy && pendingStart == nil {
                 session.feature = .transcribe // until the stop names it
+                work = command.id
                 // Recording from now on: the keyboard must not read this
                 // command's id beside the last answer's phase.
                 state.phase = .recording
                 state.take = nil
                 state.partial = nil
-                state.result = ""
-                resultPublishedAt = nil
+                dropDeliveredResult()
                 state.message = ""
                 pendingStopAfterStart = false
                 pendingStart = Task { [weak self] in
                     guard let self else { return }
                     defer { self.pendingStart = nil }
+                    if !self.holding {
+                        do {
+                            try await self.holdMicrophone()
+                        } catch {
+                            if !Task.isCancelled { self.reopenFailed(error) }
+                            return
+                        }
+                    }
                     guard !Task.isCancelled else { return }
                     await self.session.start()
                     if self.pendingStopAfterStart {
@@ -237,15 +314,14 @@ public final class DictationHost: ObservableObject {
             pendingStart = nil
             pendingStopAfterStart = false
             state.partial = nil
-            state.result = ""
-            resultPublishedAt = nil
+            dropDeliveredResult()
             session.cancel() // back to ready, through sessionChanged
         case .retry:
             if !session.isBusy, let id = command.take {
+                work = command.id
                 state.phase = .processing
                 state.take = nil
-                state.result = ""
-                resultPublishedAt = nil
+                dropDeliveredResult()
                 state.message = ""
                 Task { await session.retry(id) }
             }
@@ -269,11 +345,11 @@ public final class DictationHost: ObservableObject {
             state.phase = .recording
             state.take = nil
         case .recognizing, .composing:
+            if new == .composing { eventStream?.append("asr_done", id: state.command) }  // MEAS-01: recognition finished
             state.phase = .processing
             state.take = nil
             state.partial = nil
-            state.result = ""
-            resultPublishedAt = nil
+            dropDeliveredResult()
             state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
         case .done:
@@ -282,6 +358,8 @@ public final class DictationHost: ObservableObject {
             // The session sets its result before its state.
             state.result = session.result
             state.resultID += 1
+            state.resultFor = work
+            resultLocal = session.local
             resultPublishedAt = state.result.isEmpty ? nil : ContinuousClock().now
             state.message = session.warningProblem.map(describe) ?? ""
             state.phase = .done
@@ -367,6 +445,7 @@ public final class DictationHost: ObservableObject {
                     let acked = self.channel.acknowledgedResultID() >= self.state.resultID
                     let expired = self.resultPublishedAt.map { $0.duration(to: clock.now) >= resultRetention } ?? true
                     if acked || expired {
+                        self.eventStream?.append("cleared", id: self.state.resultID, ["reason": acked ? "acknowledged" : "expired"])
                         self.state.result = ""
                         self.state.partial = nil
                         self.resultPublishedAt = nil
@@ -379,6 +458,24 @@ public final class DictationHost: ObservableObject {
 
     private func publish() {
         state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast
-        try? channel.publish(state) // the keyboard reads it again on its next beat
+        do {
+            try channel.publish(state) // the keyboard reads it again on its next beat
+            if !state.result.isEmpty && loggedPublish != state.resultID {
+                loggedPublish = state.resultID
+                // MEAS-05: source and clean-up times (seconds since boot) of this answer; "unknown" off the local path
+                eventStream?.append("published", id: state.resultID, ["chars": state.result.count, "sha": EventStream.sha(state.result), "command": state.command,
+                                                                      "source": resultLocal?.source ?? "unknown", "clean_start": resultLocal?.cleanStart ?? NSNull(),
+                                                                      "clean_done": resultLocal?.cleanDone ?? NSNull(), "skip": resultLocal?.skip?.logKey ?? NSNull(),
+                                                                      "for": state.resultFor.map { $0 as Any } ?? NSNull()])
+            }
+        } catch {
+            eventStream?.append("publish_failed", id: state.resultID)
+        }
     }
+    /// D7: "background", "inactive" or "active" when a start command arrives; the app sets it (VoxtKit has no UIApplication).
+    public var appState: () -> String = { "unknown" }
+    /// E2: when set, publishing and clearing an answer are appended to this file (off by default).
+    public var eventStream: EventStream?
+    private var loggedPublish = 0
+    private var resultLocal: LocalOutcome?
 }

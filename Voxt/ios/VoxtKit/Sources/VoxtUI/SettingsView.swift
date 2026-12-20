@@ -195,11 +195,51 @@ struct SpeechSettings: View {
                         .accessibilityIdentifier("speech.onDevice")
                     Text(L("Remote speech service")).tag(SpeechEngineKind.remote)
                         .accessibilityIdentifier("speech.remote")
+                    if LocalEngines.available || model.settings.speech.engine == .local {
+                        Text(L("Voxt's models on this iPhone (experimental)")).tag(SpeechEngineKind.local)
+                            .accessibilityIdentifier("speech.local")
+                    }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
             }
             switch model.settings.speech.engine {
+            case .local:
+                Section {
+                    Picker(L("Speech model"), selection: speech.localASR) {
+                        Text(verbatim: "Qwen3-ASR 0.6B").tag("qasr06am")
+                        Text(verbatim: "Qwen3-ASR 1.7B").tag("qasr17x")
+                    }
+                    .accessibilityIdentifier("speech.localASR")
+                    Toggle(L("Clean up with the 4B model"), isOn: speech.localCleanup)
+                        .accessibilityIdentifier("speech.localCleanup")
+                    if model.settings.speech.localCleanup {
+                        Toggle(L("Keep questions and doubts the cleanup drops"), isOn: speech.localKeepMeaning)
+                            .accessibilityIdentifier("speech.localKeepMeaning")
+                        Toggle(L("Split English and Chinese at a full stop"), isOn: speech.localStopBeforeCJK)
+                            .accessibilityIdentifier("speech.localStopBeforeCJK")
+                        Toggle(L("One template for mixed languages"), isOn: speech.localFixedTemplate)
+                            .accessibilityIdentifier("speech.localFixedTemplate")
+                        Toggle(L("Clean each language with its own template"), isOn: speech.localPartLanguage)
+                            .accessibilityIdentifier("speech.localPartLanguage")
+                    }
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in  // the load runs in the background
+                        LabeledContent(L("Models"), value: Self.text(LocalEngines.loadState, cleanup: model.settings.speech.localCleanup, phase: LocalEngines.cleanupPhase,
+                                                                     installing: LocalEngines.preparing?()))
+                            .accessibilityIdentifier("speech.localState")
+                        if Self.canRetry(LocalEngines.loadState, cleanup: model.settings.speech.localCleanup, phase: LocalEngines.cleanupPhase) {
+                            Button(L("Try loading again")) { model.retryLocalModels() }
+                                .accessibilityIdentifier("speech.localRetry")
+                        }
+                    }
+                    ForEach(LocalEngines.status?() ?? [], id: \.0) { name, state in
+                        LabeledContent(name, value: Self.row(name, state))
+                    }
+                } footer: {
+                    Text(LocalEngines.available
+                         ? L("Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.")
+                         : L("This build of Voxt has no local models. Choose another speech model."))
+                }
             case .onDevice:
                 Section {
                     Toggle(L("Only on this iPhone"), isOn: speech.requireOffline)
@@ -388,5 +428,52 @@ struct OtherLanguages: View {
         }
         .searchable(text: $search)
         .navigationTitle(L("Other languages I speak"))
+    }
+}
+
+extension SpeechSettings {
+    /// Item 3: a failed load, or a failed cleanup model that is wanted, offers Try again.
+    static func canRetry(_ state: LocalEngines.LoadState, cleanup wanted: Bool, phase: LocalEngines.CleanupPhase) -> Bool {
+        if case .failed = state { return true }
+        if wanted, case .failed = phase, case .ready = state { return true }
+        return false
+    }
+
+    /// Section 6: preparing, recognition only (cleanup off or its model missing), or recognition and cleanup.
+    static func text(_ state: LocalEngines.LoadState, cleanup wanted: Bool, phase: LocalEngines.CleanupPhase = .none, installing: Double? = nil) -> String {
+        // H3: an install from the Import folder runs; a ready recognition still says so (dictation does not wait)
+        if let installing {
+            let line = L("Installing the model files… %@", "\(Int(installing * 100))%")
+            if case .ready = state { return text(state, cleanup: wanted, phase: phase) + ". " + line }
+            return line
+        }
+        return switch state {
+        case .notLoaded where phase == .released: L("Installed, not loaded: the models load at the next recording")
+        case .notLoaded where phase == .lowMemory: L("Not loaded: the phone was low on memory; the models load at the next recording")
+        case .notLoaded: L("Not loaded yet")
+        case .loading: wanted ? L("Preparing recognition and cleanup… the first time after an install takes a few minutes")
+                              : L("Preparing recognition… the first time after an install takes a few minutes")
+        case .ready where wanted && phase == .released:
+            L("Recognition ready; the cleanup model is installed, not loaded: it loads at the next recording")
+        case .ready where wanted && phase == .lowMemory:
+            L("Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later")
+        case .ready(cleanup: true): L("Recognition and cleanup ready")
+        case .ready(cleanup: false) where wanted:
+            switch phase {
+            case .preparing: L("Recognition ready; preparing cleanup… the first time after an install takes a few minutes")
+            case .ready, .released, .lowMemory: L("Recognition and cleanup ready")
+            case .failed(let why): L("Recognition only: the cleanup model failed to load") + ". " + PackageProblem(why).message
+            case .none: L("Recognition only: the cleanup model is missing or incomplete")
+            }
+        case .ready(cleanup: false): L("Recognition ready")
+        case .failed(let why): PackageProblem(why).message
+        }
+    }
+
+    /// A row of LocalEngines.status: a model's problem says what kind it is; the raw reason is in the trace.
+    static func row(_ name: String, _ state: String) -> String {
+        if state == "ready" || name.hasPrefix("switch ") { return state }
+        if name == "in use" { return L("previous models; the new copy: %@", PackageProblem(state).label) }
+        return PackageProblem(state).label
     }
 }

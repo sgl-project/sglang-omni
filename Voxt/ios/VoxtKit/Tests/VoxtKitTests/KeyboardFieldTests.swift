@@ -3,7 +3,7 @@ import Testing
 @testable import VoxtKeyboard
 
 @MainActor
-@Suite struct KeyboardFieldTests {
+@Suite(.timeLimit(.minutes(1))) struct KeyboardFieldTests {
     typealias Setup = KeyboardModelTests.Setup
 
     private func ready() -> Setup {
@@ -150,22 +150,23 @@ import Testing
 
     @Test func movedCaretStillTypesAtTheNewCaret() {
         let s = ready()
-        s.input.text = "ab"
+        s.input.text = "甲乙"  // Chinese around the caret: no space goes before the answer
         s.record()
         s.input.caret = 1
         answer("X", in: s)
-        #expect(s.input.text == "aXb" && s.input.typed == ["X"] && s.model.canUndo)
+        #expect(s.input.text == "甲X乙" && s.input.typed == ["X"] && s.model.canUndo)
         #expect(s.channel!.acknowledgedResultID() == 7)
         s.model.undo()
-        #expect(s.input.text == "ab" && s.input.deleted == 1 && !s.model.canUndo)
+        #expect(s.input.text == "甲乙" && s.input.deleted == 1 && !s.model.canUndo)
     }
 
-    @Test func newDocumentStillTypes() {
+    /// APP-03: the dictation started in another field: held as the recovery pill, never typed into this one.
+    @Test func aNewDocumentHoldsTheAnswerForRecovery() {
         let s = ready()
         s.record()
         s.input.id = UUID()
         answer("X", in: s)
-        #expect(s.input.text == "X" && s.input.typed == ["X"] && s.model.canUndo)
+        #expect(s.input.text == "" && s.input.typed == [] && s.model.recoveryText == "X")
         #expect(s.channel!.acknowledgedResultID() == 7)
     }
 
@@ -244,7 +245,7 @@ import Testing
         answer("Host ignored me", in: s)
         #expect(s.input.typed == ["Host ignored me"] && s.input.text == "")
 
-        await waitUntil(seconds: 2) { s.model.recoveryText == "Host ignored me" }
+        await eventually { s.model.recoveryText == "Host ignored me" }
         #expect(s.input.typed == ["Host ignored me", "Host ignored me"])
         #expect(s.model.recoveryText == "Host ignored me")
 
@@ -253,4 +254,18 @@ import Testing
         s.model.insertRecovery()
         #expect(s.input.text == "Host ignored me" && s.model.recoveryText == nil)
     }
+}
+
+/// A text proxy whose document id is nil, as iOS returns while focus moves to another field.
+private final class FieldSwitchProxy: NSObject {
+    @objc var documentIdentifier: NSUUID?
+}
+
+@Test func aProxyWithoutADocumentIdReadsAsNilInsteadOfCrashing() {
+    let proxy = FieldSwitchProxy()
+    #expect(proxyDocumentIdentifier(proxy) == nil)
+    let id = UUID()
+    proxy.documentIdentifier = id as NSUUID
+    #expect(proxyDocumentIdentifier(proxy) == id)
+    #expect(proxyDocumentIdentifier(NSObject()) == nil && proxyDocumentIdentifier(nil) == nil)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -45,6 +46,7 @@ type chatter interface {
 // Process runs req's language-model step over client (nil:
 // http.DefaultClient).
 func Process(ctx context.Context, req ProcessRequest, client *http.Client) (ProcessResult, error) {
+	compose.StopBeforeCJK.Store(req.StopBeforeCJK)
 	backend, err := openLLM(req.Provider, client)
 	if err != nil && req.Task != string(compose.Transcribe) {
 		return ProcessResult{}, err
@@ -126,7 +128,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
-	if isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
+	if !req.FixedTemplate && isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
 		if prev := strings.TrimSpace(in.MainLanguage); prev != "" {
 			in.OtherLanguages = append(append([]string(nil), in.OtherLanguages...), prev)
 		}
@@ -134,9 +136,12 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	}
 	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
-	parts, err := compose.BuildParts(in)
+	parts, err := compose.GrowingParts(in) // the app asks again as a recording grows (LocalEngines.earlyParts)
 	if err != nil {
 		return ProcessResult{}, err
+	}
+	if req.PartLanguage && len(parts) > 1 {
+		parts = partLanguage(in, parts)
 	}
 	if len(parts) == 0 {
 		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
@@ -154,22 +159,74 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		if err == nil && resp.FinishReason == llm.FinishLength {
 			err = ErrTruncated
 		}
+		cleaned := ""
+		if err == nil {
+			res.PromptTokens += resp.Usage.PromptTokens
+			res.CompletionTokens += resp.Usage.CompletionTokens
+			cleaned, err = keptTerms(p.Text, compose.CleanOutput(resp.Text, p.Text, p.Custom()), req.Terms)
+		}
 		if err != nil {
 			if !res.Degraded {
 				res.Degraded, res.Warning = true, fmt.Sprintf("piece %d of %d kept as recognised: %v", i+1, len(parts), err)
 			}
-			answers = append(answers, p.Text) // marked: expandSnippets restores it
+			answers = append(answers, rawCase(p.Text, req.Terms, isPredominantlyChinese(text))) // marked: expandSnippets restores it
 			continue
 		}
-		res.PromptTokens += resp.Usage.PromptTokens
-		res.CompletionTokens += resp.Usage.CompletionTokens
-		answers = append(answers, compose.CleanOutput(resp.Text, p.Text, p.Custom()))
+		answers = append(answers, cleaned)
 	}
 	res.Text = expandSnippets(text, compose.JoinParts(parts, answers), list)
 	if strings.TrimSpace(res.Text) == "" {
 		return ProcessResult{}, ErrNoText
 	}
 	return res, nil
+}
+
+// caseWords are written so in a part of Chinese speech kept as
+// recognised, where a Latin word is a term ("post" is the HTTP verb).
+var caseWords = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "API", "URL", "PR", "iOS"}
+
+// rawCase is a part kept as recognised with the case of the user's terms
+// restored, and of caseWords in Chinese speech.
+func rawCase(text string, list []Term, chinese bool) string {
+	words := make([]string, 0, len(list)+len(caseWords))
+	for _, t := range list {
+		if !commonWord(t.Term, text, chinese) {
+			words = append(words, t.Term)
+		}
+	}
+	if chinese {
+		words = append(words, caseWords...)
+	}
+	return dict.FixCase(text, words)
+}
+
+// takenBack is a correction cue: a term the speaker takes back may go.
+var takenBack = regexp.MustCompile(`不对|不是|错了|等等|说错|我是说|(?i)\b(?:wait|no|oh no|I mean|actually|sorry)\b`)
+
+// keptTerms is a cleaned part with the user's terms written as in the
+// dictionary (F2, QUAL-01), or an error naming a term the part says and
+// the answer left out (translated, respelled or dropped): the part is
+// then kept as recognised. A term with a correction cue in the 50 bytes
+// after it may go.
+func keptTerms(part, answer string, list []Term) (string, error) {
+	words := make([]string, 0, len(list))
+	for _, t := range list {
+		word := commonWord(t.Term, part, isPredominantlyChinese(part))
+		if i := dict.Index(part, t.Term); i >= 0 && !word && dict.Index(answer, t.Term) < 0 && !takenBack.MatchString(part[i:min(len(part), i+len(t.Term)+50)]) {
+			return "", fmt.Errorf("refused: term dropped: %s", t.Term)
+		}
+		if !word {
+			words = append(words, t.Term)
+		}
+	}
+	return dict.FixCase(answer, words), nil
+}
+
+// commonWord reports an all-capitals term that English speech says only in
+// lower case: it is the common word ("how should I put it"), so its drop is
+// not checked and its case is not restored.
+func commonWord(term, text string, chinese bool) bool {
+	return !chinese && strings.ToUpper(term) == term && strings.ToLower(term) != term && !strings.Contains(text, term)
 }
 
 // expandSnippets replaces the triggers said in text with their snippets
@@ -320,4 +377,26 @@ func isPredominantlyChinese(s string) bool {
 		}
 	}
 	return han >= 4 && han*10 >= letters*3
+}
+
+// partLanguage gives each part whose own language is the other template set's the part built with that set. The
+// pieces depend on the text only, so both builds cut the same parts.
+func partLanguage(in compose.Input, parts []compose.Part) []compose.Part {
+	alt := in
+	alt.MainLanguage = "zh"
+	if compose.TemplateSet(in.MainLanguage) == compose.Chinese {
+		alt.MainLanguage = "en"
+	}
+	other, err := compose.GrowingParts(alt)
+	if err != nil || len(other) != len(parts) {
+		return parts
+	}
+	altChinese := compose.TemplateSet(alt.MainLanguage) == compose.Chinese
+	out := append([]compose.Part(nil), parts...)
+	for i := range out {
+		if isPredominantlyChinese(out[i].Text) == altChinese {
+			out[i] = other[i]
+		}
+	}
+	return out
 }

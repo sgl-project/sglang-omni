@@ -4,33 +4,54 @@ import Foundation
 /// for UI and integration tests driven by `VOXT_TEST_AUDIO_FILE` without touching
 /// physical microphone hardware.
 public final class FileAudioRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
-    private let url: URL
+    public var url: URL  // read at each start, so a replay can feed the next file
     private let lock = NSLock()
     private var samples: [Float] = []
     private var active = false
+    private var started = Date()
+    /// Hands out the file at its own speed, as a microphone would (16 kHz); false hands out all of it at once.
+    public var realTime = false
+    /// J2.4: the most samples one read hands out (asked again on every read, so it can vary); nil hands out all heard.
+    public var chunk: (@Sendable () -> Int)?
+
+    /// Files for the recordings after the first, one per start; the last one then repeats. Two dictations in a row get
+    /// two different sentences this way (VOXT_TEST_AUDIO_FILE="a.wav:b.wav").
+    public var then: [URL] = []
+    private var starts = 0
 
     public init(url: URL) {
         self.url = url
     }
 
-    public func hold(onLost: @escaping @Sendable () -> Void) async throws {}
+    /// VOXT_TEST_AUDIO_FILE: one path, or several joined by ":" for one recording each.
+    public convenience init(paths: String) {
+        let urls = paths.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        self.init(url: urls[0])
+        then = Array(urls.dropFirst())
+    }
+
+    public func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {}
 
     public func release() {}
 
     public func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws {
+        if starts > 0, !then.isEmpty { url = then[min(starts, then.count) - 1] }
+        starts += 1
         let loaded = try Self.loadPCM16MonoWAV(from: url)
         try lock.withLock {
             if active { throw RecorderError.busy }
             active = true
             samples = loaded
+            started = Date()
         }
         onLevel(MicRecorder.level(loaded))
     }
 
     public func samples(from index: Int) -> [Float] {
         lock.withLock {
-            guard active, index >= 0, index < samples.count else { return [] }
-            return Array(samples[index...])
+            let heard = realTime ? min(samples.count, Int(Date().timeIntervalSince(started) * 16_000)) : samples.count
+            guard active, index >= 0, index < heard else { return [] }
+            return Array(samples[index..<(chunk.map { min(heard, index + max(1, $0())) } ?? heard)])
         }
     }
 
@@ -38,7 +59,7 @@ public final class FileAudioRecorder: AudioRecorder, MicrophoneHolder, @unchecke
         let captured = lock.withLock {
             active = false
             defer { samples = [] }
-            return samples
+            return realTime ? Array(samples.prefix(Int(Date().timeIntervalSince(started) * 16_000))) : samples
         }
         return Recording(samples: captured)
     }

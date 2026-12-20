@@ -186,7 +186,7 @@ struct ResultCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("voice.result")
                 if let problem = session.warningProblem {
-                    Label(L("Kept as recognised: %@", problem.message), systemImage: "info.circle")
+                    Label(problem.isCleanupSkip ? problem.message : L("Kept as recognised: %@", problem.message), systemImage: "info.circle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }

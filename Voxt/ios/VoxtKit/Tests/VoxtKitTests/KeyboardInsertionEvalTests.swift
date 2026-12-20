@@ -11,7 +11,7 @@ import Testing
 ///   - 0% silent text loss across all 7 real failure modes
 ///   - 0% duplicate insertion when host read-back lags asynchronously over XPC
 @MainActor
-@Suite("Keyboard Insertion Delivery Eval Gate (0% Silent Drop / 0% Duplicate)")
+@Suite("Keyboard Insertion Delivery Eval Gate (0% Silent Drop / 0% Duplicate)", .timeLimit(.minutes(1)))
 struct KeyboardInsertionEvalTests {
     @MainActor
     private final class HostileHostInput: TextInput {
@@ -127,7 +127,7 @@ struct KeyboardInsertionEvalTests {
         model.refresh()
         #expect(input.text == "" && input.insertCalls.count == 1)
 
-        await waitUntil(seconds: 2) { input.text == "重试一次就插进去了" }
+        await eventually { input.text == "重试一次就插进去了" }
         #expect(input.insertCalls == ["重试一次就插进去了", "重试一次就插进去了"])
         #expect(model.recoveryText == nil && model.canUndo)
     }
@@ -140,7 +140,7 @@ struct KeyboardInsertionEvalTests {
         try! channel.publish(KeyboardModelTests.alive(.done, resultID: 4, result: "绝对不能静默丢失", command: 1))
         model.refresh()
 
-        await waitUntil(seconds: 2) { model.recoveryText == "绝对不能静默丢失" }
+        await eventually { model.recoveryText == "绝对不能静默丢失" }
         #expect(input.text == "" && model.recoveryText == "绝对不能静默丢失")
 
         // Field becomes editable again -> user taps 1-tap Insert pill.
@@ -164,7 +164,7 @@ struct KeyboardInsertionEvalTests {
         // Simulate XPC read-back catching up before the verification window completes.
         input.flushDeferredReadBack()
 
-        await waitUntil(seconds: 3) { model.canUndo }
+        await eventually { model.canUndo }
         #expect(input.text == "不重复插入")
         #expect(input.insertCalls == ["不重复插入"], "async read-back must never trigger duplicate insertion")
         #expect(model.canUndo && model.recoveryText == nil)

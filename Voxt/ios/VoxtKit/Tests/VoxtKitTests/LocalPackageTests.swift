@@ -1,0 +1,325 @@
+#if canImport(VoxtLocal)
+import CryptoKit
+import Foundation
+import Testing
+@testable import VoxtKit
+@testable import VoxtLocal
+
+/// MEM-04: a split ASR package (dec_0-14, dec_14-21, dec_21-28, three-byte weights) and Models/manifest.json listing it,
+/// as models_manifest.py writes it.
+func makeSplitPackage(_ dir: URL) throws {
+    let fm = FileManager.default, asr = dir.appendingPathComponent("qasr06am")
+    try makeASRPackage(asr)
+    for m in ["dec_0-14.mlmodelc", "dec_14-21.mlmodelc", "dec_21-28.mlmodelc"] {
+        let d = asr.appendingPathComponent(m)
+        try fm.createDirectory(at: d.appendingPathComponent("weights"), withIntermediateDirectories: true)
+        for f in ["coremldata.bin", "model.mil"] { try Data([1]).write(to: d.appendingPathComponent(f)) }
+        try Data("abc".utf8).write(to: d.appendingPathComponent("weights/weight.bin"))
+    }
+    var m: [String: [Any]] = [:]
+    for p in fm.enumerator(atPath: asr.path)!.compactMap({ $0 as? String }) {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: asr.appendingPathComponent(p).path, isDirectory: &isDir), !isDir.boolValue else { continue }
+        let d = try Data(contentsOf: asr.appendingPathComponent(p))
+        m["qasr06am/" + p] = [d.count, SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()]
+    }
+    try JSONSerialization.data(withJSONObject: m).write(to: dir.appendingPathComponent("manifest.json"))
+}
+
+extension LocalEnginesTests {
+    /// MEM-04: before anything loads, the package is held against manifest.json, and each way it can be wrong gets its
+    /// own message: an old segment left in, a missing segment, a file cut short, a file changed at the same size, a
+    /// package moved away. Put right, it passes again.
+    @Test func aPackageIsCheckedAgainstItsManifestBeforeLoading() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), asr = dir.appendingPathComponent("qasr06am")
+        defer { try? fm.removeItem(at: dir) }
+        try makeSplitPackage(dir)
+        func state() -> String { LocalInstall.status(dir).first { $0.0 == "qasr06am" }!.1 }
+        func planError() -> String? {
+            do { _ = try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false); return nil }
+            catch { return (error as? LocalEngineError).flatMap { if case .unavailable(let w) = $0 { w } else { nil } } ?? "\(error)" }
+        }
+        #expect(state() == "ready")
+        #expect(planError() == nil)
+        #expect(fm.fileExists(atPath: dir.appendingPathComponent(".qasr06am.verified").path), "a pass is stamped")
+
+        try fm.copyItem(at: asr.appendingPathComponent("dec_14-21.mlmodelc"), to: asr.appendingPathComponent("dec_14-28.mlmodelc"))
+        #expect(state() == "dec_14-28.mlmodelc not in manifest.json (left from another version?)")
+        #expect(planError() == "qasr06am: dec_14-28.mlmodelc not in manifest.json (left from another version?)")
+        try fm.removeItem(at: asr.appendingPathComponent("dec_14-28.mlmodelc"))
+
+        try fm.moveItem(at: asr.appendingPathComponent("dec_21-28.mlmodelc"), to: dir.appendingPathComponent("aside"))
+        #expect(planError() == "qasr06am: missing dec_21-28.mlmodelc")
+        try fm.moveItem(at: dir.appendingPathComponent("aside"), to: asr.appendingPathComponent("dec_21-28.mlmodelc"))
+
+        let weight = asr.appendingPathComponent("dec_14-21.mlmodelc/weights/weight.bin")
+        try Data("a".utf8).write(to: weight)
+        #expect(planError() == "qasr06am: dec_14-21.mlmodelc/weights/weight.bin is 1 of 3 bytes (cut short)")
+        try Data("abd".utf8).write(to: weight)
+        #expect(state() == "ready", "sizes agree; only the hash at load time can tell")
+        #expect(planError() == "qasr06am: dec_14-21.mlmodelc/weights/weight.bin does not match manifest.json (corrupt or another version)")
+        try Data("abc".utf8).write(to: weight)
+        #expect(planError() == nil)
+
+        try fm.moveItem(at: asr, to: dir.appendingPathComponent("old-qasr06am"))
+        #expect(planError() == "qasr06am: not in Models (moved, renamed or not copied)")
+    }
+
+    /// MEM-04: a bad package fails the recording with the manifest's reason, and the settings rows show it; no model load
+    /// is tried (that would fail on the stand-in files with a Core ML error instead).
+    @Test func aBadPackageFailsWithItsReasonBeforeAnyLoad() async throws {
+        let fm = FileManager.default, dir = scratchDirectory(), asr = dir.appendingPathComponent("qasr06am")
+        defer { try? fm.removeItem(at: dir) }
+        try makeSplitPackage(dir)
+        try fm.copyItem(at: asr.appendingPathComponent("dec_14-21.mlmodelc"), to: asr.appendingPathComponent("dec_14-28.mlmodelc"))
+        LocalInstall.register(models: dir)
+        defer { LocalEngines.factory = nil; LocalEngines.status = nil }
+        var s = AppSettings().speech
+        s.engine = .local
+        s.localCleanup = false
+        let input = SpeechInput(recording: Recording(samples: [0]), language: nil, terms: [])
+        let why = "qasr06am: dec_14-28.mlmodelc not in manifest.json (left from another version?)"
+        await #expect(throws: LocalEngineError.unavailable(why)) { try await LocalEngines.speech(s).transcribe(input) }
+        #expect(LocalEngines.status?().first { $0.0 == "qasr06am" }?.1 == "dec_14-28.mlmodelc not in manifest.json (left from another version?)")
+    }
+}
+
+extension LocalEnginesTests {
+    /// Item 1: each way the files can be wrong is its own kind, so the settings page and the keyboard can say what to do:
+    /// a damaged manifest.json, files missing, a copy cut short, files from another version.
+    @Test func aPackageProblemSaysWhatToDo() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), asr = dir.appendingPathComponent("qasr06am")
+        defer { try? fm.removeItem(at: dir) }
+        try makeSplitPackage(dir)
+        func kind() -> PackageProblem? {
+            do { _ = try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false); return nil }
+            catch { return (error as? LocalEngineError).flatMap { if case .unavailable(let w) = $0 { PackageProblem(w) } else { nil } } }
+        }
+        #expect(kind() == nil)
+        let weight = asr.appendingPathComponent("dec_14-21.mlmodelc/weights/weight.bin")
+        try Data("a".utf8).write(to: weight)
+        #expect(kind() == .incomplete)
+        try Data("abcd".utf8).write(to: weight)
+        #expect(kind() == .versionMismatch, "longer than the manifest says")
+        try Data("abd".utf8).write(to: weight)
+        #expect(kind() == .versionMismatch, "same size, other content")
+        try Data("abc".utf8).write(to: weight)
+        try fm.copyItem(at: asr.appendingPathComponent("dec_14-21.mlmodelc"), to: asr.appendingPathComponent("dec_14-28.mlmodelc"))
+        #expect(kind() == .versionMismatch, "an old segment left in")
+        try fm.removeItem(at: asr.appendingPathComponent("dec_14-28.mlmodelc"))
+        try fm.moveItem(at: asr.appendingPathComponent("dec_21-28.mlmodelc"), to: dir.appendingPathComponent("aside"))
+        #expect(kind() == .missing)
+        try fm.moveItem(at: dir.appendingPathComponent("aside"), to: asr.appendingPathComponent("dec_21-28.mlmodelc"))
+        #expect(kind() == nil)
+
+        let manifest = dir.appendingPathComponent("manifest.json"), good = try Data(contentsOf: manifest)
+        try good.prefix(good.count / 2).write(to: manifest)  // cut short
+        #expect(kind() == .manifestCorrupt)
+        #expect(LocalInstall.status(dir).allSatisfy { PackageProblem($0.1) == .manifestCorrupt }, "every row says so")
+        try Data(#"{"qasr06am/prompt.json": [1]}"#.utf8).write(to: manifest)  // an entry without its hash
+        #expect(kind() == .manifestCorrupt)
+        try good.write(to: manifest)
+        #expect(kind() == nil)
+
+        try fm.removeItem(at: dir.appendingPathComponent("manifest.json"))
+        try fm.removeItem(at: asr.appendingPathComponent("vocab.bin"))
+        #expect(kind() == .incomplete, "no manifest: the shape check")
+        try fm.removeItem(at: asr)
+        #expect(kind() == .missing)
+    }
+}
+
+extension StagedModels {
+    /// APP-02 on real models (env VOXT_STAGED): a 4B that fails to load leaves recognition working, and the next
+    /// recording tries the 4B again instead of staying recognition-only until the app restarts.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func aFailedCleanupModelIsTriedAgainOnTheNextRecording() async throws {
+        let src = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("retry-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("qasr06am"), withDestinationURL: src.appendingPathComponent("qasr06am").resolvingSymlinksInPath())
+        try makeCleanupPackage(folder)  // passes the shape check, fails in Core ML
+        let cache = LocalInstall.Cache()
+        func waitFailed() async throws {
+            for _ in 0..<200 where !{ if case .failed = LocalEngines.cleanupPhase { true } else { false } }() { try await Task.sleep(nanoseconds: 25_000_000) }
+        }
+        let first = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        try await waitFailed()
+        guard case .failed = LocalEngines.cleanupPhase else { Issue.record("4B did not fail"); return }
+        LocalEngines.report(.none)  // mark it, to see whether the next recording tries again
+        #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === first, "recognition kept")
+        try await waitFailed()
+        guard case .failed = LocalEngines.cleanupPhase else { Issue.record("the next recording did not try the 4B again"); return }
+        // item 3: failed twice in a row, the next recordings wait out the backoff (recognition only), until Try again
+        LocalEngines.report(.none)
+        #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === first)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(LocalEngines.cleanupPhase == .none, "no 4B load inside the backoff")
+        cache.forgetFailures()
+        _ = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        try await waitFailed()
+        guard case .failed = LocalEngines.cleanupPhase else { Issue.record("Try again did not load the 4B"); return }
+    }
+
+    /// MEM-01 on real models (env VOXT_STAGED): a model call longer than the idle time (a long final clean-up) is use;
+    /// the 4B is still attached when it ends, not released under it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func aLongModelCallIsNotIdleTime() async throws {
+        let src = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("busy-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["qasr06am", "coreml-4b-am", "q4b.gguf"] {
+            try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: src.appendingPathComponent(name).resolvingSymlinksInPath())
+        }
+        try Data(#"{"idleReleaseSeconds": 3.0}"#.utf8).write(to: folder.appendingPathComponent("switches.json"))
+        let cache = LocalInstall.Cache()
+        let held = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 20_000_000) }
+        _ = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)  // the clock restarts: it runs out in 3 s
+        #expect(held.clean != nil)
+        try await held.run { Thread.sleep(forTimeInterval: 4.5) }  // a final clean-up of a long dictation
+        #expect(held.clean != nil)
+        cache.release()
+    }
+}
+
+extension LocalEnginesTests {
+    /// Item 3: after a failed load the next request tries again at once; after that each request inside the backoff
+    /// (15 s, doubling to 10 min) gets the error without touching the files. New files, or Try again, skip the wait.
+    @Test func aFailedLoadWaitsBeforeTryingAgain() throws {
+        let fm = FileManager.default, dir = scratchDirectory()
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        final class Box: @unchecked Sendable { let lock = NSLock(); var t = Date(); var skipped = 0 }
+        let box = Box(), cache = LocalInstall.Cache()
+        cache.now = { box.lock.withLock { box.t } }
+        CoreMLDecoder.trace = { line in if line.hasPrefix("load skipped") { box.lock.withLock { box.skipped += 1 } } }
+        defer { CoreMLDecoder.trace = nil }
+        func tried() -> Bool {  // the loader looked at the files (it did not answer from the last failure)
+            let before = box.lock.withLock { box.skipped }
+            #expect(throws: LocalEngineError.unavailable("missing qasr06am")) { try cache.models(folder: dir, asr: "qasr06am", cleanup: false) }
+            return box.lock.withLock { box.skipped } == before
+        }
+        func wait(_ s: TimeInterval) { box.lock.withLock { box.t += s } }
+        #expect(tried())
+        #expect(tried(), "the next dictation tries again at once")
+        #expect(!tried() && !tried(), "then it waits")
+        wait(16)
+        #expect(tried())
+        wait(16)
+        #expect(!tried(), "the wait doubles")
+        wait(15)
+        #expect(tried())
+        try fm.createDirectory(at: dir.appendingPathComponent("qasr06am"), withIntermediateDirectories: true)  // a copy starts
+        #expect(throws: LocalEngineError.self) { try cache.models(folder: dir, asr: "qasr06am", cleanup: false) }
+        try fm.removeItem(at: dir.appendingPathComponent("qasr06am"))
+        #expect(tried(), "other files than the failed ones: tried at once, and the count starts again")
+        #expect(tried() && !tried())
+        LocalEngines.forgetFailures = { cache.forgetFailures() }
+        defer { LocalEngines.forgetFailures = nil }
+        LocalEngines.retry(AppSettings().speech)  // Try again on the settings page (engine not local: forgets only)
+        #expect(tried())
+        #expect([1, 2, 3, 4, 9, 50].map(LocalInstall.Cache.backoff) == [0, 15, 30, 60, 600, 600])
+    }
+}
+extension LocalEnginesTests {
+    /// H3: a package set in Import installs file by file. A source file that does not match the manifest (cut short,
+    /// or changed) stays in Import and is named; the rest move in. The next run takes only what is left, a bad file
+    /// already in Models is replaced, and once all is in the import folder goes and the package passes its check.
+    @Test func anImportInstallsCheckedFilesAndResumes() throws {
+        let fm = FileManager.default, root = scratchDirectory(), src = root.appendingPathComponent("Import"), models = root.appendingPathComponent("Models")
+        defer { try? fm.removeItem(at: root) }
+        try makeSplitPackage(src)
+        let cut = "qasr06am/dec_14-21.mlmodelc/weights/weight.bin", changed = "qasr06am/dec_21-28.mlmodelc/weights/weight.bin"
+        try Data("a".utf8).write(to: src.appendingPathComponent(cut))
+        try Data("abd".utf8).write(to: src.appendingPathComponent(changed))
+        try fm.createDirectory(at: models.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights"), withIntermediateDirectories: true)
+        try Data("xyz".utf8).write(to: models.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights/weight.bin"))  // a bad earlier copy
+
+        var seen: [Double] = []
+        #expect(try LocalInstall.prepare(from: src, to: models) { seen.append($0) } == [cut, changed])
+        #expect(fm.fileExists(atPath: src.appendingPathComponent(cut).path), "a file that does not match stays in Import")
+        #expect(!fm.fileExists(atPath: models.appendingPathComponent(cut).path))
+        #expect(!fm.fileExists(atPath: src.appendingPathComponent("qasr06am/vocab.bin").path), "the good files moved in")
+        #expect(fm.fileExists(atPath: models.appendingPathComponent("manifest.json").path), "Models had none: the list comes first")
+        #expect(LocalInstall.status(models).first { $0.0 == "qasr06am" }!.1 != "ready", "not loadable halfway")
+        #expect(seen.last ?? 1 < 1)
+
+        try Data("abc".utf8).write(to: src.appendingPathComponent(cut))  // the copy finished
+        try Data("abc".utf8).write(to: src.appendingPathComponent(changed))
+        seen = []
+        #expect(try LocalInstall.prepare(from: src, to: models) { seen.append($0) } == [])
+        #expect(seen.last == 1)
+        #expect(!fm.fileExists(atPath: src.path), "nothing left: Import goes")
+        #expect(try LocalInstall.plan(models, asr: "qasr06am", cleanup: false, recognizeOnly: false) == false)
+        #expect(try Data(contentsOf: models.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights/weight.bin")) == Data("abc".utf8))
+    }
+
+    /// H3: an import of one part keeps the other parts' manifest entries, so they are still checked byte for byte.
+    @Test func anImportKeepsTheOtherPartsInTheManifest() throws {
+        let fm = FileManager.default, root = scratchDirectory(), src = root.appendingPathComponent("Import"), models = root.appendingPathComponent("Models")
+        defer { try? fm.removeItem(at: root) }
+        try makeSplitPackage(src)
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        try Data(#"{"q4b.gguf": [3, "00"]}"#.utf8).write(to: models.appendingPathComponent("manifest.json"))
+        #expect(try LocalInstall.prepare(from: src, to: models) == [])
+        let m = try #require(try LocalInstall.manifest(models))
+        #expect(m["q4b.gguf"]?.0 == 3 && m["qasr06am/vocab.bin"] != nil)
+    }
+
+    /// H3: a file is hashed once per size and modification time. Same bytes count and time, different content: the
+    /// stamp answers (so a launch does not re-hash GB); a new time makes it hash again and find the change.
+    @Test func aVerifiedFileIsNotHashedAgain() throws {
+        let fm = FileManager.default, dir = scratchDirectory()
+        defer { try? fm.removeItem(at: dir) }
+        try makeSplitPackage(dir)
+        let weight = dir.appendingPathComponent("qasr06am/dec_14-21.mlmodelc/weights/weight.bin")
+        let time = Date(timeIntervalSince1970: 1_700_000_000)  // whole seconds: setting a Date back can lose precision
+        try fm.setAttributes([.modificationDate: time], ofItemAtPath: weight.path)
+        #expect(try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false) == false)
+        try Data("abd".utf8).write(to: weight)
+        try fm.setAttributes([.modificationDate: time], ofItemAtPath: weight.path)
+        #expect(try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false) == false, "the stamp answered")
+        try fm.setAttributes([.modificationDate: time.addingTimeInterval(1)], ofItemAtPath: weight.path)
+        #expect(throws: LocalEngineError.self) { try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false) }
+    }
+}
+extension LocalEnginesTests {
+    /// H4: in Low Power Mode (or heat) a missing 4B is not auto-installed, and a recording can say why; with the ASR
+    /// missing the install goes ahead (nothing works without it); once the strain passes, the next preload installs.
+    @Test func lowPowerHoldsTheCleanupInstallButNotTheASR() throws {
+        let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Import")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        try makeSplitPackage(models)  // the ASR is ready, the 4B missing
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: src.appendingPathComponent("manifest.json"))
+        let real = LocalEngines.deviceStrain
+        LocalInstall.register(models: models, incoming: src)
+        defer { LocalEngines.deviceStrain = real; LocalEngines.factory = nil; LocalEngines.status = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
+        var s = AppSettings().speech
+        s.engine = .local
+        s.localCleanup = true
+
+        LocalEngines.deviceStrain = { .lowPower }
+        #expect(LocalEngines.prepare?(s) == false)
+        #expect(LocalEngines.preparing?() == nil, "no install started")
+        #expect(LocalEngines.installHeld == .lowPower)
+
+        try Data(#"{"saveEnergy": false}"#.utf8).write(to: models.appendingPathComponent("switches.json"))
+        #expect(LocalEngines.prepare?(s) == false)
+        #expect(LocalEngines.installHeld == nil && LocalEngines.preparing?() != nil, "switch off: the install starts")
+        try fm.removeItem(at: models.appendingPathComponent("switches.json"))
+        for _ in 0..<200 where LocalEngines.preparing?() != nil { Thread.sleep(forTimeInterval: 0.01) }
+
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)  // the finished install may have removed it
+        try Data("{}".utf8).write(to: src.appendingPathComponent("manifest.json"))
+        s.localASR = "qasr17x"  // not in Models: its install is never held
+        #expect(LocalEngines.prepare?(s) == true)
+        #expect(LocalEngines.installHeld == nil && LocalEngines.preparing?() != nil)
+    }
+}
+
+#endif

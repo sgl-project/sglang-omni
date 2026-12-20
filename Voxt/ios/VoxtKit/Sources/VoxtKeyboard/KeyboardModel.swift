@@ -1,6 +1,13 @@
 import Foundation
 import VoxtBridge
 
+/// UITextDocumentProxy.documentIdentifier is typed UUID, but iOS hands back nil while focus moves to another field, and
+/// reading it through Swift's bridge then traps (the keyboard crashed on a device, 12-19). Key-value coding gives nil.
+public func proxyDocumentIdentifier(_ proxy: AnyObject?) -> UUID? {
+    guard let object = proxy as? NSObject, object.responds(to: NSSelectorFromString("documentIdentifier")) else { return nil }
+    return object.value(forKey: "documentIdentifier") as? UUID
+}
+
 /// What the keyboard types into: the other app's text field (the
 /// extension's UITextDocumentProxy).
 @MainActor
@@ -106,6 +113,41 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var preferredChoice = DictationFeature.transcribe
     /// The UI language preference synced from the app ("", "en", "zh-Hans").
     @Published public private(set) var language = ""
+
+    /// A/E: what happened to each answer, oldest first, at most 64. Lengths and times only, never text, so a failed
+    /// insert shows the last step it reached.
+    public struct InsertEvent: Equatable, Sendable {
+        public enum Kind: String, Sendable { case received, inserted, typed, offered, retried, acknowledged, dropped }
+        public let kind: Kind, resultID: Int, chars: Int
+        /// inserted, retried: whether the read-back changed; nil when the host gives none.
+        public let readBackChanged: Bool?
+        public let at: Date
+    }
+    public private(set) var events: [InsertEvent] = []
+    var clock: () -> Date = Date.init
+    /// E2: when set, each event is also appended to this file (off by default).
+    public var eventStream: EventStream?
+
+    private func log(_ kind: InsertEvent.Kind, chars: Int, changed: Bool? = nil) {
+        events.append(InsertEvent(kind: kind, resultID: lastTyped, chars: chars, readBackChanged: changed, at: clock()))
+        let attempt = events.filter { $0.kind == .inserted && $0.resultID == lastTyped }.count  // 0 until the first insert call
+        eventStream?.append(kind.rawValue, id: lastTyped, ["chars": chars, "changed": changed.map { $0 as Any } ?? NSNull(), "attempt": attempt],
+                            at: events.last!.at)
+        if events.count > 64 { events.removeFirst(events.count - 64) }
+    }
+
+    /// Seconds from receiving each answer to its verdict (typed or offered), recomputed from the events alone.
+    public static func insertSeconds(_ events: [InsertEvent]) -> [Int: TimeInterval] {
+        var received: [Int: Date] = [:], out: [Int: TimeInterval] = [:]
+        for e in events {
+            switch e.kind {
+            case .received: received[e.resultID] = e.at
+            case .typed, .offered: if let r = received[e.resultID], out[e.resultID] == nil { out[e.resultID] = e.at.timeIntervalSince(r) }
+            default: break
+            }
+        }
+        return out
+    }
     /// The recent levels, oldest first, for the waveform.
     @Published public private(set) var levels: [Float] = []
     /// When the recording started, for its timer.
@@ -174,6 +216,10 @@ public final class KeyboardModel: ObservableObject {
     /// Document identifier where the current or most recent dictation started,
     /// so returning to the same field after a brief dismiss auto-inserts at the caret.
     private var recordingDocumentID: UUID?
+    /// The start or retry this keyboard sent last: an answer the app names for another command is not this dictation's.
+    private var working: Int?
+    /// The id the next command had at the last cancel: work started by an earlier command was cancelled.
+    private var cancelledBefore = 0
     /// Avoids re-reading language.json on 100 ms recording level ticks.
     private static let languageRefreshInterval: TimeInterval = 5
     private var lastPhase: DictationState.Phase?
@@ -330,6 +376,7 @@ public final class KeyboardModel: ObservableObject {
             show(.recording(state.level))
         default:
             guard let id = send(.start) else { return }
+            eventStream?.append("pressed", id: id)  // D7: id is the command id, not an answer's
             insertion = nil
             recoveryText = nil
             saved = nil
@@ -372,6 +419,8 @@ public final class KeyboardModel: ObservableObject {
         liveTranscript = ""
         show(.processing(translating: choice == .translate))
         awaitingStop = send(.stop, feature: choice)
+        // MEAS-01: the Finish tap, under the stop command's id (the one "published" names); start links it to its press
+        if let id = awaitingStop { eventStream?.append("released", id: id, ["start": started]) }
     }
 
     /// Cancels an active recording with its chosen feature.
@@ -437,6 +486,8 @@ public final class KeyboardModel: ObservableObject {
         if state.phase == .processing {
             send(.cancel)
         } else {
+            cancelledBefore = nextID(channel)  // the answer may be on disk unread: the user still cancelled it
+            eventStream?.append("cancelled", id: cancelledBefore, ["for": working.map { $0 as Any } ?? NSNull()])
             refresh()
         }
     }
@@ -488,25 +539,37 @@ public final class KeyboardModel: ObservableObject {
         if let replaced = insertion.replaced { input.insertText(replaced) }
     }
 
+    /// An English answer after English text ("failing." then "Can you") gets one space, so two dictations in a row do
+    /// not run together; Chinese, and English after Chinese, go in as they are.
+    static func spaced(_ text: String, after before: String?) -> String {
+        func latin(_ c: Character?) -> Bool { c.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
+        guard let last = before?.last, latin(text.first), latin(last) || ".,!?;:".contains(last) else { return text }
+        return " " + text
+    }
+
     private func insert(_ text: String, at now: Field, allowRetryAndRecovery: Bool = true) {
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         input.insertText(text)
         let post = Field(input)
-        if post.id == now.id, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
+        // A read-back that already ended with the answer proves nothing: it must have changed (A3).
+        let changed = now.before == nil || post.before != now.before
+        log(.inserted, chars: text.count, changed: now.before == nil || post.before == nil ? nil : changed)
+        if post.id == now.id, changed, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
             insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
+            log(.typed, chars: text.count)
             return
         }
         insertion = nil
-        // When a host exposes documentContextBeforeInput AND nothing changed at all
-        // (excluding the case where the field already ended with the same text),
-        // recheck after a brief XPC settle window, retry once, or surface recovery.
-        guard allowRetryAndRecovery,
-              now.before != nil, post.before != nil,
-              post == now,
-              !Self.answerAtCaret(readBack: post.before, answer: text) else {
+        guard allowRetryAndRecovery, now.before != nil, post.before != nil, post.id == now.id else { return }
+        // Changed but not to the answer (part of it landed), or unchanged in a field that already ended with it
+        // (dropped, or landed past a short read-back): a retry could type it twice, so offer it instead.
+        if post != now || Self.answerAtCaret(readBack: post.before, answer: text) {
+            recoveryText = text
+            log(.offered, chars: text.count)
             return
         }
+        // Nothing changed at all: recheck after a brief XPC settle window, retry once, or surface recovery.
         let delay = insertionVerifyDelay
         verifyInsertionTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -514,20 +577,25 @@ public final class KeyboardModel: ObservableObject {
             let settled = Field(self.input)
             if settled.id == now.id, Self.answerAtCaret(readBack: settled.before, answer: text), settled.selected?.isEmpty != false {
                 self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: settled)
+                self.log(.typed, chars: text.count)
                 return
             }
             if settled == now, self.onScreen, self.input.isReadyForInput {
                 self.input.insertText(text)
                 let retried = Field(self.input)
+                self.log(.retried, chars: text.count, changed: retried.before != now.before)
                 if retried.id == now.id, Self.answerAtCaret(readBack: retried.before, answer: text), retried.selected?.isEmpty != false {
                     self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: retried)
+                    self.log(.typed, chars: text.count)
                     return
                 }
                 if retried == now {
                     self.recoveryText = text
+                    self.log(.offered, chars: text.count)
                 }
             } else if settled == now {
                 self.recoveryText = text
+                self.log(.offered, chars: text.count)
             }
         }
     }
@@ -549,9 +617,20 @@ public final class KeyboardModel: ObservableObject {
     @discardableResult
     private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
         guard let channel else { return nil }
-        let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
+        let id = nextID(channel)
         guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take))) != nil else { return nil }
+        // D7/MEAS-01: a cancel or retry names the dictation it ends or starts, so a tool can tell a late or retried answer
+        if action == .cancel || action == .retry { eventStream?.append(action == .cancel ? "cancelled" : "retry", id: id, ["for": working.map { $0 as Any } ?? NSNull()]) }
+        switch action {
+        case .start, .retry: working = id
+        case .cancel: cancelledBefore = id
+        case .stop, .discard: break
+        }
         return id
+    }
+
+    private func nextID(_ channel: DictationChannel) -> Int {
+        max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
     }
 
     private func follow() {
@@ -600,14 +679,29 @@ public final class KeyboardModel: ObservableObject {
                 // so the answer is never silently swallowed and acknowledged while window == nil.
             } else {
                 lastTyped = state.resultID
+                // nil: an app that does not name the dictation, typed as before
+                let own = state.resultFor == nil || state.resultFor == working
                 if !state.result.isEmpty {
                     let field = Field(input)
-                    insert(state.result, at: field)
-                    try? channel.acknowledge(state.resultID)
+                    log(.received, chars: state.result.count)
+                    if let work = state.resultFor, work < cancelledBefore {
+                        log(.dropped, chars: state.result.count)  // the user cancelled the dictation it is for
+                    } else if !own || (recordingDocumentID != nil && field.id != recordingDocumentID) {
+                        // another dictation's (or one this keyboard cannot place), or the user left the field: offer it
+                        recoveryText = state.result
+                        log(.offered, chars: state.result.count)
+                    } else {
+                        recoveryText = nil  // before the insert, which may offer this answer
+                        insert(Self.spaced(state.result, after: field.before), at: field)
+                    }
+                    if (try? channel.acknowledge(state.resultID)) != nil { log(.acknowledged, chars: state.result.count) }
+                } else if own {
+                    recoveryText = nil
                 }
-                recordingDocumentID = nil
-                recoveryText = nil
-                note = state.message
+                if own {
+                    recordingDocumentID = nil
+                    note = state.message
+                }
             }
         }
         guard state.isAlive(at: now) else {
@@ -618,7 +712,7 @@ public final class KeyboardModel: ObservableObject {
             show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
             return
         }
-        if stage == nil && awaitingStop == nil && state.phase == .recording {
+        if stage == nil && awaitingStop == nil && state.phase == .recording && state.command >= cancelledBefore {
             // Re-attach seamlessly if the host is actively recording (e.g. after a
             // temporary keyboard dismissal or extension process restart).
             stage = .listening
@@ -626,6 +720,7 @@ public final class KeyboardModel: ObservableObject {
             if startedAt == nil { startedAt = now }
             if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
             started = state.command
+            working = state.command
         }
         if stage != nil {
             let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
@@ -662,7 +757,7 @@ public final class KeyboardModel: ObservableObject {
         switch state.phase {
         case .off: show(.off)
         case .ready, .done: show(.ready)
-        case .recording: show(.recording(state.level))
+        case .recording: show(state.command < cancelledBefore ? .ready : .recording(state.level))  // not taken the cancel yet
         case .processing: show(.processing(translating: state.feature == .translate))
         case .failed: show(.failed(state.message))
         }

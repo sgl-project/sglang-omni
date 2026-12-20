@@ -1,0 +1,37 @@
+# Experimental, off by default: the app with Voxt's local models (VoxtLocal). The default project.yml is unchanged.
+#
+#   cd Voxt/ios/App && VOXT_LOCAL=1 xcodegen --spec project.local.yml
+#   VOXT_LOCAL=1 xcodebuild -project Voxt.xcodeproj -scheme Voxt -destination generic/platform=iOS build
+#
+# VOXT_LOCAL=1 must be set for xcodebuild too (Package.swift reads it). llama.xcframework has no simulator slice, so
+# this project builds for devices only. The keyboard extension does not link VoxtLocal.
+include:
+  - project.yml
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  Voxt:
+    dependencies:  # appended to project.yml's
+      - package: VoxtKit
+        product: VoxtLocal
+    # Models are copied into Documents/Models with the Files app. Xcode does not generate these keys for a target with
+    # its own INFOPLIST_FILE, so the build uses project.yml's plist with the two keys added.
+    preBuildScripts:
+      - name: Show Documents in the Files app
+        script: |
+          out="$DERIVED_FILE_DIR/Voxt-Local-Info.plist"
+          cp "$SRCROOT/Support/Voxt-Info.plist" "$out"
+          for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
+            /usr/libexec/PlistBuddy -c "Add :$key bool true" "$out"
+          done
+        inputFiles:
+          - $(SRCROOT)/Support/Voxt-Info.plist
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/Voxt-Local-Info.plist
+    settings:
+      base:
+        INFOPLIST_FILE: $(DERIVED_FILE_DIR)/Voxt-Local-Info.plist
+        # The 0.6B ASR and the 4B cleanup model need more than the default ~3.4 GB: without this key the app was
+        # ended while it recognised (real device, 2026-12-16); with it the same take finished.
+        CODE_SIGN_ENTITLEMENTS: Support/Voxt-Local.entitlements
