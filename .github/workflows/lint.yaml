@@ -76,7 +76,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify "HEAD^1^{commit}" >/dev/null 2>&1; then
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify "HEAD^1^{commit}" >/dev/null 2>&1 && git rev-parse --verify "HEAD^2^{commit}" >/dev/null 2>&1; then
             BASE_SHA="$(git rev-parse "HEAD^1")"
           elif [ "$EVENT_NAME" = "merge_group" ]; then
             BASE_SHA="$MG_BASE_SHA"
@@ -86,6 +86,7 @@ jobs:
           if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
+          echo "Diff-scoped lint base=${BASE_SHA} head=$(git rev-parse HEAD)"
           python scripts/check_diff_style.py --base "$BASE_SHA"
 
       - name: Test CI workflows and scripts

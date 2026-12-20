@@ -106,13 +106,24 @@ def parse_diff_changes(diff_text: str) -> dict[str, FileDiffChange]:
     pending_old: str | None = None
     current_path: str | None = None
     for line in diff_text.splitlines():
-        if line.startswith("--- "):
+        if line.startswith("diff --git "):
+            pending_old = None
+            current_path = None
+        elif line.startswith("rename from "):
+            pending_old = line[len("rename from ") :]
+        elif line.startswith("rename to "):
+            current_path = line[len("rename to ") :]
+            added_by_file.setdefault(current_path, set())
+            old_path_by_file[current_path] = pending_old
+        elif line.startswith("--- "):
             old_match = DIFF_OLD_FILE_RE.match(line)
-            pending_old = old_match.group(1) if old_match is not None else None
+            pending_old = (
+                old_match.group(1).rstrip("\t") if old_match is not None else None
+            )
         elif line.startswith("+++ "):
             match = DIFF_FILE_RE.match(line)
             if match is not None:
-                current_path = match.group(1)
+                current_path = match.group(1).rstrip("\t")
                 added_by_file.setdefault(current_path, set())
                 old_path_by_file[current_path] = pending_old
             else:
@@ -134,11 +145,19 @@ def parse_diff_changes(diff_text: str) -> dict[str, FileDiffChange]:
         path: FileDiffChange(path, old_path_by_file.get(path), frozenset(lines))
         for path, lines in added_by_file.items()
         if lines
+        or (
+            old_path_by_file.get(path) is not None
+            and old_path_by_file.get(path) != path
+        )
     }
 
 
 def parse_added_lines(diff_text: str) -> dict[str, set[int]]:
-    return {p: set(c.added_lines) for p, c in parse_diff_changes(diff_text).items()}
+    return {
+        p: set(c.added_lines)
+        for p, c in parse_diff_changes(diff_text).items()
+        if c.added_lines
+    }
 
 
 def has_noqa_code(lines: Sequence[str], line_number: int, code: str) -> bool:
@@ -165,6 +184,39 @@ def is_in_production_scope(relative_path: Path) -> bool:
 def is_in_test_scope(relative_path: Path) -> bool:
     parts = relative_path.parts
     return bool(parts) and parts[0] == "tests"
+
+
+def file_scope_bucket(
+    relative_path: Path, model_packages: frozenset[str]
+) -> tuple[str, str]:
+    parts = relative_path.parts
+    if not parts or relative_path.suffix != ".py":
+        return ("other", "")
+    elif parts[0] == "tests":
+        return ("tests", "")
+    elif parts[0] != "sglang_omni":
+        return ("other", "")
+    elif VENDOR_SEGMENT in parts:
+        return ("vendor", "")
+    elif "cli" in parts or relative_path.name == "__main__.py":
+        return ("cli", "")
+    elif relative_path.name == "__init__.py":
+        return ("init", "")
+    elif len(parts) >= 3 and parts[:2] == MODELS_PREFIX and parts[2] in model_packages:
+        return ("model", parts[2])
+    else:
+        return ("prod", "")
+
+
+def is_cross_scope_rename(
+    change: FileDiffChange, model_packages: frozenset[str]
+) -> bool:
+    if change.old_path is None or change.old_path == change.path:
+        return False
+    else:
+        return file_scope_bucket(
+            Path(change.old_path), model_packages
+        ) != file_scope_bucket(Path(change.path), model_packages)
 
 
 def is_logger_receiver(node: ast.AST) -> bool:
@@ -233,7 +285,17 @@ def collect_annotation_violations(
         pass
     if isinstance(annotation, ast.Subscript):
         base_name = symbol_name(annotation.value)
-        if base_name in BANNED_TYPING_NAMES:
+        if base_name == "Annotated":
+            if isinstance(annotation.slice, ast.Tuple) and annotation.slice.elts:
+                collect_annotation_violations(
+                    annotation.slice.elts[0], path, violations
+                )
+            else:
+                collect_annotation_violations(annotation.slice, path, violations)
+            return
+        elif base_name == "Literal":
+            return
+        elif base_name in BANNED_TYPING_NAMES:
             violations.append(
                 make_violation(
                     path,
@@ -318,15 +380,18 @@ def check_production_node(
 
     # OMNI002: sibling model package imports.
     if current_model is not None and isinstance(node, (ast.Import, ast.ImportFrom)):
-        modules = (
-            [node.module]
-            if isinstance(node, ast.ImportFrom) and node.module is not None
-            else (
-                [alias.name for alias in node.names]
-                if isinstance(node, ast.Import)
-                else []
-            )
-        )
+        modules: list[str] = []
+        if isinstance(node, ast.ImportFrom):
+            if node.module == "sglang_omni.models":
+                modules.extend(
+                    f"sglang_omni.models.{alias.name}" for alias in node.names
+                )
+            elif node.module is not None:
+                modules.append(node.module)
+            else:
+                pass
+        else:
+            modules.extend(alias.name for alias in node.names)
         for module_name in modules:
             if module_name.startswith("sglang_omni.models."):
                 parts = module_name.split(".")
@@ -436,12 +501,19 @@ def check_test_node(node: ast.AST, path: str, violations: list[StyleViolation]) 
     if isinstance(node, ast.ImportFrom):
         if node.module is not None:
             parts = node.module.split(".")
-            if (
-                (parts[0] == "tests" or node.level > 0)
-                and parts[-1].startswith("test_")
-                and parts[-1] not in TEST_SUITE_PACKAGES
-            ):
-                targets.append(node.module)
+            if parts[0] == "tests" or node.level > 0:
+                if (
+                    parts[-1].startswith("test_")
+                    and parts[-1] not in TEST_SUITE_PACKAGES
+                ):
+                    targets.append(node.module)
+                else:
+                    targets.extend(
+                        f"{node.module}.{alias.name}"
+                        for alias in node.names
+                        if alias.name.startswith("test_")
+                        and alias.name not in TEST_SUITE_PACKAGES
+                    )
             else:
                 pass
         elif node.level > 0:
@@ -698,10 +770,13 @@ def collect_diff_text(repo_root: Path, base_ref: str | None, staged: bool) -> st
     if staged:
         args = [
             "git",
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--cached",
             "--unified=0",
             "--no-color",
+            "--find-renames",
             "--diff-filter=AMCR",
             "--",
             "*.py",
@@ -710,9 +785,12 @@ def collect_diff_text(repo_root: Path, base_ref: str | None, staged: bool) -> st
         effective = resolve_base_ref(repo_root, base_ref, staged=False)
         args = [
             "git",
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--unified=0",
             "--no-color",
+            "--find-renames",
             "--diff-filter=AMCR",
             effective,
             "HEAD",
@@ -738,9 +816,10 @@ def compute_base_violation_counts(
     dict[str, Counter[tuple[str, str, str]]],
 ]:
     """Compute base-ref violation counts and normalized fingerprints."""
-    base_sources: dict[str, str] = {}
+    base_sources: dict[str, tuple[str, str]] = {}
+    old_to_new: dict[str, list[str]] = {}
     for path_str, change in changes.items():
-        if change.old_path is None:
+        if change.old_path is None or is_cross_scope_rename(change, model_packages):
             continue
         else:
             pass
@@ -752,7 +831,8 @@ def compute_base_violation_counts(
             check=False,
         )
         if shown.returncode == 0:
-            base_sources[path_str] = shown.stdout
+            base_sources[path_str] = (change.old_path, shown.stdout)
+            old_to_new.setdefault(change.old_path, []).append(path_str)
         else:
             pass
     if not base_sources:
@@ -765,18 +845,23 @@ def compute_base_violation_counts(
     with TemporaryDirectory() as temp_dir:
         temp_root = Path(temp_dir)
         prod_paths: list[Path] = []
-        for path_str, source in base_sources.items():
-            relative = Path(path_str)
-            target = temp_root / relative
+        seen_old_prod: set[str] = set()
+        for path_str, (old_path_str, source) in base_sources.items():
+            old_relative = Path(old_path_str)
+            target = temp_root / old_relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(source, encoding="utf-8")
-            if is_in_production_scope(relative):
-                prod_paths.append(relative)
+            if (
+                is_in_production_scope(old_relative)
+                and old_path_str not in seen_old_prod
+            ):
+                seen_old_prod.add(old_path_str)
+                prod_paths.append(old_relative)
             else:
                 pass
-            if is_in_production_scope(relative) or is_in_test_scope(relative):
+            if is_in_production_scope(old_relative) or is_in_test_scope(old_relative):
                 try:
-                    ast_hits = check_ast_rules(relative, source, model_packages)
+                    ast_hits = check_ast_rules(old_relative, source, model_packages)
                 except SyntaxError:
                     ast_hits = []
                 for hit in ast_hits:
@@ -789,12 +874,13 @@ def compute_base_violation_counts(
             else:
                 pass
         for violation in run_ruff_strict(temp_root, ruff_bin, config_path, prod_paths):
-            counts_by_file.setdefault(violation.path, Counter())[
-                (violation.code, violation.message)
-            ] += 1
-            fps_by_file.setdefault(violation.path, Counter())[
-                (violation.code, violation.message, violation.fingerprint)
-            ] += 1
+            for mapped_path in old_to_new.get(violation.path, [violation.path]):
+                counts_by_file.setdefault(mapped_path, Counter())[
+                    (violation.code, violation.message)
+                ] += 1
+                fps_by_file.setdefault(mapped_path, Counter())[
+                    (violation.code, violation.message, violation.fingerprint)
+                ] += 1
     return counts_by_file, fps_by_file
 
 
@@ -807,7 +893,10 @@ def check_repository(
     base_ref: str | None = None,
     changes: Mapping[str, FileDiffChange] | None = None,
 ) -> list[StyleViolation]:
+    model_packages = discover_model_packages(repo_root)
+    effective_added: dict[str, set[int]] | None
     if added_by_file is None:
+        effective_added = None
         candidate_paths = [
             path.relative_to(repo_root)
             for directory in ("sglang_omni", "tests")
@@ -819,10 +908,28 @@ def check_repository(
             )
         ]
     else:
+        effective_added = {path: set(lines) for path, lines in added_by_file.items()}
+        if changes is not None:
+            for path_str, change in changes.items():
+                if is_cross_scope_rename(change, model_packages):
+                    file_path = repo_root / path_str
+                    if file_path.is_file():
+                        line_count = len(
+                            file_path.read_text(encoding="utf-8").splitlines()
+                        )
+                        effective_added[path_str] = set(range(1, line_count + 1))
+                    else:
+                        pass
+                else:
+                    pass
+        else:
+            pass
         candidate_paths = [
             Path(path_str)
-            for path_str in sorted(added_by_file)
-            if path_str.endswith(".py") and (repo_root / path_str).is_file()
+            for path_str in sorted(effective_added)
+            if path_str.endswith(".py")
+            and effective_added[path_str]
+            and (repo_root / path_str).is_file()
         ]
 
     prod_paths = [path for path in candidate_paths if is_in_production_scope(path)]
@@ -832,7 +939,6 @@ def check_repository(
         if is_in_production_scope(path) or is_in_test_scope(path)
     ]
     violations = run_ruff_strict(repo_root, ruff_bin, config_path, prod_paths)
-    model_packages = discover_model_packages(repo_root)
     for relative_path in ast_paths:
         source = (repo_root / relative_path).read_text(encoding="utf-8")
         violations.extend(check_ast_rules(relative_path, source, model_packages))
@@ -846,7 +952,7 @@ def check_repository(
     else:
         pass
     return filter_violations_by_added_lines(
-        violations, added_by_file, base_counts, base_fps
+        violations, effective_added, base_counts, base_fps
     )
 
 
@@ -888,7 +994,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             collect_diff_text(repo_root, args.base, args.staged)
         )
         added_by_file = {p: set(c.added_lines) for p, c in changes.items()}
-        if not added_by_file:
+        if not changes:
             return 0
         else:
             pass

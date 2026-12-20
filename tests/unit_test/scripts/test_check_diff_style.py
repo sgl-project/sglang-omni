@@ -90,7 +90,8 @@ def test_ast_rules_catch_all_supplemental_violations_with_no_false_positives() -
     prod_source = """from sglang_omni.models.beta.stages import BetaStage
 from sglang_omni.models.shared_common.utils import ok_helper
 from sglang_omni.models.weight_loader import load_weights
-from typing import TYPE_CHECKING, Callable, TypeVar
+from sglang_omni.models import beta
+from typing import Annotated, TYPE_CHECKING, Callable, TypeVar
 
 if TYPE_CHECKING:
     from sglang_omni.models.alpha.types import AlphaType
@@ -104,6 +105,7 @@ def bad(
     mapping: dict,
     callback: Callable[[int], int],
     tensor: object,
+    tags: Annotated[list[str], Field(default_factory=list)],
 ) -> list:
     \"\"\"Docstring before del.\"\"\"
     del request_id
@@ -121,16 +123,17 @@ def bad(
     by_code = {(v.code, v.start_line) for v in violations}
 
     assert ("OMNI002", 1) in by_code
-    assert ("OMNI006", 6) in by_code
+    assert ("OMNI002", 4) in by_code
     assert ("OMNI006", 7) in by_code
-    assert ("OMNI003", 11) in by_code
-    assert ("OMNI003", 15) in by_code
+    assert ("OMNI006", 8) in by_code
+    assert ("OMNI003", 12) in by_code
     assert ("OMNI003", 16) in by_code
-    assert ("OMNI003", 18) in by_code
-    assert ("OMNI004", 20) in by_code
-    assert ("OMNI001", 21) in by_code
+    assert ("OMNI003", 17) in by_code
+    assert ("OMNI003", 20) in by_code
+    assert ("OMNI004", 22) in by_code
+    assert ("OMNI001", 23) in by_code
     assert not any(
-        v.start_line in {2, 3, 22, 23, 25} for v in violations
+        v.start_line in {2, 3, 19, 24, 25, 27} for v in violations
     ), f"unexpected violations on allowed constructs: {violations}"
 
 
@@ -157,6 +160,9 @@ from tests.test_model.test_tts_ci import helper
 from .test_other import fake_data
 from . import test_sibling
 from tests.unit_test.fixtures.duplex_fakes import FakePeer
+from tests.unit_test.alpha import test_other
+from tests.test_model import test_tts_ci
+from ..beta import test_beta_case
 """
 
     violations = MODULE.check_ast_rules(
@@ -164,7 +170,7 @@ from tests.unit_test.fixtures.duplex_fakes import FakePeer
     )
     lines = [v.start_line for v in violations]
 
-    assert lines == [3, 4, 5]
+    assert lines == [3, 4, 5, 7, 8, 9]
     assert all(v.code == "OMNI005" for v in violations)
 
 
@@ -366,3 +372,64 @@ def existing(name: Literal["a", "b"]) -> None:
         ("OMNI006", 6),
         ("OMNI001", 18),
     }
+
+
+def test_cross_scope_renames_and_special_filenames_are_checked(tmp_path: Path) -> None:
+    ruff_bin = find_ruff_binary()
+    repo = make_git_repo(tmp_path)
+    (repo / "sglang_omni" / "runtime").mkdir(parents=True)
+    vendor_file = repo / "sglang_omni" / "vendor" / "dirty.py"
+    vendor_file.write_text(
+        "def run() -> None:\n    import os\n    print(os.getcwd())\n",
+        encoding="utf-8",
+    )
+    cli_file = repo / "sglang_omni" / "cli" / "demo.py"
+    cli_file.write_text(
+        'def show(latency_ms: int) -> None:\n    print(f"latency {latency_ms}")\n',
+        encoding="utf-8",
+    )
+    same_scope = repo / "sglang_omni" / "models" / "alpha" / "old_name.py"
+    same_scope.write_text(
+        'def legacy() -> None:\n    print("kept")\n',
+        encoding="utf-8",
+    )
+    base_sha = commit_all(repo, "seed vendor cli and model files")
+
+    vendor_file.rename(repo / "sglang_omni" / "runtime" / "dirty.py")
+    cli_moved = repo / "sglang_omni" / "runtime" / "demo.py"
+    cli_file.unlink()
+    cli_moved.write_text(
+        'def show(latency_ms: int) -> None:\n    print(f"latency in ms {latency_ms}")\n',
+        encoding="utf-8",
+    )
+    same_scope.rename(repo / "sglang_omni" / "models" / "alpha" / "new_name.py")
+    (repo / "sglang_omni" / "models" / "alpha" / "my test.py").write_text(
+        "print(missing_one)\n", encoding="utf-8"
+    )
+    (repo / "sglang_omni" / "models" / "alpha" / "中文.py").write_text(
+        "print(missing_two)\n", encoding="utf-8"
+    )
+    commit_all(repo, "cross scope renames and special filenames")
+
+    diff = MODULE.collect_diff_text(repo, base_sha, staged=False)
+    changes = MODULE.parse_diff_changes(diff)
+    violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        {path: set(c.added_lines) for path, c in changes.items()},
+        base_ref=base_sha,
+        changes=changes,
+    )
+    found = {(v.path, v.code) for v in violations}
+
+    assert ("sglang_omni/runtime/dirty.py", "PLC0415") in found
+    assert ("sglang_omni/runtime/dirty.py", "T201") in found
+    assert ("sglang_omni/runtime/demo.py", "T201") in found
+    assert ("sglang_omni/models/alpha/my test.py", "T201") in found
+    assert ("sglang_omni/models/alpha/my test.py", "F821") in found
+    assert ("sglang_omni/models/alpha/中文.py", "T201") in found
+    assert ("sglang_omni/models/alpha/中文.py", "F821") in found
+    assert not any(
+        v.path == "sglang_omni/models/alpha/new_name.py" for v in violations
+    ), f"same-scope pure rename should not fail: {violations}"
