@@ -88,6 +88,116 @@ import Testing
         #expect(KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream == nil)
     }
 
+    /// A cancelled take is logged on both sides under its request, is never published, and the next take is whole.
+    @Test func aCancelAndTheNextTake() async throws {
+        let k = await diagnosed()
+        let first = try await pressAndRecord(k)
+        k.keyboard.release()
+        k.keyboard.cancel()
+        k.host.handleCommand()
+        await k.session.settled()
+        await k.dictate(Self.answer)
+        let next = try #require(k.channel.state()?.resultFor)
+        let f = try files(k)
+        #expect(f.keyboard("cancelled").first?["for"] as? String == first, "\(f.keyboard)")
+        #expect(f.app("cancel").first?["request"] as? String == first, "\(f.app)")
+        #expect(!f.app("published").contains { $0["for"] as? String == first })
+        expectTied(next, f)
+        expectNoText(f, k)
+    }
+
+    /// The app stops beating under a take (iOS ended it): the keyboard names the take it gave up and how stale the
+    /// app was; after the app comes back, the next take is whole.
+    @Test func aLostHostAndTheNextTake() async throws {
+        let k = await diagnosed()
+        let first = try await pressAndRecord(k)
+        var stale = try #require(k.channel.state())
+        stale.aliveUntil = Date().addingTimeInterval(-60)
+        try k.channel.publish(stale)
+        k.keyboard.refresh()
+        k.host.end()  // the app was ended; Voxt opened again
+        await k.host.activate()
+        k.keyboard.refresh()
+        await k.dictate(Self.answer)
+        let next = try #require(k.channel.state()?.resultFor)
+        let f = try files(k)
+        let lost = f.keyboard("host_lost")
+        #expect(lost.count == 1 && lost[0]["request"] as? String == first && lost[0]["phase"] as? String == "recording", "\(f.keyboard)")
+        #expect((lost.first?["stale_ms"] as? Int ?? 0) >= 60_000)
+        #expect(next != first)
+        expectTied(next, f)
+        expectNoText(f, k)
+    }
+
+    /// The user left the field before the answer came: it is offered, not typed, and says why; the next take types.
+    @Test func aFieldChangeAndTheNextTake() async throws {
+        let k = await diagnosed()
+        let first = try await pressAndRecord(k)
+        k.keyboard.release()
+        k.keyboard.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        k.input.id = UUID()  // another text field, before the keyboard read the answer
+        k.keyboard.refresh()
+        await k.dictate(Self.answer)
+        let next = try #require(k.channel.state()?.resultFor)
+        let f = try files(k)
+        let offered = f.keyboard("offered")
+        #expect(offered.count == 1 && offered[0]["request"] as? String == first && offered[0]["reason"] as? String == "field", "\(f.keyboard)")
+        #expect(f.app("published").contains { $0["for"] as? String == first })
+        expectTied(next, f)
+        expectNoText(f, k)
+    }
+
+    /// Every command and state notification delivered twice: each take is still taken, published and typed once.
+    @Test func duplicateNotificationsAndTheNextTake() async throws {
+        let k = await diagnosed()
+        var requests: [String] = []
+        for _ in 0..<2 {
+            k.core.answer = ProcessResult(text: Self.answer, latencyMillis: 1)
+            requests.append(try await pressAndRecord(k))
+            k.host.handleCommand()
+            k.keyboard.refresh()
+            k.keyboard.release()
+            k.keyboard.finish()
+            k.host.handleCommand()
+            k.host.handleCommand()
+            await k.session.settled()
+            k.keyboard.refresh()
+            k.keyboard.refresh()
+        }
+        let f = try files(k)
+        #expect(Set(requests).count == 2)
+        requests.forEach { expectTied($0, f) }
+        expectNoText(f, k)
+    }
+
+    /// AU2: an interruption (a call) under a take reaches the app's file from the microphone, under that take's
+    /// request; the take ends with what was recorded, and the next take is whole.
+    @Test func anAudioInterruptionAndTheNextTake() async throws {
+        let audio = FakeAudioSessionDriver()
+        let k = await diagnosed(microphone: MicRecorder(session: audio, engine: FakeAudioEngineDriver(), clock: { 0 }))
+        k.core.answer = ProcessResult(text: Self.answer, latencyMillis: 1)
+        let first = try await pressAndRecord(k)
+        k.keyboard.release()
+        audio.postInterruption(began: true, shouldResume: false)
+        k.recorder.triggerInterruption()  // the session's own recorder hears it too
+        audio.postInterruption(began: false, shouldResume: true)
+        await k.session.settled()
+        k.keyboard.refresh()
+        await k.dictate(Self.answer)
+        let next = try #require(k.channel.state()?.resultFor)
+        let app = k.channel.directory.appendingPathComponent("events-app.jsonl")
+        await eventually { ((try? String(contentsOf: app, encoding: .utf8)) ?? "").components(separatedBy: "mic_interruption").count == 3 }
+        let f = try files(k)
+        let interruption = f.app("mic_interruption")
+        #expect(interruption.count == 2 && interruption.allSatisfy { $0["request"] as? String == first }, "\(f.app)")
+        #expect(f.app("mic_started").count >= 1, "the hold at launch is traced too")
+        expectTied(first, f)
+        expectTied(next, f)
+        expectNoText(f, k)
+    }
+
     /// The signals the last phone run missed: the app's launch on the device clock, each readiness change with how
     /// long the process had run, and why a chosen clean-up did not run: still loading, or let go.
     @Test func launchReadinessAndTheCleanupStateAreLogged() async throws {

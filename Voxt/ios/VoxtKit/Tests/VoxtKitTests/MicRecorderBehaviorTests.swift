@@ -6,7 +6,7 @@ import Testing
 
 /// Fault-injecting audio session driver for testing every real-device audio-session
 /// transition on macOS CI (including OSStatus 560557684, interruptions, and media reset).
-private final class FakeAudioSessionDriver: AudioSessionDriver, @unchecked Sendable {
+final class FakeAudioSessionDriver: AudioSessionDriver, @unchecked Sendable {
     let lock = NSLock()
     var recordPermissionGranted = true
     var configureHistory: [Bool] = []
@@ -70,7 +70,7 @@ private final class FakeAudioSessionDriver: AudioSessionDriver, @unchecked Senda
 
 /// Fault-injecting audio engine driver for testing tap lifecycle, route changes,
 /// mid-stream format changes, and engine rebuilds after media-services reset.
-private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendable {
+final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendable {
     let lock = NSLock()
     private var _running = false
     var startTapCount = 0

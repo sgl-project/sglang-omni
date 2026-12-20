@@ -244,6 +244,8 @@ public final class DictationHost: ObservableObject {
 
     /// AU2: an audio diagnostics line (MicRecorder.trace) in this process's event file, under the current command.
     public func audioEvent(_ event: String, _ fields: [String: any Sendable]) {
+        var fields: [String: Any] = fields
+        fields["request"] = work ?? NSNull()  // the take it happened under (the last one between takes)
         eventStream?.append(event, id: state.command, fields)
     }
 
@@ -402,6 +404,7 @@ public final class DictationHost: ObservableObject {
                 session.stop()
             }
         case .cancel:
+            eventStream?.append("cancel", id: command.id, ["request": command.request ?? NSNull(), "from": state.phase.rawValue])
             if let feature = command.feature {
                 session.feature = feature == .translate ? .translate : .transcribe
                 state.feature = feature

@@ -136,11 +136,11 @@ public final class KeyboardModel: ObservableObject {
     /// E2: when set, each event is also appended to this file (the app's diagnostics switch, off by default).
     public var eventStream: EventStream?
 
-    private func log(_ kind: InsertEvent.Kind, chars: Int, changed: Bool? = nil) {
+    private func log(_ kind: InsertEvent.Kind, chars: Int, changed: Bool? = nil, reason: String? = nil) {
         events.append(InsertEvent(kind: kind, resultID: lastTyped, chars: chars, readBackChanged: changed, at: clock()))
         let attempt = events.filter { $0.kind == .inserted && $0.resultID == lastTyped }.count  // 0 until the first insert call
         eventStream?.append(kind.rawValue, id: lastTyped, ["chars": chars, "changed": changed.map { $0 as Any } ?? NSNull(), "attempt": attempt,
-                                                           "request": lastFor ?? NSNull()], at: events.last!.at)
+                                                           "request": lastFor ?? NSNull(), "reason": reason ?? NSNull()], at: events.last!.at)
         if events.count > 64 { events.removeFirst(events.count - 64) }
     }
 
@@ -789,12 +789,12 @@ public final class KeyboardModel: ObservableObject {
                     log(.received, chars: state.result.count)
                     if let request = state.resultFor, retired.contains(request) {
                         log(.late, chars: state.result.count)  // the user cancelled it, or its session is gone
-                    } else if !own || (recordingDocumentID != nil && field.id != recordingDocumentID)
-                                || !channel.takePendingRequest(state.resultFor ?? "") {
+                    } else if let why = !own ? "owner" : recordingDocumentID != nil && field.id != recordingDocumentID ? "field"
+                                : !channel.takePendingRequest(state.resultFor ?? "") ? "taken" : nil {
                         // another dictation's (or one this keyboard cannot place), the user left the field, or another
                         // keyboard took it or it could not be taken (a rebuilt keyboard could type it again): offer it
                         recoveryText = state.result
-                        log(.offered, chars: state.result.count)
+                        log(.offered, chars: state.result.count, reason: why)
                     } else {
                         recoveryText = nil  // before the insert, which may offer this answer
                         insert(Self.spaced(state.result, after: field.before), at: field)
@@ -823,6 +823,10 @@ public final class KeyboardModel: ObservableObject {
                 waking = nil
                 eventStream?.append("unanswered", id: started, ["request": working ?? NSNull(), "phase": state.phase.rawValue,
                                                                 "off": state.offReason?.rawValue ?? NSNull()])
+            } else if let working {  // the app turned off or stopped beating under a take (ended by iOS, or stalled)
+                eventStream?.append("host_lost", id: started, ["request": working, "phase": state.phase.rawValue,
+                                                               "off": state.offReason?.rawValue ?? NSNull(),
+                                                               "stale_ms": Int(max(0, now.timeIntervalSince(state.aliveUntil)) * 1000)])
             }
             if saved != nil { saved = nil }
             // Not retired: an app that only stalled (a model load) may still answer, and that answer is offered.
