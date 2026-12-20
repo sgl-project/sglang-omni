@@ -251,6 +251,8 @@ struct KeyboardAndHost {
         #expect(!keyboard.isRecording && keyboard.status == .off)
         let sent = k.channel.command()
         keyboard.press()
+        #expect(opened.urls.isEmpty && k.channel.command() == sent)
+        keyboard.activateApp()
         #expect(opened.urls == [DictationChannel.startURL] && k.channel.command() == sent)
 
         let harness = Harness()
@@ -452,9 +454,11 @@ extension LocalEnginesTests {
         k.host.handleCommand()
         await waitUntil { !k.host.active }
         keyboard.refresh()
-        #expect(keyboard.status == .failed("problem: microphoneNeedsApp") && k.recorder.started == 0)
+        #expect(keyboard.status == .off && keyboard.offMessage == "problem: microphoneNeedsApp" && k.recorder.started == 0)
         #expect(k.channel.state()?.offReason == .refused)
         keyboard.press()
+        #expect(opened.urls.isEmpty, "a press never switches apps")
+        keyboard.activateApp()
         #expect(opened.urls == [DictationChannel.startURL])
     }
 

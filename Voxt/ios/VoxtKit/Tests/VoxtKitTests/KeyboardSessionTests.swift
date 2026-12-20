@@ -69,10 +69,11 @@ import Testing
         #expect(keyboard.status == .ready)
         k.core.answer = ProcessResult(text: "Busy app.", latencyMillis: 1)
         keyboard.press()
-        #expect(keyboard.isRecording && opened.urls.isEmpty)
+        #expect(keyboard.status == .waking && !keyboard.isRecording && opened.urls.isEmpty)
         k.host.handleCommand()
         await waitUntil { k.session.state == .recording }
         keyboard.refresh()
+        #expect(keyboard.isRecording && keyboard.stage == .choosing, "listening shows once the app records")
         keyboard.release()
         keyboard.finish()
         k.host.handleCommand()
@@ -97,12 +98,14 @@ import Testing
         keyboard.eventStream = EventStream(url: url)
         keyboard.handshakeTimeout = 0
         keyboard.press()
-        #expect(keyboard.isRecording && opened.urls.isEmpty)
+        #expect(keyboard.status == .waking && opened.urls.isEmpty)
         let request = try #require(channel.command()?.request)
         keyboard.refresh()
         #expect(!keyboard.isRecording && keyboard.status == .off && opened.urls.isEmpty)
         #expect(channel.command()?.action == .cancel && channel.command()?.request == request)
         keyboard.press()
+        #expect(opened.urls.isEmpty && keyboard.status == .off)
+        keyboard.activateApp()
         #expect(opened.urls == [DictationChannel.startURL] && input.text == "Typed by hand")
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
             .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }

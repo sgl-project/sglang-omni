@@ -104,3 +104,147 @@ import Testing
         #expect(denied.state.phase == .off && denied.state.offReason == .denied)
     }
 }
+
+/// The keyboard's side of the idle handshake: a press with a deadline, listening only once the app records, and a
+/// press given up by a timeout, a second tap, a field switch, the keyboard leaving or being rebuilt never records.
+@MainActor
+@Suite(.timeLimit(.minutes(1))) struct IdleHandshakeTests {
+    final class Opened { var urls: [URL] = [] }
+
+    /// The app at idle under the shared keyboard harness.
+    private func idle() async -> KeyboardAndHost {
+        let k = await KeyboardAndHost()
+        k.host.beat = .milliseconds(10)
+        k.host.idleTimeout = .milliseconds(30)
+        await k.host.activate()  // already on: restarts nothing, the heartbeat below takes the new values
+        k.host.end()
+        await k.host.activate()
+        await eventually { k.channel.state()?.phase == .idle }
+        k.host.beat = .seconds(3600)
+        return k
+    }
+
+    private func lines(_ url: URL) throws -> [[String: Any]] {
+        try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+    }
+
+    /// The recoverable group's target: one press, no app switch, listening only once the app records, typed once.
+    @Test func onePressAfterIdleRecordsInPlaceAndTypesOnce() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kb-idle-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let k = await idle()
+        defer { k.host.end() }
+        let opened = Opened()
+        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        keyboard.eventStream = EventStream(url: url)
+        keyboard.refresh()
+        #expect(keyboard.status == .ready)
+        k.core.answer = ProcessResult(text: "After idle.", latencyMillis: 1)
+        keyboard.press()
+        let start = try #require(k.channel.command())
+        #expect(start.deadline != nil && keyboard.status == .waking && !keyboard.isRecording && keyboard.caption == .waking)
+        keyboard.release()  // the finger lifts before the app records
+        #expect(keyboard.status == .waking && !keyboard.isRecording)
+        k.host.handleCommand()
+        keyboard.refresh()
+        #expect(keyboard.status == .waking, "the app set recording before the microphone runs: not listening yet")
+        await waitUntil { k.session.state == .recording }
+        keyboard.refresh()
+        #expect(keyboard.stage == .listening && keyboard.status == .recording(0.5))
+        keyboard.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        keyboard.refresh()
+        keyboard.refresh()  // a repeated notification
+        #expect(k.input.typed == ["After idle."] && opened.urls.isEmpty)
+        let events = try lines(url)
+        #expect(events.first { $0["e"] as? String == "pressed" }?["from"] as? String == "idle")
+        let confirmed = events.filter { $0["e"] as? String == "confirmed" }
+        #expect(confirmed.count == 1 && confirmed[0]["woke"] as? Bool == true && confirmed[0]["request"] as? String == start.request)
+        #expect(events.filter { $0["e"] as? String == "typed" }.count == 1 && !events.contains { $0["e"] as? String == "needs_app" })
+    }
+
+    /// No answer within the deadline: Open Voxt shows once (no jump), the press is cancelled so an app that wakes later
+    /// does not record it, and only the Open tap switches apps, logged as no_answer.
+    @Test func aPressNoIdleAppTakesShowsOpenVoxtAndNeverRecordsLate() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kb-idle-late-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let k = await idle()
+        defer { k.host.end() }
+        let opened = Opened()
+        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        keyboard.eventStream = EventStream(url: url)
+        keyboard.handshakeTimeout = 0
+        keyboard.press()
+        let request = try #require(k.channel.command()?.request)
+        keyboard.refresh()
+        #expect(keyboard.status == .off && !keyboard.isRecording && opened.urls.isEmpty)
+        #expect(k.channel.command()?.action == .cancel && k.channel.command()?.request == request)
+        k.host.handleCommand()  // the app wakes late
+        keyboard.refresh()
+        #expect(k.recorder.started == 0 && keyboard.status == .off, "still Open Voxt while the app stays idle")
+        keyboard.press()
+        #expect(opened.urls.isEmpty)
+        keyboard.activateApp()
+        #expect(opened.urls == [DictationChannel.startURL])
+        let needsApp = try lines(url).filter { $0["e"] as? String == "needs_app" }
+        #expect(needsApp.count == 1 && needsApp[0]["reason"] as? String == "no_answer")
+        await k.host.activate()  // Voxt opened: it holds the microphone again
+        keyboard.refresh()
+        #expect(keyboard.status == .ready && k.channel.state()?.phase == .ready, "\(keyboard.status) \(String(describing: k.channel.state()))")
+    }
+
+    /// A second tap, the keyboard leaving and a field switch each give up a press the app has not recorded: the
+    /// keyboard sends its cancel and the app records nothing for it.
+    @Test func aPressGivenUpBeforeTheAppRecordsNeverRecords() async throws {
+        let k = await idle()
+        defer { k.host.end() }
+        for giveUp in ["tap", "leave", "field"] {
+            k.keyboard.appear()
+            k.keyboard.press()
+            let request = try #require(k.channel.command()?.request)
+            switch giveUp {
+            case "tap": k.keyboard.press()
+            case "leave": k.keyboard.disappear()
+            default:
+                k.input.id = UUID()
+                k.keyboard.refresh()
+            }
+            #expect(k.channel.command()?.action == .cancel && k.channel.command()?.request == request, "\(giveUp)")
+            #expect(!k.keyboard.isRecording && k.keyboard.status == .ready, "\(giveUp)")
+            k.host.handleCommand()
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(k.recorder.started == 0, "\(giveUp)")
+        }
+    }
+
+    /// The keyboard rebuilt while the app wakes: the new keyboard cancels the old press, which then never records.
+    @Test func aKeyboardRebuiltDuringTheHandshakeCancelsThePress() async throws {
+        let k = await idle()
+        defer { k.host.end() }
+        k.keyboard.press()
+        let request = try #require(k.channel.command()?.request)
+        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        #expect(k.channel.command()?.action == .cancel && k.channel.command()?.request == request)
+        k.host.handleCommand()
+        try await Task.sleep(for: .milliseconds(20))
+        rebuilt.refresh()
+        #expect(k.recorder.started == 0 && !rebuilt.isRecording)
+    }
+
+    /// iOS will not open the microphone in the background: the keyboard stays in the field with Open Voxt and the app's
+    /// reason, and switches apps only on that tap.
+    @Test func aRefusedMicrophoneShowsOpenVoxtWithoutSwitching() async throws {
+        let k = await idle()
+        let opened = Opened()
+        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        k.recorder.holdError = RecorderError.noInput
+        keyboard.press()
+        k.host.handleCommand()
+        await waitUntil { !k.host.active }
+        keyboard.refresh()
+        #expect(keyboard.status == .off && keyboard.offMessage == "problem: microphoneNeedsApp" && opened.urls.isEmpty)
+        #expect(k.channel.state()?.offReason == .refused && k.recorder.started == 0)
+    }
+}

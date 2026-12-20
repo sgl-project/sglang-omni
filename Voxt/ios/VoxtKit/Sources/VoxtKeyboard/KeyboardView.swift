@@ -346,6 +346,11 @@ public struct KeyboardView: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color.secondary)
                 .frame(minHeight: 24)
+        case .waking:
+            Text(K("Waking Voxt…"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Color.secondary)
+                .frame(minHeight: 24)
         }
     }
 
@@ -480,7 +485,7 @@ public struct KeyboardView: View {
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(Color.secondary)
             }
-            Text(K("Open Voxt once to keep voice input ready in any app."))
+            Text(model.offMessage.isEmpty ? K("Open Voxt once to keep voice input ready in any app.") : model.offMessage)
                 .font(.system(size: 13))
                 .foregroundStyle(Color.secondary)
                 .multilineTextAlignment(.center)

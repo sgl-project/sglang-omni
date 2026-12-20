@@ -392,7 +392,7 @@ public final class DictationHost: ObservableObject {
         state.listening = new == .recording ? work : nil
         switch new {
         case .idle:
-            state.phase = .ready
+            state.phase = holding ? .ready : .idle  // a cancel at idle leaves the microphone let go: the next press wakes it
             state.take = session.kept
             state.partial = nil
         case .starting, .recording:

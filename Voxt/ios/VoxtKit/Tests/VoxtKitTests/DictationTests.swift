@@ -843,16 +843,19 @@ final class FakeInput: TextInput {
         #expect(s.model.status == .needsFullAccess && s.opened.urls.isEmpty && !s.model.isRecording)
     }
 
-    @Test func withoutASessionAPressOpensTheApp() {
+    /// Without a session the keyboard shows Open Voxt; a press never switches apps, only that button's tap does.
+    @Test func withoutASessionOnlyOpenVoxtOpensTheApp() {
         let s = Setup()
         #expect(s.model.status == .off)
         s.model.press()
-        #expect(s.opened.urls == [DictationChannel.startURL] && !s.model.isRecording)
+        #expect(s.opened.urls.isEmpty && !s.model.isRecording && s.model.status == .off)
+        s.model.activateApp()
+        #expect(s.opened.urls == [DictationChannel.startURL])
         // A session whose heartbeat ran out long ago is gone too.
         s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-60)))
         #expect(s.model.status == .off)
         s.model.press()
-        #expect(s.opened.urls.count == 2 && s.channel!.command() == nil)
+        #expect(s.opened.urls.count == 1 && s.channel!.command() == nil)
     }
 
     @Test func pressChooseLetGoThenTapToFinish() throws {
@@ -973,9 +976,9 @@ final class FakeInput: TextInput {
         s.publish(Self.alive(.failed, message: "No speech was heard."))
         #expect(s.model.status == .failed("No speech was heard."))
         s.publish(DictationState(phase: .off, message: "No microphone."))
-        #expect(s.model.status == .failed("No microphone."))
+        #expect(s.model.status == .off && s.model.offMessage == "No microphone.")
         s.publish(DictationState(phase: .off))
-        #expect(s.model.status == .off)
+        #expect(s.model.status == .off && s.model.offMessage == "")
         s.publish(Self.alive(.off))
         #expect(s.model.status == .off)
     }
