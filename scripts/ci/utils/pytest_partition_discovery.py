@@ -28,17 +28,6 @@ def in_tree_relative_path(candidate_path: Path, rootpath: Path) -> str | None:
         return None
 
 
-def ancestor_directories(file_path: Path, stop_directory: Path) -> set[Path]:
-    ancestors: set[Path] = set()
-    current, stop = file_path.parent, normalized_path(stop_directory)
-    while True:
-        ancestors.add(current)
-        if current == stop or current.parent == current:
-            return ancestors
-        else:
-            current = current.parent
-
-
 def build_module_search_roots(rootpath: Path, invocation_directory: Path) -> list[Path]:
     """Build ordered, deduplicated module search roots."""
     raw_roots = [
@@ -84,8 +73,8 @@ def resolve_module_path(
 
 def discover_partition_inputs(
     config: pytest.Config,
-) -> tuple[dict[str, Path], set[Path], set[Path], set[Path], Path] | None:
-    """Discover candidate test files, conftests, and non-skippable directories."""
+) -> tuple[dict[str, Path], set[Path], Path] | None:
+    """Discover candidate test files, conftests, and the invocation directory."""
     rootpath = normalized_path(config.rootpath)
     raw_invocation = normalized_path(config.invocation_params.dir)
     if not raw_invocation.is_relative_to(
@@ -101,9 +90,7 @@ def discover_partition_inputs(
     norecursedirs = tuple(config.getini("norecursedirs"))
     use_conftest = not bool(config.getoption("noconftest", default=False))
     files: dict[str, Path] = {}
-    scanned_roots: set[Path] = set()
     conftests: set[Path] = set()
-    non_skippable_directories: set[Path] = set()
     for raw_target in targets:
         raw_path = Path(raw_target.split("::", 1)[0])
         combined = normalized_path(
@@ -117,15 +104,15 @@ def discover_partition_inputs(
         if use_conftest:
             conftests.update(
                 conftest
-                for directory in [candidate, *ancestor_directories(candidate, rootpath)]
-                if (conftest := directory / "conftest.py").is_file()
+                for directory in (candidate, *candidate.parents)
+                if directory.is_relative_to(rootpath)
+                and (conftest := directory / "conftest.py").is_file()
             )
         else:
             pass
         if candidate.is_file():
             files[relative_target] = candidate
         elif candidate.is_dir():
-            scanned_roots.add(candidate)
             for directory_path, directory_names, filenames in os.walk(
                 candidate, followlinks=False
             ):
@@ -149,16 +136,8 @@ def discover_partition_inputs(
                             in_tree_relative_path(file_path, rootpath)
                             or file_path.as_posix()
                         ] = file_path
-                    elif filename not in {
-                        "conftest.py",
-                        "__init__.py",
-                    } and not filename.endswith(".pyc"):
-                        non_skippable_directories.add(current_directory)
-                        non_skippable_directories.update(
-                            ancestor_directories(current_directory, rootpath)
-                        )
                     else:
                         pass
         else:
             continue
-    return files, scanned_roots, conftests, non_skippable_directories, invocation
+    return files, conftests, invocation

@@ -157,6 +157,7 @@ def run_partition_shards(
     extra_arguments: Sequence[str] = (),
     extra_pythonpath: Sequence[Path] = (),
     include_repo_root: bool = True,
+    target: str = "tests/",
 ) -> list[SubprocessPytestResult]:
     """Execute all partition shards in subprocesses and capture results."""
     return [
@@ -164,7 +165,7 @@ def run_partition_shards(
             workspace,
             stub_root,
             build_partition_arguments(
-                "tests/",
+                target,
                 partition_id,
                 partition_size,
                 durations_file,
@@ -254,10 +255,10 @@ def assert_shard_parity(
     ) == Counter(baseline.executed_cases)
 
 
-def test_pytest_partition_skips_unselected_files_and_conftests_before_import(
+def test_pytest_partition_skips_unselected_files_but_loads_every_conftest(
     tmp_path: Path,
 ) -> None:
-    """Prove unselected sibling files and directories never import during collection."""
+    """Unselected test files never import, while conftests beside them still load."""
     selected_weight = 10.0
     unselected_weight = 5.0
     partition_size = 2
@@ -279,12 +280,15 @@ def test_pytest_partition_skips_unselected_files_and_conftests_before_import(
         "def test_unselected_sibling() -> None: assert True\n",
         encoding="utf-8",
     )
+    conftest_marker = tmp_path / "conftest_loaded.txt"
     (blocked_directory / "conftest.py").write_text(
-        'raise RuntimeError("unselected directory conftest must not import")\n',
+        f"from pathlib import Path\nPath({str(conftest_marker)!r}).write_text('loaded')\n",
         encoding="utf-8",
     )
     (blocked_directory / "test_gamma.py").write_text(
-        "def test_blocked_directory_case() -> None: assert True\n", encoding="utf-8"
+        'raise RuntimeError("unselected directory test file must not import")\n'
+        "def test_blocked_directory_case() -> None: assert True\n",
+        encoding="utf-8",
     )
     durations_file = workspace / "durations.json"
     durations_file.write_text(
@@ -317,6 +321,7 @@ def test_pytest_partition_skips_unselected_files_and_conftests_before_import(
     ]
     assert "must not import" not in result.stdout
     assert "must not import" not in result.stderr
+    assert conftest_marker.exists()
 
 
 def test_pytest_partition_matches_unpartitioned_baseline_across_shards(
@@ -603,6 +608,80 @@ def test_pytest_partition_surfaces_failure_in_assigned_shard_only(
 
     assert len(cached_failure_shards) == 1
     assert len(uncached_failure_shards) == 1
+
+
+@pytest.mark.parametrize(
+    ("layout", "target"),
+    [
+        ("symlinked_directory", "tests/"),
+        ("symlinked_file", "tests/"),
+        ("symlinked_file", "tests/test_external.py"),
+        ("nested_conftest_hook", "tests/"),
+    ],
+)
+def test_pytest_partition_reports_hard_to_discover_failure_exactly_once(
+    tmp_path: Path, layout: str, target: str
+) -> None:
+    """A failure behind a symlink or a nested conftest hook once passed on every shard."""
+    failing_source = "def test_hidden_failure() -> None: assert False\n"
+    external_directory = tmp_path / "external"
+    external_directory.mkdir()
+    (external_directory / "test_fail.py").write_text(failing_source, encoding="utf-8")
+    passing_source = (
+        "import pytest\n@pytest.mark.accelerator\ndef test_ok() -> None: assert True\n"
+    )
+    files = {"tests/sub/test_a.py": passing_source, "tests/test_b.py": passing_source}
+    extra_arguments: list[str] = []
+    if layout == "nested_conftest_hook":
+        files["tests/test_b.py"] = failing_source
+        files["tests/sub/conftest.py"] = (
+            "import pytest\n"
+            "def pytest_collection_modifyitems(items) -> None:\n"
+            "    for item in items:\n"
+            "        if item.name == 'test_hidden_failure':\n"
+            "            item.add_marker(pytest.mark.accelerator)\n"
+        )
+        extra_arguments = ["-m", "accelerator and not benchmark"]
+    else:
+        pass
+    workspace, stub_root, durations_file = setup_workspace(
+        tmp_path, files, {"tests/sub/test_a.py": 5.0, "tests/test_b.py": 3.0}
+    )
+    if layout == "symlinked_directory":
+        (workspace / "tests" / "sub" / "linked").symlink_to(
+            external_directory, target_is_directory=True
+        )
+    elif layout == "symlinked_file":
+        (workspace / "tests" / "test_external.py").symlink_to(
+            external_directory / "test_fail.py"
+        )
+    else:
+        pass
+
+    baseline = run_pytest_subprocess(
+        workspace, stub_root, [target, *extra_arguments], tmp_path / "baseline.xml"
+    )
+    shards = run_partition_shards(
+        workspace,
+        stub_root,
+        durations_file,
+        2,
+        tmp_path,
+        "hidden_failure",
+        allow_empty_partition=True,
+        extra_arguments=extra_arguments,
+        target=target,
+    )
+
+    assert baseline.returncode == 1
+    assert Counter(
+        case for shard in shards for case in shard.executed_cases
+    ) == Counter(baseline.executed_cases)
+    for shard in shards:
+        ran_failure = any(
+            name == "test_hidden_failure" for _, name in shard.executed_cases
+        )
+        assert shard.returncode == int(ran_failure), f"{shard.stdout}\n{shard.stderr}"
 
 
 def test_pytest_partition_surfaces_import_error_in_assigned_shard(
