@@ -339,7 +339,22 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         _ = try await core.process(try request())
         #expect(relieved.value == 1, "once")
         LocalEngines.memoryWarning(busy: false)
+        for _ in 0..<100 where relieved.value < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(relieved.value == 2)
+    }
+
+    /// A memory warning and Try again come on the main thread, and the loader's lock is held through a model load:
+    /// both let go of the models or forget the failures on another thread, so the screen does not wait for the load.
+    @MainActor @Test func aMemoryWarningAndTryAgainLeaveTheMainThread() async throws {
+        final class Threads: @unchecked Sendable { let lock = NSLock(); var main: [Bool] = [] }
+        let threads = Threads()
+        LocalEngines.relieveMemory = { threads.lock.withLock { threads.main.append(Thread.isMainThread) } }
+        LocalEngines.forgetFailures = { threads.lock.withLock { threads.main.append(Thread.isMainThread) } }
+        defer { LocalEngines.relieveMemory = nil; LocalEngines.forgetFailures = nil }
+        LocalEngines.memoryWarning(busy: false)
+        LocalEngines.retry(AppSettings().speech)
+        for _ in 0..<100 where threads.lock.withLock({ threads.main.count }) < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(threads.lock.withLock { threads.main } == [false, false])
     }
 
     /// Item 3: Try again forgets the loader's past failures and loads at once.

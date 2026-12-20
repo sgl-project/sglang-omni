@@ -201,9 +201,11 @@ extension LocalEnginesTests {
         try fm.removeItem(at: dir.appendingPathComponent("qasr06am"))
         #expect(tried(), "other files than the failed ones: tried at once, and the count starts again")
         #expect(tried() && !tried())
-        LocalEngines.forgetFailures = { cache.forgetFailures() }
+        let forgot = DispatchSemaphore(value: 0)
+        LocalEngines.forgetFailures = { cache.forgetFailures(); forgot.signal() }
         defer { LocalEngines.forgetFailures = nil }
         LocalEngines.retry(AppSettings().speech)  // Try again on the settings page (engine not local: forgets only)
+        forgot.wait()
         #expect(tried())
         #expect([1, 2, 3, 4, 9, 50].map(LocalInstall.Cache.backoff) == [0, 15, 30, 60, 600, 600])
     }

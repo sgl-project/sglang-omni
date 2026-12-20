@@ -87,10 +87,11 @@ public enum LocalEngines {
     nonisolated(unsafe) public static var relieveMemory: (@Sendable () -> Void)?
     nonisolated(unsafe) private static var relievePending = false
     /// The system warned of low memory. Never mid-take: with a dictation in progress (`busy`) the models stay and the
-    /// release waits for the end of its final processing (`takeEnded`).
+    /// release waits for the end of its final processing (`takeEnded`). Off the caller's thread: the loader's lock is
+    /// held through a model load, and the warning comes on the main thread.
     public static func memoryWarning(busy: Bool) {
         stateLock.withLock { relievePending = busy }
-        if !busy { relieveMemory?() }
+        if !busy { DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() } }
     }
     static func takeEnded() {
         if stateLock.withLock({ defer { relievePending = false }; return relievePending }) { relieveMemory?() }
@@ -179,10 +180,13 @@ public enum LocalEngines {
     /// Set by the loader: forgets past load failures, so the next load tries at once instead of waiting out its backoff.
     nonisolated(unsafe) public static var forgetFailures: (@Sendable () -> Void)?
     /// The settings page's prepare, repair and try-again entry: forget the failures and load now, the 4B included
-    /// while "Recognition only" is chosen, so it can be chosen once it is ready. The choice itself stays.
+    /// while "Recognition only" is chosen, so it can be chosen once it is ready. The choice itself stays. Off the
+    /// caller's thread (a tap on the main thread): forgetting waits for the loader's lock, held through a model load.
     public static func retry(_ s: AppSettings.Speech, busy: Bool = false) {
-        forgetFailures?()
-        start(s, busy: busy, cleanup: true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            forgetFailures?()
+            start(s, busy: busy, cleanup: true)
+        }
     }
 
     /// The speech engine for these settings, or one that fails every call with the reason. Returns at once: the
