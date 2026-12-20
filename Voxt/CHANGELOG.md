@@ -22,6 +22,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Fixed
 - A long meeting is no longer left without its speaker transcript when one two-minute part runs past the speech model's token limit ("speaker diarization reached the token limit"): that part is transcribed in halves.
 - A meeting whose summary did not fit a small-context language model now gets its summary in smaller parts, and correcting a transcript from the meeting page still writes the summary when part of the correction fails.
+- **A meeting side that showed sound and wrote no lines**: when a side's live recognition stopped by itself in an ordinary meeting, that side wrote nothing more until the meeting ended. Voxt now starts the recognition again, as it already did for captions.
 - **Dictionary terms in meetings**: a meeting's lines now replace the dictionary's aliases with their terms, as dictation does, during the meeting and in the final transcript, with any speech model. Live captions and live translation also get the dictionary's glossary, so a term the recognizer misheard, such as a product name, is written the way the dictionary gives it.
 - **A stray half word in live lines**: when the speech model changed how it spelled a word just after a line ended there (`SGLang,` then `SG Lang.`), the second half came out as a line of its own (`Lang.`). The live lines now skip a word that is only spelled again.
 - The meeting card is wide enough for its mode and language buttons: in Live translation they were cut to "Li…" and "…" at the default size.
