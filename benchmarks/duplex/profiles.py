@@ -10,6 +10,7 @@ ProfileName = Literal[
     "qwen3-omni-half-duplex",
     "turn-based",
     "amphionlive-v1",
+    "haru-mlx",
 ]
 DEFAULT_PROFILE: ProfileName = "nemotron-voicechat-pr2188"
 # note (luojiaxuan): "native" is the full-duplex session protocol with sglang.*
@@ -26,6 +27,9 @@ class DuplexProfile:
     stop_requires_eos: bool
     continuous_output: bool
     protocol: Protocol
+    # The caller rate input_audio_buffer.append carries; 16 kHz unless the model
+    # takes something else.
+    input_sample_rate: int = 16000
 
 
 PROFILES: dict[ProfileName, DuplexProfile] = {
@@ -63,5 +67,13 @@ PROFILES: dict[ProfileName, DuplexProfile] = {
         stop_requires_eos=False,
         continuous_output=False,
         protocol="native",
+    ),
+    "haru-mlx": DuplexProfile(
+        native_unit_ms=400,
+        output_sample_rate=24000,
+        stop_requires_eos=False,
+        continuous_output=True,
+        protocol="native",
+        input_sample_rate=24000,
     ),
 }
