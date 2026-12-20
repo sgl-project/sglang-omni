@@ -346,6 +346,7 @@ enum Correction {
     /// speaker said or chose in a correction (`choices`): "15%" -> "50%", "v2.1" -> "v2.2", "5公里" -> "5英里", "上午" ->
     /// "下午". Percentages and decimals are judged only when the speech writes one; plain numbers are AddedNumbers'.
     /// shortcut: spoken decimals ("二点一") are not read, so "版本二点一" -> "v2.2" passes; read them if answers show it.
+    /// Without a written decimal, only a point moved off the seam of two spoken numbers is caught (movedPoint).
     static let percent = AddedNumbers.re(#"百分之[零一二两三四五六七八九十百千万]+|\d+(?:\.\d+)?\s*[%％]|(?:\d+(?:\.\d+)?|(?:[a-z]+[\s-]+){1,4})\s*per\s?cent\b"#, [.caseInsensitive])
     static let decimal = AddedNumbers.re(#"\d+(?:\.\d+)+"#)
     /// Synonyms share a row. Single letters (m, g, s, h) are left out: "5G", "3s" are rarely units.
@@ -373,12 +374,28 @@ enum Correction {
         if !said.isEmpty, let v = pcts(answer).subtracting(said).subtracting(chosen.compactMap { Int($0) }).first { return "value changed: \(v)%" }
         let dec = Set(AddedNumbers.all(decimal, input) + chosen.filter { $0.contains(".") })
         if !dec.isEmpty, let v = AddedNumbers.all(decimal, answer).first(where: { !dec.contains($0) }) { return "value changed: \(v)" }
+        if dec.isEmpty, let v = AddedNumbers.all(decimal, answer).first(where: { movedPoint($0, heard: Set(AddedNumbers.heard(input))) }) {
+            return "value changed: \(v)"
+        }
         for (table, unit) in [(units, true), (dayParts, false)] {
             if let r = rows(answer, table, unit: unit, loose: false).subtracting(rows(input, table, unit: unit, loose: true)).first {
                 return "unit changed: \(table[r][0])"
             }
         }
         return nil
+    }
+
+    /// A decimal the answer built from two spoken numbers with its point between neither: "nineteen ninety-five" written
+    /// "199.5" (AddedNumbers passes it, its digits are 19 and 95). "64.15" from "sixty-four fifteen" keeps the point between.
+    static func movedPoint(_ d: String, heard: Set<String>) -> Bool {
+        let p = d.split(separator: ".").map(String.init)
+        guard p.count == 2 else { return false }
+        let digits = Array(p[0] + p[1])
+        func split(_ k: Int) -> Bool {
+            let a = String(digits[..<k]), b = String(digits[k...])
+            return a.first != "0" && b.first != "0" && heard.contains(a) && heard.contains(b)
+        }
+        return !split(p[0].count) && (1..<digits.count).contains(where: split)
     }
 
     static func reversed(input: String, answer: String) -> String? {

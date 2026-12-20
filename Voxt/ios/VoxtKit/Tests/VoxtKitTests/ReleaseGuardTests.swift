@@ -24,6 +24,8 @@ struct ReleaseGuardTests {
         ("这个接口用 POST 请求。", "这个接口用 PUT 请求。", "term changed: PUT"),
         ("部署K八S集群", "部署K8T集群。", "term translated: K8T"),
         ("set a timer for ten minutes", "Set a timer for 10 hours.", "unit changed: 小时"),
+        // A price read as two numbers, its point moved off the seam: the amount is ten times larger.
+        ("the fee should be nineteen ninety-five", "The fee should be 199.5.", "value changed: 199.5"),
     ])
     func valueChangesAreRefused(_ input: String, _ answer: String, _ want: String) {
         #expect(Self.why(input, answer) == want)
@@ -57,6 +59,8 @@ struct ReleaseGuardTests {
         ("这个两千五百块钱。", "这个2500块钱。"),
         ("今天跑了五公里。", "今天跑了5公里。"),
         ("把 v2.1 发出去", "把 v2.1 发出去。"),
+        ("the fee should be nineteen ninety-five", "The fee should be 19.95."),
+        ("a charge for sixty-four fifteen", "A charge for 64.15."),
         ("我们用 a p i 调一下", "我们用 API 调一下。"),
         ("代码在 git hub 上", "代码在 GitHub 上。"),
         ("返回的是 jason 格式", "返回的是 JSON 格式。"),
