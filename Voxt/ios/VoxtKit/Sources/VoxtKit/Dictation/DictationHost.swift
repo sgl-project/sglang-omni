@@ -474,6 +474,8 @@ public final class DictationHost: ObservableObject {
 
     /// The loader's readiness changed (AppModel passes each change on): the take's "restoring" text follows it.
     public func localReadinessChanged(_ readiness: LocalReadiness) {
+        eventStream?.append("readiness", id: state.command, ["asr": readiness.asr.logKey, "cleanup": readiness.cleanup.logKey,
+                                                             "age": ProcessInfo.processInfo.systemUptime - launched])
         cleanupRestoring = readiness.restoringCleanup
         guard active, state.phase == .recording || state.phase == .processing else { return }
         let text = restoringShown ? restoringMessage : ""
@@ -576,6 +578,7 @@ public final class DictationHost: ObservableObject {
                 // MEAS-05: the source of this answer; "unknown" off the local path
                 eventStream?.append("published", id: state.resultID, ["chars": state.result.count, "command": state.command,
                                                                       "source": resultLocal?.source ?? "unknown", "skip": resultLocal?.skip?.logKey ?? NSNull(),
+                                                                      "cleanup": resultLocal?.cleanup ?? NSNull(),
                                                                       "for": state.resultFor ?? NSNull()])
             }
         } catch {

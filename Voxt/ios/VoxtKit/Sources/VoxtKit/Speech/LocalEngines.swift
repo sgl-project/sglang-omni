@@ -248,6 +248,23 @@ public struct LocalReadiness: Equatable, Sendable {
     }
 }
 
+extension LocalReadiness.Model {
+    /// The diagnostics name of this state, without the loader's reason text: "loading", "released:memory" (let go;
+    /// a memory backoff keeps it there), "failed:backoff" (a retry waits) and so on.
+    public var logKey: String {
+        switch self {
+        case .notInstalled: "notInstalled"
+        case .installing: "installing"
+        case .damaged: "damaged"
+        case .unsupported: "unsupported"
+        case .loading: "loading"
+        case .ready: "ready"
+        case .released(let reason): "released:\(reason.rawValue)"
+        case .failed(_, let retryAt): retryAt == nil ? "failed" : "failed:backoff"
+        }
+    }
+}
+
 /// The local engine while its models load: each call waits for the load, then goes to the loaded engine.
 struct LoadingSpeechEngine: StreamingSpeechEngine {
     let loaded: Task<LocalEngines.Loaded, Error>
@@ -365,6 +382,7 @@ public struct LocalSwitchCore: CoreService {
             let called = result.local?.source != "not_called"  // the core needed no model: nothing was lost
             result.local?.source = s.localCleanup ? "not_attached" : "raw_only"
             result.local?.skip = s.localCleanup && called ? LocalEngines.installHeld.map(CleanupSkip.held) ?? .notLoaded : nil
+            result.local?.cleanup = s.localCleanup && called ? cleanup.logKey : nil  // still loading, or let go (backoff)
         }
         return result
     }

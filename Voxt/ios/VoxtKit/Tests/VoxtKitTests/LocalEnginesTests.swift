@@ -258,14 +258,17 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         let model = CountingModel()
         LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
         defer { LocalEngines.factory = nil }
-        for state in [LocalReadiness.Model.loading, .released(.memory), .failed("x", retryAt: nil)] {
+        // diagnostics: the state names why (still loading, or let go), without the loader's reason text
+        for (state, key) in [(LocalReadiness.Model.loading, "loading"), (.released(.memory), "released:memory"),
+                             (.failed("x", retryAt: nil), "failed"), (.failed("x", retryAt: .distantFuture), "failed:backoff")] {
             LocalEngines.update { $0.cleanup = state; $0.cleanupWasReady = false }
             let out = try await LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) }).process(try request())
             #expect(model.count.value == 0 && out.local?.source == "not_attached" && out.local?.skip == .notLoaded, "\(state)")
+            #expect(out.local?.cleanup == key, "\(state)")
         }
         LocalEngines.update { $0.cleanup = .ready }
         let out = try await LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) }).process(try request())
-        #expect(model.count.value == 1 && out.local?.source == "adopted")
+        #expect(model.count.value == 1 && out.local?.source == "adopted" && out.local?.cleanup == nil)
     }
 
     /// P0 LOAD: the settings page's prepare entry loads the 4B too while "Recognition only" is chosen, without

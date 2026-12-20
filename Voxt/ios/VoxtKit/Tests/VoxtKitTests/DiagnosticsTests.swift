@@ -87,4 +87,25 @@ import Testing
         #expect(!k.channel.diagnostics && k.host.eventStream == nil)
         #expect(KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream == nil)
     }
+
+    /// The signals the last phone run missed: the app's launch on the device clock, each readiness change with how
+    /// long the process had run, and why a chosen clean-up did not run: still loading, or let go.
+    @Test func launchReadinessAndTheCleanupStateAreLogged() async throws {
+        let k = await diagnosed()
+        k.host.localReadinessChanged(LocalReadiness(asr: .ready, cleanup: .loading))
+        k.host.localReadinessChanged(LocalReadiness(asr: .ready, cleanup: .released(.memory)))
+        for state in ["loading", "released:memory"] {
+            k.core.answer = ProcessResult(text: Self.answer, latencyMillis: 1,
+                                          local: LocalOutcome(source: "not_attached", skip: .notLoaded, cleanup: state))
+            _ = try await pressAndRecord(k)
+            await finish(k)
+        }
+        let f = try files(k)
+        let launch = try #require(f.app("launch").first?["uptime"] as? Double)
+        let readiness = f.app("readiness")
+        #expect(readiness.map { "\($0["asr"]!) \($0["cleanup"]!)" } == ["ready loading", "ready released:memory"], "\(readiness)")
+        #expect(readiness.allSatisfy { ($0["age"] as? Double ?? -1) >= 0 && ($0["m"] as! Double) >= launch })
+        #expect(f.app("published").map { $0["cleanup"] as? String } == ["loading", "released:memory"], "\(f.app)")
+        expectNoText(f, k)
+    }
 }

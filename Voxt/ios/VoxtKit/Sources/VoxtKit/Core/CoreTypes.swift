@@ -134,6 +134,8 @@ public struct LocalOutcome: Codable, Equatable, Sendable {
     public var source: String
     /// H4: why the text is not the full clean-up, for the history and the keyboard; nil when it is (or cleanup is off).
     public var skip: CleanupSkip? = nil
+    /// Diagnostics: the 4B's state when a chosen clean-up did not run (LocalReadiness.Model.logKey); nil otherwise.
+    public var cleanup: String? = nil
 }
 
 /// H4: why a local Dictation kept (some of) the recognised text instead of the clean-up.
