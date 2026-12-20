@@ -82,6 +82,7 @@
   "Source": "来源",
   "Start transcribing": "开始转录",
   "Stop transcribing": "停止转录",
+  "Task models must support the OpenAI Chat Completions API, streaming and tool calls.": "需兼容 OpenAI Chat Completions，支持流式输出和工具调用。",
   "Theme: dark": "主题：深色",
   "Theme: follow the system": "主题：跟随系统",
   "Theme: light": "主题：浅色",

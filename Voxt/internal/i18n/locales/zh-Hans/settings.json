@@ -1,4 +1,6 @@
 {
+  "Set up Harness in Tasks. Choose a model in Settings → Tasks.": "在「任务」中安装 Harness，在「设置 → 任务」中选择模型。",
+  "Set up a Chat Completions model in Language models. It must support streaming and tool calls. Follow-ups require the original model and address.": "在「语言模型」中配置支持流式输出和工具调用的 Chat Completions 服务。继续旧任务时需要使用原来的模型和地址。",
   "Finish setup and stop tasks and background services before resetting settings.": "请先完成安装，并停止任务和后台服务，再重置设置。",
   "Back up the task folder": "备份任务文件夹",
   "Save a ZIP before each turn, excluding .trash. Keep previous versions for built-in edits and writes. If a backup fails, block that step.": "Voxt 每轮开始前会备份任务文件夹（.trash 除外）。内置工具每次改文件前还会保留原件。备份失败时会停止这一步。",
@@ -461,7 +463,6 @@
   "Exported the library to %s": "资料库已导出到 %s",
   "Experimental": "实验功能",
   "Tasks with DeepSeek Harness": "使用 DeepSeek Harness 执行任务",
-  "Set up Harness and your DeepSeek API key in Tasks.": "在「任务」中安装或更新 Harness，填写 DeepSeek API Key。",
   "Open Tasks": "打开任务",
   "Finish setup and stop any running tasks or background services before turning this off.": "请先完成安装，并停止运行中的任务和后台服务，再关闭此功能。",
   "Sessions (experimental)": "会话（实验功能）",

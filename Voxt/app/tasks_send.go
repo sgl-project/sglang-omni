@@ -17,20 +17,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
-
-// taskKey is the DeepSeek API key tasks run with: the one of Models →
-// DeepSeek, from the Keychain; "" without one. It may block.
-func (a *app) taskKey() string {
-	if a.keys == nil {
-		return ""
-	}
-	key, _ := a.keys.Get(providers.Account(local.LLM, taskKeyProvider)) // unread is none
-	return key
-}
 
 // answerToTask makes what the user asked of Rewrite a task's text, with
 // the text it was asked about: for DeepSeek Harness to do, where the
@@ -58,14 +47,14 @@ var errTaskBlocked = errors.New("the task cannot start")
 // whether it asks first. It may block, so it runs off the main thread. An
 // error says why none can start, and what of it the user solves is told
 // on the page.
-func (a *app) taskConfig(dir string, ask bool) (harness.Config, error) {
+func (a *app) taskConfig(dir string, ask bool, model settings.TaskModel) (harness.Config, error) {
 	cfg := harness.Config{Dir: dir, Home: a.taskHome(), Approve: ask, Bare: ask}
 	own, home := a.ownTasksDir(), a.homeDir
 	bin, err := a.harnessBinary()
 	var key string
 	var problem *taskFixViewState
 	if err == nil {
-		key = a.taskKey()
+		key = a.taskKey(model)
 		problem = taskSendProblem(dir, own, home)
 	}
 	noKey := err == nil && problem == nil && key == ""
@@ -77,6 +66,9 @@ func (a *app) taskConfig(dir string, ask bool) (harness.Config, error) {
 		}
 	}
 	a.post(func() {
+		if model != a.prefs.Features.TaskModel {
+			return
+		}
 		a.recordTaskRuntime(err, noKey)
 		a.tasks.problem = problem
 	})
@@ -84,9 +76,12 @@ func (a *app) taskConfig(dir string, ask bool) (harness.Config, error) {
 		return cfg, errTaskBlocked
 	}
 	cfg.Command = []string{bin}
-	if key != "" {
-		cfg.Env = append(cfg.Env, taskKeyEnv+"="+key)
+	env := taskKeyEnv
+	if model.Provider != "" {
+		cfg.BaseURL, cfg.Model = model.BaseURL, model.Model
+		env = harness.CompatibleKeyEnv
 	}
+	cfg.Env = []string{env + "=" + key}
 	return cfg, nil
 }
 
@@ -105,7 +100,7 @@ func (a *app) sendTask() {
 		return // keep the draft until the user chooses to resume
 	}
 	if item == nil {
-		item = &taskItem{id: core.NewID(time.Now()), dir: a.tasksDir()}
+		item = &taskItem{model: a.prefs.Features.TaskModel, id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
 	a.sayToTask(item, words, taskContext(a.tasks.selection))
@@ -120,13 +115,20 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
+	if problem := a.taskModelProblem(item); problem != nil {
+		a.tasks.sendingDraft, a.tasks.sendingTo = "", ""
+		a.tasks.problem = problem
+		a.syncTaskPanel()
+		return
+	}
 	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
 	private := !a.prefs.Privacy.KeepHistory
 	target, field, spoken := a.tasks.target, a.tasks.field, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
 	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
-	fresh := run == nil || item.snap.State == harness.Failed || item.asks != ask && !item.snap.State.Busy()
 	rests := !item.snap.State.Busy()
+	keyVersion := a.tasks.keyVersion
+	fresh := run == nil || item.snap.State == harness.Failed || rests && (item.asks != ask || item.keyVersion != keyVersion)
 	// A turn could finish while the new baseline is being read.
 	var active []*taskFolderScan
 	if rests {
@@ -156,7 +158,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 		if missingFolder {
 			err = errTaskBlocked
 		} else if fresh {
-			cfg, err = a.taskConfig(item.dir, ask)
+			cfg, err = a.taskConfig(item.dir, ask, item.model)
 		}
 		var before *taskFolderScan
 		if err == nil && rests {
@@ -172,6 +174,9 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			if a.quitting {
 				return
 			}
+			if a.taskModelProblem(item) != nil || keyVersion != a.tasks.keyVersion {
+				err = errTaskBlocked
+			}
 			if item.sendStopped {
 				item.sendStopped = false
 				err = errTaskBlocked
@@ -179,6 +184,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			if err == nil && fresh {
 				cfg.ID = id
 				a.leaveTaskRun(item)
+				item.keyVersion = keyVersion
 				item.run, item.asks, item.gone = a.taskRunFor(cfg), ask, make(chan struct{})
 				go a.watchTask(item, item.run, item.gone)
 			}
@@ -310,14 +316,14 @@ const taskWarmIdle = time.Minute
 // no model, so one that is not used costs nothing; it ends after
 // taskWarmIdle, or as the user is done with the draft.
 func (a *app) warmTask() {
-	if a.tasks.warm != nil || a.tasks.missing || a.tasks.noKey || a.quitting {
+	if a.tasks.warm != nil || a.tasks.missing || a.tasks.noKey || a.quitting || a.taskModelProblem(nil) != nil {
 		return
 	}
-	dir, ask := a.tasksDir(), a.prefs.Features.TaskAsk
+	dir, ask, model := a.tasksDir(), a.prefs.Features.TaskAsk, a.prefs.Features.TaskModel
 	a.async(func() {
-		cfg, err := a.taskConfig(dir, ask)
+		cfg, err := a.taskConfig(dir, ask, model)
 		a.post(func() {
-			if err != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
+			if err != nil || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
 				return
 			}
 			a.tasks.warm, a.tasks.warmAs = a.taskRunFor(cfg), cfg

@@ -8,12 +8,16 @@ import (
 )
 
 type settingsTasksViewState struct {
-	Keys       string                    `json:"keys"` // as the list names it
-	KeyOptions []notesKeyOptionViewState `json:"key_options"`
-	Problems   []string                  `json:"problems"` // of the shortcut
-	Folder     string                    `json:"folder"`
-	Ask        bool                      `json:"ask"`
-	Backup     bool                      `json:"backup,omitempty"`
+	Address    string                      `json:"address,omitempty"`
+	Model      string                      `json:"model,omitempty"`
+	Models     []settingsLanguageViewState `json:"models,omitempty"`
+	Busy       bool                        `json:"busy,omitempty"`
+	Keys       string                      `json:"keys"` // as the list names it
+	KeyOptions []notesKeyOptionViewState   `json:"key_options"`
+	Problems   []string                    `json:"problems"` // of the shortcut
+	Folder     string                      `json:"folder"`
+	Ask        bool                        `json:"ask"`
+	Backup     bool                        `json:"backup,omitempty"`
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {

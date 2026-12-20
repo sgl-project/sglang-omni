@@ -51,10 +51,11 @@ type remoteWaitStateInput struct {
 }
 
 type remoteViewState struct {
-	BackBar *remoteBackBarViewState `json:"back_bar,omitempty"`
-	Wait    remoteWaitViewState     `json:"wait"`
-	Switch  bool                    `json:"switch,omitempty"`
-	Order   []remoteOrderRow        `json:"order,omitempty"`
+	TaskModelHint string                  `json:"task_model_hint,omitempty"`
+	BackBar       *remoteBackBarViewState `json:"back_bar,omitempty"`
+	Wait          remoteWaitViewState     `json:"wait"`
+	Switch        bool                    `json:"switch,omitempty"`
+	Order         []remoteOrderRow        `json:"order,omitempty"`
 	// TranslateFirst: the model Translate asks before the order, once two
 	// models are set up (settings' Features.Translate.Fallback).
 	TranslateFirst *featureSelectViewState `json:"translate_first,omitempty"`

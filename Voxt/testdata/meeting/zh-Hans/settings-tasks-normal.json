@@ -68,6 +68,13 @@
       }
     ],
     "tasks": {
+      "model": "DeepSeek · deepseek-v4-flash",
+      "models": [
+        {
+          "code": "",
+          "label": "DeepSeek · deepseek-v4-flash"
+        }
+      ],
       "keys": "已关闭",
       "key_options": [
         {

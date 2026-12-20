@@ -23,6 +23,7 @@ type tasksActions interface {
 	dropTaskSelection()
 	chooseTaskExample(text string)
 	fixTask(id, action string)
+	chooseTaskModel(id string)
 	// A task.
 	stopTask(id string)
 	continueTask(id string)
@@ -226,9 +227,20 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 	taskServicesBlock(c.Key("services-"+task.ID), task, actions)
 }
 
-// tasksSettingsLine says the settings under the draft: the shortcut, the
-// folder, and that tasks ask, when they do. Settings → Tasks changes them.
+func taskModelPicker(c *ui.Context, choice string, models []settingsLanguageViewState, actions tasksActions) {
+	if ui.Select(c.Key("task-model"), &choice, settingsLanguageLabels(models)).Label(i18n.T("Choose task model")).Width(px(c.Theme(), 290)).Changed() {
+		actions.chooseTaskModel(settingsLanguageCode(choice, models))
+	}
+}
+
+// Show the task settings below the draft, leaving the shortcut in the composer.
 func tasksSettingsLine(c *ui.Context, state *tasksViewState, actions tasksActions) {
+	if len(state.Models) > 0 {
+		ui.Row(c.Key("tasks-model-line")).Gap(px(c.Theme(), 6)).AlignItems(ui.Center).Wrap().Children(func() {
+			taskModelPicker(c, state.ModelLabel, state.Models, actions)
+			caption(c, state.ModelHint).MinWidth(0)
+		})
+	}
 	ui.Row(c.Key("tasks-settings-line")).Gap(px(c.Theme(), 6)).AlignItems(ui.Center).Wrap().Children(func() {
 		caption(c, state.Settings).MinWidth(0)
 		if linkButton(c.Key("tasks-settings-open"), i18n.T("Change…")).Clicked() {
@@ -272,6 +284,10 @@ func taskFixLine(c *ui.Context, key, task string, fix *taskFixViewState, actions
 		ic, col = icons.DangerTriangle, k.Warning
 	}
 	trailing := func() {
+		if len(fix.Models) > 0 {
+			taskModelPicker(c, fix.Button, fix.Models, actions)
+			return
+		}
 		if fix.Detail != "" {
 			infoTip(c.Key("detail"), fix.Detail)
 		}
@@ -284,10 +300,32 @@ func taskFixLine(c *ui.Context, key, task string, fix *taskFixViewState, actions
 		}
 	}
 	ui.Column(c.Key(key)).Gap(px(t, 4)).Children(func() {
+		if fix.Action == taskFixTold {
+			taskPermissionNotice(c, fix, trailing)
+			return
+		}
 		banner(c, ic, col, fix.Text, trailing).Shrink(0)
 		if fix.Progress >= 0 {
 			ui.Progress(c, float64(fix.Progress)).Label(fix.Text)
 		}
+	})
+}
+
+// Keep the destination visible above the permissions, even with a long URL.
+func taskPermissionNotice(c *ui.Context, fix *taskFixViewState, trailing func()) {
+	t := c.Theme()
+	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Padding(px(t, sp2), px(t, sp3)).
+		Radius(px(t, radiusControl)).Background(tok(t).Subtle).Wrap().Children(func() {
+		ui.Column(c).Gap(px(t, 4)).Grow(1).Basis(px(t, 240)).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Text(c, fix.Model).FontWeight(600).MinWidth(0)
+				if fix.Address != "" {
+					caption(c, fix.Address).MinWidth(0)
+				}
+			})
+			ui.Text(c, fix.Text).FontSize(px(t, fsCaption))
+		})
+		trailing()
 	})
 }
 

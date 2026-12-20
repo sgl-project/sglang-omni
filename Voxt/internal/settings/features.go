@@ -6,6 +6,15 @@ import (
 	"strings"
 )
 
+// TaskModel pins the destination the user chose. A changed or reused
+// provider ID must never redirect a conversation. The zero value is the
+// built-in DeepSeek service. Credentials stay in the Keychain.
+type TaskModel struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"baseURL"`
+	Model    string `json:"model"`
+}
+
 // Features: the three features and the shared paste-last and cancel
 // shortcuts.
 type Features struct {
@@ -34,10 +43,11 @@ type Features struct {
 	// TaskAsk: a task asks before it writes outside TaskDir. On by
 	// default. When off, it asks for nothing and can change or delete anything the
 	// user's account can.
-	TaskAsk    bool `json:"taskAsk"`
-	TaskBackup bool `json:"taskBackup,omitempty"`
+	TaskAsk    bool      `json:"taskAsk"`
+	TaskBackup bool      `json:"taskBackup,omitempty"`
+	TaskModel  TaskModel `json:"taskModel,omitzero"`
 	// TaskTold: the user was told what a task may do, and that what it
-	// reads goes to DeepSeek (Got it, once). No task is sent before. Keep the
+	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
 	TaskTold bool `json:"taskToldAll,omitempty"`
 	// Sessions switch the session (#4005): the first three go to session
