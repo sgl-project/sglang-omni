@@ -391,11 +391,22 @@ class Gateway:
             )
             if route["action"] == "look":
                 session = session or "(nothing yet)"
-                task = f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. If the new words revise or continue an earlier request, carry on from the current state of the screen.)'
+                task = f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. {self.revision_note(session)})'
                 if await self.executor.run(task) == IGNORED:
                     await self.broadcast({"type": "ignored", "text": text})
             else:
                 await self.fast(route, route_ms)
+
+    @staticmethod
+    def revision_note(session: str) -> str:
+        # Note (Jiaxin Deng): a first request keeps main's wording; with the new one Qwen clicked a dropdown's option
+        # instead of selecting it (s_track 0/3, from 3/3).
+        if session == "(nothing yet)":
+            return "If the new words revise or continue an earlier request, carry on from the current state of the screen."
+        return (
+            "If the new words revise an earlier request, do the revised request: keep every part of it the new words "
+            "do not change. If they continue one, carry on. Either way start from the current state of the screen."
+        )
 
     async def dictate(
         self, text: str, since: float | None, final: asyncio.Event
