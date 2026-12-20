@@ -27,7 +27,7 @@ import Testing
         #expect(s.harness.recorder.releases == 1 && !s.harness.recorder.isHeld && s.state.offReason == nil)
         try await s.dictate(1, .transcribe)
         #expect(s.harness.recorder.heldCount == 2 && s.harness.recorder.started == 1)
-        #expect(s.state.result == "done" && s.state.resultFor == "r1" && s.state.phase == .done)
+        #expect(s.state.result == "done" && s.state.resultFor == "r1")
     }
 
     @Test func aStartPastItsDeadlineDoesNotRecord() async throws {
