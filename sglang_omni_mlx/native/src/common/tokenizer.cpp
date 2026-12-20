@@ -2,7 +2,11 @@
 #include "common/tokenizer.h"
 
 #define PCRE2_CODE_UNIT_WIDTH 8
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <pcre2.h>
 
 #include <algorithm>
@@ -92,6 +96,41 @@ std::string NormalizeNfc(const std::string &text) {
     return text;
   } else {
   }
+#ifdef _WIN32
+  const int wide_count = MultiByteToWideChar(
+      CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  if (wide_count <= 0) {
+    return text;
+  } else {
+  }
+  std::wstring wide(static_cast<size_t>(wide_count), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      wide.data(), wide_count);
+  int normalized_count =
+      NormalizeString(NormalizationC, wide.data(), wide_count, nullptr, 0);
+  std::wstring normalized;
+  while (normalized_count > 0) {
+    normalized.resize(static_cast<size_t>(normalized_count));
+    normalized_count = NormalizeString(NormalizationC, wide.data(), wide_count,
+                                       normalized.data(), normalized_count);
+    if (normalized_count > 0) {
+      normalized.resize(static_cast<size_t>(normalized_count));
+      break;
+    } else if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+      normalized_count = -normalized_count;
+    } else {
+      return text;
+    }
+  }
+  const int byte_count = WideCharToMultiByte(
+      CP_UTF8, 0, normalized.data(), static_cast<int>(normalized.size()),
+      nullptr, 0, nullptr, nullptr);
+  std::string out(static_cast<size_t>(byte_count), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, normalized.data(),
+                      static_cast<int>(normalized.size()), out.data(),
+                      byte_count, nullptr, nullptr);
+  return out;
+#else
   CFStringRef source = CFStringCreateWithBytes(
       kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(text.data()),
       static_cast<CFIndex>(text.size()), kCFStringEncodingUTF8, false);
@@ -113,6 +152,7 @@ std::string NormalizeNfc(const std::string &text) {
                    nullptr);
   CFRelease(normalized);
   return out;
+#endif
 }
 
 // Note (Jiaxin Deng): matches Rust's String::from_utf8_lossy, one U+FFFD per

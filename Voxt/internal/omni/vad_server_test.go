@@ -23,7 +23,7 @@ func TestVADServer(t *testing.T) {
 	for _, c := range []struct {
 		tune func(*Config)
 		want string
-	}{{withServers(t, "silero_vad_server"), "silero_vad_server"}, {nil, filepath.Base(exe)}} {
+	}{{withServers(t, "silero_vad_server"), "silero_vad_server"}, {nil, strings.TrimSuffix(filepath.Base(exe), ".exe")}} {
 		f := newFake(t, omnitest.Opts{}, c.tune)
 		v, err := NewVAD(f.rt, f.model(VADSilero))
 		if err != nil {
