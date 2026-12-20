@@ -1,0 +1,16 @@
+{
+  "changed": [
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 9,
+      "removed": 2
+    }
+  ],
+  "added": [
+    "cookbook/amphionlive.html",
+    "cookbook/companies/amphion.html",
+    "design/amphionlive_1_0.html"
+  ],
+  "removed": []
+}
