@@ -266,6 +266,14 @@ extension LocalReadiness.Model {
         case .failed(_, let retryAt): retryAt == nil ? "failed" : "failed:backoff"
         }
     }
+
+    /// The loader's reason for a failed, damaged or unsupported model (an error or a file check, never user text).
+    public var reason: String? {
+        switch self {
+        case .failed(let why, _), .damaged(let why), .unsupported(let why): why
+        default: nil
+        }
+    }
 }
 
 /// The local engine while its models load: each call waits for the load, then goes to the loaded engine.

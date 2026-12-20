@@ -254,4 +254,16 @@ import Testing
         #expect(f.app("published").map { $0["cleanup"] as? String } == ["loading", "released:memory"], "\(f.app)")
         expectNoText(f, k)
     }
+
+    /// A model that fails or is damaged logs the loader's reason with its state; a working one logs none.
+    @Test func aFailedLoadLogsItsReason() async throws {
+        let k = await diagnosed()
+        k.host.localReadinessChanged(LocalReadiness(asr: .ready, cleanup: .failed("unavailable(\"load failed: E5RT\")", retryAt: nil)))
+        k.host.localReadinessChanged(LocalReadiness(asr: .damaged("missing enc.mlmodelc"), cleanup: .ready))
+        let raw = try String(contentsOf: k.channel.directory.appendingPathComponent("events-app.jsonl"), encoding: .utf8)
+        let readiness = try raw.split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+            .filter { $0["e"] as? String == "readiness" }
+        #expect(readiness.map { $0["cleanup_why"] as? String } == ["unavailable(\"load failed: E5RT\")", nil], "\(readiness)")
+        #expect(readiness.map { $0["asr_why"] as? String } == [nil, "missing enc.mlmodelc"], "\(readiness)")
+    }
 }

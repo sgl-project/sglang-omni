@@ -1,5 +1,8 @@
 import Combine
 import Foundation
+#if os(iOS)
+import os
+#endif
 import VoxtBridge
 
 /// The app's side of the Voxt keyboard. A keyboard extension cannot
@@ -478,8 +481,15 @@ public final class DictationHost: ObservableObject {
 
     /// The loader's readiness changed (AppModel passes each change on): the take's "restoring" text follows it.
     public func localReadinessChanged(_ readiness: LocalReadiness) {
-        eventStream?.append("readiness", id: state.command, ["asr": readiness.asr.logKey, "cleanup": readiness.cleanup.logKey,
-                                                             "age": ProcessInfo.processInfo.systemUptime - launched])
+        var fields: [String: Any] = ["asr": readiness.asr.logKey, "cleanup": readiness.cleanup.logKey,
+                                     "age": ProcessInfo.processInfo.systemUptime - launched]
+        // a "failed" with no reason left the 12-20 relaunch's 4B failure undecidable
+        fields["asr_why"] = readiness.asr.reason
+        fields["cleanup_why"] = readiness.cleanup.reason
+        #if os(iOS)
+        fields["avail_mb"] = os_proc_available_memory() >> 20  // headroom before the app's memory limit
+        #endif
+        eventStream?.append("readiness", id: state.command, fields)
         cleanupRestoring = readiness.restoringCleanup
         guard active, state.phase == .recording || state.phase == .processing else { return }
         let text = restoringShown ? restoringMessage : ""
