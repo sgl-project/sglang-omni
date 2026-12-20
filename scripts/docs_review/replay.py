@@ -298,6 +298,16 @@ class CaseResult:
     def complete(self) -> bool:
         return self.report.execution == "complete"
 
+    @property
+    def findings_sha256(self) -> str | None:
+        """A hash of the scored findings, so a copied run can be told from a repeat."""
+        scored = [f for f in self.report.findings if f not in self.ignored]
+        if not scored:
+            return None
+        else:
+            text = json.dumps([f.model_dump(mode="json") for f in scored])
+            return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
     def summary(self) -> dict[str, object]:
         return {
             "sample_id": self.case.sample_id,
@@ -318,6 +328,7 @@ class CaseResult:
             "undecided_count": len(self.undecided),
             "matched_if_credited_count": self.matched_if_credited_count,
             "extra_if_credited_count": self.extra_if_credited_count,
+            "findings_sha256": self.findings_sha256,
             "usage_cost_cents": self.report.usage_cost_cents,
             "latency_seconds": round(self.latency_seconds, 3),
             "request_count": self.request_count,

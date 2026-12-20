@@ -315,7 +315,7 @@ A run is reproducible from what it records:
   findings. Figures of different protocols are not comparable.
 - **Judge.** Judged figures, when a judge ran, are reported next to the
   strict ones and never replace them.
-- **Comparing versions.** There is no automatic pass or fail yet. It waits
+- **Comparing versions.** `gate` is experimental and decides nothing yet. It waits
   for an independently calibrated judge, an A/A estimate of run-to-run
   noise, and paired runs on the same holdout cases.
 
@@ -344,6 +344,56 @@ then goes through the `findings` worksheet like any other unmatched one.
 The wording threshold was set on the dev split only. Do not tune it on the
 holdout. A label note that names the problem in concrete terms (the flag,
 the value, the file) matches by itself; a vague one always needs a person.
+
+## Eval gate (experimental)
+
+Do not use the gate for a formal evaluation yet. It needs an A/A test on the
+frozen dataset, an independently calibrated judge, and thresholds the team
+has confirmed. Two of those are open: a fixed limit on the rise in false
+positives, and a guard against falling precision. "Within the noise" alone
+lets a real rise through too often.
+
+The 95% intervals say how well a few dozen defects estimate a rate. They
+are too wide to compare two versions, and they ignore that both versions
+ran on the same cases. The gate measures the noise instead:
+
+```
+python -m scripts.review_docs gate --baseline-run a1 --baseline-run a2 \
+  --candidate-run b1 --output-directory gate-out
+```
+
+- **A/A test.** The baseline runs are at least two independent runs of the
+  current version, each with its own empty `--ledger`. How each pull
+  request's counts move between them gives the noise. Every paired case
+  contributes, so two runs already give a usable estimate, and revisions
+  of one pull request are grouped because they tend to move together.
+- **Paired comparison.** Only cases that every run completed are counted,
+  for both versions.
+- **Pass.** The mean number of caught defects rises by more than the
+  noise, and the mean number of false positives does not. The noise is
+  1.645 standard deviations of the difference between the means, and never
+  less than one finding. A pass also needs a frozen dataset version and a
+  candidate that completed every case the current version completes.
+- **Needs a person.** Anything else, with each reason listed. The command
+  exits with 0 for a pass, 3 when a person has to decide and 1 for an
+  error.
+
+The gate refuses runs scored on other labels, commits or matching rules,
+repeats with other settings, and runs that are copies of each other: a
+second run served from the first one's ledger would make the noise look
+like zero, and then any change would pass.
+
+`gate.md` also shows how large a gain has to be with one, two, three or
+five runs of each version, which says whether repeating is worth its
+cost. `--split calibration` runs the same check on dev; use it while
+developing and keep the holdout for the decision.
+
+The gate works on the strict figures, where an undecided match earns no
+credit. When a pass would not hold with every undecided match credited, it
+goes to a person, who decides the matches first. A change that finds real defects
+nobody labeled therefore shows more false positives and goes to a person.
+It says whether a change is larger than the model's randomness on these
+cases, not how the reviewer does on other pull requests.
 
 ## Running
 

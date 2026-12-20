@@ -51,6 +51,13 @@ from scripts.docs_review.experiments import (
     manifest_from_run,
     render_comparison,
 )
+from scripts.docs_review.gate import (
+    DEFAULT_NOISE_MULTIPLIER,
+    EXPERIMENTAL_NOTICE,
+    decide_gate,
+    load_scored_run,
+    render_gate,
+)
 from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, load_match_decisions
 from scripts.docs_review.mine import (
     GhClient,
@@ -70,6 +77,7 @@ from scripts.docs_review.models import (
     ReviewRequest,
 )
 from scripts.docs_review.replay import (
+    SPLITS,
     compare_runs,
     dataset_version,
     freeze_dataset,
@@ -346,6 +354,7 @@ def run_command(argv: list[str] | None) -> int:
         help="Output directory of a replay run; repeat for each run.",
     )
     compare_parser.add_argument("--output", required=True, type=Path)
+    add_gate_arguments(subcommands.add_parser("gate", description=EXPERIMENTAL_NOTICE))
     parsed = parser.parse_args(argv)
     if parsed.command == "review":
         return run_review_command(parsed)
@@ -355,6 +364,8 @@ def run_command(argv: list[str] | None) -> int:
         return run_mine_command(parsed)
     elif parsed.command == "compare":
         return run_compare_command(parsed)
+    elif parsed.command == "gate":
+        return run_gate_command(parsed)
     elif parsed.command == "freeze":
         manifest = freeze_dataset(
             parsed.cases,
@@ -659,6 +670,50 @@ def run_compare_command(parsed: argparse.Namespace) -> int:
     parsed.output.write_text(compare_runs(runs), encoding="utf-8")
     print(parsed.output)
     return 0
+
+
+def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
+    gate_parser.add_argument(
+        "--baseline-run",
+        action="append",
+        required=True,
+        type=Path,
+        help="Output directory of one run of the current version; give at least two "
+        "independent runs, which measure the noise.",
+    )
+    gate_parser.add_argument(
+        "--candidate-run",
+        action="append",
+        required=True,
+        type=Path,
+        help="Output directory of one run of the changed version; repeat for more.",
+    )
+    gate_parser.add_argument("--split", choices=SPLITS, default="held_out")
+    gate_parser.add_argument(
+        "--noise-multiplier",
+        type=float,
+        default=DEFAULT_NOISE_MULTIPLIER,
+        help="Standard deviations of run-to-run noise a change must exceed.",
+    )
+    gate_parser.add_argument("--output-directory", required=True, type=Path)
+
+
+def run_gate_command(parsed: argparse.Namespace) -> int:
+    """Exit 0 when the candidate passes and 3 when a person has to decide."""
+    report = decide_gate(
+        [load_scored_run(directory) for directory in parsed.baseline_run],
+        [load_scored_run(directory) for directory in parsed.candidate_run],
+        parsed.split,
+        parsed.noise_multiplier,
+    )
+    output_directory: Path = parsed.output_directory
+    output_directory.mkdir(parents=True, exist_ok=True)
+    (output_directory / "gate.json").write_text(
+        report.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    (output_directory / "gate.md").write_text(render_gate(report), encoding="utf-8")
+    print(f"{report.verdict} (experimental): {output_directory / 'gate.md'}")
+    return 0 if report.verdict == "pass" else NEEDS_HUMAN_EXIT_CODE
 
 
 def run_replay_command(parsed: argparse.Namespace) -> int:

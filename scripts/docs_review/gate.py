@@ -1,0 +1,453 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Experimental: decide whether a reviewer change beats run-to-run noise on the same cases.
+
+Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when its recall rises by more than that and its false positives do not.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from collections import Counter
+from dataclasses import dataclass
+from itertools import combinations
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, TypeAdapter, ValidationError
+
+from scripts.docs_review.replay import Split
+
+# One-sided 5%: how often noise alone would look like a gain if it is normally distributed.
+DEFAULT_NOISE_MULTIPLIER = 1.645
+PLANNED_RUN_COUNTS = (1, 2, 3, 5)
+
+GateVerdict = Literal["pass", "needs_human"]
+Metric = Literal["caught", "false_positives"]
+EXPERIMENTAL_NOTICE = (
+    "Experimental. Do not use this verdict for a formal evaluation until an A/A test "
+    "on the frozen dataset has been run and the team has confirmed the thresholds."
+)
+
+
+class ScoredCase(BaseModel):
+    """One row of a run's cases.json."""
+
+    sample_id: str
+    pull_request_number: int
+    base_commit_sha: str
+    head_commit_sha: str
+    split: Split
+    execution: Literal["complete", "incomplete"]
+    labeled: list[str]
+    matched: list[str]
+    extra_count: int
+    undecided_count: int
+    matched_if_credited_count: int
+    extra_if_credited_count: int
+    findings_sha256: str | None
+
+
+class DatasetRecord(BaseModel):
+    version: str
+    cases_sha256: str
+
+
+class RunConfiguration(BaseModel):
+    """What a run's baseline.json says produced it."""
+
+    prompt_versions: list[str]
+    policy_versions: list[str]
+    model_config_sha256: str
+    reviewer_commit_sha: str | None
+    matching: str
+    dataset: DatasetRecord
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScoredRun:
+    name: str
+    configuration: RunConfiguration
+    cases: dict[str, ScoredCase]
+
+
+class MetricChange(BaseModel):
+    """Counts per run on the paired cases, and the change the noise allows."""
+
+    baseline_counts: list[int]
+    candidate_counts: list[int]
+    change: float
+    noise: float
+
+
+class GateReport(BaseModel):
+    verdict: GateVerdict
+    reasons: list[str]
+    notes: list[str]
+    split: Split
+    dataset_version: str
+    noise_multiplier: float
+    baseline_runs: list[str]
+    candidate_runs: list[str]
+    paired_case_count: int
+    paired_pull_request_count: int
+    labeled_defect_count: int
+    undecided_count: int
+    caught_defects: MetricChange
+    false_positives: MetricChange
+    excluded_cases: list[str]
+    smallest_passing_gain_by_run_count: dict[int, float]
+
+
+def load_scored_run(directory: Path) -> ScoredRun:
+    try:
+        configuration = RunConfiguration.model_validate_json(
+            (directory / "baseline.json").read_text(encoding="utf-8")
+        )
+        rows = TypeAdapter(list[ScoredCase]).validate_json(
+            (directory / "cases.json").read_text(encoding="utf-8")
+        )
+    except ValidationError as error:
+        raise ValueError(
+            f"{directory}: not a run this gate can read; rescore it with the current "
+            f"tool first ({error.error_count()} fields missing or invalid)"
+        ) from error
+    repeated = [
+        sample_id
+        for sample_id, count in Counter(row.sample_id for row in rows).items()
+        if count > 1
+    ]
+    if repeated:
+        raise ValueError(f"{directory}: repeated cases {sorted(repeated)}")
+    else:
+        return ScoredRun(
+            name=directory.name,
+            configuration=configuration,
+            cases={row.sample_id: row for row in rows},
+        )
+
+
+def check_comparable(baseline: list[ScoredRun], candidate: list[ScoredRun]) -> None:
+    """Refuse runs whose counts cannot be compared, instead of reporting a number."""
+    runs = [*baseline, *candidate]
+    if len(baseline) < 2:
+        raise ValueError("the noise needs at least two runs of the current version")
+    elif not candidate:
+        raise ValueError("no candidate run")
+    elif len({run.configuration.dataset.cases_sha256 for run in runs}) > 1:
+        raise ValueError("the runs were scored on different cases or labels")
+    elif len({run.configuration.matching for run in runs}) > 1:
+        raise ValueError("the runs were scored with different matching rules")
+    else:
+        pass
+    for role, group in (("baseline", baseline), ("candidate", candidate)):
+        versions = {
+            json.dumps(
+                [
+                    run.configuration.prompt_versions,
+                    run.configuration.policy_versions,
+                    run.configuration.model_config_sha256,
+                ]
+            )
+            for run in group
+        }
+        if len(versions) > 1:
+            raise ValueError(
+                f"the {role} runs are not repeats: their prompt, policy or model "
+                "settings differ"
+            )
+        else:
+            pass
+    for first, second in combinations(runs, 2):
+        check_independent_repeats(first, second)
+
+
+def check_independent_repeats(first: ScoredRun, second: ScoredRun) -> None:
+    """Two runs must pin the same cases and must not be copies of one another."""
+    shared = sorted(first.cases.keys() & second.cases.keys())
+    with_findings_count = 0
+    identical_count = 0
+    for sample_id in shared:
+        one, other = first.cases[sample_id], second.cases[sample_id]
+        if (one.base_commit_sha, one.head_commit_sha, one.labeled) != (
+            other.base_commit_sha,
+            other.head_commit_sha,
+            other.labeled,
+        ):
+            raise ValueError(
+                f"{sample_id}: {first.name} and {second.name} pin different commits "
+                "or labels"
+            )
+        elif one.findings_sha256 is None and other.findings_sha256 is None:
+            continue
+        else:
+            with_findings_count += 1
+            identical_count += one.findings_sha256 == other.findings_sha256
+    # note (onedaydayy): single cases can repeat word for word, but most of a run does only when it was copied or served from a reused ledger, and that would make the noise look like zero.
+    if identical_count * 2 > with_findings_count:
+        raise ValueError(
+            f"{first.name} and {second.name} have the same findings on "
+            f"{identical_count} of {with_findings_count} cases, so they are not "
+            "independent runs; give every run its own empty --ledger"
+        )
+    else:
+        pass
+
+
+def counts_by_pull_request(
+    cases: list[ScoredCase], metric: Metric, credit_undecided: bool
+) -> Counter[int]:
+    counts: Counter[int] = Counter()
+    for case in cases:
+        if metric == "caught" and credit_undecided:
+            count = case.matched_if_credited_count
+        elif metric == "caught":
+            count = len(case.matched)
+        elif credit_undecided:
+            count = case.extra_if_credited_count
+        else:
+            count = case.extra_count
+        counts[case.pull_request_number] += count
+    return counts
+
+
+def run_variance(counts_per_run: list[Counter[int]]) -> float:
+    """The variance of one run's total, from how each pull request moved between runs."""
+    pull_request_numbers = {number for counts in counts_per_run for number in counts}
+    return sum(
+        statistics.variance([counts[number] for counts in counts_per_run])
+        for number in pull_request_numbers
+    )
+
+
+def noise_band(
+    baseline_variance: float,
+    candidate_variance: float,
+    baseline_run_count: int,
+    candidate_run_count: int,
+    noise_multiplier: float,
+) -> float:
+    """The largest change of the mean count that noise explains, never below one finding."""
+    variance = (
+        baseline_variance / baseline_run_count
+        + candidate_variance / candidate_run_count
+    )
+    return max(1.0, noise_multiplier * math.sqrt(variance))
+
+
+def decide_gate(
+    baseline: list[ScoredRun],
+    candidate: list[ScoredRun],
+    split: Split,
+    noise_multiplier: float = DEFAULT_NOISE_MULTIPLIER,
+) -> GateReport:
+    if noise_multiplier <= 0:
+        raise ValueError("noise_multiplier must be above zero")
+    else:
+        check_comparable(baseline, candidate)
+    runs = [*baseline, *candidate]
+    in_split = sorted(
+        {
+            case.sample_id
+            for run in runs
+            for case in run.cases.values()
+            if case.split == split
+        }
+    )
+
+    def completed_by(group: list[ScoredRun], sample_id: str) -> bool:
+        return all(
+            sample_id in run.cases and run.cases[sample_id].execution == "complete"
+            for run in group
+        )
+
+    paired = [i for i in in_split if completed_by(runs, i)]
+    excluded = [i for i in in_split if not completed_by(runs, i)]
+    lost = [i for i in excluded if completed_by(baseline, i)]
+    reference = [baseline[0].cases[sample_id] for sample_id in paired]
+    labeled_defect_count = sum(len(case.labeled) for case in reference)
+    if labeled_defect_count == 0:
+        raise ValueError(f"no labeled defect in the {split} cases every run completed")
+    else:
+        pass
+
+    def measure(
+        metric: Metric, credit_undecided: bool = False
+    ) -> tuple[MetricChange, dict[int, float]]:
+        baseline_counts, candidate_counts = (
+            [
+                counts_by_pull_request(
+                    [run.cases[i] for i in paired], metric, credit_undecided
+                )
+                for run in group
+            ]
+            for group in (baseline, candidate)
+        )
+        baseline_variance = run_variance(baseline_counts)
+        # A single candidate run cannot show its own noise, so it is taken to be as noisy as the current version.
+        if len(candidate) > 1:
+            candidate_variance = run_variance(candidate_counts)
+        else:
+            candidate_variance = baseline_variance
+        baseline_totals = [counts.total() for counts in baseline_counts]
+        candidate_totals = [counts.total() for counts in candidate_counts]
+        change = MetricChange(
+            baseline_counts=baseline_totals,
+            candidate_counts=candidate_totals,
+            change=statistics.mean(candidate_totals) - statistics.mean(baseline_totals),
+            noise=noise_band(
+                baseline_variance,
+                candidate_variance,
+                len(baseline),
+                len(candidate),
+                noise_multiplier,
+            ),
+        )
+        noise_by_run_count = {
+            count: noise_band(
+                baseline_variance, candidate_variance, count, count, noise_multiplier
+            )
+            for count in PLANNED_RUN_COUNTS
+        }
+        return change, noise_by_run_count
+
+    caught, smallest_passing_gain = measure("caught")
+    false_positives, _ = measure("false_positives")
+    reasons: list[str] = []
+    if caught.change < -caught.noise:
+        reasons.append("Recall fell by more than the noise.")
+    elif caught.change <= caught.noise:
+        reasons.append("Recall did not rise by more than the noise.")
+    else:
+        pass
+    if false_positives.change > false_positives.noise:
+        reasons.append("False positives rose by more than the noise.")
+    else:
+        pass
+    if lost:
+        reasons.append(
+            f"The candidate did not complete {len(lost)} cases that the current "
+            f"version completes: {', '.join(lost)}."
+        )
+    else:
+        pass
+    undecided_count = sum(run.cases[i].undecided_count for run in runs for i in paired)
+    caught_if_credited, _ = measure("caught", credit_undecided=True)
+    false_positives_if_credited, _ = measure("false_positives", credit_undecided=True)
+    if not reasons and (
+        caught_if_credited.change <= caught_if_credited.noise
+        or false_positives_if_credited.change > false_positives_if_credited.noise
+    ):
+        reasons.append(
+            f"The result depends on {undecided_count} undecided matches; decide them "
+            "and rescore the runs."
+        )
+    else:
+        pass
+    dataset_version = baseline[0].configuration.dataset.version
+    if dataset_version == "unversioned" or dataset_version.endswith("+modified"):
+        reasons.append(f"The cases are not a frozen version ({dataset_version}).")
+    else:
+        pass
+    notes = [
+        f"The {role} runs record different reviewer commits; check that only tooling "
+        "changed between them."
+        for role, group in (("baseline", baseline), ("candidate", candidate))
+        if len({run.configuration.reviewer_commit_sha for run in group}) > 1
+    ]
+    return GateReport(
+        verdict="needs_human" if reasons else "pass",
+        reasons=reasons,
+        notes=notes,
+        split=split,
+        dataset_version=dataset_version,
+        noise_multiplier=noise_multiplier,
+        baseline_runs=[run.name for run in baseline],
+        candidate_runs=[run.name for run in candidate],
+        paired_case_count=len(paired),
+        paired_pull_request_count=len({c.pull_request_number for c in reference}),
+        labeled_defect_count=labeled_defect_count,
+        undecided_count=undecided_count,
+        caught_defects=caught,
+        false_positives=false_positives,
+        excluded_cases=excluded,
+        smallest_passing_gain_by_run_count=smallest_passing_gain,
+    )
+
+
+def metric_row(label: str, metric: MetricChange, denominator: int) -> str:
+    baseline_rate = statistics.mean(metric.baseline_counts) / denominator
+    candidate_rate = statistics.mean(metric.candidate_counts) / denominator
+    return (
+        f"| {label} | {', '.join(map(str, metric.baseline_counts))} "
+        f"| {', '.join(map(str, metric.candidate_counts))} "
+        f"| {baseline_rate:.3f} | {candidate_rate:.3f} "
+        f"| {metric.change:+.1f} | {metric.noise:.1f} |"
+    )
+
+
+def render_gate(report: GateReport) -> str:
+    if report.verdict == "pass":
+        verdict = (
+            "**Pass.** Recall rose by more than the noise and false positives did not."
+        )
+    else:
+        verdict = "**Needs a person.** " + " ".join(report.reasons)
+    lines = [
+        "# Evaluation gate",
+        "",
+        EXPERIMENTAL_NOTICE,
+        "",
+        verdict,
+        "",
+        f"Dataset `{report.dataset_version}`, split `{report.split}`: "
+        f"{report.paired_case_count} cases from {report.paired_pull_request_count} "
+        f"pull requests that every run completed, {report.labeled_defect_count} "
+        f"labeled defects, {report.undecided_count} undecided matches over all runs. "
+        "Current version: "
+        + ", ".join(f"`{name}`" for name in report.baseline_runs)
+        + ". Candidate: "
+        + ", ".join(f"`{name}`" for name in report.candidate_runs)
+        + ".",
+        "",
+        "| Metric | Current, per run | Candidate, per run | Current rate "
+        "| Candidate rate | Change in count | Noise |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+        metric_row(
+            "Caught defects (recall)",
+            report.caught_defects,
+            report.labeled_defect_count,
+        ),
+        metric_row(
+            "False positives (per case)",
+            report.false_positives,
+            report.paired_case_count,
+        ),
+        "",
+        f"Noise is {report.noise_multiplier} standard deviations of the difference "
+        "between the two means, measured by how each pull request's count moved "
+        "between repeated runs. It covers the model's randomness on these cases, not "
+        "how the reviewer would do on other pull requests.",
+        "",
+        "| Runs of each version | A passing gain in caught defects | In recall points |",
+        "| --- | --- | --- |",
+    ]
+    for run_count, gain in report.smallest_passing_gain_by_run_count.items():
+        points = 100 * gain / report.labeled_defect_count
+        lines.append(f"| {run_count} | more than {gain:.1f} | more than {points:.1f} |")
+    for note in report.notes:
+        lines.extend(["", f"Note: {note}"])
+    if report.excluded_cases:
+        lines.extend(
+            [
+                "",
+                "Left out because a run did not complete them: "
+                + ", ".join(report.excluded_cases)
+                + ".",
+            ]
+        )
+    else:
+        pass
+    lines.append("")
+    return "\n".join(lines)
