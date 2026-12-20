@@ -286,7 +286,7 @@ def parse_tool_call(content: str) -> dict:
 
 
 def line_body(model: str, image: str, text: str) -> dict:
-    """The request of one line-style step; a prefill sends the same body, so the server caches what the step reads."""
+    """The request of one line-style step."""
     return {
         "model": model,
         "temperature": 0,
@@ -311,12 +311,15 @@ def data_url(shot: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(shot).decode()
 
 
+def request_key(body: dict) -> bytes:
+    return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
+
+
 @dataclass
 class FramePrefill:
     """Sends screenshots ahead of the step that will read them, newest first, at most PREFILL_INFLIGHT at a time."""
 
     base_url: str
-    model: str
     client: httpx.AsyncClient
     inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
     warmed: collections.deque = field(
@@ -324,23 +327,22 @@ class FramePrefill:
     )
     sent: int = 0
 
-    def warm(self, shot: bytes, text: str) -> None:
-        key = hashlib.sha1(shot).digest() + text.encode()
+    def warm(self, body: dict) -> None:
+        key = request_key(body)
         if key in self.inflight or key in self.warmed:
             return
         while len(self.inflight) >= PREFILL_INFLIGHT:
             self.inflight.pop(next(iter(self.inflight))).cancel()
         self.sent += 1
-        self.inflight[key] = asyncio.create_task(self.send(key, shot, text))
+        self.inflight[key] = asyncio.create_task(self.send(key, body))
 
-    async def send(self, key: bytes, shot: bytes, text: str) -> None:
-        body = {**line_body(self.model, data_url(shot), text), "max_tokens": 1}
+    async def send(self, key: bytes, body: dict) -> None:
         try:
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with self.client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=body,
+                json={**body, "max_tokens": 1},
                 headers=executor_headers(),
             ) as reply:
                 reply.raise_for_status()
@@ -353,9 +355,9 @@ class FramePrefill:
             if self.inflight.get(key) is asyncio.current_task():
                 del self.inflight[key]
 
-    async def claim(self, shot: bytes, text: str) -> bool:
-        """Called before a step sends shot: waits for its own prefill and cancels the rest, which nobody will read."""
-        key = hashlib.sha1(shot).digest() + text.encode()
+    async def claim(self, body: dict) -> bool:
+        """Called before a step sends body: waits for its own prefill and cancels the rest, which nobody will read."""
+        key = request_key(body)
         own = self.inflight.pop(key, None)
         for task in self.inflight.values():
             task.cancel()
@@ -897,6 +899,12 @@ class Executor:
             + ("\n".join(history[-12:]) or "none")
         )
 
+    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+        """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
+        return line_body(
+            self.model, data_url(shot), await self.step_text(task, history)
+        )
+
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
         if self.model.startswith("claude-"):
@@ -1248,7 +1256,7 @@ class Executor:
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
         if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
-            self.prefill = FramePrefill(self.base_url, self.model, client)
+            self.prefill = FramePrefill(self.base_url, client)
         try:
             yield
         finally:
@@ -1295,7 +1303,7 @@ class Executor:
                     sample, previous_shot, history, clicked_at
                 )
                 seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
-                self.prefill.warm(shot, await self.step_text(task, seen))
+                self.prefill.warm(await self.step_request(task, seen, shot))
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
@@ -1395,7 +1403,9 @@ class Executor:
                     return None
                 started = time.perf_counter()
                 prefilled = (
-                    await self.prefill.claim(shot, await self.step_text(task, history))
+                    await self.prefill.claim(
+                        await self.step_request(task, history, shot)
+                    )
                     if self.prefill
                     else None
                 )

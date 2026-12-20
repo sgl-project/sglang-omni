@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from gateway import executor
-from gateway.executor import Executor, FramePrefill, Tabs
+from gateway.executor import Executor, FramePrefill, Tabs, line_body
 from PIL import Image
 
 
@@ -16,6 +16,10 @@ def jpeg(shade: int) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (128, 80), (shade, shade, shade)).save(buffer, "JPEG")
     return buffer.getvalue()
+
+
+def body(shade: int) -> dict:
+    return line_body("test", executor.data_url(jpeg(shade)), "text")
 
 
 def reply(text: str) -> httpx.Response:
@@ -88,20 +92,20 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             return reply("x")
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            prefill = FramePrefill("https://example.org/v1", "test", client)
+            prefill = FramePrefill("https://example.org/v1", client)
             tasks = []
             for shade in (10, 20, 30):
-                prefill.warm(jpeg(shade), "text")
+                prefill.warm(body(shade))
                 tasks.append(next(reversed(prefill.inflight.values())))
                 await asyncio.sleep(0)
-            prefill.warm(jpeg(30), "text")
+            prefill.warm(body(30))
             await asyncio.sleep(0.01)
             self.assertEqual(len(prefill.inflight), executor.PREFILL_INFLIGHT)
             self.assertTrue(tasks[0].cancelled())
             gate.set()
-            self.assertTrue(await prefill.claim(jpeg(30), "text"))
+            self.assertTrue(await prefill.claim(body(30)))
             await asyncio.sleep(0.01)
             self.assertTrue(tasks[1].cancelled())
-            self.assertFalse(await prefill.claim(jpeg(40), "text"))
+            self.assertFalse(await prefill.claim(body(40)))
             self.assertEqual(prefill.inflight, {})
             self.assertEqual(prefill.sent, 3)
