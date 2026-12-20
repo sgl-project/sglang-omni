@@ -1,13 +1,17 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
 import asyncio
+import json
 import subprocess
 import sys
 from array import array
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
+
+ORIGINAL_ASYNC_SEND = httpx.AsyncClient.send
 import pytest
 from fastapi import WebSocket
 from gateway import executor, server
@@ -404,3 +408,195 @@ def test_press_timeout_never_retries_as_a_coordinate_click(
     )
     with pytest.raises(PlaywrightError, match="AXPress"):
         ax.press_control(control, 50, 50, False)
+
+
+def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def done_deltas(
+        client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncIterator[str]:
+        yield "done ok\n"
+
+    async def verify() -> None:
+        screenshot_entered = asyncio.Event()
+        elements_entered = asyncio.Event()
+        fail_screenshot = False
+        elements_cancelled = asyncio.Event()
+
+        @dataclass
+        class RendezvousMacPage:
+            image_size: tuple[int, int] = (1280, 800)
+            size: tuple[int, int] = (1280, 800)
+
+            def foreground(self) -> "RendezvousMacPage":
+                return self
+
+            def focus(self, target: "RendezvousMacPage") -> int:
+                return 1
+
+            async def screenshot(
+                self, target: "RendezvousMacPage | None" = None
+            ) -> bytes:
+                screenshot_entered.set()
+                if fail_screenshot:
+                    await elements_entered.wait()
+                    raise RuntimeError("capture failed")
+                else:
+                    await asyncio.wait_for(elements_entered.wait(), timeout=0.5)
+                    return b"mac-shot"
+
+            async def elements(
+                self, target: "RendezvousMacPage"
+            ) -> list[dict[str, str]]:
+                elements_entered.set()
+                if fail_screenshot:
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        elements_cancelled.set()
+                        raise
+                else:
+                    await asyncio.wait_for(screenshot_entered.wait(), timeout=0.5)
+                return [{"role": "button", "name": "Save"}]
+
+            async def title(self) -> str:
+                return "TextEdit"
+
+        mac_page = RendezvousMacPage()
+        mac_agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([mac_page]),
+            AsyncMock(),
+            AsyncMock(return_value=True),
+        )
+        mac_agent.may_act.set()
+        monkeypatch.setattr(mac_agent, "deltas", done_deltas)
+        monkeypatch.setattr(executor, "DESKTOP", True)
+        monkeypatch.setattr(executor, "MACOS", True)
+        monkeypatch.setattr(executor, "STYLE", "line")
+
+        mac_result = await asyncio.wait_for(mac_agent.run("Check overlap"), timeout=1.0)
+        assert mac_result == "ok"
+        assert mac_agent.table == [{"role": "button", "name": "Save"}]
+
+        screenshot_entered.clear()
+        elements_entered.clear()
+        fail_screenshot = True
+        with pytest.raises(RuntimeError, match="capture failed"):
+            await asyncio.wait_for(mac_agent.run("Check cleanup"), timeout=1.0)
+        assert elements_cancelled.is_set()
+
+    asyncio.run(verify())
+
+
+def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def done_deltas(
+        client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncIterator[str]:
+        yield "done ok\n"
+
+    async def verify() -> None:
+        win_screenshot_entered = asyncio.Event()
+        win_elements_entered = asyncio.Event()
+        windows_elements_calls = 0
+        foreground_handles = iter((101, 202, 202, 202))
+
+        @dataclass
+        class RendezvousWindowsPage:
+            def foreground(self) -> int:
+                return next(foreground_handles, 202)
+
+            async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
+                return None
+
+            async def screenshot(
+                self, type: str = "jpeg", quality: int = 70, timeout: float = 0
+            ) -> bytes:
+                win_screenshot_entered.set()
+                if executor.STYLE != "tools":
+                    await asyncio.wait_for(win_elements_entered.wait(), timeout=0.5)
+                else:
+                    pass
+                return b"win-shot"
+
+            async def elements(self) -> list[dict[str, str]]:
+                nonlocal windows_elements_calls
+                windows_elements_calls += 1
+                win_elements_entered.set()
+                await asyncio.wait_for(win_screenshot_entered.wait(), timeout=0.5)
+                return [{"role": "button", "name": f"Call-{windows_elements_calls}"}]
+
+            async def title(self) -> str:
+                return "Notepad"
+
+        win_page = RendezvousWindowsPage()
+        line_agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([win_page]),
+            AsyncMock(),
+            AsyncMock(return_value=True),
+        )
+        line_agent.may_act.set()
+        monkeypatch.setattr(line_agent, "deltas", done_deltas)
+        monkeypatch.setattr(executor, "DESKTOP", True)
+        monkeypatch.setattr(executor, "MACOS", False)
+        monkeypatch.setattr(executor, "STYLE", "line")
+
+        line_result = await asyncio.wait_for(
+            line_agent.run("Windows line"), timeout=1.0
+        )
+        assert line_result == "ok"
+        assert windows_elements_calls == 2
+        assert line_agent.table == [{"role": "button", "name": "Call-2"}]
+
+        windows_elements_calls = 0
+        answer_chunk = {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-1",
+                                "type": "function",
+                                "function": {
+                                    "name": "answer",
+                                    "arguments": '{"content":"ok"}',
+                                },
+                            }
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+        sse_body = "data: " + json.dumps(answer_chunk) + "\n\ndata: [DONE]\n\n"
+        monkeypatch.setattr(httpx.AsyncClient, "send", ORIGINAL_ASYNC_SEND)
+        tools_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, text=sse_body)
+            )
+        )
+        tools_agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([win_page]),
+            AsyncMock(),
+            AsyncMock(return_value=True),
+        )
+        tools_agent.may_act.set()
+        monkeypatch.setattr(executor, "STYLE", "tools")
+        with patch.object(httpx, "AsyncClient", return_value=tools_client):
+            tools_result = await asyncio.wait_for(
+                tools_agent.run("Windows tools"), timeout=1.0
+            )
+        assert tools_result == "ok"
+        assert windows_elements_calls == 0
+
+    asyncio.run(verify())

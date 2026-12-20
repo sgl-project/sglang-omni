@@ -787,13 +787,50 @@ class Executor:
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
                     self.image_size = fence.image_size
-                    shot = await self.page.screenshot(target=fence)
-                    controls = await self.page.elements(fence)
+                    screenshot_task = asyncio.create_task(
+                        self.page.screenshot(target=fence)
+                    )
+                    elements_task = asyncio.create_task(self.page.elements(fence))
+                    try:
+                        shot = await screenshot_task
+                        controls = await elements_task
+                    finally:
+                        for capture_task in (screenshot_task, elements_task):
+                            if not capture_task.done():
+                                capture_task.cancel()
+                            else:
+                                pass
+                        await asyncio.gather(
+                            screenshot_task, elements_task, return_exceptions=True
+                        )
                     if self.page.foreground() != fence:
                         continue
+                    else:
+                        pass
                     if controls != self.table:
                         previous_shot = None
+                    else:
+                        pass
                     self.table = controls
+                elif DESKTOP and STYLE != "tools":
+                    screenshot_task = asyncio.create_task(self.screenshot())
+                    elements_task = asyncio.create_task(self.page.elements())
+                    try:
+                        shot = await screenshot_task
+                        controls = await elements_task
+                    finally:
+                        for capture_task in (screenshot_task, elements_task):
+                            if not capture_task.done():
+                                capture_task.cancel()
+                            else:
+                                pass
+                        await asyncio.gather(
+                            screenshot_task, elements_task, return_exceptions=True
+                        )
+                    if self.page.foreground() != fence:
+                        continue
+                    else:
+                        self.table = controls
                 else:
                     shot = await self.screenshot()
                 if DUMP_DIR:
@@ -829,8 +866,6 @@ class Executor:
                         }
                     )
                     return None
-                if DESKTOP and not MACOS:
-                    self.table = await self.page.elements()
                 started = time.perf_counter()
                 calls, results = [], []
                 async with aclosing(
