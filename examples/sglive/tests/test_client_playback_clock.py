@@ -1,0 +1,267 @@
+"""Regression tests for resetting the SGLive client playback clock on stop."""
+
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+CLIENT_HTML = Path(__file__).resolve().parent.parent / "client" / "index.html"
+
+HARNESS_JS = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+const html = fs.readFileSync(process.argv[1], "utf8");
+const match = html.match(/<script>([\s\S]*?)<\/script>/);
+if (!match) {
+  throw new Error("Could not find inline <script> in client/index.html");
+}
+
+const elements = new Map();
+const makeElement = (id) => ({
+  id,
+  children: [],
+  style: {},
+  textContent: "",
+  innerHTML: "",
+  value: "",
+  hidden: false,
+  disabled: false,
+  onclick: null,
+  onload: null,
+  onsubmit: null,
+  canvas: { width: 1280, height: 800 },
+  prepend(child) { this.children.unshift(child); },
+  appendChild(child) { this.children.push(child); },
+  get lastChild() {
+    const arr = this.children;
+    return arr.length ? { remove() { arr.pop(); } } : null;
+  },
+  getContext() {
+    return {
+      canvas: this.canvas,
+      clearRect() {},
+      beginPath() {},
+      arc() {},
+      stroke() {},
+      fillText() {},
+    };
+  },
+});
+
+const getElement = (id) => {
+  if (!elements.has(id)) elements.set(id, makeElement(id));
+  return elements.get(id);
+};
+
+const listeners = new Map();
+const sent = [];
+let activeWs = null;
+const contexts = [];
+
+class FakeWebSocket {
+  constructor() {
+    this.binaryType = "";
+    this.readyState = 1;
+    this.onmessage = null;
+    this.onopen = null;
+    this.onclose = null;
+    activeWs = this;
+  }
+  send(data) {
+    sent.push(JSON.parse(data));
+  }
+}
+
+class FakeAudioContext {
+  constructor(opts) {
+    this.sampleRate = opts.sampleRate;
+    this.currentTime = 0;
+    this.closed = 0;
+    this.starts = [];
+    this.destination = {};
+    contexts.push(this);
+  }
+  close() {
+    this.closed += 1;
+  }
+  createBuffer(channels, length, sampleRate) {
+    const data = new Float32Array(length);
+    return {
+      duration: length / sampleRate,
+      getChannelData: () => data,
+    };
+  }
+  createBufferSource() {
+    const ctx = this;
+    return {
+      buffer: null,
+      connect() {},
+      start(when) {
+        ctx.starts.push(when);
+      },
+    };
+  }
+}
+
+const sandbox = {
+  document: {
+    getElementById: getElement,
+    createElement: (tag) => makeElement(tag),
+  },
+  location: { host: "localhost:8000" },
+  WebSocket: FakeWebSocket,
+  AudioContext: FakeAudioContext,
+  addEventListener(type, fn) {
+    if (!listeners.has(type)) listeners.set(type, []);
+    listeners.get(type).push(fn);
+  },
+  requestAnimationFrame() {},
+  performance: { now: () => 0 },
+  atob: (b64) => Buffer.from(b64, "base64").toString("binary"),
+  Uint8Array,
+  Int16Array,
+  Float32Array,
+  JSON,
+  Math,
+  Object,
+};
+
+vm.runInNewContext(match[1], sandbox, { filename: "client/index.html" });
+
+const makePcmBase64 = (durationSec, sampleRate = 24000) => {
+  const samples = Math.round(durationSec * sampleRate);
+  return Buffer.alloc(samples * 2).toString("base64");
+};
+
+const sendAudio = (durationSec) => {
+  activeWs.onmessage({
+    data: JSON.stringify({ type: "front_audio", pcm: makePcmBase64(durationSec) }),
+  });
+};
+
+const dispatchKey = (key) => {
+  for (const fn of listeners.get("keydown") || []) {
+    fn({ key });
+  }
+};
+
+// Cycle 1: initial playback semantics (immediate start, back-to-back queueing, jump forward after gap)
+sendAudio(0.5);
+const ctx0 = contexts[0];
+ctx0.currentTime = 0.2;
+sendAudio(0.5);
+ctx0.currentTime = 5.0;
+sendAudio(0.5);
+
+// Stop via STOP button, then immediately receive next reply on a fresh AudioContext starting near zero.
+getElement("stop").onclick();
+sendAudio(0.25);
+const ctx1 = contexts[1];
+ctx1.currentTime = 0.01;
+sendAudio(0.25);
+
+// Escape key stops and resets playback clock; non-Escape key does not.
+dispatchKey("a");
+const sentAfterNonEsc = sent.length;
+const ctx1ClosedAfterNonEsc = ctx1.closed;
+dispatchKey("Escape");
+// Double stop while playCtx is already null.
+getElement("stop").onclick();
+
+// Cycle 3: fresh context starts slightly above 0 (e.g. 0.02) and plays back immediately.
+sendAudio(0.4);
+const ctx2 = contexts[2];
+ctx2.currentTime = 0.02;
+// Because the first chunk started at 0.0 for 0.4s, second chunk queues at 0.4.
+sendAudio(0.4);
+
+// Cycle 4: advance time far ahead, stop via Escape, then verify next chunk on new ctx starts at ctx3.currentTime.
+ctx2.currentTime = 12.0;
+sendAudio(1.0);
+dispatchKey("Escape");
+const nextCtx = {
+  sampleRate: 24000,
+  currentTime: 0.03,
+  closed: 0,
+  starts: [],
+  destination: {},
+  close() { this.closed += 1; },
+  createBuffer(channels, length, sampleRate) {
+    const data = new Float32Array(length);
+    return { duration: length / sampleRate, getChannelData: () => data };
+  },
+  createBufferSource() {
+    const ctx = this;
+    return { buffer: null, connect() {}, start(when) { ctx.starts.push(when); } };
+  },
+};
+sandbox.AudioContext = class {
+  constructor() {
+    contexts.push(nextCtx);
+    return nextCtx;
+  }
+};
+sendAudio(0.3);
+sendAudio(0.2);
+
+console.log(JSON.stringify({
+  sent,
+  sentAfterNonEsc,
+  ctx1ClosedAfterNonEsc,
+  contexts: contexts.map((c) => ({
+    sampleRate: c.sampleRate,
+    closed: c.closed,
+    starts: c.starts,
+  })),
+}));
+"""
+
+
+@unittest.skipIf(shutil.which("node") is None, "Node.js is required")
+class ClientPlaybackClockTest(unittest.TestCase):
+    def run_client_harness(self) -> dict:
+        html = CLIENT_HTML.read_text(encoding="utf-8")
+        self.assertRegex(html, re.compile(r"<script>[\s\S]*</script>"))
+        proc = subprocess.run(
+            ["node", "-e", HARNESS_JS, str(CLIENT_HTML)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(proc.stdout)
+
+    def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
+        result = self.run_client_harness()
+        contexts = result["contexts"]
+
+        self.assertEqual(len(contexts), 4)
+        self.assertEqual(
+            result["sent"],
+            [{"type": "stop"}, {"type": "stop"}, {"type": "stop"}, {"type": "stop"}],
+        )
+        self.assertEqual(result["sentAfterNonEsc"], 1)
+        self.assertEqual(result["ctx1ClosedAfterNonEsc"], 0)
+
+        # Cycle 1: existing playback semantics preserved.
+        self.assertEqual(contexts[0]["closed"], 1)
+        self.assertEqual(contexts[0]["starts"], [0, 0.5, 5.0])
+
+        # Cycle 2: after STOP button, new context starts at 0 (not stale 5.5) and queues seamlessly.
+        self.assertEqual(contexts[1]["closed"], 1)
+        self.assertEqual(contexts[1]["starts"], [0, 0.25])
+
+        # Cycle 3: after Escape + duplicate STOP, new context starts at 0 and queues seamlessly.
+        self.assertEqual(contexts[2]["closed"], 1)
+        self.assertEqual(contexts[2]["starts"], [0, 0.4, 12.0])
+
+        # Cycle 4: after Escape with high stale playAt (13.0), new context starting at 0.03 plays immediately.
+        self.assertEqual(contexts[3]["closed"], 0)
+        self.assertAlmostEqual(contexts[3]["starts"][0], 0.03, places=6)
+        self.assertAlmostEqual(contexts[3]["starts"][1], 0.33, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

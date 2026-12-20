@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import copy
+import gc
 import math
+import weakref
 from unittest.mock import Mock
 
 import pytest
@@ -20,6 +22,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.dit import (
     DiT,
     TimestepEmbedder,
 )
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 TIMESTEP_MAX_PERIOD = 10000
 TIMESTEP_SCALE = 1000
@@ -69,6 +72,87 @@ def test_timestep_embedding_autocast_keeps_fp32_frequencies(
     with torch.inference_mode(), torch.amp.autocast("cuda", dtype=weight_dtype):
         expected = embedder.mlp(reference_timestep_embedding(timesteps, 256))
         torch.testing.assert_close(embedder(timesteps), expected, rtol=0, atol=0)
+
+
+class RecordedFrequencies:
+    """Delegate frequency conversions to the real tensor while recording weak references."""
+
+    def __init__(self, frequencies: torch.Tensor) -> None:
+        self.frequencies = frequencies
+        self.conversions: list[
+            tuple[torch.dtype, weakref.ReferenceType[torch.Tensor]]
+        ] = []
+
+    def to(self, target: torch.Tensor) -> torch.Tensor:
+        converted = self.frequencies.to(target)
+        self.conversions.append((target.dtype, weakref.ref(converted)))
+        return converted
+
+
+def test_timestep_embedding_frequency_cache_preserves_per_dtype_tensors() -> None:
+    """Mixed-dtype calls keep each converted frequency tensor alive instead of overwriting one slot."""
+    embedder = TimestepEmbedder(16).to(torch.bfloat16).eval()
+    recorded = RecordedFrequencies(embedder.frequencies)
+    embedder.frequencies = recorded
+    timesteps_bf16 = torch.linspace(0, 1, 11, dtype=torch.bfloat16)
+    timesteps_fp32 = torch.linspace(0, 1, 11, dtype=torch.float32)
+
+    out_bf16 = embedder(timesteps_bf16)
+    assert len(recorded.conversions) == 1
+    bf16_dtype, bf16_ref = recorded.conversions[0]
+    assert bf16_dtype == torch.bfloat16
+    assert bf16_ref() is not None
+
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_fp32 = embedder(timesteps_fp32)
+    gc.collect()
+
+    assert bf16_ref() is not None
+    torch.testing.assert_close(embedder(timesteps_bf16), out_bf16, rtol=0, atol=0)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        torch.testing.assert_close(embedder(timesteps_fp32), out_fp32, rtol=0, atol=0)
+    assert len(recorded.conversions) == 2
+
+
+@pytest.mark.accelerator
+def test_timestep_embedding_cuda_graph_survives_mixed_dtype_call() -> None:
+    """A mixed-dtype call must not evict a frequency tensor captured inside a CUDA graph."""
+    require_cuda()
+    embedder = TimestepEmbedder(16).to(device="cuda", dtype=torch.float16).eval()
+    eager_reference = copy.deepcopy(embedder)
+    recorded = RecordedFrequencies(embedder.frequencies)
+    embedder.frequencies = recorded
+    static_t = torch.linspace(0, 1, 11, device="cuda", dtype=torch.float32)
+    stream_t = static_t.to(torch.float16)
+    capture_stream = torch.cuda.Stream()
+
+    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16):
+        expected_stream = eager_reference(stream_t).clone()
+        capture_stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(capture_stream):
+            expected = embedder(static_t).clone()
+        capture_stream.synchronize()
+        assert len(recorded.conversions) == 1
+        fp32_dtype, fp32_ref = recorded.conversions[0]
+        assert fp32_dtype == torch.float32
+        assert fp32_ref() is not None
+
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=capture_stream):
+            graph_out = embedder(static_t)
+        capture_stream.synchronize()
+
+        stream_out = embedder(stream_t).clone()
+        gc.collect()
+        assert fp32_ref() is not None
+        assert len(recorded.conversions) == 2
+
+        with torch.cuda.stream(capture_stream):
+            graph.replay()
+        capture_stream.synchronize()
+
+    torch.testing.assert_close(graph_out, expected, rtol=0, atol=0)
+    torch.testing.assert_close(stream_out, expected_stream, rtol=0, atol=0)
 
 
 def test_packed_causal_conv_preserves_sequence_boundaries() -> None:

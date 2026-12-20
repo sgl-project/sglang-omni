@@ -29,7 +29,6 @@ type meetingDetail struct {
 	chat         []meeting.ChatMessage
 	loading      bool
 	loadPending  bool
-	busy         bool
 	correcting   bool
 	err          string
 	playback     meetingDetailPlayback
@@ -191,7 +190,7 @@ func (a *app) rebuildMeetingDetail() {
 	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
 		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat,
-		Loading: detail.loading, Answering: detail.busy, Correcting: detail.correcting,
+		Loading: detail.loading, Answering: a.mv.followUps[detail.id] != nil, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
 		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
 		ReadingFont:    settings.ResolveFont(a.prefs.Appearance.Font),
@@ -200,6 +199,9 @@ func (a *app) rebuildMeetingDetail() {
 			Position: detail.playback.pos, Playing: detail.playback.playing, Highlight: detail.playback.highlight,
 		},
 	})
+	if draft := a.mv.followUps[detail.id]; draft != nil {
+		a.mv.detailView.DraftAnswer = draft.String()
+	}
 	a.applySummaryTyping(a.mv.detailView, detail.meeting)
 	a.mv.locale = i18n.Locale()
 }
@@ -222,27 +224,44 @@ func (a *app) askMeetingFollowUp(id, question string) {
 	if a.meetMgr == nil || id == "" || question == "" || a.mv.detail == nil || a.mv.detail.id != id {
 		return
 	}
-	a.mv.detail.busy = true
+	if a.mv.followUps[id] != nil {
+		return
+	}
+	if a.mv.followUps == nil {
+		a.mv.followUps = make(map[string]*strings.Builder)
+	}
+	draft := new(strings.Builder)
+	a.mv.followUps[id] = draft
 	a.rebuildMeetingDetail()
 	a.async(func() {
-		if err := a.meetMgr.AnswerMeetingFollowUp(context.Background(), id, question); err != nil {
+		err := a.meetMgr.AnswerMeetingFollowUp(context.Background(), id, question, func(delta string) {
 			a.post(func() {
-				if a.mv.detail != nil && a.mv.detail.id == id {
-					a.mv.detail.busy = false
-					a.rebuildMeetingDetail()
+				if a.mv.followUps[id] != draft {
+					return
 				}
-				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "follow-up: " + err.Error()})
+				draft.WriteString(delta)
+				// Update only the answer, keeping long transcripts out of the token path.
+				if view := a.mv.detailView; view != nil && view.ID == id {
+					view.DraftAnswer = draft.String()
+				}
 			})
-			return
-		}
+		})
 		a.post(func() {
-			if a.mv.detail != nil && a.mv.detail.id == id {
-				a.mv.detail.busy = false
-				if a.mvUI.detail != nil {
-					a.mvUI.detail.question = ""
-				}
+			delete(a.mv.followUps, id)
+			if err != nil {
+				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "follow-up: " + err.Error()})
 			}
-			a.openMeetingDetail(id)
+			if a.mv.detail == nil || a.mv.detail.id != id {
+				return
+			}
+			if err != nil {
+				a.rebuildMeetingDetail()
+				return
+			}
+			if ui := a.mvUI.detail; ui != nil && strings.TrimSpace(ui.question) == question {
+				ui.question = ""
+			}
+			a.loadMeetingDetail(id)
 		})
 	})
 }

@@ -98,6 +98,8 @@ or `translate`); it is not a public form field. The route uses the ASR stage
 default unless the pipeline is configured another way. For smoke tests, keep
 the request minimal and use `response_format=json`.
 
+Whisper returns HTTP 400 for a `keyterms` array, including `[]`, on both audio endpoints. Its optional `prompt` provides previous-text conditioning.
+
 A multilingual transcription with no `language` detects it in one greedy decoder step before decoding the transcript. This works with greedy and beam search and with streamed transcription. A split upload with speech detects the language on the first chunk with speech and uses it for every chunk. English-only (`*.en`) checkpoints transcribe in English. In `verbose_json`, Whisper reports the source language by name, such as `french` for `fr`.
 
 Whisper removes timestamp markers from buffered `text` responses on both endpoints. For split transcriptions, it applies the same cleanup to the joined text.

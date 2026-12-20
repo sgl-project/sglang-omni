@@ -38,6 +38,8 @@ curl -X POST http://localhost:8000/v1/audio/translations \
 
 Whisper detects the source language when `language` is omitted. This optional source-language hint is an SGLang-Omni extension to OpenAI's translations schema. Whisper translates speech to English in both SGLang-Omni and the OpenAI API. For Index-Translate Omni, use `language=en` to translate English to Chinese. Its default source language is Chinese.
 
+The translation endpoint rejects a `keyterms` array, including `[]`, with HTTP 400. The hotword field is supported for [MOSS-Transcribe-Diarize transcriptions](../cookbook/moss_transcribe_diarize.md#request-parameters).
+
 ## Model Support
 
 | Model | `/v1/audio/translations` |

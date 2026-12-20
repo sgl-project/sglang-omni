@@ -50,7 +50,7 @@ $("screen").onload = () => {
 
 function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
 function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
-function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } }
+function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
 
 function draw() {
   overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
