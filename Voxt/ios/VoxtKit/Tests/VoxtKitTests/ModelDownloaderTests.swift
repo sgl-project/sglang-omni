@@ -213,6 +213,39 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(readyManifest(second)[path] == ["\(bytes.count)", sha256Hex(sampleModels[path]!)])
     }
 
+    /// A crash cut the last append of a .partial file in the middle of a chunk: a restart keeps the whole chunks before
+    /// the cut, fetches the rest from the cut chunk on, and the file is whole.
+    @Test func aPartialCutInsideAChunkResumesFromItsLastWholeChunk() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), root = dir.appendingPathComponent("staging")
+        let path = "q4b.gguf", partial = root.appendingPathComponent(fixture.catalog.version + ".partial/" + path)
+        try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("GGUFvo".utf8).write(to: partial)  // chunk 0 whole, then 2 of chunk 1's 4 bytes
+        let downloader = makeDownloader(fixture, root: root)
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(Set(fixture.site.requests).intersection(fixture.chunks(path)) == Set(fixture.chunks(path).dropFirst()))
+        #expect(try Data(contentsOf: downloader.readyFolder.appendingPathComponent(path)) == sampleModels[path])
+    }
+
+    /// Every chunk checks out but the assembled file does not match the catalog's SHA-256: the download fails with
+    /// fileMismatch, and the file never reaches the ready folder.
+    @Test func aFileThatDoesNotMatchTheCatalogFails() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let good = try makeModelsFixture(dir, files: sampleModels), path = "q4b.gguf"
+        let text = String(decoding: good.catalogData, as: UTF8.self)
+            .replacingOccurrences(of: sha256Hex(sampleModels[path]!), with: sha256Hex(Data("other".utf8)))
+        let data = Data(text.utf8)
+        let fixture = ModelsFixture(files: sampleModels, catalogData: data, catalog: try ModelCatalog(data: data), base: good.base, site: good.site)
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        downloader.start()
+        let state = await waitFor(downloader) { if case .failed = $0.phase { return true } else { return false } }
+        #expect(state.phase == .failed(.fileMismatch(path)))
+        #expect(!FileManager.default.fileExists(atPath: downloader.readyFolder.appendingPathComponent(path).path))
+    }
+
     /// A chunk that arrives damaged is fetched again, and no other chunk is.
     @Test func aCorruptChunkIsFetchedAgainAlone() async throws {
         let dir = scratchDirectory()
