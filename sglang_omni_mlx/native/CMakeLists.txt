@@ -97,9 +97,9 @@ add_library(common STATIC
   src/common/whisper_encoder.cpp
   src/common/worker.cpp)
 if(WIN32)
-  # Note (Jiaxin Deng): only the TTS and AuK runtimes read these POSIX-only files.
+  # Note (Jiaxin Deng): only the TTS and AuK runtimes read this POSIX-only file.
   get_target_property(common_sources common SOURCES)
-  list(REMOVE_ITEM common_sources src/common/npz.cpp src/common/reference_audio.cpp)
+  list(REMOVE_ITEM common_sources src/common/reference_audio.cpp)
   set_target_properties(common PROPERTIES SOURCES "${common_sources}")
 endif()
 target_include_directories(common PUBLIC src)
@@ -197,13 +197,12 @@ foreach(runtime_file ${MLX_RUNTIME_FILES})
   install(FILES "${resolved_file}" DESTINATION bin)
 endforeach()
 
-# Note (Jiaxin Deng): Windows (MLX CUDA backend) builds the Qwen3-ASR runtime only;
-# MLX's CUDA JIT reads its kernel headers from include/ beside mlx.dll.
+# Note (Jiaxin Deng): MLX's CUDA JIT reads its kernel headers from include/ beside mlx.dll.
 if(WIN32)
   install(DIRECTORY "${MLX_LIBRARY_DIRS}/../include/" DESTINATION bin/include)
-  return()
 endif()
 
+if(NOT WIN32)
 # Haru: full-duplex spoken dialogue on /v1/realtime (a Qwen3.5 backbone, the
 # VibeVoice codec and a MeanFlow head), and the tool its golden runs.
 add_library(haru STATIC
@@ -224,6 +223,7 @@ set_target_properties(haru_server haru_session_probe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
 install(TARGETS haru_server haru_session_probe RUNTIME DESTINATION bin)
+endif()
 
 # Note (khazic): Whisper: whisper_server, with qwen3_asr_server's API without realtime, and
 # its parity tool. Both reuse the WAV decoder, form parser and byte-level
@@ -271,15 +271,22 @@ add_executable(moss_transcribe_diarize_server src/moss/moss_transcribe_diarize_s
 target_link_libraries(moss_transcribe_diarize_server PRIVATE moss_asr asr_service)
 add_executable(moss_transcribe tools/moss_transcribe.cpp)
 target_link_libraries(moss_transcribe PRIVATE moss_asr)
-add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
-target_link_libraries(meeting_voice_encoder PRIVATE common)
 add_executable(moss_model_test EXCLUDE_FROM_ALL tests/moss_model_test.cpp)
 target_link_libraries(moss_model_test PRIVATE moss_asr)
 target_compile_options(moss_model_test PRIVATE ${OMNI_WARNINGS})
-set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test meeting_voice_encoder PROPERTIES
+set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
-install(TARGETS moss_transcribe_diarize_server moss_transcribe meeting_voice_encoder RUNTIME DESTINATION bin)
+install(TARGETS moss_transcribe_diarize_server moss_transcribe RUNTIME DESTINATION bin)
+# Note (Jiaxin Deng): the voiceprint encoder checks its pipes with POSIX isatty.
+if(NOT WIN32)
+  add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
+  target_link_libraries(meeting_voice_encoder PRIVATE common)
+  set_target_properties(meeting_voice_encoder PROPERTIES
+    BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+    INSTALL_RPATH "@loader_path")
+  install(TARGETS meeting_voice_encoder RUNTIME DESTINATION bin)
+endif()
 # Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
 # and Qwen3-ASR's checkpoint loading, with its own server and parity tool.
 add_library(nemotron_asr STATIC src/nemotron/nemotron_model.cpp src/nemotron/nemotron_transcriber.cpp
@@ -324,6 +331,12 @@ set_target_properties(sensevoice_server sensevoice_transcribe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
 install(TARGETS sensevoice_server sensevoice_transcribe RUNTIME DESTINATION bin)
+
+# Note (Jiaxin Deng): Windows (MLX CUDA backend) builds the speech recognition
+# runtimes only.
+if(WIN32)
+  return()
+endif()
 
 # Note (AzizbekMuminoff): ARK-ASR: arkasr_server, with qwen3_asr_server's API
 # without realtime, and its parity tool; the decoder is the shared Qwen3

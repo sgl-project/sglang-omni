@@ -82,9 +82,21 @@ func shortPath(p string) string {
 }
 
 // Runs reports whether this platform's runtime serves model id (true for
-// a model that is not omni's): the Windows one is qwen3_asr_server alone,
-// which serves Qwen3-ASR and Silero.
+// a model that is not omni's): the Windows one builds the speech
+// recognition servers.
 func Runs(id string) bool {
 	s, ok := Lookup(id)
-	return !ok || servedByQwen(s.Kind)
+	if !ok {
+		return true
+	}
+	switch s.Kind {
+	case kindQwen3ASR, kindSileroVAD, kindParakeet, kindSenseVoice, kindCohere, kindNemotron, kindMoss:
+		return true
+	case kindWhisper:
+		// Note (Jiaxin Deng): on CUDA, Whisper Large v3 and Small decode wrong
+		// text without a language hint (no language token); Turbo does not.
+		return id == ASRWhisperTurbo
+	default:
+		return false
+	}
 }
