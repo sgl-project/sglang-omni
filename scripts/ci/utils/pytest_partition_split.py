@@ -97,13 +97,14 @@ def plan_normal_and_oversized_files(
     provisional_oversized_units: list[tuple[str, float]] = []
     for path in sorted(oversized_relative_paths):
         prefix = f"{path}::"
-        matching_items = [
-            (nodeid, duration)
-            for nodeid, duration in item_durations.items()
-            if nodeid.startswith(prefix)
-        ]
-        if matching_items:
-            provisional_oversized_units.extend(sorted(matching_items))
+        function_durations: dict[str, float] = defaultdict(float)
+        for nodeid, duration in item_durations.items():
+            if nodeid.startswith(prefix):
+                function_durations[nodeid.split("[", 1)[0]] += duration
+            else:
+                pass
+        if function_durations:
+            provisional_oversized_units.extend(sorted(function_durations.items()))
         else:
             provisional_oversized_units.append((path, file_durations.get(path, 1.0)))
 

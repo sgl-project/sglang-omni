@@ -476,6 +476,42 @@ def test_parametrized_failure_survives_parameter_order_that_differs_between_shar
     assert all(shard.executed_cases for shard in shards)
 
 
+def test_normal_files_avoid_the_shard_that_gets_a_long_parametrized_function(
+    tmp_path: Path,
+) -> None:
+    """Planning by parameter case once gave the shard with the whole function extra files."""
+    normal_files = {
+        f"tests/test_normal_{i}.py": f"def test_normal_{i}() -> None: assert True\n"
+        for i in range(4)
+    }
+    giant_path = "tests/test_giant.py"
+    workspace, stub_root, durations_file = setup_split_workspace(
+        tmp_path,
+        {
+            giant_path: (
+                "import pytest\n@pytest.mark.parametrize('value', ['a', 'b'])\n"
+                "def test_giant(value) -> None:\n    assert value\n"
+            ),
+            **normal_files,
+        },
+        {
+            giant_path: 120.0,
+            f"{giant_path}::test_giant[a]": 60.0,
+            f"{giant_path}::test_giant[b]": 60.0,
+            **dict.fromkeys(normal_files, 30.0),
+        },
+    )
+
+    shards = run_two_shards(workspace, stub_root, durations_file, tmp_path, "balance")
+
+    assert sorted(
+        sorted(name for _, name in shard.executed_cases) for shard in shards
+    ) == [
+        ["test_giant[a]", "test_giant[b]"],
+        [f"test_normal_{i}" for i in range(4)],
+    ]
+
+
 def test_oversized_file_using_venv_plugin_session_fixture_still_splits(
     tmp_path: Path,
 ) -> None:
