@@ -180,20 +180,45 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     /// Try again on the models: the staged and installed files may have changed since this run read them, so it forgets
     /// what it knew of them, reads them again as a relaunch does (off the main thread) and fetches what is gone or damaged.
-    public func repair() {
+    /// `damaged`: the parts the loader found damaged, whose installed files are hashed first (takeBack).
+    public func repair(damaged parts: Set<String> = []) {
         queue.async {
-            guard self.started else { return self.begin() }
-            self.cancelTransfers()
-            self.completeFiles = []
-            self.appendedChunks = [:]
-            self.verifiedChunks = []
-            self.manifestParts = nil
-            switch self.current.phase {
-            case .ready, .failed: self.current.phase = .idle
-            default: break
+            do {
+                try self.takeBack(parts)
+                guard self.started else { return self.begin() }
+                self.cancelTransfers()
+                self.completeFiles = []
+                self.appendedChunks = [:]
+                self.verifiedChunks = []
+                self.manifestParts = nil
+                switch self.current.phase {
+                case .ready, .failed: self.current.phase = .idle
+                default: break
+                }
+                try self.openStaging()
+            } catch {
+                return self.fail(error as? DownloadFailure ?? .storage(error.localizedDescription))
             }
-            do { try self.openStaging() } catch { return self.fail(error as? DownloadFailure ?? .storage(error.localizedDescription)) }
             self.begin()
+        }
+    }
+
+    /// An installed file of `parts` keeps its size when its bytes change, so each is hashed: one that differs from the
+    /// catalog stops being installed. It moves to the ready folder (unless a copy is there), where openStaging keeps
+    /// its good chunks and fetches the bad ones.
+    private func takeBack(_ parts: Set<String>) throws {
+        for (folder, listed) in reuseFolders.map({ ($0, ModelCatalog.listed($0)) }) {
+            for file in catalog.files where parts.contains(file.part) && ModelCatalog.lists(listed, file) {
+                guard let installed = try? safeURL(folder, file.path), Self.size(installed) == file.bytes,
+                      (try? Self.sha256(installed)) != file.sha256 else { continue }
+                let final = try safeURL(readyFolder, file.path)
+                if FileManager.default.fileExists(atPath: final.path) {
+                    try FileManager.default.removeItem(at: installed)
+                } else {
+                    try FileManager.default.createDirectory(at: final.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try FileManager.default.moveItem(at: installed, to: final)
+                }
+            }
         }
     }
 

@@ -356,6 +356,42 @@ extension LocalEnginesTests {
         await waitFor(running) { $0.phase == .ready }
         #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(cut), "Try again fetches the damaged file")
     }
+
+    /// A file in Models whose bytes changed and size did not passes the size check, but the loader's SHA-256 check
+    /// (LocalInstall.problem) calls its part damaged: Try again takes it back from Models and fetches only its bad chunk.
+    @MainActor @Test func tryAgainRepairsAFileDamagedWithItsSizeIntact() async throws {
+        let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
+        defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil; LocalEngines.update { $0.cleanup = .released(.idle) } }
+        LocalEngines.factory = fakeLoader(cleanup: nil)
+        let fixture = try makeModelsFixture(dir, files: sampleModels), root = dir.appendingPathComponent("staging")
+        let first = makeDownloader(fixture, root: root)
+        first.start()
+        await waitFor(first) { $0.phase == .ready }
+        first.invalidate()
+        // the install moved every file into Models and left the downloader its manifest.json
+        try fm.copyItem(at: first.readyFolder, to: models)
+        for path in sampleModels.keys { try fm.removeItem(at: first.readyFolder.appendingPathComponent(path)) }
+        let damaged = "coreml-4b-am/dec.mlmodelc/weight.bin", installed = models.appendingPathComponent(damaged)
+        var bytes = sampleModels[damaged]!
+        bytes[bytes.startIndex + 5] ^= 0xff  // in its second chunk
+        try bytes.write(to: installed)
+        #expect(fixture.catalog.isInstalled(in: models), "its size proves nothing")
+
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
+                           saveDelay: .zero, microphoneAllowed: { true })
+        app.settings.speech.engine = .local
+        let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
+        app.attach(downloader, models: models)
+        LocalEngines.update {
+            $0.cleanup = LocalReadiness.Model(problem: "coreml-4b-am: dec.mlmodelc/weight.bin does not match manifest.json (corrupt or another version)")
+        }
+        let requests = fixture.site.requests.count
+        app.perform(.retryModels)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(Array(fixture.site.requests.dropFirst(requests)) == [fixture.chunks(damaged)[1]], "only the bad chunk")
+        #expect(try Data(contentsOf: downloader.readyFolder.appendingPathComponent(damaged)) == sampleModels[damaged])
+        #expect(!fm.fileExists(atPath: installed.path), "no longer installed: the repaired file installs in its place")
+    }
 }
 
 #if canImport(VoxtLocal)

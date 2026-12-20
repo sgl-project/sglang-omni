@@ -171,11 +171,18 @@ public final class AppModel: ObservableObject {
     }
 
     /// The settings page's prepare, repair and try-again entry for the local models. A file gone from Models since
-    /// launch, or since this run downloaded it, is downloaded again (the files still there are cloned, not fetched).
+    /// launch, or since this run downloaded it, is downloaded again (the files still there are cloned, not fetched), and
+    /// so is one the loader found damaged with its size intact (its SHA-256): only its bad chunks are fetched.
     func retryLocalModels() {
-        if let downloader, let models, modelsInstalled || downloader.wasStarted, !downloader.catalog.isInstalled(in: models) {
-            modelsInstalled = false
-            downloader.repair()
+        let r = LocalEngines.readiness
+        func isDamaged(_ model: LocalReadiness.Model) -> Bool { if case .damaged = model { true } else { false } }
+        if let downloader, let models, modelsInstalled || downloader.wasStarted {
+            // the loader's check: the ASR is the first part, the 4B every other
+            let damaged = Set(downloader.catalog.files.map(\.part)).filter { isDamaged($0 == ModelCatalog.firstPart ? r.asr : r.cleanup) }
+            if !damaged.isEmpty || !downloader.catalog.isInstalled(in: models) {
+                modelsInstalled = false
+                downloader.repair(damaged: damaged)
+            }
         }
         LocalEngines.retry(preparedSpeech, busy: dictating)
     }
