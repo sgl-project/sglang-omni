@@ -38,6 +38,7 @@ CONTAINERS = {
     "AXTable",
 }
 MAX_VISITS = 400
+MAX_DEPTH = 40
 TREE_BUDGET_SECONDS = 0.25
 secure_input = ctypes.CDLL(
     "/System/Library/Frameworks/Carbon.framework/Carbon"
@@ -45,6 +46,10 @@ secure_input = ctypes.CDLL(
 secure_input.restype = ctypes.c_bool
 
 Rectangle = tuple[float, float, float, float]
+
+
+class ControlMoved(PlaywrightError):
+    """The control is not at its listed place any more; nothing was pressed."""
 
 
 class Control(TypedDict):
@@ -166,6 +171,14 @@ def hit(x: float, y: float) -> AXUIElementRef | None:
     return element if error == AX.kAXErrorSuccess else None
 
 
+def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
+    for _ in range(MAX_DEPTH):
+        element = attribute(element, "AXParent")
+        if element is None or element == ancestor:
+            return element is not None
+    return False
+
+
 def press_control(control: Control, x: float, y: float, double: bool) -> bool:
     """Only post a mouse click when the control does not provide a press action."""
     element = control["element"]
@@ -188,12 +201,17 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         and attribute(parent, "AXRole") not in CONTAINERS
         and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
     )
-    if (
-        not (direct or labelled)
-        or label(element) != control["name"]
-        or not attribute(element, "AXEnabled")
-    ):
-        raise PlaywrightError("Control changed or is covered; look again")
+    if label(element) != control["name"] or not attribute(element, "AXEnabled"):
+        raise ControlMoved("Control changed; look again")
+    # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
+    # That container does not cover it; a popup or another control at the point is not an ancestor.
+    if not (direct or labelled or (chain and contains(chain[0], element))):
+        cover = (
+            f"{attribute(chain[0], 'AXRole')} {label(chain[0])!r}"
+            if chain
+            else "nothing readable"
+        )
+        raise ControlMoved(f"Control is covered by {cover}; look again")
     error, actions = AX.AXUIElementCopyActionNames(element, None)
     if labelled and (double or error or "AXPress" not in (actions or ())):
         # A mouse click at the point would land on the label's element, not on the control that was checked.

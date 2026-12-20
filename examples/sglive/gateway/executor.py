@@ -1500,7 +1500,8 @@ class Executor:
                                 await self.page.act(fence, action, entry)
                                 if clicked:
                                     await asyncio.sleep(0.08)
-                                    focus = self.page.focus(fence)
+                                # Command+l or Tab moves the focus as a click does; the next line types into the new field.
+                                focus = self.page.focus(fence)
                             else:
                                 await self.execute(action)
                             if any(done is action for done in self.irreversible):

@@ -26,6 +26,11 @@ APP_IDS = {
     "chrome": "com.google.Chrome",
 }
 IMAGE_WIDTH = 1280
+# The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
+SETTLE_S = 0.4
+KEY_SETTLE_S = 0.12
+# Keys that can open or close something; any other single key (a game's number or arrow) settles fast.
+SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
 # Note (Jiaxin Deng): Chromium shows text set through accessibility in its address bar but does not take it as
 # input, so Return opens nothing; a paste goes through its own editing path.
 # How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
@@ -322,6 +327,35 @@ class DesktopPage:
                 await asyncio.sleep(PASTE_GRACE_S)
                 raise
 
+    async def press_listed(
+        self, target: Target, action: dict, control: ax.Control, double: bool
+    ) -> bool:
+        """Press a listed control, reading its place once more when it moved since the screenshot."""
+        try:
+            return ax.press_control(
+                control, *target.point(action["x"], action["y"]), double
+            )
+        except ax.ControlMoved:
+            found = await asyncio.to_thread(ax.controls, target.pid, target.display)
+            same = [
+                item
+                for item in found
+                if (item["role"], item["name"]) == (control["role"], control["name"])
+            ]
+            # Two of the same name (an Add button per row) leave open which one was meant.
+            if len(same) != 1:
+                raise
+        self.check(target)
+        left, top, right, bottom = same[0]["rect"]
+        width, height = target.size
+        action.update(
+            x=round((left + right) / 2 / width * 1000),
+            y=round((top + bottom) / 2 / height * 1000),
+        )
+        return ax.press_control(
+            same[0], *target.point(action["x"], action["y"]), double
+        )
+
     async def act(
         self, target: Target, action: dict, control: ax.Control | None = None
     ) -> None:
@@ -329,18 +363,30 @@ class DesktopPage:
         kind = action["action"]
         if kind == "open_app":
             await open_app(action["name"])
+            await asyncio.sleep(SETTLE_S)
         elif kind in ("type", "type_text"):
             await self.type_text(target, action["text"])
+            await asyncio.sleep(KEY_SETTLE_S)
         elif kind in ("key", "press_key", "enter"):
             ax.check_input(ax.focus(target.pid))
-            keypress("Enter" if kind == "enter" else action["key"])
+            key = "Enter" if kind == "enter" else action["key"]
+            keypress(key)
+            name = key.strip().lower()
+            fast = "+" not in name and name not in SLOW_KEYS
+            await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
         elif kind in ("click", "double_click"):
-            x, y = target.point(action["x"], action["y"])
             double = kind == "double_click"
-            if control is None or not ax.press_control(control, x, y, double):
-                if target.generation != self.monitor.generation:
-                    raise PlaywrightError("User took control before click")
-                click(x, y, double)
+            if control is None or not await self.press_listed(
+                target, action, control, double
+            ):
+
+                def still_ours() -> None:
+                    if target.generation != self.monitor.generation:
+                        raise PlaywrightError("User took control before click")
+                    self.check(target)
+
+                still_ours()
+                await click(*target.point(action["x"], action["y"]), double, still_ours)
         elif kind == "drag":
             start_x, start_y = target.point(action["x"], action["y"])
             end_x, end_y = target.point(action["to_x"], action["to_y"])
@@ -348,7 +394,9 @@ class DesktopPage:
                 raise PlaywrightError("User took control before drag")
             else:
                 drag(start_x, start_y, end_x, end_y)
+            await asyncio.sleep(SETTLE_S)
         elif kind == "scroll":
             scroll(action["dy"])
+            await asyncio.sleep(SETTLE_S)
         else:
             raise PlaywrightError(f"Unsupported macOS action {kind!r}")
