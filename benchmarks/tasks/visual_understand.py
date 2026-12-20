@@ -100,8 +100,8 @@ def _extract_numbers(s: str) -> list[str]:
 def _parse_open_answer_tag(response: str) -> str | None:
     """Try to extract the answer from an explicit 'Answer: ...' line.
 
-    Supports formats like ``Answer: 42``, ``Answer: MgS``,
-    ``Answer: \\boxed{13.0}``.  Returns ``None`` when no match is found.
+    Supports formats like Answer: 42, Answer: MgS,
+    Answer: \\boxed{13.0}.  Returns None when no match is found.
     """
     matches = re.findall(
         r"[Aa]nswer\s*:\s*\*?\*?\s*(.+)",
@@ -122,7 +122,7 @@ def _parse_open_answer_tag(response: str) -> str | None:
 def parse_open_response(response: str) -> list[float | str]:
     """Extract answer candidates from an open-ended model response.
 
-    First tries to extract from an explicit ``Answer: ...`` line.
+    First tries to extract from an explicit Answer: ... line.
     Falls back to heuristic key-subresponse extraction.
     """
     # Fast path: explicit "Answer: ..."
@@ -260,11 +260,11 @@ def make_mmmu_send_fn(
 ) -> SendFn:
     """Return a *send_fn* that sends an MMMUSample to /v1/chat/completions.
 
-    Uses the sglang-omni request format with a top-level ``images`` field.
-    When *enable_audio* is ``False`` (default), requests text-only output.
-    When ``True``, requests ``["text", "audio"]`` modalities, decodes the
+    Uses the sglang-omni request format with a top-level images field.
+    When *enable_audio* is False (default), requests text-only output.
+    When True, requests ["text", "audio"] modalities, decodes the
     audio response, saves it as a WAV file under *audio_dir*, and stores
-    the path in ``RequestResult.wav_path``.
+    the path in RequestResult.wav_path.
     """
     if stream and enable_audio:
         raise ValueError("Streaming MMMU supports text output only")

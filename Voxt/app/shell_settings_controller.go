@@ -40,6 +40,7 @@ type settingsState struct {
 // view state (settings_dialog_view_state.go): open, the two paths and the
 // language. The sections' models have their own caches.
 type settingsDialogCacheKey struct {
+	tasksOn         bool
 	open            bool
 	path, shownPath string
 	locale          string
@@ -97,7 +98,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.General.Language != new.General.Language {
 		a.applyLocale()
 	}
-	if !slices.Equal(old.Features.Hidden, new.Features.Hidden) {
+	if old.Features.TasksOn != new.Features.TasksOn || !slices.Equal(old.Features.Hidden, new.Features.Hidden) {
 		a.buildMenu() // the menus follow the hidden features
 	}
 	if old.General.MenuBar != new.General.MenuBar {
@@ -110,6 +111,10 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.loadTrayRecent() // the Reopen card list exists only with history on
 		a.keepSessions()   // history off: the saved sessions go at once
 		a.overlaySync()
+		if !new.Privacy.KeepHistory {
+			a.forgetTasks() // tasks_forget.go
+			a.saveTasks()
+		}
 	}
 	if old.Updates.BetaOn(a.version) != new.Updates.BetaOn(a.version) {
 		a.applyBeta() // updates.go
@@ -175,7 +180,9 @@ func (a *app) loadSettingsForm() {
 	f.opening, f.openingSpeed = appearance.Opening, float64(appearance.OpeningLength)
 	a.loadAppearancePreview() // settings_appearance_controller.go
 	f.strictShortcuts, f.returnFinishes = s.Features.StrictShortcuts, s.Features.ReturnFinishes
-	f.sessionsOn = s.Features.SessionsOn
+	f.sessionsOn, f.powerSaving = s.Features.SessionsOn, s.Features.Meeting.PowerSaving
+	f.aneModel = aneModelIndex(s.Features.Meeting)
+	f.liveOnly = s.Features.Meeting.PowerSavingLiveOnly
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
 	f.sendClipboardWithSelection = s.Privacy.SendClipboardImageWithSelection
@@ -227,6 +234,13 @@ func (a *app) settingsShown(sub string) {
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
+	case "/experimental":
+		// A service listed on a task card may have exited on its own.
+		for _, item := range a.tasks.items {
+			if s := item.services; s != nil && !s.checking {
+				a.checkTaskServices(item.id, nil)
+			}
+		}
 	case "/storage":
 		a.loadStorage() // settings_storage_controller.go
 	case "/about":
@@ -245,9 +259,9 @@ func (a *app) shownPath() string {
 }
 
 func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
-	key := settingsDialogCacheKey{open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
+	key := settingsDialogCacheKey{tasksOn: a.prefs.Features.TasksOn, open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
-		a.dialogCache.state = buildSettingsDialogViewState(i18n.CurrentTranslator(), key.open, key.path, key.shownPath)
+		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(key.tasksOn), key.open, key.path, key.shownPath)
 		a.dialogCache.key, a.dialogCache.valid = key, true
 	}
 	state := a.dialogCache.state
@@ -280,6 +294,10 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "shortcuts"
 		section := a.shortcutsSettingsModel()
 		state.Shortcuts = &section
+	case "tasks":
+		a.lastSettings = "tasks"
+		section := a.tasksSettingsModel()
+		state.Tasks = &section
 	case "appearance":
 		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()

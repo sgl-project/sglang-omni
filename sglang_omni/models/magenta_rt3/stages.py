@@ -26,14 +26,17 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.device import resolve_concrete_device
 
 
-def use_reference_convolutions(device: torch.device) -> None:
-    """Pins the codec's cuDNN convolutions to float32, deterministic kernels before any graph is captured."""
+def use_reference_kernels(device: torch.device) -> None:
+    """Sets the codec's backend flags for the whole stage process before any graph is captured: deterministic cuDNN without TF32 or autotuning on CUDA, deterministic oneDNN on XPU."""
     if device.type == "cuda":
         # Note (Junnan Li): TF32 convolutions drop the codec decoder to about 55 dB SNR against the reference, 108 dB in float32, while a float32 codec step stays near 3 ms of the 40 ms frame.
         torch.backends.cudnn.allow_tf32 = False
         # Note (Junnan Li): The default transposed-convolution kernels accumulate with atomics, which moved decoded samples by one int16 step between identical runs.
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
+    elif device.type == "xpu":
+        # note (anupa): oneDNN's default float32 matmul gives the decoder's 2560-wide shortcut a different result each run, which moved decoded samples by up to 3e-5 and flipped int16 output steps.
+        torch.backends.mkldnn.deterministic = True
     else:
         pass
 
@@ -43,7 +46,7 @@ def load_style_resolver(
 ) -> StyleResolver:
     """MusicCoCa on the stage's device, after one text and one audio encode."""
     device = resolve_concrete_device(device, gpu_id)
-    use_reference_convolutions(device)
+    use_reference_kernels(device)
     style_resolver = StyleResolver(
         load_musiccoca(
             resolve_model_directory(model_path) / MUSICCOCA_DIRECTORY, device
@@ -77,7 +80,7 @@ def create_generate_executor(
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """Up to max_batch_size requests step together, frame by frame, on one stream row each."""
     device = resolve_concrete_device(device, gpu_id)
-    use_reference_convolutions(device)
+    use_reference_kernels(device)
     engine = load_engine(model_path, max_rows=max_batch_size, device=device)
 
     def generate_one(payload: StagePayload) -> StagePayload:
@@ -112,7 +115,7 @@ def create_session_generate_executor(
 ) -> SessionScheduler:
     """Every open session holds one stream row; one step runs every ready session."""
     device = resolve_concrete_device(device, gpu_id)
-    use_reference_convolutions(device)
+    use_reference_kernels(device)
     engine = load_engine(model_path, max_rows=max_open_sessions, device=device)
     return SessionScheduler(
         MagentaRT3Hooks(engine), max_open_sessions=max_open_sessions

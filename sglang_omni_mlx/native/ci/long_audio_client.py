@@ -44,6 +44,9 @@ class GenerationMetadata:
     generated_token_count: int
     language: str | None
     finish_reason: str
+    verify_round_count: int = 0
+    proposed_draft_token_count: int = 0
+    accepted_draft_token_count: int = 0
 
 
 @dataclass(frozen=True, kw_only=True)

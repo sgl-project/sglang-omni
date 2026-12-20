@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/egoist/mygo"
 	fammodels "github.com/hehehai/actnowkit/models"
@@ -107,19 +106,10 @@ func (a *app) home() string {
 }
 
 // diskFree is the space free for the user on path's disk (a variable:
-// snapshots pin it, snapshot_env_test.go).
-var diskFree = func(path string) int64 {
-	var st syscall.Statfs_t
-	for p := path; p != "" && p != "/" && p != "."; p = filepath.Dir(p) {
-		if syscall.Statfs(p, &st) == nil {
-			return int64(st.Bavail) * int64(st.Bsize)
-		}
-	}
-	if syscall.Statfs("/", &st) == nil {
-		return int64(st.Bavail) * int64(st.Bsize)
-	}
-	return 0
-}
+// snapshots pin it, snapshot_env_test.go). The implementation is
+// per-platform: statfs on unix, GetDiskFreeSpaceEx on Windows
+// (diskfree_unix.go, diskfree_windows.go).
+var diskFree = diskFreeImpl
 
 // loadStorage measures the folders in the background.
 func (a *app) loadStorage() {
@@ -214,6 +204,9 @@ func (a *app) startMove(dir string) {
 		if ents, err := os.ReadDir(dir); err != nil || len(ents) > 0 {
 			to = filepath.Join(dir, "VoxtNew")
 		}
+	}
+	if !a.canChangeLibrary(to) {
+		return
 	}
 	if filepath.Clean(to) == filepath.Clean(a.home()) && from != a.home() {
 		// Back to the default folder: it keeps location.json.
@@ -322,6 +315,13 @@ func lookResetUpdate(d settings.Settings, revision uint64, current *atomic.Uint6
 
 // resetSettings restores every setting (the setup stays done).
 func (a *app) resetSettings() {
+	if a.tasksBusy() {
+		a.toast(i18n.T("Finish setup and stop tasks and background services before resetting settings."))
+		return
+	}
+	if a.prefs.Features.TasksOn {
+		a.closeIdleTaskRuns()
+	}
 	a.paletteRevision.Add(1)
 	a.transparencyRevision.Add(1)
 	revision := a.historyWidthRevision.Add(1)
@@ -351,7 +351,7 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 	if a.fam != nil {
 		canChangeModels, modelBackup = !a.fam.ReadOnly(), a.fam.Backup()
 	}
-	return buildSettingsStorageViewState(i18n.CurrentTranslator(), settingsStorageStateInput{
+	state := buildSettingsStorageViewState(i18n.CurrentTranslator(), settingsStorageStateInput{
 		HomeDir: a.homeDir, DataDirectory: a.dataDir(), RecordingsDirectory: a.prefs.History.AudioDir,
 		PreviousDirectory: a.stLoc.Previous, FailedMove: a.stLoc.Failed, CanOpen: a.win != nil,
 		Report: a.stReport, MoveError: a.moveErr, Moving: a.moving,
@@ -361,6 +361,8 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 		FamilyOthers: a.familyOthers(), CanChangeModelFolder: canChangeModels, ModelBackup: modelBackup,
 		ModelMoving: a.modelMoving, ModelMoveTo: a.modelMoveTo, CanCancelModelMove: a.modelMoveCancel != nil,
 	})
+	state.Transfer = a.transferViewState()
+	return state
 }
 
 func (a *app) openStorageFolder(directory string) {
