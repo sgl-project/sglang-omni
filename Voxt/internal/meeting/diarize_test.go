@@ -348,10 +348,11 @@ func (f *limitDiarizer) Caps() asr.Caps { return asr.Caps{File: true} }
 func (f *limitDiarizer) Diarize(_ context.Context, req asr.FileRequest) (asr.Result, error) {
 	d := asr.Duration(req.Audio, 16000)
 	f.asks = append(f.asks, d)
-	if d > f.most {
-		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit"}
+	res := asr.Result{Segments: []asr.SpeakerSegment{{Start: 0, End: time.Second, Speaker: "S01", Text: fmt.Sprintf("line %d", len(f.asks))}}}
+	if d > f.most { // with what it wrote before the cut, as omni's Diarize
+		return res, &asr.Error{Kind: asr.KindServer, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit"}
 	}
-	return asr.Result{Segments: []asr.SpeakerSegment{{Start: 0, End: time.Second, Speaker: "S01", Text: fmt.Sprintf("line %d", len(f.asks))}}}, nil
+	return res, nil
 }
 
 // TestDiarizeTrackHalvesAChunkPastItsBudget: one two-minute chunk whose
@@ -368,9 +369,11 @@ func TestDiarizeTrackHalvesAChunkPastItsBudget(t *testing.T) {
 	if len(segs) != 4 || segs[3].Start != 90*time.Second {
 		t.Errorf("segments %+v, want one from each quarter of the chunk (asked %v)", segs, d.asks)
 	}
-	// A piece too short to halve still reports the limit.
+	// 12-19: after the halving, a 55-minute meeting still lost its whole
+	// transcript to one piece. A piece too short to halve keeps its cut answer.
 	d = &limitDiarizer{most: time.Second}
-	if _, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, []vad.Segment{{Start: 0, End: rate * 120}}, nil); err == nil {
-		t.Errorf("no error from a model that refuses every piece (asked %v)", d.asks)
+	segs, err = diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, []vad.Segment{{Start: 0, End: rate * 120}}, nil)
+	if err != nil || len(segs) != 8 || segs[7].Start != 105*time.Second {
+		t.Errorf("segments %+v, %v: want the cut answer of each 15 s piece (asked %v)", segs, err, d.asks)
 	}
 }

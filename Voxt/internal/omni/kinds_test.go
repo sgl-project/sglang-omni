@@ -347,8 +347,13 @@ func TestMossDiarize(t *testing.T) {
 func TestMossDiarizeTokenLimit(t *testing.T) {
 	f := newFake(t, omnitest.Opts{Segments: true, TokenLimit: true}, withServers(t, "moss_transcribe_diarize_server"))
 	a := f.asr(t, ASRMoss)
-	if _, err := a.Diarize(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm"}); asr.KindOf(err) != asr.KindServer {
+	res, err := a.Diarize(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm"})
+	if asr.KindOf(err) != asr.KindServer {
 		t.Fatalf("token-limit error %v", err)
+	}
+	// What the model wrote before the cut comes with the error.
+	if len(res.Segments) != 2 || res.Segments[0].Text != "first" {
+		t.Errorf("cut answer's segments %+v", res.Segments)
 	}
 }
 

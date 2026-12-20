@@ -18,7 +18,8 @@ import (
 const diarizeChunkMax = 2 * time.Minute
 
 // diarizeChunkMin is the least audio, in seconds, a chunk is halved into
-// when its answer ran past the token budget.
+// when its answer ran past the token budget; a shorter one keeps its cut
+// answer.
 const diarizeChunkMin = 15
 
 // mossPrompt is the instruction MOSS gets with no prompt of its own
@@ -70,7 +71,10 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			i--
 			continue
 		}
-		if err != nil {
+		// A piece too short to halve keeps what the model wrote before the
+		// cut (collapseLoops below takes a loop out): one piece must not
+		// cost the meeting its whole transcript.
+		if err != nil && (limit == nil || limit.Code != asr.CodeTokenLimit) {
 			return nil, err
 		}
 		window := ch.mtdWindow(rate)
