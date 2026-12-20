@@ -341,7 +341,12 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private var sessionObservers: [NSObjectProtocol] = []
     private var engineObserver: NSObjectProtocol?
     /// AU2: one line per audio stage failure, notification, rebuild and first frame; metadata only, nil when off.
-    public var trace: (@Sendable (_ event: String, _ fields: [String: any Sendable]) -> Void)?
+    /// Under the lock: the diagnostics switch swaps it on the main thread while the queue and notifications read it.
+    public var trace: (@Sendable (_ event: String, _ fields: [String: any Sendable]) -> Void)? {
+        get { lock.withLock { traceSink } }
+        set { lock.withLock { traceSink = newValue } }
+    }
+    private var traceSink: (@Sendable (_ event: String, _ fields: [String: any Sendable]) -> Void)?
 
     public convenience init() {
         self.init(

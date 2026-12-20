@@ -418,6 +418,19 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         #expect(lines.fields("mic_rebuild").first?["ok"] as? Bool == false && lines.fields("mic_rebuild").first?["code"] as? Int == -10868)
     }
 
+    /// The diagnostics switch swaps the hook on the main thread while the queue and the notifications read it on
+    /// theirs: neither side sees half a closure.
+    @Test func swappingTheTraceWhileItIsReadIsSafe() async {
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: FakeAudioEngineDriver(), clock: { 0 })
+        let lines = TraceLines()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { for _ in 0..<200_000 { recorder.trace = lines.sink; recorder.trace = nil } }
+            group.addTask { for i in 0..<200_000 { recorder.trace?("swap", ["i": i]) } }
+        }
+        recorder.trace = nil
+        #expect(lines.events().allSatisfy { $0 == "swap" })
+    }
+
     @Test func notificationsAndTheFirstFrameAreTracedOnceEach() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
