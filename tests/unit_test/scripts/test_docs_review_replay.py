@@ -1617,7 +1617,7 @@ def test_replay_refuses_the_reviewer_as_its_own_judge(
     )
 
 
-def test_rescore_refuses_a_report_of_other_commits(tmp_path: Path) -> None:
+def test_rescore_does_not_score_a_report_of_other_commits(tmp_path: Path) -> None:
     base, head = guide_repository(tmp_path / "repo")
     thresholds = EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5)
     run_replay(
@@ -1632,13 +1632,17 @@ def test_rescore_refuses_a_report_of_other_commits(tmp_path: Path) -> None:
         clock=FixedClock(),
     )
 
-    with pytest.raises(ValueError, match="reviewed other commits"):
-        rescore_run(
-            [make_case(base, "f" * 40)],
-            tmp_path / "out",
-            tmp_path / "rescored",
-            thresholds,
-        )
+    rescored = rescore_run(
+        [make_case(base, "f" * 40)], tmp_path / "out", tmp_path / "rescored", thresholds
+    )
+
+    assert rescored.results == []
+    coverage = json.loads(
+        (tmp_path / "rescored" / "coverage.json").read_text(encoding="utf-8")
+    )
+    assert coverage["fresh_replay_required"] == {
+        "guide": "the report reviewed other commits"
+    }
 
 
 def test_clean_discovery_keeps_documentation_pull_requests_nobody_reviewed() -> None:

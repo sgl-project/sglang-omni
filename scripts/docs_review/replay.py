@@ -149,6 +149,22 @@ class ReplayCase(BaseModel):
         ]
         return "\n\n".join(bodies)
 
+    @property
+    def input_sha256(self) -> str:
+        """A hash of everything the reviewer is given, and of nothing about the labels or the scoring."""
+        reviewer_input = {
+            "pull_request_number": self.pull_request_number,
+            "base_commit_sha": self.base_commit_sha,
+            "head_commit_sha": self.head_commit_sha,
+            "title": self.title,
+            "pull_request_text": self.visible_text("pull_request"),
+            "comment_text": self.visible_text("comment"),
+            "evidence_text": self.visible_text("evidence"),
+            "include_paths": self.include_paths,
+        }
+        canonical = json.dumps(reviewer_input, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
 
 @dataclass(kw_only=True)
 class CaseResult:
@@ -169,6 +185,8 @@ class CaseResult:
     undecided: list[Finding] = field(default_factory=list)
     matched_if_credited_count: int = 0
     extra_if_credited_count: int = 0
+    # What the review was given; None for a saved report that never recorded it.
+    input_sha256: str | None = None
     match_records: list[MatchRecord] = field(default_factory=list)
     # Judge verdicts on the extra findings, by finding key: same_defect
     # (with the defect id), real_defect (held for human review),
@@ -232,6 +250,7 @@ class CaseResult:
             "pull_request_number": self.case.pull_request_number,
             "base_commit_sha": self.case.base_commit_sha,
             "head_commit_sha": self.case.head_commit_sha,
+            "input_sha256": self.input_sha256,
             "split": self.case.split,
             "execution": self.report.execution,
             "incomplete_reason": self.report.incomplete_reason,
@@ -624,6 +643,7 @@ def replay_case(
     else:
         request_count = requests_after - requests_before
     result = score_report(case, report, scoring, require_rule)
+    result.input_sha256 = case.input_sha256
     result.latency_seconds = latency
     result.request_count = request_count
     return result
@@ -729,6 +749,7 @@ def run_replay(
             # One case that cannot be collected (for example a command line
             # longer than the platform allows) must not stop the run.
             result = failed_case(case, f"replay error: {type(error).__name__}: {error}")
+            result.input_sha256 = case.input_sha256
         if judge is not None and result.complete:
             result.judgements = {
                 finding_key(finding): judge_finding(judge, case, finding)
@@ -754,7 +775,7 @@ def run_replay(
         judged=judge is not None,
         call_cost_cents=budget.call_cost_cents if budget else None,
         dataset=dataset_version(cases_path, cases),
-        reviewer_commit=reviewer_commit_sha(),
+        reviewer_commit=checkout_commit_sha(),
         judge_model_name=judge_model_name,
         scoring=scoring,
     )
@@ -773,8 +794,12 @@ def finish_run(
     judge_model_name: str | None = None,
     scoring: ScoringProtocol = EVIDENCE_V2,
     match_decisions_sha256: str | None = None,
+    run_id: str | None = None,
 ) -> ReplayRun:
-    """Score the results and write every output file of a run."""
+    """Score the results and write every output file of a run.
+
+    reviewer_commit and run_id name the run that called the model; a rescore passes them on, and only the scoring fields describe the checkout that scored.
+    """
     complete = [result for result in results if result.complete]
     samples = [result.sample for result in complete]
     evaluation = evaluate_samples(samples, thresholds)
@@ -847,11 +872,12 @@ def finish_run(
         judge_model_name is not None and judge_model_name == baseline["model_name"]
     )
     baseline["model_config_sha256"] = model_config_fingerprint(settings)
-    baseline["run_id"] = (
+    baseline["run_id"] = run_id or (
         f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-"
         f"{str(baseline['model_config_sha256'])[:8]}"
     )
     baseline["scoring_protocol"] = scoring
+    baseline["scoring_commit_sha"] = checkout_commit_sha()
     baseline["call_cost_cents"] = call_cost_cents
     baseline["dataset"] = dataset or {"version": "unversioned"}
     (output_directory / "baseline.json").write_text(
@@ -883,6 +909,7 @@ def rescore_run(
     cases_path: Path | None = None,
     scoring: ScoringProtocol = EVIDENCE_V2,
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
+    allow_unverified_inputs: bool = False,
 ) -> ReplayRun:
     """Score a finished run's reports against the current labels.
 
@@ -893,6 +920,12 @@ def rescore_run(
     whose review there was not served from a cache. lines-v1 follows the
     run on the rule unless require_rule is given. decisions are a person's
     answers to the matches evidence-v2 left undecided.
+
+    A report is reused only for the input it reviewed. A case whose commits,
+    title or visible text changed is listed in coverage.json as needing a
+    fresh replay. A report from before runs recorded their input cannot be
+    checked beyond its commits and is left out unless
+    allow_unverified_inputs is set; coverage.json lists it either way.
     """
     if decisions and scoring == LINES_V1:
         raise ValueError("match decisions need the evidence-v2 scoring")
@@ -926,9 +959,15 @@ def rescore_run(
     else:
         pass
     by_id = {str(entry["sample_id"]): entry for entry in summary}
+    if len(by_id) != len(summary):
+        raise ValueError(f"{run_directory}: cases.json repeats a sample id")
+    else:
+        pass
     results: list[CaseResult] = []
     judged = False
     without_output: list[str] = []
+    fresh_replay_required: dict[str, str] = {}
+    unverified_inputs: list[str] = []
     for case in cases:
         entry = by_id.get(case.sample_id)
         report_path = run_directory / case.sample_id / "report.json"
@@ -938,14 +977,24 @@ def rescore_run(
         else:
             pass
         report = Report.model_validate_json(report_path.read_text(encoding="utf-8"))
+        recorded_input = entry.get("input_sha256")
         if (report.base_commit_sha, report.head_commit_sha) != (
             case.base_commit_sha,
             case.head_commit_sha,
         ):
-            raise ValueError(
-                f"{case.sample_id}: the saved report reviewed other commits than "
-                "the case pins; run the case again instead of rescoring it"
+            fresh_replay_required[case.sample_id] = "the report reviewed other commits"
+            continue
+        elif recorded_input is None:
+            unverified_inputs.append(case.sample_id)
+        elif recorded_input != case.input_sha256:
+            fresh_replay_required[case.sample_id] = (
+                "the title or the text visible to the reviewer changed"
             )
+            continue
+        else:
+            pass
+        if recorded_input is None and not allow_unverified_inputs:
+            continue
         else:
             pass
         timing = earlier.get(case.sample_id, entry)
@@ -967,6 +1016,9 @@ def rescore_run(
         )
         result.latency_seconds = float(str(timing.get("latency_seconds") or 0.0))
         result.request_count = timing.get("request_count")  # type: ignore[assignment]
+        result.input_sha256 = (
+            recorded_input if isinstance(recorded_input, str) else None
+        )
         result.judgements = {
             key: judgement
             for key, judgement in judgements.items()
@@ -979,6 +1031,7 @@ def rescore_run(
     unit = baseline.get("call_cost_cents")
     reviewer_commit = baseline.get("reviewer_commit_sha")
     judge_model_name = baseline.get("judge_model_name")
+    run_id = baseline.get("run_id")
     run = finish_run(
         results,
         output_directory,
@@ -993,6 +1046,7 @@ def rescore_run(
             judge_model_name if isinstance(judge_model_name, str) else None
         ),
         scoring=scoring,
+        run_id=run_id if isinstance(run_id, str) else None,
         match_decisions_sha256=(
             hashlib.sha256(
                 json.dumps(
@@ -1013,6 +1067,9 @@ def rescore_run(
         "case_count": len(cases),
         "scored_case_count": len(results),
         "without_output": without_output,
+        "fresh_replay_required": fresh_replay_required,
+        "unverified_inputs": unverified_inputs,
+        "unverified_inputs_scored": allow_unverified_inputs,
         "not_in_cases": sorted(set(by_id) - known),
     }
     (output_directory / "coverage.json").write_text(
@@ -1021,8 +1078,8 @@ def rescore_run(
     return run
 
 
-def reviewer_commit_sha() -> str | None:
-    """The commit of the reviewer code that ran, or None outside a git checkout."""
+def checkout_commit_sha() -> str | None:
+    """The commit of the code that is running, or None outside a git checkout."""
     completed = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=Path(__file__).resolve().parent,

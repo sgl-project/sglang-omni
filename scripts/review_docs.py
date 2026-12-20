@@ -157,6 +157,12 @@ def run_command(argv: list[str] | None) -> int:
     rescore_parser.add_argument("--output-directory", required=True, type=Path)
     add_scoring_argument(rescore_parser)
     rescore_parser.add_argument(
+        "--allow-unverified-inputs",
+        action="store_true",
+        help="Also score reports from before runs recorded their input, whose commits "
+        "match but whose visible text cannot be checked; coverage.json lists them.",
+    )
+    rescore_parser.add_argument(
         "--match-decisions",
         type=Path,
         action="append",
@@ -590,13 +596,16 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         cases_path=parsed.cases,
         scoring=parsed.scoring,
         decisions=load_match_decisions(parsed.match_decisions),
+        allow_unverified_inputs=parsed.allow_unverified_inputs,
     )
     coverage = json.loads(
         (parsed.output_directory / "coverage.json").read_text(encoding="utf-8")
     )
     print(
         f"{coverage['scored_case_count']} of {coverage['case_count']} cases rescored; "
-        f"{len(coverage['without_output'])} have no output in the run"
+        f"{len(coverage['without_output'])} have no output in the run, "
+        f"{len(coverage['fresh_replay_required'])} need a fresh replay, "
+        f"{len(coverage['unverified_inputs'])} have an input that cannot be verified"
     )
     undecided: object = json.loads(
         (parsed.output_directory / "undecided.json").read_text(encoding="utf-8")
