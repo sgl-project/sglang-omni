@@ -124,8 +124,10 @@ public enum LocalInstall {
     /// file moves in only once its size and sha256 match, so a bad or half-copied file never reaches Models and an
     /// interrupted copy or install resumes from the files already complete. Source files that do not match yet are
     /// left where they are (a copy may still be writing them) and returned. Only `only` parts, when given.
+    /// `keepSource`: the folder is the downloader's, which may be moving the next part in; it stays.
     @discardableResult
-    static func prepare(from source: URL, to folder: URL, only: Set<String>? = nil, progress: (Double) -> Void = { _ in }) throws -> [String] {
+    static func prepare(from source: URL, to folder: URL, only: Set<String>? = nil, keepSource: Bool = false,
+                        progress: (Double) -> Void = { _ in }) throws -> [String] {
         guard let want = try manifest(source) else { return [] }
         let fm = FileManager.default, manifestURL = folder.appendingPathComponent("manifest.json")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -167,6 +169,7 @@ public enum LocalInstall {
             }
         }
         try installManifest()
+        if keepSource { return [] }
         // nothing of the set is left: the import folder goes, so it is not offered again (anything else in it stays)
         let rest = fm.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey])?.contains {
             ($0 as? URL).map { $0.lastPathComponent != "manifest.json" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true } ?? false
@@ -202,7 +205,10 @@ public enum LocalInstall {
     /// chosen or the settings page asks for it (`LocalEngines.retry`); choosing recognition only does not unload it.
     /// H3: `incoming` is where a package set waits to be installed (Documents/Import); when a part is not ready and it
     /// holds a manifest.json, the next preload (launch, foreground) installs it without a tap.
-    public static func register(models folder: URL, incoming: URL? = nil) {
+    /// P0 LOAD: `downloaded` is the in-app download's ready folder (ModelDownloader.readyFolder). A part installs from it
+    /// once its manifest.json lists the part: the ASR first, so dictation works before the 4B arrives; the 4B and its
+    /// tokenizer together.
+    public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil) {
         let cache = Cache(), preparer = Preparer(), disk = status(folder)
         LocalEngines.update {
             $0.asr = onDisk(disk, [asr])
@@ -210,9 +216,17 @@ public enum LocalInstall {
         }
         LocalEngines.prepare = { s in
             LocalEngines.installHeld = nil
-            guard let incoming, FileManager.default.fileExists(atPath: incoming.appendingPathComponent("manifest.json").path) else { return false }
-            let need = missing(folder)
-            guard !need.isEmpty else { return false }
+            let notReady = missing(folder)
+            guard !notReady.isEmpty else { return false }
+            let source: URL, need: [String]
+            if let incoming, FileManager.default.fileExists(atPath: incoming.appendingPathComponent("manifest.json").path) {
+                (source, need) = (incoming, notReady)
+            } else if let downloaded, let listed = (try? manifest(downloaded)) ?? nil {
+                let has = { (p: String) in listed.keys.contains { $0 == p || $0.hasPrefix(p + "/") } }
+                need = notReady.filter { p in (cleanParts.contains(p) ? cleanParts.filter(notReady.contains) : [p]).allSatisfy(has) }
+                guard !need.isEmpty else { return false }
+                source = downloaded
+            } else { return false }
             // H4: only the 4B waits for the strain to pass; without the ASR nothing works, so its install goes ahead
             if !need.contains(asr), let strain = LocalEngines.strain() {
                 if preparer.progress == nil { LocalEngines.installHeld = strain; CoreMLDecoder.trace?("import held: \(strain.rawValue)") }
@@ -220,7 +234,7 @@ public enum LocalInstall {
             }
             let asrNeeded = need.contains(asr), cleanupNeeded = need.contains(where: cleanParts.contains)
             preparer.start({ progress in
-                try prepare(from: incoming, to: folder, only: Set(need)) { done in
+                try prepare(from: source, to: folder, only: Set(need), keepSource: source == downloaded) { done in
                     progress(done)
                     LocalEngines.update {
                         if asrNeeded { $0.asr = .installing(done) }

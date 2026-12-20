@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import VoxtBridge
@@ -35,6 +36,11 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var retryingID: UUID?
     /// What the local models can do now, as their loader last said (LocalEngines.readiness).
     @Published public private(set) var localReadiness = LocalEngines.readiness
+    /// P0 UI: the in-app download of the local models, as its downloader last said; nil when this build has none.
+    @Published public private(set) var download: DownloadState?
+    private(set) var downloader: ModelDownloader?
+    /// The download's version is in Models already (read at launch).
+    private var modelsInstalled = false
 
     public let session: VoiceSession
     /// The keyboard's session, when the app has its App Group.
@@ -149,6 +155,48 @@ public final class AppModel: ObservableObject {
 
     /// The settings page's prepare, repair and try-again entry for the local models.
     func retryLocalModels() { LocalEngines.retry(settings.speech, busy: dictating) }
+
+    /// Set once at launch by a build with the local models and a download source (`models`: the installed Models). A
+    /// download the user asked for goes on at launch while the local models are chosen, unless its version is in
+    /// Models already; nothing else changes the user's choices.
+    public func attach(_ downloader: ModelDownloader, models: URL) {
+        guard self.downloader == nil else { return }  // the launch task may run again
+        self.downloader = downloader
+        modelsInstalled = downloader.catalog.isInstalled(in: models)
+        download = downloader.state
+        Task { [weak self] in
+            for await state in downloader.$state.values {
+                guard let self else { return }
+                let arrived = state.readyParts != self.download?.readyParts
+                self.download = state
+                // P0 LOAD: a part that arrived installs now, the ASR first; a load waits for the take in progress
+                if arrived { LocalEngines.preload(self.settings.speech, busy: self.dictating) }
+            }
+        }
+        if settings.speech.engine == .local, downloader.wasStarted, !modelsInstalled { downloader.start() }
+    }
+
+    /// "Use Voxt on this iPhone": the local models from the next recording, downloaded and prepared without another tap.
+    func useLocalModels() {
+        settings.speech.engine = .local
+        downloader?.start()
+    }
+
+    /// What the Voice screen's "Use Voxt on this iPhone" card shows; nil: nothing (or no local models in this build).
+    var localSetup: LocalSetup? {
+        guard LocalEngines.available else { return nil }
+        return LocalSetup.make(download: download, installed: modelsInstalled, started: downloader?.wasStarted ?? false,
+                               shortfall: downloader?.shortfall ?? 0, readiness: localReadiness, speech: settings.speech)
+    }
+
+    func perform(_ action: LocalSetup.Action) {
+        switch action {
+        case .prepare: useLocalModels()
+        case .pause: downloader?.pause()
+        case .resume, .retryDownload: downloader?.resume()
+        case .retryModels: retryLocalModels()
+        }
+    }
 
     /// Turns the keyboard's session off and disables auto-ready on future
     /// foreground launches until the user enables it again.

@@ -127,7 +127,7 @@
 "The microphone could not start for now. Tap to try again." = "麦克风暂时无法启动，请点按重试";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "需要打开 Voxt 才能重新启动麦克风，请点按打开 Voxt";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "模型清单（manifest.json）已损坏。请把它和模型一起重新拷贝。";
-"Model files are missing. Copy the models into Voxt's Models folder in the Files app." = "缺少模型文件。请在“文件”App 中把模型拷贝到 Voxt 的 Models 文件夹。";
+"The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app." = "这台 iPhone 上还没有模型。请在“语音”页点“在本机使用 Voxt”，或用“文件”App 把模型拷贝到 Voxt 的 Models 文件夹。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "模型没有拷贝完整。请重新拷贝，并等拷贝完成。";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "模型与这个版本的 Voxt 不匹配。请先删除旧的模型文件夹，再拷贝这个版本的模型。";
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "模型加载失败。请重试；如果一直失败，请重新拷贝模型。";
@@ -183,3 +183,30 @@
 "New model files were not used: %@ Voxt keeps the models it has." = "新的模型文件没有启用：%@ Voxt 继续使用现有模型。";
 "Restoring the cleanup" = "正在恢复润色";
 "Recognition only: the cleanup was still coming back." = "仅识别结果：润色还在恢复。";
+
+/* P0 UI: "Use Voxt on this iPhone", the local models' download on the Voice screen */
+"Use Voxt on this iPhone" = "在本机使用 Voxt";
+"Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt 的语音识别和润色在这台 iPhone 上运行，不需要 API 密钥。下载量：%@。";
+"Not enough space: free up %@ more." = "空间不足：还需腾出 %@。";
+"Enough free space." = "空间足够。";
+"Use cellular data" = "使用蜂窝数据";
+"Downloads over Wi-Fi only." = "仅通过 Wi-Fi 下载。";
+"Download and prepare" = "下载并准备";
+"Downloads are not available in this build." = "这个版本不提供模型下载。";
+"Downloading" = "正在下载";
+"Waiting for Wi-Fi" = "正在等待 Wi-Fi";
+"Waiting for the network" = "正在等待网络";
+"Paused" = "已暂停";
+"Verifying the download" = "正在校验下载内容";
+"%@ of %@" = "%@ / %@";
+"Progress" = "进度";
+"Pause" = "暂停";
+"Resume" = "继续";
+"Recognition" = "识别";
+"Cleanup" = "润色";
+"%@ could not be prepared: %@" = "%@未能准备好：%@";
+"Not enough space: free up %@ more, then try again." = "空间不足：再腾出 %@ 后重试。";
+"The download server answered with error %d. Try again later." = "下载服务器返回错误 %d，请稍后重试。";
+"Part of the download kept arriving damaged. Try again." = "有一部分下载内容多次损坏，请重试。";
+"The download does not match this build's model list. Try again later." = "下载内容与这个版本的模型清单不符，请稍后重试。";
+"The download could not be saved: %@" = "下载内容无法保存：%@";

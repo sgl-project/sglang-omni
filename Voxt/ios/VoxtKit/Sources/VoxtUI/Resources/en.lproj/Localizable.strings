@@ -127,7 +127,7 @@
 "The microphone could not start for now. Tap to try again." = "The microphone could not start for now. Tap to try again.";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "The microphone can only restart with Voxt open. Tap to open Voxt.";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "The model list (manifest.json) is damaged. Copy it again together with the models.";
-"Model files are missing. Copy the models into Voxt's Models folder in the Files app." = "Model files are missing. Copy the models into Voxt's Models folder in the Files app.";
+"The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app." = "The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "The models were not copied completely. Copy them again and wait until the copy finishes.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models.";
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "The models could not be loaded. Try again; if it keeps failing, copy the models again.";
@@ -183,3 +183,30 @@
 "New model files were not used: %@ Voxt keeps the models it has." = "New model files were not used: %@ Voxt keeps the models it has.";
 "Restoring the cleanup" = "Restoring the cleanup";
 "Recognition only: the cleanup was still coming back." = "Recognition only: the cleanup was still coming back.";
+
+/* P0 UI: "Use Voxt on this iPhone", the local models' download on the Voice screen */
+"Use Voxt on this iPhone" = "Use Voxt on this iPhone";
+"Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.";
+"Not enough space: free up %@ more." = "Not enough space: free up %@ more.";
+"Enough free space." = "Enough free space.";
+"Use cellular data" = "Use cellular data";
+"Downloads over Wi-Fi only." = "Downloads over Wi-Fi only.";
+"Download and prepare" = "Download and prepare";
+"Downloads are not available in this build." = "Downloads are not available in this build.";
+"Downloading" = "Downloading";
+"Waiting for Wi-Fi" = "Waiting for Wi-Fi";
+"Waiting for the network" = "Waiting for the network";
+"Paused" = "Paused";
+"Verifying the download" = "Verifying the download";
+"%@ of %@" = "%@ of %@";
+"Progress" = "Progress";
+"Pause" = "Pause";
+"Resume" = "Resume";
+"Recognition" = "Recognition";
+"Cleanup" = "Cleanup";
+"%@ could not be prepared: %@" = "%@ could not be prepared: %@";
+"Not enough space: free up %@ more, then try again." = "Not enough space: free up %@ more, then try again.";
+"The download server answered with error %d. Try again later." = "The download server answered with error %d. Try again later.";
+"Part of the download kept arriving damaged. Try again." = "Part of the download kept arriving damaged. Try again.";
+"The download does not match this build's model list. Try again later." = "The download does not match this build's model list. Try again later.";
+"The download could not be saved: %@" = "The download could not be saved: %@";

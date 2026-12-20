@@ -123,7 +123,7 @@ extension PackageProblem {
     var message: String {
         switch self {
         case .manifestCorrupt: L("The model list (manifest.json) is damaged. Copy it again together with the models.")
-        case .missing: L("Model files are missing. Copy the models into Voxt's Models folder in the Files app.")
+        case .missing: L("The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app.")
         case .incomplete: L("The models were not copied completely. Copy them again and wait until the copy finishes.")
         case .versionMismatch: L("The models do not match this version of Voxt. Delete the old model folders, then copy this version's models.")
         case .loadFailed: L("The models could not be loaded. Try again; if it keeps failing, copy the models again.")

@@ -25,12 +25,25 @@ targets:
           for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
             /usr/libexec/PlistBuddy -c "Add :$key bool true" "$out"
           done
+          # P0 UI: where the models download from; empty: the app says downloads are not available in this build
+          /usr/libexec/PlistBuddy -c "Add :VoxtModelBaseURL string $VOXT_MODEL_BASE_URL" "$out"
         inputFiles:
           - $(SRCROOT)/Support/Voxt-Info.plist
         outputFiles:
           - $(DERIVED_FILE_DIR)/Voxt-Local-Info.plist
+    postBuildScripts:
+      - name: Bundle the model catalog
+        # VOXT_MODEL_CATALOG: the catalog.json pack_beta.py wrote for the models at VOXT_MODEL_BASE_URL (before signing)
+        script: |
+          [ -n "$VOXT_MODEL_CATALOG" ] || exit 0
+          cp "$VOXT_MODEL_CATALOG" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/catalog.json"
+        basedOnDependencyAnalysis: false
     settings:
       base:
+        # The model download (P0 UI): an HTTPS base URL (<base>/<chunk sha256>) and the path of its catalog.json. No
+        # host is authorized yet, so both stay empty and the app says downloads are not available in this build.
+        VOXT_MODEL_BASE_URL: ""
+        VOXT_MODEL_CATALOG: ""
         INFOPLIST_FILE: $(DERIVED_FILE_DIR)/Voxt-Local-Info.plist
         # The 0.6B ASR and the 4B cleanup model need more than the default ~3.4 GB: without this key the app was
         # ended while it recognised (real device, 2026-12-16); with it the same take finished.

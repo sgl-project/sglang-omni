@@ -102,12 +102,12 @@ let sampleModels: [String: Data] = [
 ]
 
 func makeDownloader(_ fixture: ModelsFixture, root: URL, concurrency: Int = 3, backoff: ManualBackoff = ManualBackoff(),
-                    protectedVersions: Set<String> = [],
+                    protectedVersions: Set<String> = [], reuseFolders: [URL] = [],
                     freeBytes: @escaping @Sendable (URL) -> Int64 = { _ in .max }) -> ModelDownloader {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ChunkServer.self]
     return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: root, configuration: configuration,
-                           maximumConcurrentChunks: concurrency, reserveBytes: 0, protectedVersions: protectedVersions,
+                           maximumConcurrentChunks: concurrency, reserveBytes: 0, reuseFolders: reuseFolders, protectedVersions: protectedVersions,
                            freeBytes: freeBytes, after: { delay, work in backoff.schedule(delay, work) })
 }
 

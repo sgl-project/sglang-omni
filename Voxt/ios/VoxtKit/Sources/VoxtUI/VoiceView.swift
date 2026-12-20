@@ -13,6 +13,7 @@ struct VoiceView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
+                LocalSetupCard(model: model)
                 Picker(L("Feature"), selection: $session.feature) {
                     ForEach(Feature.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                 }

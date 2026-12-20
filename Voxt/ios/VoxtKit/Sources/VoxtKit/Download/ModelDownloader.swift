@@ -21,6 +21,8 @@ public struct DownloadState: Equatable, Sendable {
     public var bytesTotal: Int64 = 0
     /// Parts whose files are all assembled, verified and listed in the ready folder's manifest.json.
     public var readyParts: Set<String> = []
+    /// The user's choice to download over cellular data, saved across launches.
+    public var cellularAllowed = false
 }
 
 /// Downloads the catalog's models into Application Support, chunk by chunk, in the main app only (never the keyboard).
@@ -44,7 +46,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The assembled files and their manifest.json. Complete when the phase is ready; each part in readyParts is usable earlier.
     public let readyFolder: URL
 
-    private let catalog: ModelCatalog
+    public let catalog: ModelCatalog
     private let baseURL: URL
     private let root: URL
     private let chunksFolder: URL
@@ -110,6 +112,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         self.freeBytes = freeBytes
         self.after = after
         super.init()
+        if let data = try? Data(contentsOf: settingsURL), let saved = try? JSONDecoder().decode(Settings.self, from: data) {
+            settings = saved
+        }
+        // the screen shows the size and the network choice before the first start
+        current.bytesTotal = catalog.files.reduce(0) { $0 + $1.bytes }
+        current.cellularAllowed = settings.allowCellular
+        state = current
         let delegateQueue = OperationQueue()
         delegateQueue.underlyingQueue = queue
         delegateQueue.maxConcurrentOperationCount = 1
@@ -133,12 +142,26 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         return downloader
     }
 
+    /// Free bytes on the volume of `url`, or of its nearest folder that exists (the staging root before the first start).
     public static func volumeFreeBytes(_ url: URL) -> Int64 {
+        var url = url
+        while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 { url.deleteLastPathComponent() }
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
         return values?.volumeAvailableCapacityForImportantUsage ?? Int64(values?.volumeAvailableCapacity ?? 0)
     }
 
     // MARK: Entry points for the UI
+
+    /// Whether start() ever ran here: the user asked for the models, so a relaunch may continue without asking again.
+    public var wasStarted: Bool { FileManager.default.fileExists(atPath: readyFolder.path) }
+
+    /// Free bytes the rest of the download lacks now (0 when it fits), as start() and resume() check it. Main thread.
+    public var shortfall: Int64 { max(0, neededBytes(state) - freeBytes(root)) }
+
+    /// The rest of the download, a chunk per transfer (temporary files) and the reserve.
+    private func neededBytes(_ s: DownloadState) -> Int64 {
+        s.bytesTotal - s.bytesDone + Int64(maximumConcurrentChunks) * catalog.chunkBytes + reserveBytes
+    }
 
     /// Starts or continues the download; a user's pause stays until resume().
     public func start() { queue.async { self.begin() } }
@@ -170,6 +193,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         queue.async {
             guard allowed != self.settings.allowCellular else { return }
             self.settings.allowCellular = allowed
+            self.current.cellularAllowed = allowed
             self.saveSettings()
             // the running requests carry the old choice
             self.cancelTransfers()
@@ -278,7 +302,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             } else if case .failed = current.phase {
                 publish()
             } else if !settings.paused {
-                let neededBytes = current.bytesTotal - current.bytesDone + Int64(maximumConcurrentChunks) * catalog.chunkBytes + reserveBytes
+                let neededBytes = neededBytes(current)
                 let availableBytes = freeBytes(root)
                 if availableBytes < neededBytes {
                     fail(.insufficientSpace(neededBytes: neededBytes, availableBytes: availableBytes))
@@ -307,6 +331,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         try excluded.setResourceValues(values)
         if let data = try? Data(contentsOf: settingsURL), let saved = try? JSONDecoder().decode(Settings.self, from: data) {
             settings = saved
+            current.cellularAllowed = saved.allowCellular
         }
         for leftover in try files.contentsOfDirectory(atPath: incomingFolder.path) {
             try files.removeItem(at: incomingFolder.appendingPathComponent(leftover))
@@ -340,10 +365,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Clones a file another version or the installed Models already has (same path, size and SHA-256 in its manifest).
     private func reuse(_ file: ModelCatalog.File, from sources: [URL], to partial: URL) throws -> Bool {
         for source in sources {
-            guard let data = try? Data(contentsOf: source.appendingPathComponent("manifest.json")),
-                  let listed = (try? JSONSerialization.jsonObject(with: data)) as? [String: [Any]],
-                  let entry = listed[file.path], entry.count == 2,
-                  (entry[0] as? NSNumber)?.int64Value == file.bytes, entry[1] as? String == file.sha256,
+            guard ModelCatalog.lists(source, file),
                   let existing = try? safeURL(source, file.path),
                   (try? existing.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)

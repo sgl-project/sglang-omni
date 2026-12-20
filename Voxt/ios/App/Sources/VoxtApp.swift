@@ -11,21 +11,40 @@ import VoxtLocal
 struct VoxtApp: App {
     @StateObject private var model = AppModel.live()
     @Environment(\.scenePhase) private var phase
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    #if canImport(VoxtLocal)
+    private let models = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Models", isDirectory: true)
+    #endif
 
     init() {
         #if canImport(VoxtLocal)
-        // Experimental (project.local.yml): the local models, copied into Documents/Models with the Files app, or (H3)
-        // into Documents/Import, from where they install checked, file by file, at launch or the next foreground.
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        LocalInstall.register(models: documents.appendingPathComponent("Models", isDirectory: true),
-                              incoming: documents.appendingPathComponent("Import", isDirectory: true))
+        // Experimental (project.local.yml): the local models, downloaded in the app (P0 UI), copied into Documents/Models
+        // with the Files app, or (H3) into Documents/Import; they install checked, file by file.
+        AppDelegate.downloader = Self.modelDownloader(reuse: models)
+        LocalInstall.register(models: models, incoming: models.deletingLastPathComponent().appendingPathComponent("Import", isDirectory: true),
+                              downloaded: AppDelegate.downloader?.readyFolder)
         #endif
     }
+
+    #if canImport(VoxtLocal)
+    /// The build's model catalog (catalog.json in the app) and download base URL (VoxtModelBaseURL, from the
+    /// VOXT_MODEL_BASE_URL build setting); nil without both: the app says downloads are not available in this build.
+    private static func modelDownloader(reuse models: URL) -> ModelDownloader? {
+        guard let base = (Bundle.main.object(forInfoDictionaryKey: "VoxtModelBaseURL") as? String).flatMap(URL.init(string:)),
+              base.scheme == "https",
+              let data = Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap({ try? Data(contentsOf: $0) }),
+              let catalog = try? ModelCatalog(data: data) else { return nil }
+        // the installed Models: after an install moved the files out, a relaunch clones them back instead of fetching
+        return ModelDownloader.background(catalog: catalog, baseURL: base, reuseFolders: [models])
+    }
+    #endif
 
     /// Loads the local models at launch when they are chosen, so the first recording does not wait minutes for them.
     /// (onChange(of: scenePhase) does not fire for the launch itself.)
     private func preloadLocalModels() {
         #if canImport(VoxtLocal)
+        if let downloader = AppDelegate.downloader { model.attach(downloader, models: models) }
         LocalEngines.preload(model.settings.speech)
         #endif
     }
@@ -52,5 +71,20 @@ struct VoxtApp: App {
                 model.session.cancel()
             }
         }
+    }
+}
+
+/// Hands the model download's background session events to its downloader (FETCH).
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    #if canImport(VoxtLocal)
+    nonisolated(unsafe) static var downloader: ModelDownloader?
+    #endif
+
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        #if canImport(VoxtLocal)
+        if let downloader = Self.downloader { return downloader.handleBackgroundEvents(completionHandler) }
+        #endif
+        completionHandler()
     }
 }

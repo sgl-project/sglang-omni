@@ -83,6 +83,18 @@ public struct ModelCatalog: Sendable {
 
     static func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
 
+    /// Whether `folder`'s manifest.json (the installed Models) lists every file of this catalog with its size and SHA-256:
+    /// this version is installed and nothing needs downloading. The files themselves are checked when they load.
+    public func isInstalled(in folder: URL) -> Bool { files.allSatisfy { Self.lists(folder, $0) } }
+
+    /// Whether `folder`'s manifest.json lists `file` with its size and SHA-256.
+    static func lists(_ folder: URL, _ file: File) -> Bool {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")),
+              let listed = (try? JSONSerialization.jsonObject(with: data)) as? [String: [Any]],
+              let entry = listed[file.path], entry.count == 2 else { return false }
+        return (entry[0] as? NSNumber)?.int64Value == file.bytes && entry[1] as? String == file.sha256
+    }
+
     /// The files in today's Models/manifest.json format ("<part>/<file>" -> [bytes, sha256]), which LocalInstall verifies.
     static func manifest(_ files: [File]) throws -> Data {
         try JSONSerialization.data(withJSONObject: Dictionary(uniqueKeysWithValues: files.map { ($0.path, [$0.bytes, $0.sha256] as [Any]) }),

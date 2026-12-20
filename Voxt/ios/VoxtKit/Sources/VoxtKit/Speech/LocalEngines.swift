@@ -141,8 +141,10 @@ public enum LocalEngines {
     private static func start(_ s: AppSettings.Speech, busy: Bool, cleanup: Bool) {
         guard available, s.engine == .local else { return }
         update { $0.cleanupWanted = s.localCleanup }
+        // H3: the chosen ASR is still being installed; the install loads it when done. P0 LOAD: an install goes ahead
+        // under a take or a load (it only moves files in), so a downloaded part is not left waiting; its load waits.
+        if prepare?(s) == true { return }
         guard !busy, !loading else { return }
-        if prepare?(s) == true { return }  // H3: the chosen ASR is still being installed; the install loads it when done
         var load = s
         load.localCleanup = cleanup
         _ = shared(load)
