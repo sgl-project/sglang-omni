@@ -1,72 +1,14 @@
 import Foundation
 
-/// One dictation, end to end: audio → QwenASR → the transcript put into the cleanup prompt → CoreMLClean. The CLI and
-/// the probe both call this, so a run cannot hand a stored transcript to the cleanup model instead of the one it just heard.
-struct Dictation {
-    static let slot = "{{transcript}}"
-    /// J3: refuse an answer that drops a question or "not sure" (Meaning). Off by default.
-    static var keepMeaning = false
-    /// `text` is the model's raw answer (or the transcript on fallback), kept for regression checks. `insert` is what may
-    /// go into the user's text field; nil means nothing may be inserted, and `fallback` says why.
-    struct Out {
-        let asr: QwenASR.Result, user: String, clean: LlamaClean.Result?, text: String
-        let insert: String?, fallback: String?
-        var segments = 0, gated = false
-    }
-    struct Cleanup {
-        let fin: LlamaClean.Result, text: String
-        var segments = 0, gated = false, earlierCut = false
-    }
-    let asr: QwenASR
-    let cleaner: CoreMLClean
-
-    /// `userTemplate` holds `slot` exactly once. If cleanup fails, stops at `maxTokens` or gives a broken or empty answer,
-    /// `insert` is the whole transcript; a transcript cut before its EOS is never inserted. A cancel throws.
-    func run(_ samples: [Float], system: String, userTemplate: String, maxTokens: Int = 512, cancelled: () -> Bool = { false }) throws -> Out {
-        guard userTemplate.components(separatedBy: Self.slot).count == 2 else { throw CoreMLDecoder.fail("template needs \(Self.slot) exactly once") }
-        let a = try asr.transcribeLong(samples)
-        if cancelled() { throw LlamaClean.Cancelled() }
-        let user = userTemplate.replacingOccurrences(of: Self.slot, with: a.text)
-        return try Self.finalize(a, user: user) {
-            let r = try cleaner.clean(system: system, user: user, maxTokens: maxTokens, cancelled: cancelled)
-            return Cleanup(fin: r, text: r.text)
-        }
-    }
-
-    static func finalize(_ a: QwenASR.Result, user: String, cleanup: () throws -> Cleanup) throws -> Out {
-        guard a.hitEOS else {
-            return Out(asr: a, user: user, clean: nil, text: a.text, insert: nil, fallback: "transcript cut before EOS")
-        }
-        do {
-            let f = try cleanup()
-            let decision: (text: String?, reason: String?)
-            if f.earlierCut {
-                decision = (nil, "earlier segment stopped before EOS")
-            } else if f.fin.stop != .eos {
-                decision = (nil, "stopped at \(f.fin.outTokens) tokens")
-            } else {
-                // Only segmented output has already had the per-segment tags stripped.
-                decision = insertText(f.segments == 0 ? f.fin.text : f.text, input: a.text)
-            }
-            return Out(asr: a, user: user, clean: f.fin, text: f.text, insert: decision.text ?? fallbackText(a),
-                       fallback: decision.reason, segments: f.segments, gated: f.gated)
-        } catch {
-            if error is LlamaClean.Cancelled || error is CancellationError { throw error }
-            return Out(asr: a, user: user, clean: nil, text: a.text, insert: fallbackText(a), fallback: "cleanup failed: \(error)")
-        }
-    }
-
-    /// What goes into the text field when the cleanup answer is refused: the transcript with read-out digit runs written as
-    /// numerals, or nothing if the transcript was cut before its EOS or is empty. Dictation.run and LiveDictationSession share it.
-    static func fallbackText(_ a: QwenASR.Result) -> String? { a.hitEOS && !a.text.isEmpty ? DigitRuns.written(a.text) : nil }
-
+/// The release rules for a clean-up answer: what of it may go into the user's text.
+enum Dictation {
     /// The model's answer as Voxt inserts it (compose.CleanOutput): the content of the <output> tags the prompt asks for;
     /// if the transcript itself has the tags, only one outermost pair wrapping the whole answer goes. Returns nil and the
     /// reason when the answer has no closing tag, nothing left, lost a digit string the speaker read out (DigitRuns) or
     /// wrote a number nobody said (AddedNumbers).
     /// `known` is the prompt outside the speech (rules and glossary): a Latin word it holds may appear in the answer.
     /// shortcut: skips Voxt's quote and control-markup tidy, port it before this text reaches the keyboard.
-    static func insertText(_ raw: String, input: String, keepMeaning: Bool = keepMeaning, known: String = "") -> (String?, String?) {
+    static func insertText(_ raw: String, input: String, keepMeaning: Bool = false, known: String = "") -> (String?, String?) {
         let open = "<output>", close = "</output>"
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if input.contains(open) {
@@ -114,7 +56,7 @@ struct Dictation {
     }
 }
 
-/// J3 (ios/day4/j3/meaning.py): two meaning checks, off unless Dictation.keepMeaning. A question the speaker asks must stay
+/// J3 (ios/day4/j3/meaning.py): two meaning checks, off unless the keepMeaning setting is on. A question the speaker asks must stay
 /// a question: fillers ("怎么说呢？", "you know?") and a question the speaker corrects at once ("Two weeks? Oh no, three")
 /// do not count. "Not sure" must stay. The answer is refused, so the part is kept as recognised.
 enum Meaning {

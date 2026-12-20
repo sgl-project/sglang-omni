@@ -4,7 +4,7 @@ import llama
 
 // Experimental, off by default (built only with VOXT_LOCAL=1, see
 // Package.swift): Qwen3-ASR and the Qwen3-4B clean-up on this device, in
-// the main app. Runtime/ is the research runtime, unchanged.
+// the main app. Runtime/ runs the Core ML models and holds the release rules.
 
 /// The loaded models. One serial queue runs all model work: the models
 /// have a single writer, and no model call runs on the audio callback or

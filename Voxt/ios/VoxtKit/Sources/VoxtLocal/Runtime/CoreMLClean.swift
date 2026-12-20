@@ -16,17 +16,6 @@ final class CoreMLClean {
     let reusePrefix: Bool
     let draftK: Int
     private var cached: [llama_token] = []  // tokens whose KV the decoder states hold, in order
-    /// 2 keeps a second KV (about 300 MB for the 4B at 2048 positions) for another fixed prompt, such as the other
-    /// language's template, so switching back and forth reuses both. `roomForSecond` is asked before that KV is first made.
-    let prefixSlots: Int
-    var roomForSecond: () -> Bool = { true }
-    /// Whether a second KV is held now (it costs about 300 MB for the 4B).
-    var holdsSecond: Bool { other.states != nil }
-    /// Frees the second KV, for example when the app is low on memory; the next switch to that prompt prefills it again
-    /// (after asking `roomForSecond`). The current KV and the output do not change.
-    func dropSecond() { other = (nil, [], []) }
-    var useCursor = true  // off: drafts only from a suffix match, the pre-cursor behavior
-    var earlyCursor = false  // M5 dual cursor, off by default: the early draft also keeps a cursor, as the transcript does
     /// Set by the caller only between two cleanups of the same recording: then the KV of the earlier prompt is kept up
     /// to the first token that differs, not only the fixed prompt. Off for any other pair of requests.
     var sameRecording = false
@@ -36,11 +25,8 @@ final class CoreMLClean {
     /// Fills the empty rows of the last prefill call with drafts, checked in that same call: 1 the answer's opening
     /// tag, 2 the tag and then the start of the transcript. 0 is off. The output does not change.
     var tailDraft = 0
-    private var fixedNow: [llama_token] = []  // fixed prompt the current KV was filled for
-    private var other: (states: [MLState]?, cached: [llama_token], fixed: [llama_token]) = (nil, [], [])
 
-    init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0, prefixSlots: Int = 1) throws {
-        self.prefixSlots = prefixSlots
+    init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0) throws {
         decoder = try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode)
         guard draftK == 0 || (draftK < decoder.q && decoder.canVerify) else {
             throw LlamaClean.fail("draftK \(draftK) needs a tokens head and fewer than \(decoder.q) drafts")
@@ -88,12 +74,6 @@ final class CoreMLClean {
             throw LlamaClean.TooLong(promptTokens: n, maxTokens: maxTokens, capacity: decoder.maxLen)
         }
         let fixed = try LlamaClean.fixedPrompt(vocab, template, system)
-        if reusePrefix && prefixSlots > 1 && fixedNow != fixed && (other.states != nil || roomForSecond()) {
-            // the current KV holds another prompt: switch to the other one (a hit, or the older KV to overwrite)
-            let s = decoder.exchange(other.states)
-            (other, cached, fixedNow) = ((s, cached, fixedNow), other.cached, other.fixed)
-        }
-        fixedNow = fixed
         let p = !reusePrefix ? 0 : sameRecording ? LlamaClean.reusable(cached: cached, toks: toks, fixed: toks)
                                                   : LlamaClean.reusable(cached: cached, toks: toks, fixed: fixed)
         cached = Array(toks[..<p])
@@ -120,7 +100,7 @@ final class CoreMLClean {
             cached = toks + head  // the KV of rejected candidates is overwritten later
         }
         let t1 = Date()
-        var out: [llama_token] = head, steps = 0, drafted = 0, accepted = 0, cursor = -1, eCursor = -1, fromEarly = false, earlyOK = true
+        var out: [llama_token] = head, steps = 0, drafted = 0, accepted = 0, cursor = -1, fromEarly = false, earlyOK = true
         while !llama_vocab_is_eog(vocab, next) && out.count < maxTokens {
             out.append(next)
             if cancelled() { throw LlamaClean.Cancelled() }
@@ -132,8 +112,7 @@ final class CoreMLClean {
                 continue
             }
             let k = min(draftK, maxTokens - out.count)
-            let (at, d, early) = Self.pick(src: src, early: earlyOK ? earlyDraft : [], hist: out, k: k,
-                                           cursor: useCursor ? cursor : -1, earlyCursor: earlyCursor ? eCursor : -1)
+            let (at, d, early) = Self.pick(src: src, early: earlyOK ? earlyDraft : [], hist: out, k: k, cursor: cursor)
             fromEarly = early
             if d.isEmpty {  // D1: nothing to verify, so one row through decode (q1 when the decode function is loaded)
                 next = llama_token(try decoder.decode(row(out.last!), pos: pos))
@@ -147,8 +126,8 @@ final class CoreMLClean {
             next = got[0]
             while m < d.count && next == d[m] && !llama_vocab_is_eog(vocab, next) { m += 1; next = got[m] }
             drafted += d.count; accepted += m
-            if m > 0 { if fromEarly { eCursor = at + m - 1 } else { cursor = at + m - 1 } }
-            earlyOK = !fromEarly || m > 0  // an early draft rejected outright: draft from the transcript next step  // early drafts: suffix matches only, so a split falls back to the transcript
+            if m > 0 && !fromEarly { cursor = at + m - 1 }
+            earlyOK = !fromEarly || m > 0  // an early draft rejected outright: draft from the transcript next step
             out += d[..<m]
             cached += toks[...m]  // the KV written for rejected drafts is overwritten by the next call
         }
@@ -160,12 +139,13 @@ final class CoreMLClean {
         return r
     }
 
-    /// The drafts for the next verify: from the early draft when it matches the end of `hist` (or, with an early cursor,
-    /// two past it), else from the transcript. Returns the source index of the first draft, the drafts, and their source.
-    static func pick(src: [llama_token], early: [llama_token], hist: [llama_token], k: Int, cursor: Int, earlyCursor: Int)
+    /// The drafts for the next verify: from the early draft when it matches the end of `hist` (suffix matches only, so a
+    /// split falls back to the transcript), else from the transcript. Returns the source index of the first draft, the
+    /// drafts, and their source.
+    static func pick(src: [llama_token], early: [llama_token], hist: [llama_token], k: Int, cursor: Int)
         -> (at: Int, toks: [llama_token], fromEarly: Bool) {
         guard k > 0 else { return (0, [], false) }
-        let e = LlamaClean.draft(src: early, hist: hist, k: k, cursor: earlyCursor)
+        let e = LlamaClean.draft(src: early, hist: hist, k: k)
         if !e.toks.isEmpty { return (e.at, e.toks, true) }
         let t = LlamaClean.draft(src: src, hist: hist, k: k, cursor: cursor)
         return (t.at, t.toks, false)

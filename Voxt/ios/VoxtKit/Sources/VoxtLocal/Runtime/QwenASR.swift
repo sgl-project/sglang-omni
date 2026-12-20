@@ -194,29 +194,6 @@ final class QwenASR {
         return r
     }
 
-    /// `transcribe` as if the audio arrived live: each complete 8 s window is encoded and prefilled as soon as its last
-    /// sample exists, with the mel scaled by the loudest frame heard so far. `afterStop` is the work left once the last
-    /// sample arrives. One piece only (up to the cache size, about 20 s).
-    func transcribeLive(_ x: [Float]) throws -> (result: Result, afterStop: Double, earlyWindows: Int) {
-        let win = Self.winFrames * Self.hop, early = (x.count - 1) / win
-        decoder.reset()
-        var pos = 0, rows = prefix.map(embedRow)
-        for w in 0..<early {
-            let (m, frames) = mel(Array(x[..<((w + 1) * win)]))
-            rows += try encode(m, frames: frames, fromWindow: w)
-            _ = try decoder.prefill(rows[...], start: pos)
-            pos += rows.count; rows = []
-        }
-        let t0 = Date()
-        let (m, frames) = mel(x)
-        rows += try encode(m, frames: frames, fromWindow: early) + suffix.map(embedRow)
-        precondition(pos + rows.count < decoder.maxLen - 64, "audio too long for one piece")
-        let next = try decoder.prefill(rows[...], start: pos)
-        let (text, out, eosHit) = try decodeFrom(next, pos: pos + rows.count)
-        let after = Date().timeIntervalSince(t0)
-        return (Result(text: text, hitEOS: eosHit, tokens: out, melS: 0, encS: 0, prefillS: 0, decodeS: after), after, early)
-    }
-
     private var lastIds: [Int] = []  // ids of the last decode, for draft replays
     /// Ids of an earlier transcript of the same recording so far: with a head that outputs every row's token, decoding
     /// checks up to 16 of them per call. Every draft is checked, so the transcript does not change. Empty: one per call.

@@ -26,12 +26,6 @@ import Testing
     }
 
     // A filler question the answer rightly drops must not fall back.
-    // B4 436: a correction spoken right after a segment cut must reopen the previous segment; a bare "oh no" must not.
-    @Test func aSpokenCorrectionAfterACutIsSeen() {
-        #expect(DictationCleanup.hasCue("Oh no, it was fifteen dollars.") && DictationCleanup.hasCue("no, that's Tuesday"))
-        #expect(!DictationCleanup.hasCue("Oh no.") && !DictationCleanup.hasCue("there is no way it was late"))
-    }
-
     @Test func aDroppedFillerQuestionIsKept() async throws {
         let speech = "我觉得预算得再加一点，怎么说呢？增加十个百分点吧。"
         let new = try await run(speech, answer: "<output>我觉得预算得再加一点，增加十个百分点。</output>", keepMeaning: true)

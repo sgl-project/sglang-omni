@@ -134,18 +134,16 @@ struct CoreMLInputsTests {
         #endif
     }
 
-    /// M5 dual cursor: the early draft is tried first; with its cursor set it drafts two past it when nothing matches.
-    @Test func draftPickWithAnEarlyCursor() {
+    /// M5: the early draft is tried first, then the transcript.
+    @Test func draftPickTriesTheEarlyDraftFirst() {
         let early: [Int32] = [1, 2, 3, 4, 5], src: [Int32] = [9, 8, 7]
-        var p = CoreMLClean.pick(src: src, early: early, hist: [2], k: 4, cursor: -1, earlyCursor: -1)
+        var p = CoreMLClean.pick(src: src, early: early, hist: [2], k: 4, cursor: -1)
         #expect(p.toks == [3, 4, 5] && p.fromEarly && p.at == 2)
-        p = CoreMLClean.pick(src: src, early: early, hist: [99], k: 4, cursor: -1, earlyCursor: -1)
+        p = CoreMLClean.pick(src: src, early: early, hist: [99], k: 4, cursor: -1)
         #expect(p.toks.isEmpty && !p.fromEarly)
-        p = CoreMLClean.pick(src: src, early: early, hist: [99], k: 4, cursor: -1, earlyCursor: 1)
-        #expect(p.toks == [4, 5] && p.fromEarly && p.at == 3)
-        p = CoreMLClean.pick(src: src, early: [], hist: [99], k: 4, cursor: 0, earlyCursor: 1)
+        p = CoreMLClean.pick(src: src, early: [], hist: [99], k: 4, cursor: 0)
         #expect(p.toks == [7] && !p.fromEarly)
-        #expect(CoreMLClean.pick(src: src, early: early, hist: [2], k: 0, cursor: -1, earlyCursor: -1).toks.isEmpty)
+        #expect(CoreMLClean.pick(src: src, early: early, hist: [2], k: 0, cursor: -1).toks.isEmpty)
     }
 }
 #endif

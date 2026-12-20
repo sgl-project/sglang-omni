@@ -350,9 +350,7 @@ public enum LocalInstall {
         private var generation = 0
 
         func models(folder: URL, asr: String, cleanup: Bool) throws -> LocalModels {
-            let before = lock.withLock { loaded?.models }
-            let models = try load(folder: folder, asr: asr, cleanup: cleanup)
-            return models
+            try load(folder: folder, asr: asr, cleanup: cleanup)
         }
 
         /// APP-02: the 4B on its own thread, attached only if `models` are still the ones in use.

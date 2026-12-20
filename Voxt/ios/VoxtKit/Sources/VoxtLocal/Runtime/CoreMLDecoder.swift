@@ -120,8 +120,6 @@ final class CoreMLDecoder {
     /// Fresh, all-zero KV. Stale positions need no clearing otherwise: attention only reads positions up to the
     /// current one, and each step overwrites the positions it writes.
     /// Installs `s` as the KV (nil: fresh on the next call) and returns the KV it replaces.
-    func exchange(_ s: [MLState]?) -> [MLState]? { defer { states = s }; return states }
-
     /// Also safe after a failed load, when no function is loaded.
     func reset() { states = nil }
 

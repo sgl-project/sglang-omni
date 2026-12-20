@@ -4,8 +4,6 @@ import Foundation
 /// ~200 ms audio callbacks can feed it. Holds every sample (the final transcript needs them all) and, for this recording only,
 /// the transcripts of finished pieces (A1 reuse) and their token ids (A4 drafts). `earlyIfDue` transcribes the newest
 /// multiple of `every` seconds heard; the caller runs it off the audio thread and only ever with the newest snapshot.
-/// Cleanup is not here yet: K2 first proves the transcript path.
-
 final class LiveASRSession {
     enum Failure: Error, Equatable { case outOfOrder(expected: Int, got: Int), closed }
     enum State: Equatable { case recording, finished, cancelled }
@@ -14,15 +12,13 @@ final class LiveASRSession {
     let every: Int  // samples between early transcripts
     private(set) var samples: [Float] = []
     private(set) var state = State.recording
-    private(set) var earlyRuns = 0
     private var nextSeq = 0
     private(set) var lastEarly = 0
     let tc: TranscriptCache
 
-    /// The L2/M6 choice: segmented, pruned, with ASR drafts from an earlier pass of the same segment.
     init(asr: QwenASR, everySeconds: Double = 4) {
         self.asr = asr; every = Int(everySeconds * 16000)
-        tc = TranscriptCache(asr: asr, asrSpec: true, segmented: true, prune: true)
+        tc = TranscriptCache(asr: asr)
     }
 
     /// 16 kHz mono Float PCM. `seq` must be 0, 1, 2, ... with no gap or repeat; nothing is accepted after finish or cancel.
@@ -38,7 +34,7 @@ final class LiveASRSession {
         guard state == .recording else { throw Failure.closed }
         let n = samples.count / every * every
         guard n > lastEarly else { return nil }
-        lastEarly = n; earlyRuns += 1
+        lastEarly = n
         return try transcript(n, stop: { cancelled() || self.state != .recording })
     }
 
@@ -53,93 +49,4 @@ final class LiveASRSession {
     func cancel() { state = .cancelled; tc.reset() }
 
     private func transcript(_ n: Int, stop: () -> Bool) throws -> QwenASR.Result? { try tc.transcript(samples, n, stop: stop) }
-}
-
-/// K3: which recording owns the model and the text field. One serial queue runs all model work (a single writer); each
-/// recording gets a version, and a result is handed on only if its version is still the current one, so a cancelled
-/// recording's late early-transcript or final can never reach the next recording, the history or the text field.
-/// The final outcome says whether the text may be inserted: only a complete transcript is.
-final class DictationCoordinator {
-    enum Outcome: Equatable { case complete(String), incomplete(String), cancelled, failed(String) }
-    let asr: QwenASR
-    let model = DispatchQueue(label: "voxt.model")  // the only queue that touches asr
-    private let lock = NSLock()
-    private var version = 0
-    private var session: LiveASRSession?
-    private(set) var delivered: [(version: Int, text: String)] = []  // what reached the "text field", in order
-
-    init(asr: QwenASR) { self.asr = asr }
-
-    // J2.3: a session is touched only on the model queue (as LocalStream does); the lock guards version and session alone.
-    func start() -> Int {
-        lock.lock(); defer { lock.unlock() }
-        if let old = session { model.async { old.cancel() } }
-        version += 1; session = LiveASRSession(asr: asr)
-        return version
-    }
-    func cancel(_ v: Int) {
-        lock.lock(); defer { lock.unlock() }
-        if v == version, let old = session { model.async { old.cancel() }; session = nil }
-    }
-    private func current(_ v: Int) -> LiveASRSession? { lock.lock(); defer { lock.unlock() }; return v == version ? session : nil }
-
-    func append(_ v: Int, _ chunk: [Float], seq: Int) throws {
-        guard let s = current(v) else { return }
-        model.async { try? s.append(chunk, seq: seq) }  // out of order or after finish: dropped, as LocalStream does
-    }
-
-    /// Early transcript on the model queue; the result is dropped if the recording changed meanwhile.
-    func early(_ v: Int, done: @escaping (String?) -> Void) {
-        model.async { [self] in
-            guard let s = current(v), let r = try? s.earlyIfDue(cancelled: { self.current(v) == nil }) else { return done(nil) }
-            done(current(v) == nil ? nil : r.text)
-        }
-    }
-
-    /// Final transcript on the model queue. Only `.complete` is written to `delivered`.
-    func finish(_ v: Int) -> Outcome {
-        model.sync { [self] in
-            guard let s = current(v) else { return .cancelled }
-            do {
-                let r = try s.finish()
-                lock.lock(); defer { lock.unlock() }
-                guard v == version else { return .cancelled }
-                if !r.hitEOS { return .incomplete(r.text) }
-                delivered.append((v, r.text)); return .complete(r.text)
-            } catch { return .failed("\(error)") }
-        }
-    }
-}
-
-/// K5: the same session with cleanup wired in. Each early transcript is also cleaned (prefilling the recording's prompt into the
-/// KV and keeping the draft ids); the final cleanup reuses both, exactly as LiveReplay does, but fed by append/finish.
-final class LiveDictationSession {
-    let asr: LiveASRSession
-    let c: CoreMLClean
-    let system: String, userTemplate: String
-    private(set) var dc: DictationCleanup!
-    var earlyCleans: Int { dc.done }
-    init(asr: QwenASR, cleaner: CoreMLClean, system: String, userTemplate: String) {
-        self.asr = LiveASRSession(asr: asr); c = cleaner; self.system = system; self.userTemplate = userTemplate
-        dc = DictationCleanup(tc: self.asr.tc) { [unowned self] t, same, early, cancelled in
-            c.sameRecording = same; c.earlyDraft = early
-            defer { c.sameRecording = false; c.earlyDraft = [] }
-            return try c.clean(system: system, user: userTemplate.replacingOccurrences(of: Dictation.slot, with: t), maxTokens: 512, cancelled: cancelled)
-        }
-    }
-    func append(_ chunk: [Float], seq: Int) throws { try asr.append(chunk, seq: seq) }
-    func earlyIfDue(cancelled: @escaping () -> Bool = { false }) throws {
-        guard let r = try asr.earlyIfDue(cancelled: cancelled) else { return }
-        do { try dc.earlyPass(asr.samples, asr.lastEarly, wholeText: r.text, cancelled: { cancelled() || self.asr.state != .recording }) } catch is LlamaClean.Cancelled {}
-    }
-    /// `segments` is 0 when the whole transcript was cleaned (see DictationCleanup). `insert` goes through the same checks
-    /// as Dictation.run: a refused answer inserts Dictation.fallbackText, a transcript cut before EOS inserts nothing, and
-    /// `fallback` says why.
-    func finish() throws -> Dictation.Out {
-        let a = try asr.finish()
-        return try Dictation.finalize(a, user: userTemplate.replacingOccurrences(of: Dictation.slot, with: a.text)) {
-            try dc.finish(asr.samples, fullText: a.text)
-        }
-    }
-    func cancel() { asr.cancel(); dc.reset() }
 }
