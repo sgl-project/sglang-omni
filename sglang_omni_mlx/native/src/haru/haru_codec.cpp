@@ -63,8 +63,8 @@ void PrepareCodecWeights(omni_common::WeightMap &weights) {
     } else {
       weights.insert_or_assign(
           name,
-          mx::reshape(mx::transpose(stored, {2, 1, 0}),
-                      {stored.shape(2) * stored.shape(1), output_channels}));
+          mx::reshape(mx::transpose(stored, {0, 2, 1}),
+                      {output_channels, stored.shape(2) * stored.shape(1)}));
     }
   }
 }
@@ -114,6 +114,15 @@ VibeVoiceCodec::VibeVoiceCodec(const omni_common::Checkpoint &checkpoint,
                              kBlockKernel, 1, context, widest});
   decoder_layers_.push_back({LayerKind::kConvolution, "codec.decoder.head",
                              kBlockKernel, 1, context, config.base_channels});
+  encode_front_ = mx::compile([this](const std::vector<mx::array> &inputs) {
+    return EncodeFrontGraph(inputs);
+  });
+  encode_back_ = mx::compile([this](const std::vector<mx::array> &inputs) {
+    return EncodeBackGraph(inputs);
+  });
+  decode_ = mx::compile([this](const std::vector<mx::array> &inputs) {
+    return DecodeGraph(inputs);
+  });
 }
 
 VibeVoiceCodec::State
@@ -133,6 +142,16 @@ VibeVoiceCodec::State VibeVoiceCodec::InitEncoderState() const {
 
 VibeVoiceCodec::State VibeVoiceCodec::InitDecoderState() const {
   return InitState(decoder_layers_);
+}
+
+int VibeVoiceCodec::EncoderFrontLayerCount() const {
+  return static_cast<int>(encoder_layers_.size()) - 2 -
+         config_.encoder_depths.back();
+}
+
+int VibeVoiceCodec::EncoderFrontHopSamples() const {
+  return config_.frame_samples() /
+         encoder_layers_[EncoderFrontLayerCount()].stride;
 }
 
 VibeVoiceCodec::LayerOutput VibeVoiceCodec::Convolve(const mx::array &x,
@@ -158,11 +177,12 @@ VibeVoiceCodec::LayerOutput VibeVoiceCodec::Convolve(const mx::array &x,
     window_parts = {SliceRows(hop_rows, 0, hops - 1),
                     SliceRows(hop_rows, 1, hops)};
   }
-  return {mx::addmm(checkpoint_.Weight(layer.prefix + ".bias"),
-                    mx::concatenate(window_parts, 1),
-                    checkpoint_.Weight(layer.prefix + ".weight")),
-          SliceRows(context, context.shape(0) - layer.state_rows,
-                    context.shape(0))};
+  return {
+      mx::addmm(checkpoint_.Weight(layer.prefix + ".bias"),
+                mx::concatenate(window_parts, 1),
+                mx::transpose(checkpoint_.Weight(layer.prefix + ".weight"))),
+      SliceRows(context, context.shape(0) - layer.state_rows,
+                context.shape(0))};
 }
 
 VibeVoiceCodec::LayerOutput
@@ -252,7 +272,7 @@ VibeVoiceCodec::LayerOutput VibeVoiceCodec::Block(const mx::array &x,
 }
 
 mx::array VibeVoiceCodec::Run(const std::vector<Layer> &layers, mx::array x,
-                              State &state) const {
+                              State &state, bool cast_to_float32) const {
   for (size_t index = 0; index < layers.size(); ++index) {
     const Layer &layer = layers[index];
     const LayerOutput layer_output =
@@ -263,7 +283,7 @@ mx::array VibeVoiceCodec::Run(const std::vector<Layer> &layers, mx::array x,
     x = layer_output.output;
     state[index] = layer_output.next_state;
   }
-  return mx::astype(x, mx::float32);
+  return cast_to_float32 ? mx::astype(x, mx::float32) : x;
 }
 
 mx::array VibeVoiceCodec::Encode(const mx::array &audio, State &state) const {
@@ -273,12 +293,86 @@ mx::array VibeVoiceCodec::Encode(const mx::array &audio, State &state) const {
 }
 
 mx::array VibeVoiceCodec::Decode(const mx::array &latents, State &state) const {
-  return mx::reshape(
+  std::vector<mx::array> inputs;
+  inputs.reserve(state.size() + 1);
+  inputs.push_back(latents);
+  inputs.insert(inputs.end(), state.begin(), state.end());
+  std::vector<mx::array> outputs = decode_(inputs);
+  for (size_t index = 0; index < state.size(); ++index) {
+    state[index] = std::move(outputs[index + 1]);
+  }
+  return std::move(outputs[0]);
+}
+
+std::vector<mx::array>
+VibeVoiceCodec::EncodeFrontGraph(const std::vector<mx::array> &inputs) const {
+  State state(inputs.begin() + 1, inputs.end());
+  mx::array x = Run(
+      std::vector<Layer>(encoder_layers_.begin(),
+                         encoder_layers_.begin() + EncoderFrontLayerCount()),
+      mx::astype(mx::reshape(inputs[0], {-1, 1}), state.front().dtype()), state,
+      false);
+  std::vector<mx::array> outputs;
+  outputs.reserve(inputs.size());
+  outputs.push_back(std::move(x));
+  outputs.insert(outputs.end(), state.begin(), state.end());
+  return outputs;
+}
+
+mx::array VibeVoiceCodec::EncodeFront(const mx::array &audio,
+                                      State &state) const {
+  std::vector<mx::array> inputs;
+  inputs.reserve(state.size() + 1);
+  inputs.push_back(audio);
+  inputs.insert(inputs.end(), state.begin(), state.end());
+  std::vector<mx::array> outputs = encode_front_(inputs);
+  for (size_t index = 0; index < state.size(); ++index) {
+    state[index] = std::move(outputs[index + 1]);
+  }
+  return std::move(outputs[0]);
+}
+
+mx::array VibeVoiceCodec::EncodeBack(const mx::array &front,
+                                     State &state) const {
+  std::vector<mx::array> inputs;
+  inputs.reserve(state.size() + 1);
+  inputs.push_back(front);
+  inputs.insert(inputs.end(), state.begin(), state.end());
+  std::vector<mx::array> outputs = encode_back_(inputs);
+  for (size_t index = 0; index < state.size(); ++index) {
+    state[index] = std::move(outputs[index + 1]);
+  }
+  return std::move(outputs[0]);
+}
+
+std::vector<mx::array>
+VibeVoiceCodec::EncodeBackGraph(const std::vector<mx::array> &inputs) const {
+  State state(inputs.begin() + 1, inputs.end());
+  mx::array x =
+      Run(std::vector<Layer>(encoder_layers_.begin() + EncoderFrontLayerCount(),
+                             encoder_layers_.end()),
+          inputs[0], state);
+  std::vector<mx::array> outputs;
+  outputs.reserve(inputs.size());
+  outputs.push_back(std::move(x));
+  outputs.insert(outputs.end(), state.begin(), state.end());
+  return outputs;
+}
+
+std::vector<mx::array>
+VibeVoiceCodec::DecodeGraph(const std::vector<mx::array> &inputs) const {
+  State state(inputs.begin() + 1, inputs.end());
+  mx::array x = mx::reshape(
       Run(decoder_layers_,
-          mx::astype(mx::reshape(latents, {-1, latents.shape(-1)}),
+          mx::astype(mx::reshape(inputs[0], {-1, inputs[0].shape(-1)}),
                      state.front().dtype()),
           state),
       {-1});
+  std::vector<mx::array> outputs;
+  outputs.reserve(inputs.size());
+  outputs.push_back(std::move(x));
+  outputs.insert(outputs.end(), state.begin(), state.end());
+  return outputs;
 }
 
 mx::array VibeVoiceCodec::Sample(const mx::array &mean,
