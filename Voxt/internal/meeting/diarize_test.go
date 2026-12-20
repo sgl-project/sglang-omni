@@ -377,3 +377,33 @@ func TestDiarizeTrackHalvesAChunkPastItsBudget(t *testing.T) {
 		t.Errorf("segments %+v, %v: want the cut answer of each 15 s piece (asked %v)", segs, err, d.asks)
 	}
 }
+
+// 12-20: a system track that held only notification chimes came back as one
+// invented sentence on 17 lines. A real exchange of the same short reply stays.
+func TestDiarizeTrackDropsOneLineRepeated(t *testing.T) {
+	const rate = 16000
+	line := func(n int, text string) asr.Result {
+		var res asr.Result
+		for i := range n {
+			res.Segments = append(res.Segments, asr.SpeakerSegment{
+				Speaker: fmt.Sprintf("S%02d", i%2+1), Text: text,
+				Start: time.Duration(i) * 5 * time.Second, End: time.Duration(i+1) * 5 * time.Second,
+			})
+		}
+		return res
+	}
+	for _, tc := range []struct {
+		name string
+		res  asr.Result
+		want int
+	}{
+		{"an invented sentence on every line", line(17, "Hi, I'm here to help you with your audio file."), 0},
+		{"two people agreeing", line(2, "Sounds good."), 2},
+	} {
+		d := &seqDiarizer{results: []asr.Result{tc.res}}
+		segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, make([]byte, rate*2*90), []vad.Segment{{Start: 0, End: rate * 90}}, nil)
+		if err != nil || len(segs) != tc.want {
+			t.Errorf("%s: %d segments, %v; want %d", tc.name, len(segs), err, tc.want)
+		}
+	}
+}

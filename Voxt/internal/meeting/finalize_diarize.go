@@ -77,6 +77,11 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		if err != nil && (limit == nil || limit.Code != asr.CodeTokenLimit) {
 			return nil, err
 		}
+		if sameLine(res.Segments) {
+			// 12-20: over notification chimes the model wrote one invented
+			// sentence 17 times, under two speakers. Nothing was said.
+			res = asr.Result{}
+		}
 		window := ch.mtdWindow(rate)
 		// A hard cut starts this chunk inside audio the previous chunk
 		// returned; the model numbers what it hears there over, and the
