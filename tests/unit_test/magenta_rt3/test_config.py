@@ -83,7 +83,7 @@ def test_session_factories_take_max_sessions_and_the_gather_window():
     }
 
 
-def test_the_gather_window_flag_reaches_the_factory_as_milliseconds():
+def test_the_gather_window_flag_reaches_the_session_generate_factory():
     config = MagentaRT3SessionPipelineConfig(model_path="model")
     patches = patches_from_dotted_cli(
         [(f"{SESSION_GENERATE_STAGE}.factory.gather_window_ms", "2.5")], config

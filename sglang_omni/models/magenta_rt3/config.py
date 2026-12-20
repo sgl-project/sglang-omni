@@ -47,7 +47,7 @@ class MagentaRT3SessionGenerateFactoryArgs(FactoryArgs):
     """Open sessions stepped together, one unit of each per frame."""
 
     gather_window_ms: float = Field(default=GATHER_WINDOW_MS, ge=0)
-    "How long an idle stage waits for the other open sessions' units to step them together; 0 steps what is ready."
+    "How long the stage waits for the streaming sessions whose next unit is due within it, to step them together; 0 steps what is ready."
 
 
 class MagentaRT3SessionGenerateStageConfig(StageConfig):

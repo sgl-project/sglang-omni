@@ -37,6 +37,7 @@ from sglang_omni.proto.streams import (
     PCM16_STEREO,
 )
 from sglang_omni.scheduling.session import (
+    AppendArrival,
     BatchedSessionHooks,
     SessionAppend,
     SessionContext,
@@ -50,6 +51,8 @@ logger = logging.getLogger(__name__)
 PCM16_SCALE = 32768.0
 PCM16_BYTES_PER_FRAME = SAMPLES_PER_FRAME * PCM16_BYTES_PER_SAMPLE
 APPLY_FROM_SAMPLE = "apply_from_sample"
+# Note (Yucheng Hu): A session whose next unit is more than half a unit overdue has stopped streaming or will join a later step, so waiting for it only delays the others.
+IDLE_AFTER_OVERDUE_UNITS = 0.5
 
 
 def session_control_request(params: dict[str, object]) -> ControlRequest:
@@ -209,6 +212,9 @@ class MagentaRT3Hooks(BatchedSessionHooks):
     closes; the other sessions' rows are never part of the step.
     """
 
+    # Note (Yucheng Hu): The wait set names only streams due within the window; waiting after a busy step too keeps two streams split by one late step from staying split.
+    should_gather_when_backlogged: bool = True
+
     def __init__(
         self, engine: MagentaRT3StreamEngine, *, gather_window_ms: float
     ) -> None:
@@ -230,6 +236,33 @@ class MagentaRT3Hooks(BatchedSessionHooks):
             f"Magenta RT3 streams warmed up: {self.engine.max_rows} rows, peak device "
             f"memory {device_module.max_memory_allocated(self.engine.device) / 2**30:.2f} GiB"
         )
+
+    def sessions_to_wait_for(
+        self,
+        latest_arrivals: dict[SessionIdentity, AppendArrival | None],
+        now_seconds: float,
+        deadline_seconds: float,
+    ) -> set[SessionIdentity]:
+        """Streaming sessions whose next unit is due by the deadline.
+
+        A live stream's units reach this stage one unit duration apart, so its next unit is due one unit after its last. A session without a unit yet, after its last unit, or more than half a unit overdue is not waited for.
+        """
+        awaited_sessions: set[SessionIdentity] = set()
+        for session_identity, latest_arrival in latest_arrivals.items():
+            if latest_arrival is None or latest_arrival.eos:
+                pass
+            else:
+                unit_seconds = latest_arrival.duration_ms / MS_PER_SECOND
+                due_seconds = latest_arrival.arrival_seconds + unit_seconds
+                if (
+                    due_seconds <= deadline_seconds
+                    and now_seconds
+                    <= due_seconds + IDLE_AFTER_OVERDUE_UNITS * unit_seconds
+                ):
+                    awaited_sessions.add(session_identity)
+                else:
+                    pass
+        return awaited_sessions
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         # Note (Junnan Li): The session's controls arrive with its first unit; ingest resolved them.
