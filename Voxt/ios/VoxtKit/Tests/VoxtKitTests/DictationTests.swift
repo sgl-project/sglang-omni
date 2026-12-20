@@ -186,6 +186,26 @@ import Testing
         #expect(input.typed == ["done"] && takes.takes().isEmpty)
     }
 
+    /// A retry, then the user switches to another app: the keyboard there is rebuilt and finds the retried request on
+    /// disk. Its answer belongs to the field the retry was tapped in, so the other app's field only gets it offered.
+    @Test func aRetriedAnswerIsNotTypedIntoAnotherAppsField() async throws {
+        let s = Setup(takes: TakeStore(directory: scratchDirectory()))
+        await s.host.activate()
+        defer { s.host.end() }
+        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        s.harness.core.error = CoreError(code: CoreError.untranslated, message: "unchanged")
+        try await s.dictate(1, .translate)
+        keyboard.refresh()
+        s.harness.core.error = nil
+        keyboard.retry()
+        let other = FakeInput()
+        let rebuilt = KeyboardModel(channel: s.channel, input: other, openApp: { _ in })
+        s.host.handleCommand()
+        await waitUntil { s.state.phase == .done }
+        rebuilt.refresh()
+        #expect(other.typed == [] && rebuilt.recoveryText == "done")
+    }
+
     @Test func cancelSendsItsCurrentChoiceAndTheKeptTranslationCanBeDiscarded() async throws {
         let takes = TakeStore(directory: scratchDirectory())
         let s = Setup(takes: takes)

@@ -512,7 +512,8 @@ public final class KeyboardModel: ObservableObject {
         saved = nil
         show(.processing(translating: false))
         awaitingStop = send(.retry, take: take)
-        if let working { try? channel?.setPendingRequest(PendingRequest(request: working, session: workingSession, document: nil)) }
+        recordingDocumentID = recordingDocumentID ?? input.documentIdentifier  // the answer goes only into this field
+        if let working { try? channel?.setPendingRequest(PendingRequest(request: working, session: workingSession, document: recordingDocumentID)) }
     }
 
     /// Asks the app to delete the saved take.
