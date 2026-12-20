@@ -38,7 +38,7 @@ repos:
     rev: v0.15.1
     hooks:
       - id: ruff
-        args: [--select=F401, --fixable=F401]
+        args: [--isolated, --select=F401, --fixable=F401]
         files: ^(benchmarks/|docs/|examples/)
         exclude: \.ipynb$
       - id: ruff-check

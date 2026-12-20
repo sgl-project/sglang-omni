@@ -3183,12 +3183,43 @@ def test_component_hooks_open_parses_tentative_barge_in_context() -> None:
                 ),
             )
 
-        with pytest.raises(ValueError, match="reply_owner"):
+        with pytest.raises(ValueError, match="transcript_source"):
             hooks.open(
                 SessionIdentity(id="barge-in-missing-fields", open_index=0),
                 OmniRequest(
                     None,
-                    metadata={TENTATIVE_BARGE_IN_METADATA_KEY: {"reply_owner": 1}},
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {"reply_owner": "dialog"}
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_owner"):
+            hooks.open(
+                SessionIdentity(id="barge-in-invalid-owner-type", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": 1,
+                            "transcript_source": "asr",
+                        }
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_admission_target"):
+            hooks.open(
+                SessionIdentity(id="barge-in-none-admission", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                            "reply_admission_target": None,
+                        }
+                    },
                 ),
             )
 
@@ -3206,6 +3237,23 @@ def test_component_hooks_open_parses_tentative_barge_in_context() -> None:
                     },
                 ),
             )
+
+        extra_identity = SessionIdentity(id="barge-in-extra-field", open_index=0)
+        hooks.open(
+            extra_identity,
+            OmniRequest(
+                None,
+                metadata={
+                    TENTATIVE_BARGE_IN_METADATA_KEY: {
+                        "reply_owner": "dialog",
+                        "transcript_source": "asr",
+                        "extra_field": "ignored",
+                    }
+                },
+            ),
+        )
+        assert hooks.sessions[extra_identity].tentative_barge_in_context == context
+        hooks.close(extra_identity)
     finally:
         hooks.close(identity)
         hooks.close(admission_identity)
