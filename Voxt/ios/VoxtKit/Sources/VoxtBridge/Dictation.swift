@@ -312,22 +312,23 @@ public final class DictationChannel: @unchecked Sendable {
     private var diagnosticsURL: URL { directory.appendingPathComponent("events-on") }
 
     /// The diagnostics switch (Settings → Voxt keyboard, off by default), one marker file both processes read, so a
-    /// shipped build turns event files on only when the user does.
+    /// shipped build turns event files on only when the user does. Off deletes the event files.
     public var diagnostics: Bool {
         get { FileManager.default.fileExists(atPath: diagnosticsURL.path) }
         set {
             if newValue {
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 FileManager.default.createFile(atPath: diagnosticsURL.path, contents: nil)
-            } else {
-                try? FileManager.default.removeItem(at: diagnosticsURL)
+            } else {  // off also deletes what was kept: the marker and both processes' files
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+                names.filter { $0.hasPrefix("events-") }.forEach { try? FileManager.default.removeItem(at: directory.appendingPathComponent($0)) }
             }
         }
     }
 
     /// This process's event file ("app", "keyboard") while diagnostics are on, else nil.
     public func events(_ process: String) -> EventStream? {
-        diagnostics ? EventStream(url: directory.appendingPathComponent("events-\(process).jsonl")) : nil
+        diagnostics ? EventStream(url: directory.appendingPathComponent("events-\(process).jsonl"), marker: diagnosticsURL) : nil
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

@@ -7,7 +7,20 @@ public struct EventStream: Sendable {
     public let url: URL
     /// Names this stream's process run, so a merge can tell two launches apart under one result id.
     public let session: String
-    public init(url: URL, session: String = String(UUID().uuidString.prefix(8))) { self.url = url; self.session = session }
+    /// Lines are written only while this file exists (the diagnostics switch), so a process that opened its stream
+    /// before the switch went off writes nothing more; nil: always.
+    let marker: URL?
+    /// Past this size the file moves to <name>.1 (replacing the older one) and starts again: at most twice this on disk.
+    var limit = 2_000_000
+
+    public init(url: URL, session: String = String(UUID().uuidString.prefix(8)), marker: URL? = nil) {
+        self.url = url
+        self.session = session
+        self.marker = marker
+    }
+
+    /// The previous file, once this one passed `limit`.
+    public var rotated: URL { url.appendingPathExtension("1") }
 
     public func append(_ kind: String, id: Int, _ fields: [String: Any] = [:], at: Date = Date()) {
         var o = fields
@@ -15,6 +28,12 @@ public struct EventStream: Sendable {
         o["m"] = ProcessInfo.processInfo.systemUptime  // seconds since boot: one clock for the app and the extension, never set back
         guard var line = try? JSONSerialization.data(withJSONObject: o, options: .sortedKeys) else { return }
         line.append(0x0A)
+        let files = FileManager.default
+        if let marker, !files.fileExists(atPath: marker.path) { return }
+        if let size = (try? files.attributesOfItem(atPath: url.path))?[.size] as? Int, size + line.count > limit {
+            try? files.removeItem(at: rotated)
+            try? files.moveItem(at: url, to: rotated)
+        }
         if let h = try? FileHandle(forWritingTo: url) {
             defer { try? h.close() }
             _ = try? h.seekToEnd(); try? h.write(contentsOf: line)

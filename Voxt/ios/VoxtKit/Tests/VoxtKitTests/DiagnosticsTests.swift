@@ -83,9 +83,30 @@ import Testing
         #expect(k.channel.diagnostics && KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream != nil)
         let app = try String(contentsOf: k.channel.directory.appendingPathComponent("events-app.jsonl"), encoding: .utf8)
         #expect(app.split(separator: "\n").count == 1 && app.contains(#""e":"launch""#) && app.contains(#""uptime":"#), "\(app)")
+        let loaded = try #require(KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream)
+        loaded.append("pressed", id: 1)
         k.host.diagnostics = false
         #expect(!k.channel.diagnostics && k.host.eventStream == nil)
         #expect(KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream == nil)
+        // off deletes both files, and a keyboard that loaded while it was on writes nothing more
+        loaded.append("pressed", id: 2)
+        let left = try names()
+        #expect(left.isEmpty, "\(left)")
+    }
+
+    /// Past its limit a file moves to .1 (replacing the older one) and starts again: at most twice the limit on disk,
+    /// newest lines kept.
+    @Test func anEventFileRotatesPastItsLimit() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var stream = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
+        stream.limit = 1_000
+        for id in 1...100 { stream.append("published", id: id, ["chars": 10]) }
+        let size = { (url: URL) in ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0 }
+        #expect(size(stream.url) <= 1_000 && size(stream.rotated) <= 1_000 && size(stream.rotated) > 0)
+        let last = try String(contentsOf: stream.url, encoding: .utf8).split(separator: "\n").last.map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        #expect(last?["id"] as? Int == 100)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() == ["events-app.jsonl", "events-app.jsonl.1"])
     }
 
     /// A cancelled take is logged on both sides under its request, is never published, and the next take is whole.
