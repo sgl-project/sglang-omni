@@ -403,8 +403,16 @@ class Gateway:
         # instead of selecting it (s_track 0/3, from 3/3).
         if session == "(nothing yet)":
             return "If the new words revise or continue an earlier request, carry on from the current state of the screen."
+        # Note (Jiaxin Deng): stopped before its first search ran, the request was still dropped to "search vLLM" (0/6 with
+        # LISTEN_AHEAD) until the note named the request it revises.
+        earlier = [line for line in session.splitlines() if line.startswith('User: "')]
+        request = (
+            f"an earlier request ({earlier[-1][6:]})"
+            if earlier
+            else "an earlier request"
+        )
         return (
-            "If the new words revise an earlier request, do the revised request: keep every part of it the new words "
+            f"If the new words revise {request}, do the revised request: keep every part of it the new words "
             "do not change. If they continue one, carry on. Either way start from the current state of the screen."
         )
 

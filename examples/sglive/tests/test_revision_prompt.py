@@ -35,6 +35,10 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
 
     asyncio.run(body())
     assert "keep every part of it the new words do not change" in tasks[0]
+    assert (
+        'revise an earlier request ("在这个百科里搜索 SGLang，把第一段读给我听。")'
+        in tasks[0]
+    )
 
 
 def test_first_request_keeps_the_old_wording() -> None:
