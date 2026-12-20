@@ -379,6 +379,15 @@ SNAP_JS = (
     "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 SNAP_RADIUS_PX = 80
+FOCUSED_FIELD_JS = (
+    "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
+    "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
+)
+# Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
+# 0/5 in text mode); "screen did not change" alone did not tell it why.
+FIELD_NOTE = (
+    "; that is the focused text field: to submit it, write enter or click its button"
+)
 
 
 def name_words(name: str) -> list[str]:
@@ -1128,6 +1137,7 @@ class Executor:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
         previous_shot = None
+        clicked_at = None
         outcome = ""
         guessed = ""
         if self.http is not None:
@@ -1209,6 +1219,10 @@ class Executor:
                         if history[-1] == "wait"
                         else "NO EFFECT: the screen did not change"
                     )
+                    if clicked_at and await self.page.evaluate(
+                        FOCUSED_FIELD_JS, list(clicked_at)
+                    ):
+                        note += FIELD_NOTE
                     history[-1] += "   " + note
                     if self.messages and self.messages[-1]["role"] == "tool":
                         self.messages[-1]["content"] += "\n" + note
@@ -1308,6 +1322,7 @@ class Executor:
                         if not await self.allowed(action, fence, focus):
                             return None
                         started = time.perf_counter()
+                        clicked_at = None
                         try:
                             clicked = action["action"] in (
                                 "click",
@@ -1325,6 +1340,8 @@ class Executor:
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
                                 line += SENT_NOTE
+                            if clicked and not DESKTOP:
+                                clicked_at = self.pixel(action)
                             history.append(line)
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:
