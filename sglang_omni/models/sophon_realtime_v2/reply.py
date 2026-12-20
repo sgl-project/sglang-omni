@@ -299,7 +299,18 @@ class Voice:
         """Say what is written, and wait until it has played."""
         self.flush()
         while self.queued or self.saying:
-            await asyncio.sleep(0.02)
+            if self.task is None or self.task.done():
+                # The talker worker is gone: nothing more will be said.
+                if (
+                    self.task is not None
+                    and not self.task.cancelled()
+                    and self.task.exception() is not None
+                ):
+                    raise self.task.exception()
+                else:
+                    break
+            else:
+                await asyncio.sleep(0.02)
         while self.playback_end is not None and self.playback_end - self.clock() > 0.05:
             await asyncio.sleep(0.05)
 

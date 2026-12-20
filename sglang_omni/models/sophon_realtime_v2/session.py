@@ -193,13 +193,15 @@ class SophonV2Session(InteractionAdapter):
         for action in actions:
             kind = action[0]
             if kind == "speech_started":
-                self.stop_saying()
                 await self.emit(
                     SpeechStarted(
                         f"item-{self.session_id}-user-{uuid.uuid4().hex[:8]}",
                         self.input_ms,
                     )
                 )
+            elif kind == "long_voice":
+                # The user has spoken over a verbatim say for barge_ms: it stops, and those queued are dropped.
+                self.stop_saying()
             elif kind == "start":
                 record = action[1]
                 frames = record.pop("frames0")
@@ -242,7 +244,7 @@ class SophonV2Session(InteractionAdapter):
                 self.begin(record, cut_record.get("user"), said=record["resume_said"])
                 logger.info(f"{self.session_id}: side talk over a reply -> it goes on")
             else:
-                # long_voice and drop_short only matter to the log.
+                # drop_short only matters to the log.
                 pass
 
     async def ask(self, threshold: float, gen: int, frames: list[np.ndarray]) -> None:
@@ -493,6 +495,15 @@ class SophonV2Session(InteractionAdapter):
             self.last_said = result.said.strip()
         else:
             pass
+        tail = self.audio_end - time.monotonic()
+        if tail > 0 and not self.is_closed:
+            # Audio sent but not yet played: the user can still barge into this reply until it has played.
+            self.spawn(self.reply_done_after(record, tail))
+        else:
+            self.policy.reply_done(record)
+
+    async def reply_done_after(self, record: Record, seconds: float) -> None:
+        await asyncio.sleep(seconds)
         self.policy.reply_done(record)
 
     async def say(self, text: str) -> None:
@@ -523,6 +534,11 @@ class SophonV2Session(InteractionAdapter):
                 self.audio_end - time.monotonic() > 0.05 or self.is_replying()
             ):
                 await asyncio.sleep(0.05)
+            if generation != self.say_generation or self.is_closed:
+                # The user spoke while this text waited for the reply before it.
+                return
+            else:
+                pass
             self.replies += 1
             response = Response(f"resp-{self.session_id}-{self.replies}")
 

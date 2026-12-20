@@ -31,6 +31,7 @@ ENGINE_FLAGS = ("fill_hist", "fill_once")
 # Tools whose result is the answer (direct), and tools after whose call nothing more is said (silent: the client speaks for them)
 TOOL_LISTS = ("direct_tools", "silent_tools")
 MAX_LISTED_TOOLS = 16
+ENGINE_OPTION_NAMES = (*ENGINE_RANGES, *ENGINE_FLAGS, *TOOL_LISTS)
 
 
 def engine_options(

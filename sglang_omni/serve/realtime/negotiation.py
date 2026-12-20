@@ -216,6 +216,17 @@ class SessionNegotiation:
             )
         else:
             pass
+        unsupported_engine = set(extension.get("engine", {})) - set(
+            self.capabilities.engine_options
+        )
+        if unsupported_engine:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported engine options: {', '.join(sorted(unsupported_engine))}",
+                "session.sglang.engine",
+            )
+        else:
+            pass
         if "voice" in extension and extension["voice"] not in self.capabilities.voices:
             raise ProtocolError(
                 "not_applicable",

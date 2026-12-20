@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -40,7 +39,6 @@ from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
 )
-from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
@@ -68,39 +66,6 @@ def vision_overrides(vision_path: str) -> dict[str, object]:
 def im_end_id(tokenizer: PreTrainedTokenizerBase) -> int:
     """The id that ends a turn: 151645 in the Qwen3 vocabulary, another in the Qwen3.5 one of Sophon-Realtime v2."""
     return int(tokenizer.convert_tokens_to_ids(IM_END_TOKEN))
-
-
-class SophonThinkerScheduler(OmniScheduler[SophonThinkerRequestData]):
-    """The thinker's scheduler: an abort from another thread is applied by the scheduler thread.
-
-    A Sophon-Realtime session drops a request every few seconds (a turn question answered too late, a reply
-    the user talked over). Applied on the stage thread, the abort frees the request's KV and state slots
-    while the scheduler thread may be forming a batch with it; on the hybrid (Qwen3.5) thinker that batch
-    then reads a freed state slot. OmniScheduler already routes such aborts through its inbox with tensor
-    parallelism or a session bridge; the thinker does so on a single rank too.
-    """
-
-    def abort(
-        self,
-        request_id: str,
-        *,
-        defer_running_cleanup: bool = True,
-        batch_to_abort: object = None,
-    ) -> None:
-        if (
-            self.scheduler_thread_id is not None
-            and self.scheduler_thread_id != threading.get_ident()
-        ):
-            if self.is_entry_rank:
-                self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
-            else:
-                pass
-        else:
-            super().abort(
-                request_id,
-                defer_running_cleanup=defer_running_cleanup,
-                batch_to_abort=batch_to_abort,
-            )
 
 
 class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
@@ -209,23 +174,6 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             "stream_output_builder": self.result_adapter.stream_builder(),
             "request_build_max_workers": REQUEST_BUILD_WORKERS,
         }
-
-    def make_scheduler(
-        self,
-        *,
-        model_worker: ModelWorker,
-        extra_scheduler_kwargs: SchedulerExtras[SophonThinkerRequestData],
-        **kwargs: object,
-    ) -> SophonThinkerScheduler:
-        """As the base builder's, with the thinker's own scheduler."""
-        return SophonThinkerScheduler(
-            tp_worker=model_worker,
-            abort_callback=self.make_abort_callback(),
-            request_finished_callback=self.make_request_finished_callback(),
-            **kwargs,
-            **self.extra_scheduler_callbacks(),
-            **extra_scheduler_kwargs,
-        )
 
 
 def create_sophon_thinker_executor(

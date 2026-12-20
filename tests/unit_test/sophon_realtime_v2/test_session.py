@@ -192,3 +192,25 @@ def test_a_given_text_is_said_verbatim_and_the_user_stops_it() -> None:
     finished = [event for event in events if isinstance(event, ResponseFinished)]
     # The user's voice stopped it.
     assert finished[0].status == "cancelled"
+
+
+def test_a_short_sound_does_not_stop_a_say() -> None:
+    brain = FakeBrain("Hello.", said_seconds=2.0)
+
+    async def run():
+        events = []
+
+        async def emit(event) -> None:
+            events.append(event)
+
+        session = SophonV2Session(brain, SophonV2Options(), SophonV2Prompts())
+        await session.open("s", {"instructions": ""}, emit)
+        await session.say("Submit the form now? Please confirm or cancel.")
+        await stream(session, np.concatenate([quiet(0.5), voice(0.15), quiet(2.5)]))
+        await session.close()
+        return events
+
+    events = asyncio.run(run())
+    finished = [event for event in events if isinstance(event, ResponseFinished)]
+    # A cough is shorter than barge_ms: the say goes on.
+    assert finished[0].status == "completed"

@@ -16,7 +16,10 @@ from sglang_omni.models.sophon_realtime_v2.backend import (
     SPEECH_SAMPLE_RATE_HZ,
     ClientBrain,
 )
-from sglang_omni.models.sophon_realtime_v2.config import SophonRealtimeV2PipelineConfig
+from sglang_omni.models.sophon_realtime_v2.config import (
+    ENGINE_OPTION_NAMES,
+    SophonRealtimeV2PipelineConfig,
+)
 from sglang_omni.models.sophon_realtime_v2.prompts import SophonV2Prompts
 from sglang_omni.models.sophon_realtime_v2.session import SophonV2Session
 from sglang_omni.serve.realtime.manager import (
@@ -67,6 +70,7 @@ def build_realtime_deployment(
             supports_instruction_updates=True,
             function_names=tuple(options.tool_names),
             supports_cancel=True,
+            engine_options=ENGINE_OPTION_NAMES,
         ),
         lambda: SophonV2Session(brain, options, prompts),
         limits=runtime_limits_for_pipeline(config),
