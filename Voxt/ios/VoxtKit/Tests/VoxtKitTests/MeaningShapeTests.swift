@@ -40,6 +40,8 @@ struct MeaningShapeTests {
         ("在 B 座三楼开会。", "在三楼开会。", "designator dropped: B"),
         ("Meet me at Gate B after lunch.", "Meet me at Gate D after lunch.", "value changed: D"),
         ("Meet me at Gate 5 after lunch.", "Meet me after lunch.", "designator dropped: 5"),
+        // A cue that corrects the hour does not take the room back.
+        ("会议室 B，三点，不，四点开会。", "四点开会。", "designator dropped: B"),
         // 不用 run into the value excludes it: the roles swapped in the answer's own words.
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，用PUT不用POST，可以吗？", "correction reversed: wrote PUT, said POST"),
         ("能不能把会议改到周四。", "把会议改到周四。", "question dropped"),
@@ -73,6 +75,7 @@ struct MeaningShapeTests {
         ("Let's do it now, not later.", "Let's do it now."),
         // A place letter the speaker took back may go.
         ("会议室 B，不对，会议室 C，下午开会。", "会议室C，下午开会。"),
+        ("会议室B，不对，C，下午开会。", "会议室C，下午开会。"),
         ("能不能帮我把会议改到周四。", "请帮我把会议改到周四。"),
         ("那个怎么说呢，这个方案有点复杂。", "这个方案有点复杂。"),
         ("嗯那个就是我们这个版本呢先不发吧，然后周五的时候再看一下。", "这个版本先不发，周五再看一下。"),

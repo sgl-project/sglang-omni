@@ -267,21 +267,28 @@ enum Meaning {
 
     /// TEXT 3, sentence 2: a single letter or digit that names a place ("会议室 B", "B 座", "Gate 3") is a value. The
     /// answer may not write one nobody said (insertText) nor, with keepMeaning, drop one the speaker did not take back:
-    /// a correction cue within Correction.gap characters after it takes it back ("会议室B，不对，C"). Not counted: a
-    /// letter with no place word ("a", "I"), a letter run into a number ("5G 区", "单号P五三二…"), a lower-case letter after an English word.
+    /// it is taken back when a correction cue within Correction.gap characters after it is followed, within as many
+    /// again, by another designator or a bare letter (or number) like it ("会议室B，不对，C"); a cue that corrects
+    /// something else ("会议室 B，三点，不，四点") does not. Not counted: a letter with no place word ("a", "I"), a
+    /// letter run into a number ("5G 区", "单号P五三二…"), a lower-case letter after an English word.
     static let designator = AddedNumbers.re(#"(?:会议室|房间|楼|门|号|区|座|栋|单元|厅|室|登机口)\s*([A-Za-z]|\d)(?![A-Za-z0-9零一二两三四五六七八九十幺])|(?<![A-Za-z0-9])([A-Za-z])\s*(?:座|栋|区|楼|门|口|厅|单元|号)|\b(?:Gate|Room|Building|Terminal|Hall|Block|Zone|Wing|Door|Floor|Level|Platform|Section)\s+([A-Z]|\d)(?![A-Za-z0-9])"#)
-    /// Each designator of s, upper-cased, and whether a correction cue right after it takes it back.
+    /// Each designator of s, upper-cased, and whether the speaker takes it back.
     static func designators(_ s: String) -> [(String, Bool)] {
         let ns = s as NSString
+        func window(_ from: Int) -> NSRange { NSRange(location: from, length: min(Correction.gap, ns.length - from)) }
         return designator.matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap { m in
             guard let r = (1...3).map({ m.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { return nil }
-            let after = NSRange(location: NSMaxRange(r), length: min(Correction.gap, ns.length - NSMaxRange(r)))
-            return (ns.substring(with: r).uppercased(), Correction.forward.firstMatch(in: s, range: after) != nil)
+            let bare = AddedNumbers.re(ns.substring(with: r).first!.isNumber ? #"(?<![A-Za-z0-9])\d+(?![A-Za-z0-9\p{Han}])"# : #"(?<![A-Za-z0-9])[A-HJ-Za-z](?![A-Za-z0-9\p{Han}])"#)
+            let back = Correction.forward.firstMatch(in: s, range: window(NSMaxRange(r))).map { c in
+                [designator, bare].contains { $0.firstMatch(in: s, range: window(NSMaxRange(c.range))) != nil }
+            } ?? false
+            return (ns.substring(with: r).uppercased(), back)
         }
     }
     /// s holds the letter or digit x on its own (a digit also as a spoken numeral, "三号门").
     static func says(_ s: String, _ x: String) -> Bool {
-        AddedNumbers.has(#"(?<![A-Za-z0-9])"# + x + #"(?![A-Za-z0-9])"#, s) || Int(x).map { AddedNumbers.values(s).contains($0) } == true
+        AddedNumbers.has(#"(?<![A-Za-z0-9])"# + x + #"(?![A-Za-z0-9])"#, s)
+            || Int(x).map { AddedNumbers.values(s).contains($0) } == true
     }
 
     /// The answer may rule a value out in its own words ("PUT不行", "不要PUT", "而非PUT"): any value or term in a clause
