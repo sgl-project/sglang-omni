@@ -111,8 +111,13 @@ public enum LocalSpeechError: Error, Equatable {
 /// The ASR as the product's speech engine.
 public struct LocalSpeechEngine: StreamingSpeechEngine {
     public let models: LocalModels
+    /// The take's choice at the press: with recognition only its streams run no early clean-up, though a 4B stays attached.
+    public let cleanup: Bool
 
-    public init(models: LocalModels) { self.models = models }
+    public init(models: LocalModels, cleanup: Bool) {
+        self.models = models
+        self.cleanup = cleanup
+    }
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
         let models = self.models
@@ -122,7 +127,7 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
     }
 
     public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
-        LocalStream(models: models)
+        LocalStream(models: models, cleanup: cleanup)
     }
 }
 
@@ -134,13 +139,16 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
 /// add it once partials are marked incomplete end to end).
 final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     let models: LocalModels
+    /// The take may use the clean-up: off, no early draft or part clean-up runs.
+    let cleanup: Bool
     private let live: LiveASRSession
     private let lock = NSLock()
     private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
     private var id = 0  // the models' recording number, set on the queue before any other work of this stream
 
-    init(models: LocalModels) {
+    init(models: LocalModels, cleanup: Bool) {
         self.models = models
+        self.cleanup = cleanup
         live = LiveASRSession(asr: models.asr)  // an early transcript every 4 s
         models.queue.async { [self] in id = models.begin() }
     }
@@ -169,7 +177,7 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     /// J4: cleans an early transcript off the queue's critical path, one at a time; a newer one waits for the next
     /// early transcript. It stops between model calls once the recording finishes.
     private func relay(_ text: String, upto: Int = 0) {
-        guard models.relay.parts || models.relay.earlyPass else { return }
+        guard cleanup, models.relay.parts || models.relay.earlyPass else { return }
         if let strain = LocalEngines.strain() {
             CoreMLDecoder.trace?("stream skip:\(strain.rawValue) upto=\(upto)")
             return

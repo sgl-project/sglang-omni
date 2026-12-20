@@ -869,6 +869,62 @@ struct NegatedChangeTests {
         print("STAGED restore_s", seconds.map { String(format: "%.2f", $0) }, "median", String(format: "%.2f", seconds.sorted()[2]))
     }
 
+    /// P1 on real models: with the 4B warm, a take with recognition only chosen at its press asks for no early draft or
+    /// part clean-up and no final one, over 4 s with two parts; the 4B stays attached, and choosing it again reuses it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func recognitionOnlyRunsNo4BAndKeepsItAttached() async throws {
+        final class Log: @unchecked Sendable { let lock = NSLock(); var lines: [String] = [], asked = 0, states: [LocalReadiness.Model] = [] }
+        let log = Log(), strain = LocalEngines.deviceStrain
+        LocalInstall.register(models: URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!))
+        CoreMLDecoder.trace = { line in log.lock.withLock { log.lines.append(line) } }
+        LocalEngines.deviceStrain = { nil }
+        let parts: @Sendable (String) async -> [[CoreMessage]]? = { _ in
+            log.lock.withLock { log.asked += 1 }
+            return [[CoreMessage(role: "system", content: "Repeat the input."), CoreMessage(role: "user", content: "<input>one</input>")],
+                    [CoreMessage(role: "system", content: "Repeat the input."), CoreMessage(role: "user", content: "<input>two</input>")]]
+        }
+        defer {
+            CoreMLDecoder.trace = nil; LocalEngines.deviceStrain = strain; LocalEngines.earlyParts = nil; LocalEngines.readinessChanged = nil
+            LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
+        }
+        func count(_ prefixes: String...) -> Int { log.lock.withLock { log.lines.filter { l in prefixes.contains { l.hasPrefix($0) } }.count } }
+        var on = AppSettings().speech, off = on
+        on.engine = .local; on.localCleanup = true
+        off.engine = .local; off.localCleanup = false
+        let warm = (try await LocalEngines.shared(on).value.speech as! LocalSpeechEngine).models
+        for _ in 0..<1200 where LocalEngines.readiness.cleanup != .ready { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.cleanup == .ready && warm.clean != nil)
+        let attached = warm.clean
+        // one take of 5 s: its early transcript runs at 4 s, then the final clean-up with the take's choice
+        func take(_ s: AppSettings.Speech) async throws {
+            let early = count("stream asr")
+            LocalEngines.earlyParts = parts  // LocalSwitchCore sets its own
+            let stream = try #require(try await (LocalEngines.speech(s) as! StreamingSpeechEngine).startStreaming(language: "en", terms: []))
+            for _ in 0..<25 {  // 200 ms chunks, each heard before the next, as the recorder sends them
+                try await stream.append(ArraySlice([Float](repeating: 0, count: 3200)))
+                try await warm.run {}
+            }
+            for _ in 0..<600 where count("stream asr") == early { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(count("stream asr") > early, "the early transcript ran")
+            try await warm.run {}  // the relay decides on the queue, right after the early transcript
+            if s.localCleanup { for _ in 0..<600 where log.lock.withLock({ log.asked }) == 0 { try await Task.sleep(nanoseconds: 50_000_000) } }
+            _ = try? await stream.finish()
+            var settings = AppSettings()
+            settings.speech = s
+            _ = try await LocalSwitchCore(base: RoutingCore(), settings: { settings }).process(
+                ProcessRequest(task: "transcribe", text: "one two", mainLanguage: "en", feature: CoreFeature(cleanup: true), provider: CoreProvider(preset: "custom")))
+        }
+        try await take(off)
+        #expect(log.lock.withLock { log.asked } == 0, "no early draft or part clean-up")
+        #expect(count("stream clean", "stream fail", "final clean", "final plain") == 0, "no 4B call")
+        #expect(warm.clean === attached, "the 4B stays attached")
+        LocalEngines.readinessChanged = { r in log.lock.withLock { log.states.append(r.cleanup) } }
+        try await take(on)
+        #expect(log.lock.withLock { log.asked } > 0, "the 4B take relays")
+        #expect((try await LocalEngines.shared(on).value.speech as! LocalSpeechEngine).models === warm && warm.clean === attached)
+        #expect(!log.lock.withLock { log.states }.contains(.loading), "reused, not reloaded")
+    }
+
 }
 
 #endif

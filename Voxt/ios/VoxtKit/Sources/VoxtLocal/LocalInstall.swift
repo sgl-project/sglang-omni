@@ -251,7 +251,7 @@ public enum LocalInstall {
                 CoreMLDecoder.trace?("load failed: \(error)")  // the raw reason; the user sees what to do (PackageProblem)
                 throw error as? LocalEngineError ?? .unavailable("load failed: \(error)")
             }
-            return LocalEngines.Loaded(speech: LocalSpeechEngine(models: models), cleanup: models.clean == nil ? nil : LocalCleanupModel(models: models))
+            return LocalEngines.Loaded(speech: LocalSpeechEngine(models: models, cleanup: s.localCleanup), cleanup: models.clean == nil ? nil : LocalCleanupModel(models: models))
         }
     }
 
