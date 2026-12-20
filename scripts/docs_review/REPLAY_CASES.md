@@ -5,7 +5,7 @@ this repository, one JSON file per pull request. Each case pins the
 revision a human reviewed, the materials that existed when the review was
 written, and what the review found. `python -m scripts.review_docs replay`
 runs the reviewer on every case and reports precision, recall, false
-positives per pull request, cost and latency, in total and per split.
+positives per case, cost and latency, in total and per split.
 
 The case files, their manifest and the baseline records are not in this
 repository, because they hold the benchmark's answers. To run the
@@ -31,6 +31,11 @@ pull requests through `gh`:
   Issue comments and earlier review rounds written before the cutoff are
   the other materials. The round's own comments are labels, never
   materials.
+- The title, the description and every comment are taken as they stood at
+  the cutoff, from GitHub's edit history. A text that was edited later and
+  whose earlier version is no longer available is left out, reported, and
+  the case is tagged `omitted-edited-text`. Without this, an answer edited
+  into an old comment would reach the reviewer.
 - Each top-level comment of the round becomes a candidate defect anchored
   to the commented lines, with the comment text as its note and the
   comment URL as its source.
@@ -45,9 +50,9 @@ Every mined comment starts as `unadjudicated` and a person labels it:
 
 | kind | meaning | scoring |
 | --- | --- | --- |
-| `defect` | the documentation was wrong, unsupported, duplicated, missing a step the recipe needs, or broke a convention the project enforces | a finding on the same file, lines and rule is a true positive; none is a false negative |
+| `defect` | the documentation was wrong, unsupported, duplicated, missing a step the recipe needs, or broke a convention the project enforces | a finding that reports this problem is a true positive; none is a false negative |
 | `nit` | wording, style, ordering or formatting; the content was right and no convention was broken | a finding there counts neither way |
-| `skip` | a question, praise, a process remark, a duplicate of another comment, or anything else | no label; a finding there is a false positive |
+| `skip` | a question, praise, a process remark, a duplicate of another comment, or anything else | not a defect; a finding that raises it is a false positive |
 
 A comment is a defect when its own text asserts one of these:
 
@@ -165,7 +170,20 @@ with `c`.
 unmatched finding: is it the same defect as a labeled one (it then
 counts as caught, which handles a finding on other lines or under another
 rule), a real defect nobody labeled (it is held for human review and
-counts neither way), or not a defect (it stays a false positive)?
+counts neither way), or not a defect (it stays a false positive)? When
+the request fails, or the answer has no verdict or names a label the case
+does not have, the finding is `unjudged`: it keeps its strict status,
+is counted separately and is left out of every agreement figure. Run the
+same command again with the same `--ledger` to ask the judge again
+without paying for the reviews.
+
+The judge must be another model than the reviewer; `replay` stops when
+both files name the same one. `--allow-same-judge-model` overrides this,
+and `replay.md` then says that the verdicts are not independent.
+`replay.md` lists every unjudged finding with its reason and says how many
+of the unmatched findings the judge reached a verdict on, and
+`judge-agreement` reports the same coverage. No judge has been calibrated
+against independent human decisions yet.
 `replay.md` and `evaluation.json` then carry judged figures next to the
 strict ones. The strict figures stay the reference: the judge only moves
 findings that the deterministic file, line and rule match could not
@@ -184,9 +202,11 @@ comparable. Both splits hold reviewed and clean cases.
 A pull request that was used to debug or tune a reviewer is pinned to
 `calibration` whatever its merge date, so the held-out figures stay
 clean: #4381, #4938 and #5081 were used while developing the tool-loop
-reviewer and are calibration cases. `mine` keeps the split a case already
-has, so the pin survives re-mining. Move a pull request before debugging
-on it:
+reviewer and are calibration cases. `mine` keeps the split and the tags a
+case already has, and a new revision takes the split of its pull request,
+so a pin survives re-mining. A pull request with revisions in both splits
+is an error when cases are replayed, rescored or frozen; nothing moves it
+silently. Move a pull request before debugging on it:
 
 ```
 python -m scripts.review_docs split --cases scripts/docs_review/replay_cases \
@@ -194,9 +214,11 @@ python -m scripts.review_docs split --cases scripts/docs_review/replay_cases \
 ```
 
 The calibration split is the **dev set** for regression runs and tuning;
-`held_out` is the **holdout**. Isolation is per pull request: every
-revision of a pull request used in an experiment is dev, so the holdout
-never saw one.
+`held_out` is the **holdout**. Isolation is per pull request: no pull
+request has revisions in both. The holdout is a fixed regression suite,
+not unseen data: reviewers have been evaluated on it, and some of its
+labels started as their findings. A claim about new pull requests needs
+new pull requests.
 
 The 30 pull requests fengxiaohu ran on #5331 (commit c065619ca) are dev
 and tagged `dev30`, with `dev30:<group>` for the problem each probes and
@@ -244,45 +266,82 @@ A run is reproducible from what it records:
   output token limit, reasoning effort, tool rounds and every other
   setting except the API key, and the prompt and policy versions of the
   reviewer that ran.
-- **Matching.** A finding catches a labeled defect when it is on the same
-  file and overlapping lines. The rule it cites is not required, because
-  labelers disagree on rules more often than reviewers miss defects; the
-  share of caught defects reported under the labeled rule is printed as
-  rule agreement, and `--require-rule` restores the strict match. One
-  finding catches at most one defect, and a second finding on a caught
-  defect is not counted again. A finding on a nit counts neither way;
-  every other finding is a false positive until a person reviews it.
-- **Duplicates.** A defect that shows in several places is one label with
-  `additional_anchors`. A finding on any of them catches the defect, and
-  the defect counts once. Anchors belong to one case: the same defect at
-  another revision needs its own label there. A model missing from the
-  supported-model lists is one defect with up to three places: the recipe
-  the pull request adds, the Support status note and the README row.
+- **Matching (`evidence-v2`).** A finding can report a label when it is on
+  the same file and overlapping lines, at the label's primary location or
+  any of its `additional_anchors`, and its claim shares enough wording with
+  the label's note to be about the same problem. Those pairs go through a
+  maximum one-to-one matching, so each defect and each finding count once
+  and the order of labels or findings cannot change the result. The rule a
+  finding cites is not part of the match, because labelers disagree on
+  rules more often than reviewers miss defects; the share of caught defects
+  reported under the labeled rule is printed as rule agreement.
+- **Undecided findings.** Sharing lines is only a candidate. A finding is
+  undecided when it fits several different defects, is on a label's lines but
+  describes something else, or describes a missed defect on other lines. It earns no credit and counts as a
+  false positive until a person decides, and `replay.md` also says what the
+  figures would be if every undecided finding went the reviewer's way. See
+  "Undecided matches" below.
+- **Duplicates.** One underlying defect counts once per reviewed revision.
+  It is one label with a primary location and `additional_anchors`; a hit
+  at any of them is one true positive, and further reports of the same
+  defect add neither true nor false positives. Defects that can be fixed
+  independently stay separate labels even when their lines overlap. Anchors
+  belong to one case: the same defect at another revision needs its own
+  label there. A model missing from the supported-model lists is one defect
+  with up to three places: the recipe the pull request adds, the Support
+  status note and the README row.
 - **Tolerance.** Lines must overlap; the tolerance is 0. Figures at plus or
   minus 5 lines may be reported as an aid and are never the official ones.
-- **Scope (from v1.2).** What counts is whether the pull
-  request caused the problem, not whether the lines are in its diff.
-  Documentation that its code or configuration change made outdated is a
-  defect, also in a file it did not change. A problem that was already
-  there at base and whose cause the pull request did not touch is a `nit`
+- **Scope (from v1.2).** Stale documentation counts in any file, also one
+  the pull request did not touch, when the pull request made the statement
+  wrong. The label sits on the stale text and its note cites the change that
+  caused it. An unrelated problem that was already there at base is a `nit`
   whose note says it predates the pull request, also when the text was
   moved or reformatted; it counts neither way. When base and head do not
   show which of the two it is, the label is a `nit` whose note says
-  pending verification. This rule was adopted for v1.2 by the benchmark
-  owner; the team has not confirmed it yet. The v1 labels in this
-  repository were decided before it.
+  pending verification. The maintainers confirmed this rule and the
+  duplicates rule in the review of #5229.
+- **Visible evidence.** The reviewer reads the repository at the pinned
+  head and nothing else, so a label must be decidable there. A link that
+  only breaks, or only works, because of what the target branch holds is a
+  `nit` whose note says so. `check-visibility` lists the labels to look at.
 - **Failures.** A case whose review failed is incomplete, is left out of
   the figures and is listed with its cause. Report how many cases
   completed next to every figure.
-- **Figures.** Precision, recall and false positives per pull request
-  with Wilson 95% intervals, per split and in total; cost in model
-  requests, wall time and request counts per case. Quote the holdout.
+- **Figures.** Precision and recall with Wilson 95% intervals and false
+  positives per case, per split and in total; cost in budget units, which
+  are answered model requests when `call_cost_cents` is 1, and wall time.
+  Quote the holdout, with the scoring protocol and the number of undecided
+  findings. Figures of different protocols are not comparable.
 - **Judge.** Judged figures, when a judge ran, are reported next to the
   strict ones and never replace them.
-- **Eval gate.** Compare a change with the baseline on the same case
-  files and model settings (`compare`); a change that lowers holdout
-  recall or raises holdout false positives per pull request beyond the
-  intervals is a regression.
+- **Comparing versions.** There is no automatic pass or fail yet. It waits
+  for an independently calibrated judge, an A/A estimate of run-to-run
+  noise, and paired runs on the same holdout cases.
+
+## Undecided matches
+
+Every run writes `matches.json`, which says what became of each finding,
+why, and which labels were candidates, and `undecided.json`, the questions
+left for a person, each with its `ambiguity`: `several_labels`,
+`lines_only` or `wording_only`. Most findings are placed automatically; only these need
+anyone. For each, set `decision` to the id of the label the finding
+reports, or to `none`, and `decided_by` to your name, then
+
+```
+python -m scripts.review_docs rescore --cases scripts/docs_review/replay_cases \
+  --run replay-out --match-decisions undecided.json --output-directory replay-decided
+```
+
+Two findings describe the same problem when fixing one fixes the other.
+Decisions belong to one finding at one head commit, so a file can be kept
+and passed again; rows left blank stay undecided. The file quotes the
+labels, so treat it like the case files. A finding decided as `none`
+then goes through the `findings` worksheet like any other unmatched one.
+
+The wording threshold was set on the dev split only. Do not tune it on the
+holdout. A label note that names the problem in concrete terms (the flag,
+the value, the file) matches by itself; a vague one always needs a person.
 
 ## Running
 
@@ -298,13 +357,17 @@ round of a pull request runs and unchanged reviews are served from cache
 when the directory is reused. `--workers` reviews that many cases in
 parallel.
 
+The limits of the budget file apply to each case by itself, because each
+case has its own ledger. Size them for one case, and multiply by the number
+of cases for a whole run.
+
 The output directory holds `replay.md` (baseline, figures by split, one
 row per case with cost, seconds and model requests), `baseline.json`
 (model, settings except the API key, prompt and policy versions),
 `evaluation.json` (total and per split, with Wilson 95% intervals),
-`cases.json` (per-case results), `dataset.json` (the scored samples in
-the `evaluate` command's format) and a `report.json` and `report.md`
-per case. Revisions missing from the clone are fetched from
+`cases.json` (per-case results), `matches.json` and `undecided.json` (see
+above), `dataset.json` (the scored samples in the `evaluate` command's
+format) and a `report.json` and `report.md` per case. Revisions missing from the clone are fetched from
 `refs/pull/<number>/head` or by sha.
 
 Without `--model-file` every case is incomplete, which checks the cases
@@ -332,6 +395,7 @@ python -m scripts.review_docs freeze --cases scripts/docs_review/replay_cases --
   --annotation-protocol <name> --scoring-protocol <name> --previous-revision <git revision>
 ```
 
+A version name cannot be frozen again with other cases.
 The manifest also names the annotation and scoring protocol the version
 follows, and the version it replaced with the git revision that still
 holds it. Only one version is active: `replay_cases/`.
@@ -351,7 +415,7 @@ dev 124 cases, holdout 69 cases from 63 pull requests. Fingerprint
 the summary of a reference run: `baseline.json` (model, settings, prompt and policy versions,
 matching, spend), `evaluation.json`, `cases.json` and `replay.md`. The
 endpoint URL is redacted and no API key is ever recorded. A new run is
-gated against it with
+set beside it with
 
 ```
 python -m scripts.review_docs compare --run scripts/docs_review/baselines/2026-12-19-main-20-rounds \
@@ -360,22 +424,24 @@ python -m scripts.review_docs compare --run scripts/docs_review/baselines/2026-1
 
 **2026-12-19, main reviewer (#5254), 20 rounds, on v1.** Model
 `deepseek-v4-1-flash-1017-new-eiqjko`, reasoning effort `low`, 8192
-output tokens, prompt `5e5a37e5`, policy `2026-12-14.1`, matching by
-file and lines. 192 of 193 cases completed; #4102 cannot be collected on
+output tokens, prompt `5e5a37e5`, policy `2026-12-14.1`, scored with
+`lines-v1`. 192 of 193 cases completed; #4102 cannot be collected on
 Windows (its 2159 changed paths exceed the command-line limit) and was
 left out.
 
-| split | cases | defects | precision (95% interval) | recall (95% interval) | false positives per PR |
+| split | cases | defects | precision (95% interval) | recall (95% interval) | false positives per case |
 | --- | --- | --- | --- | --- | --- |
 | holdout | 69 | 39 | 0.17 (0.10 to 0.28) | 0.28 (0.17 to 0.44) | 0.78 |
 | dev | 123 | 65 | 0.24 (0.16 to 0.33) | 0.35 (0.25 to 0.48) | 0.60 |
 
-3,711 model requests; median 81 s and p90 122 s per case; 149 of 192
-cases used all 20 rounds. 22 of the 34 caught defects were reported under
+3,711 answered model requests; median 81 s and p90 122 s per case; 149 of
+192 cases had 20 or more. 22 of the 34 caught defects were reported under
 the labeled rule, which is why matching does not require it. The judge,
 the same model as the reviewer, called 74 of the 126 unmatched findings
 real unlabeled defects; its figures are not quoted until people have
 reviewed those findings.
+
+### Scoring a saved run again
 
 To score the same run after labels change, without calling the model:
 
@@ -384,9 +450,29 @@ python -m scripts.review_docs rescore --cases scripts/docs_review/replay_cases \
   --run replay-out --output-directory replay-rescored
 ```
 
+A saved report is scored only against the input it reviewed. Every run
+records a hash of what each case gives the reviewer: the commits, the
+title, the text visible at the cutoff and the paths, but no label, tag or
+scoring setting. `coverage.json` lists
+
+- `fresh_replay_required`: the commits or the visible text changed, so the
+  case is left out until the reviewer runs on it again;
+- `unverified_inputs`: the run is from before this hash existed. Its
+  commits match, but the text cannot be checked. These cases are left out
+  unless `--allow-unverified-inputs` is given, and stay listed;
+- `without_output`: cases the run has no report for.
+
+The new `baseline.json` keeps the run id, the reviewer commit, the model and
+the prompt of the run that called the model, and names the scorer apart, in
+`scoring_protocol`, `scoring_commit_sha` and `scoring_code_sha256`.
 `--latency-from` keeps the latencies of an earlier run for cases a rerun
-served from the ledger cache. `coverage.json` lists the cases the run has
-no output for, which a rescore cannot score.
+served from the ledger cache.
+
+`--scoring lines-v1` gives the matching used before `evidence-v2`: a finding
+catches the first defect label it shares a line with. It depends on the
+order of the labels and credits unrelated findings on the same lines, and
+is kept, unchanged, only to reproduce the figures published with it.
+`--require-rule` on `replay` belongs to it.
 
 Two more commands read results without calling a model. `export-xlsx`
 writes the frozen dataset as a workbook (it needs `openpyxl`), and
