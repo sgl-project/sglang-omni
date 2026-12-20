@@ -31,11 +31,14 @@ public enum LocalInstall {
     }
 
     /// MEM-04: Models/manifest.json (models_manifest.py), kept outside the packages so a package cannot vouch for itself:
-    /// "<part>/<file>" (or "<part>" for a one-file part) -> [bytes, sha256]. nil when there is none (then only the
-    /// shape checks below run, as before). A file that is there but does not read as a manifest throws: ignoring it
-    /// would load packages nothing has checked.
+    /// "<part>/<file>" (or "<part>" for a one-file part) -> [bytes, sha256]. nil only when there is no such file (then
+    /// only the shape checks below run, as before). Anything else that does not read as a manifest (a folder by that
+    /// name, an unreadable file, bad JSON) throws: ignoring it would load packages nothing has checked.
     static func manifest(_ folder: URL) throws -> [String: (Int, String)]? {
-        guard let d = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")) else { return nil }
+        let d: Data
+        do { d = try Data(contentsOf: folder.appendingPathComponent("manifest.json")) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+        catch { throw LocalEngineError.unavailable(manifestDamaged) }
         let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: [Any]]
         let m = j?.compactMapValues { v in v.count == 2 ? (v.first as? Int).flatMap { n in (v.last as? String).map { (n, $0) } } : nil }
         guard let m, m.count == j?.count else { throw LocalEngineError.unavailable(manifestDamaged) }
