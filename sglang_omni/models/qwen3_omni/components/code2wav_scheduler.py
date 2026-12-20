@@ -6,13 +6,17 @@ it decodes, then decodes the ready windows of one length in one replay.
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import itertools
 import json
 import logging
 import queue
 import time
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import TypedDict
 
 import numpy as np
@@ -31,12 +35,16 @@ from sglang_omni.models.qwen3_omni.components.code2wav_cuda_graph import (
     GraphKey,
     GraphKeyStats,
 )
-from sglang_omni.models.qwen3_omni.components.codec_state_pool import CodecStatePool
+from sglang_omni.models.qwen3_omni.components.codec_state_pool import (
+    CodecStatePool,
+    CodecStateSpec,
+)
 from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH, UNIT_FORMAT
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as _emit_event
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.proto import StagePayload
+from sglang_omni.proto.session import SessionIdentity, find_session_operation
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.streaming_vocoder import (
     StreamingVocoderBase,
@@ -44,6 +52,7 @@ from sglang_omni.scheduling.streaming_vocoder import (
 )
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.cuda_staging import PinnedTransferSlot
+from sglang_omni.utils.device import device_guard, resolve_concrete_device
 from sglang_omni.utils.snake_beta import fuse_vocoder_decoder
 
 logger = logging.getLogger(__name__)
@@ -82,7 +91,7 @@ def serial_window_frames(
     """Window lengths the serial walk actually visits, in visit order.
 
     Each decode advances by one chunk while its context grows to the
-    configured cap. A configured ``initial_chunk_frames`` makes the first
+    configured cap. A configured initial_chunk_frames makes the first
     decode advance by less than a chunk, which offsets every window until the
     context saturates, so the walk is replayed here rather than assumed: keys
     derived from the wrong offset miss on exactly the windows that carry
@@ -223,6 +232,10 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
     """Streaming vocoder scheduler. Same inbox/outbox interface as OmniScheduler."""
 
     MAX_PINNED_SLOTS = 32
+    AUDIO_READY_BUDGET_SECONDS = 0.080
+    OPEN_WAIT_BUDGET_SECONDS = 0.100
+    INBOX_ITERATIONS_PER_AUDIO_STEP = 16
+    OPEN_BATCH_BUDGET = 2
 
     def __init__(
         self,
@@ -272,6 +285,16 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         self.pinned_quarantined: list[PinnedTransferSlot] = []
         self.retired_chunks: list[RetiredChunks] = []
         self.max_pinned_slots = self.MAX_PINNED_SLOTS + self.max_replay_rows
+        self.open_inbox: deque[
+            tuple[IncomingMessage, SessionIdentity | None, float]
+        ] = deque()
+        self.open_inbox_lock = Lock()
+        self.open_wakeup_pending = False
+        self.queued_opens: dict[SessionIdentity, int] = {}
+        self.pending_finalizations: dict[str, float] = {}
+        self.inbox_iterations = 0
+        self.prefer_finalization = True
+        self.prefer_open = True
 
     def on_serving_start(self) -> None:
         """Every device op of the serving thread runs on the decode stream."""
@@ -411,6 +434,12 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
                 pass
         else:
             state.chunks.append(codes)
+        if state.ready_since is None and self.ready(state) >= self.window_new_frames(
+            state
+        ):
+            state.ready_since = time.monotonic()
+        else:
+            pass
         if profile is not None:
             self.finish_ingest_profile(request_id, state, profile)
         else:
@@ -532,7 +561,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         keeps its arrival order (0-dim frames bypass the check, as in the
         eager path). One host sync per scan instead of one per frame.
 
-        The producer emits 1-D ``[num_quantizers]`` frames; any other rank
+        The producer emits 1-D [num_quantizers] frames; any other rank
         falls back to the per-frame path rather than stacking into a nested
         truthy list that would silently drop malformed chunks.
         """
@@ -978,6 +1007,10 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
             return self.pending_messages.popleft()
         else:
             pass
+        if self.inbox.empty() and self.open_inbox:
+            return None
+        else:
+            pass
         if earliest_window is not None and self.inbox.empty():
             # note (ratish): with nothing queued, sleep on the launched window rather
             # than hold its audio until the stream's next codes; the next pass sends it.
@@ -992,9 +1025,28 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         else:
             pass
         try:
-            return self.inbox.get(timeout=0.1)
+            message = self.inbox.get(timeout=0.1)
         except queue.Empty:
             return None
+        if self.consume_wakeup(message):
+            return None
+        else:
+            return message
+
+    def get_batch_message(self, *, timeout: float = 0.0) -> IncomingMessage:
+        message = super().get_batch_message(timeout=timeout)
+        while self.consume_wakeup(message):
+            # Do not wait for more batch items when there is control work.
+            message = super().get_batch_message()
+        return message
+
+    def consume_wakeup(self, message: IncomingMessage) -> bool:
+        if message.type != "wakeup":
+            return False
+        else:
+            with self.open_inbox_lock:
+                self.open_wakeup_pending = False
+            return True
 
     def ready(self, state: Code2WavStreamState) -> int:
         return len(state.chunks) - state.emitted
@@ -1022,27 +1074,33 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
                     pass
                 streams.append((request_id, state))
             else:
-                pass
+                state.ready_since = None
         return streams
 
     def has_ready_work(self) -> bool:
         with self.state_lock:
-            return bool(self.ready_streams())
+            return bool(self.pending_finalizations or self.ready_streams())
 
-    def ready_window_group(self) -> list[tuple[str, Code2WavStreamState]]:
-        """The ready windows the next replay decodes: first windows before later ones, then the
-        longest waiting window's length, oldest first."""
-        streams = self.ready_streams()
+    def ready_window_group(
+        self, streams: list[tuple[str, Code2WavStreamState]] | None = None
+    ) -> list[tuple[str, Code2WavStreamState]]:
+        """Group compatible windows around the oldest overdue window or the oldest first window."""
+        if streams is None:
+            streams = self.ready_streams()
+        else:
+            pass
         if not streams:
             return []
         else:
             pass
-        # note (ratish): a first window carries its request's time to first audio, so it goes
-        # ahead of every later window whatever their wait. It replays only with first windows:
-        # those reach the host at once, while a later window leaves after its request's pending
-        # one, and without left context both have one length.
+        deadline_seconds = time.monotonic() - self.AUDIO_READY_BUDGET_SECONDS
         anchor = min(
-            streams, key=lambda stream: (stream[1].emitted > 0, stream[1].ready_since)
+            streams,
+            key=lambda stream: (
+                stream[1].ready_since >= deadline_seconds,
+                stream[1].ready_since >= deadline_seconds and stream[1].emitted > 0,
+                stream[1].ready_since,
+            ),
         )
         window_frames = self.window_length(anchor[1])
         follows_a_window = anchor[1].emitted > 0
@@ -1079,12 +1137,32 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         return group[:rows]
 
     def run_ready_step(self) -> None:
-        """One replay over the ready windows of one length, once the inbox holds nothing more."""
+        """Decode one compatible batch or finish one drained stream."""
         failed: list[str] = []
         with self.state_lock:
+            self.inbox_iterations = 0
+            self.prefer_open = True
             self.reap_retired()
             failed.extend(self.emit_completed_windows())
-            participants = self.ready_window_group()
+            streams = self.ready_streams()
+            ready_request_ids = {request_id for request_id, _ in streams}
+            final_request_id = next(
+                (
+                    request_id
+                    for request_id in self.pending_finalizations
+                    if request_id not in ready_request_ids
+                ),
+                None,
+            )
+            if final_request_id is not None and (
+                self.prefer_finalization or not streams
+            ):
+                self.prefer_finalization = False
+                participants = []
+            else:
+                self.prefer_finalization = True
+                final_request_id = None
+                participants = self.ready_window_group(streams)
             if participants:
                 try:
                     messages = self.decode_windows(participants)
@@ -1100,6 +1178,10 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
                 pass
         for request_id in failed:
             self.cleanup_aborted_request(request_id)
+        if final_request_id is not None:
+            self.finish_deferred_stream(final_request_id)
+        else:
+            pass
 
     def streaming_pending_windows(self) -> list[tuple[str, PendingWindow]]:
         """Launched windows of streaming requests that no abort has claimed, in
@@ -1154,22 +1236,164 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         self.mark_stream_emitted(request_id)
         return [self.stream_chunk_message(request_id, waveform)]
 
-    def finish_windows(self, request_id: str) -> list[OutgoingMessage]:
-        """A finished stream's ready threshold windows decoded alone, then its pending window, in order."""
-        messages: list[OutgoingMessage] = []
-        state = self.stream_states.get(request_id)
-        while state is not None and self.window_ready(state):
-            messages.extend(self.decode_windows([(request_id, state)]))
-        messages.extend(self.drain_pending_window(request_id))
-        return messages
+    def enqueue(self, message: IncomingMessage) -> None:
+        if message.type == "new_request":
+            operation = find_session_operation(message.data.request.metadata)
+            if operation is not None and operation.operation in ("open", "close"):
+                identity = operation.session_identity
+                with self.open_inbox_lock:
+                    if operation.operation == "open":
+                        self.queued_opens[identity] = (
+                            self.queued_opens.get(identity, 0) + 1
+                        )
+                        self.open_inbox.append((message, identity, time.monotonic()))
+                        if not self.open_wakeup_pending:
+                            self.open_wakeup_pending = True
+                            self.inbox.put(
+                                IncomingMessage(request_id="", type="wakeup")
+                            )
+                        else:
+                            pass
+                        return
+                    elif identity in self.queued_opens:
+                        # READ and media require an OPEN ack. An early CLOSE
+                        # follows its queued OPEN, including a timed-out OPEN.
+                        self.open_inbox.append((message, None, time.monotonic()))
+                        return
+                    else:
+                        pass
+            else:
+                pass
+        else:
+            pass
+        self.inbox.put(message)
 
-    def on_stream_done(self, request_id: str) -> list[OutgoingMessage]:
-        messages = self.finish_windows(request_id)
-        messages.extend(super().on_stream_done(request_id))
+    def service_deferred_work(self, loop: asyncio.AbstractEventLoop) -> bool:
+        """Give overdue audio and session operations turns between inbox iterations."""
+        now_seconds = time.monotonic()
+        with self.state_lock:
+            streams = self.ready_streams()
+            ready_times = [
+                state.ready_since
+                for _, state in streams
+                if state.ready_since is not None
+            ]
+            ready_request_ids = {request_id for request_id, _ in streams}
+            ready_times.extend(
+                pending_seconds
+                for request_id, pending_seconds in self.pending_finalizations.items()
+                if request_id not in ready_request_ids
+            )
+            oldest_audio_seconds = min(ready_times, default=None)
+            if oldest_audio_seconds is None:
+                self.inbox_iterations = 0
+            else:
+                self.inbox_iterations += 1
+        with self.open_inbox_lock:
+            oldest_open_seconds = self.open_inbox[0][2] if self.open_inbox else None
+
+        audio_due = oldest_audio_seconds is not None and (
+            now_seconds - oldest_audio_seconds >= self.AUDIO_READY_BUDGET_SECONDS
+            or self.inbox_iterations >= self.INBOX_ITERATIONS_PER_AUDIO_STEP
+        )
+        open_due = oldest_open_seconds is not None and (
+            now_seconds - oldest_open_seconds >= self.OPEN_WAIT_BUDGET_SECONDS
+        )
+        if audio_due and (not open_due or not self.prefer_open):
+            self.run_ready_step()
+            return True
+        elif oldest_open_seconds is None or (
+            not open_due and oldest_audio_seconds is not None
+        ):
+            return False
+        else:
+            self.prefer_open = False
+
+        for _ in range(self.OPEN_BATCH_BUDGET):
+            with self.open_inbox_lock:
+                if not self.open_inbox:
+                    break
+                else:
+                    message, identity, _ = self.open_inbox.popleft()
+                if identity is not None:
+                    remaining = self.queued_opens[identity] - 1
+                    if remaining:
+                        self.queued_opens[identity] = remaining
+                    else:
+                        del self.queued_opens[identity]
+                else:
+                    pass
+            if self.is_aborted(message.request_id):
+                continue
+            else:
+                pass
+            try:
+                self.handle_new_request_batch([message], loop)
+            except Exception as exc:
+                self.emit_error(message.request_id, exc)
+                self.abort(message.request_id)
+        return False
+
+    def finish_deferred_stream(self, request_id: str) -> None:
+        """Send residual audio and the stream result in order."""
+        failed = False
+        with self.state_lock:
+            if self.pending_finalizations.pop(request_id, None) is None:
+                return
+            elif self.is_aborted(request_id):
+                return
+            else:
+                pass
+            try:
+                if request_id in self.stream_payloads:
+                    messages = self.on_stream_done(request_id)
+                    if messages is not None:
+                        self.complete_stream_request(request_id, messages)
+                    else:
+                        pass
+                    return
+                else:
+                    messages = self.on_stream_done_before_payload(request_id)
+                for message in messages:
+                    if not self.is_aborted(request_id):
+                        self.outbox.put(message)
+                    else:
+                        pass
+            except Exception as exc:
+                self.emit_error(request_id, exc)
+                self.abort_state(request_id)
+                failed = True
+        if failed:
+            self.cleanup_aborted_request(request_id)
+        else:
+            pass
+
+    def defer_tail_windows(self, request_id: str) -> bool:
+        state = self.stream_states.get(request_id)
+        if request_id in self.pending_finalizations or (
+            state is not None and self.window_ready(state)
+        ):
+            self.pending_finalizations.setdefault(request_id, time.monotonic())
+            return True
+        else:
+            pass
+        return False
+
+    def on_stream_done(self, request_id: str) -> list[OutgoingMessage] | None:
+        if self.defer_tail_windows(request_id):
+            return None
+        else:
+            pass
+        messages = self.drain_pending_window(request_id)
+        messages.extend(self.finish_stream(request_id))
         return messages
 
     def on_stream_done_before_payload(self, request_id: str) -> list[OutgoingMessage]:
-        messages = self.finish_windows(request_id)
+        if self.defer_tail_windows(request_id):
+            return []
+        else:
+            pass
+        messages = self.drain_pending_window(request_id)
         state = self.stream_states.get(request_id)
         if state is not None:
             waveform = self.decode_delta(request_id, state, is_final=True)
@@ -1181,6 +1405,10 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         else:
             pass
         return messages
+
+    def clear_stream_state(self, request_id: str) -> None:
+        self.pending_finalizations.pop(request_id, None)
+        super().clear_stream_state(request_id)
 
     def release_stream_resources(
         self, request_id: str, state: Code2WavStreamState
@@ -1227,6 +1455,83 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         self.retired_chunks = []
 
 
+def fit_codec_state_slots(
+    spec: CodecStateSpec,
+    *,
+    dtype: torch.dtype,
+    device: torch.device,
+    total_gpu_memory_fraction: float | None,
+    model_footprint_bytes: int,
+    default_slots: int,
+    requested_slots: int,
+    stream_chunk_size: int,
+    max_capture_slots: int,
+) -> int:
+    """Fit serving slots and graph scratch slots within the stage and device budgets."""
+    if total_gpu_memory_fraction is None or device.type == "cpu":
+        logger.warning(
+            f"Code2Wav automatic expansion to {requested_slots} codec state slots "
+            "requires a configured stage gpu_memory_fraction budget on an accelerator device; "
+            f"keeping the default {default_slots} slots on {device}"
+        )
+        return default_slots
+    else:
+        pass
+    free_bytes, total_bytes = torch.get_device_module(device).mem_get_info(device)
+    usable_bytes = max(
+        0,
+        min(
+            free_bytes,
+            int(total_bytes * total_gpu_memory_fraction) - model_footprint_bytes,
+        ),
+    )
+    # note (xiyouzhi): leave half the post-model budget for graph capture or eager activations.
+    available_pool_bytes = usable_bytes // 2
+    available_pool_slots = available_pool_bytes // spec.bytes_per_slot(
+        ring_frames=spec.retained_context + stream_chunk_size, dtype=dtype
+    )
+    # note (xiyouzhi): n serving slots use min(2 * n, n + max_capture_slots) pool slots.
+    fitted_slots = min(
+        requested_slots,
+        max(available_pool_slots // 2, available_pool_slots - max_capture_slots),
+    )
+    if fitted_slots <= default_slots:
+        logger.warning(
+            f"Code2Wav cannot expand to {requested_slots} codec state slots within "
+            f"{available_pool_bytes} bytes; keeping the default {default_slots} slots"
+        )
+        return default_slots
+    elif fitted_slots < requested_slots:
+        logger.warning(
+            f"Code2Wav codec state pool: clamping from {requested_slots} to "
+            f"{fitted_slots} slots within {available_pool_bytes} bytes"
+        )
+    else:
+        pass
+    return fitted_slots
+
+
+def is_capacity_graph_shortfall(runner: Code2WavCudaGraphRunner) -> bool:
+    """Return whether graph build failed or trimmed keys for memory capacity."""
+    capacity_prefixes = (
+        "memory_budget_exceeded:",
+        "capture_failed: OutOfMemoryError:",
+    )
+    if not runner.enabled or runner.disable_reason is not None:
+        reason = runner.disable_reason or ""
+        return reason.startswith(capacity_prefixes)
+    else:
+        tier1 = runner.memory_stats.get("tier1")
+        if isinstance(tier1, dict):
+            tier1_reason = tier1.get("disable_reason")
+            return tier1_reason is None or (
+                isinstance(tier1_reason, str)
+                and tier1_reason.startswith(capacity_prefixes)
+            )
+        else:
+            return True
+
+
 def create_code2wav_scheduler(
     model_path: str,
     *,
@@ -1242,11 +1547,14 @@ def create_code2wav_scheduler(
     total_gpu_memory_fraction: float | None = None,
     fused_snake_activation: bool = True,
     talker_in_process: bool = False,
-    codec_state_slots: int = 0,
+    codec_state_slots: int | None = None,
+    default_codec_state_slots: int = 0,
+    coordinator_max_in_flight: int | None = None,
 ) -> Code2WavScheduler:
-    """Factory: returns Code2WavScheduler."""
-    from sglang_omni.utils.device import resolve_concrete_device
+    """Build the scheduler. A zero default_codec_state_slots leaves bare calls stateless.
 
+    Explicit codec_state_slots bypasses automatic sizing and enables slots only when positive.
+    """
     if enable_cuda_graph and total_gpu_memory_fraction is None:
         raise ValueError(
             "Code2Wav device graph requires gpu_memory_fraction on the code2wav stage"
@@ -1257,10 +1565,52 @@ def create_code2wav_scheduler(
     device = str(concrete_device)
     stream_chunk_size = max(int(stream_chunk_size), 1)
     left_context_size = max(int(left_context_size), 0)
+    max_replay_rows = max(int(max_replay_rows), 1)
     model = load_code2wav_model(model_path, device=device, dtype=dtype)
     if fused_snake_activation:
         replaced = fuse_vocoder_decoder(model.decoder)
         logger.info(f"Code2Wav fused SnakeBeta modules: {replaced}")
+    else:
+        pass
+    if codec_state_slots is not None:
+        serving_slots = requested_slots = codec_state_slots
+    elif default_codec_state_slots > 0 and coordinator_max_in_flight is not None:
+        serving_slots = default_codec_state_slots
+        requested_slots = max(default_codec_state_slots, coordinator_max_in_flight)
+    else:
+        serving_slots = requested_slots = default_codec_state_slots
+    has_slot_codec = serving_slots > 0 and Qwen3OmniIncrementalCodec.supports(model)
+    incremental_codec = Qwen3OmniIncrementalCodec(model) if has_slot_codec else None
+    is_automatic_expansion = (
+        incremental_codec is not None and requested_slots > serving_slots
+    )
+    if enable_cuda_graph or (
+        is_automatic_expansion
+        and total_gpu_memory_fraction is not None
+        and concrete_device.type != "cpu"
+    ):
+        model_footprint_bytes = sum(
+            tensor.nbytes
+            for tensor in itertools.chain(model.parameters(), model.buffers())
+        )
+    else:
+        model_footprint_bytes = 0
+    if incremental_codec is not None and is_automatic_expansion:
+        serving_slots = fit_codec_state_slots(
+            incremental_codec.spec,
+            dtype=model.dtype,
+            device=concrete_device,
+            total_gpu_memory_fraction=total_gpu_memory_fraction,
+            model_footprint_bytes=model_footprint_bytes,
+            default_slots=serving_slots,
+            requested_slots=requested_slots,
+            stream_chunk_size=stream_chunk_size,
+            max_capture_slots=max_replay_rows if enable_cuda_graph else 0,
+        )
+    elif serving_slots > 0 and not has_slot_codec:
+        logger.info(
+            "Code2Wav incremental decode off: it needs the fused channels-last code2wav"
+        )
     else:
         pass
     decode_stream: torch.Stream | None = None
@@ -1275,88 +1625,150 @@ def create_code2wav_scheduler(
         )
     else:
         pass
-    incremental_codec = None
-    codec_pool = None
-    pool_bytes = 0
-    # note (ratish): each row of a slot decode holds its own slot, so no slot graph or capture
-    # scratch slot needs more rows than there are slots.
-    slot_replay_rows = min(max(int(max_replay_rows), 1), codec_state_slots)
-    if codec_state_slots > 0 and Qwen3OmniIncrementalCodec.supports(model):
-        incremental_codec = Qwen3OmniIncrementalCodec(model)
-        codec_pool = CodecStatePool(
-            incremental_codec.spec,
-            num_slots=codec_state_slots,
-            capture_slots=slot_replay_rows if enable_cuda_graph else 0,
-            ring_frames=incremental_codec.spec.retained_context + stream_chunk_size,
-            device=concrete_device,
-            dtype=model.dtype,
+    can_rollback_expansion = (
+        has_slot_codec
+        and is_automatic_expansion
+        and serving_slots > default_codec_state_slots
+    )
+    pool_slots = serving_slots
+    can_try_midpoint = can_rollback_expansion
+    while True:
+        is_expanded_attempt = (
+            can_rollback_expansion and pool_slots > default_codec_state_slots
         )
-        pool_bytes = codec_pool.bytes_per_slot * (
-            codec_pool.num_slots + len(codec_pool.scratch_slots)
+        codec_pool = None
+        cuda_graph_runner = None
+        pool_bytes = 0
+        is_capacity_shortfall = False
+        # note (ratish): each replay row holds a slot, so there cannot be more rows than slots.
+        slot_replay_rows = min(max_replay_rows, pool_slots)
+        try:
+            if incremental_codec is not None:
+                codec_pool = CodecStatePool(
+                    incremental_codec.spec,
+                    num_slots=pool_slots,
+                    capture_slots=slot_replay_rows if enable_cuda_graph else 0,
+                    ring_frames=incremental_codec.spec.retained_context
+                    + stream_chunk_size,
+                    device=concrete_device,
+                    dtype=model.dtype,
+                )
+                pool_bytes = codec_pool.bytes_per_slot * (
+                    codec_pool.num_slots + len(codec_pool.scratch_slots)
+                )
+            else:
+                pass
+            if enable_cuda_graph:
+                # note (ratish): with slots, stateless windows serve only slotless or short streams.
+                graph_keys = window_graph_keys(
+                    stream_chunk_size,
+                    left_context_size,
+                    max_replay_rows if codec_pool is None else 1,
+                    initial_codec_chunk_frames,
+                )
+                # note (ratish): the lengths the threshold keys miss are exactly the final windows.
+                final_window_keys = tuple(
+                    graph_key
+                    for graph_key in (
+                        GraphKey(batch_size=1, frames=frames)
+                        for frames in range(
+                            1, left_context_size + stream_chunk_size + 1
+                        )
+                    )
+                    if graph_key not in graph_keys
+                )
+                if codec_pool is not None:
+                    graph_keys += incremental_graph_keys(
+                        stream_chunk_size, slot_replay_rows, initial_codec_chunk_frames
+                    )
+                    # note (ratish): a stream with a slot ends on fewer new frames than a window.
+                    final_window_keys += tuple(
+                        GraphKey(batch_size=1, frames=frames, decode="next")
+                        for frames in range(1, stream_chunk_size)
+                    )
+                else:
+                    pass
+                cuda_graph_runner = Code2WavCudaGraphRunner.build(
+                    model,
+                    device=concrete_device,
+                    num_quantizers=int(model.config.num_quantizers),
+                    total_gpu_memory_fraction=total_gpu_memory_fraction,
+                    graph_keys=graph_keys,
+                    best_effort_keys=final_window_keys,
+                    model_footprint_bytes=pool_bytes + model_footprint_bytes,
+                    decode_stream=decode_stream,
+                    incremental_codec=incremental_codec,
+                    codec_pool=codec_pool,
+                )
+            else:
+                pass
+        except RuntimeError as exc:
+            if not is_expanded_attempt:
+                raise
+            else:
+                is_capacity_shortfall = isinstance(exc, torch.OutOfMemoryError)
+                rollback_reason = f"failed allocation or capture ({exc})"
+        else:
+            if not is_expanded_attempt or not enable_cuda_graph:
+                break
+            else:
+                pass
+            assert cuda_graph_runner is not None
+            # note (xiyouzhi): expanded keys include every default key, and build counters can include retries.
+            requested_graph_keys = graph_keys + final_window_keys
+            if (
+                not cuda_graph_runner.enabled
+                or cuda_graph_runner.disable_reason is not None
+            ):
+                coverage = cuda_graph_runner.disable_reason or "runner disabled"
+            elif all(
+                graph_key in cuda_graph_runner.graphs
+                for graph_key in requested_graph_keys
+            ):
+                break
+            else:
+                coverage = f"published {len(cuda_graph_runner.graphs)}/{len(requested_graph_keys)} exact graphs"
+            is_capacity_shortfall = is_capacity_graph_shortfall(cuda_graph_runner)
+            rollback_reason = f"reduced CUDA graph coverage ({coverage})"
+        if is_capacity_shortfall and can_try_midpoint:
+            midpoint_slots = (
+                default_codec_state_slots
+                + (pool_slots - default_codec_state_slots) // 2
+            )
+            can_try_midpoint = False
+            next_pool_slots = (
+                midpoint_slots
+                if midpoint_slots > default_codec_state_slots
+                else default_codec_state_slots
+            )
+        else:
+            next_pool_slots = default_codec_state_slots
+        action = (
+            "retrying"
+            if next_pool_slots > default_codec_state_slots
+            else "rolling back"
         )
+        logger.warning(
+            f"Code2Wav expanding to {pool_slots} codec state slots {rollback_reason}; "
+            f"{action} to {next_pool_slots} slots"
+        )
+        del cuda_graph_runner, codec_pool
+        gc.collect()
+        with device_guard(concrete_device):
+            torch.get_device_module(concrete_device).empty_cache()
+        pool_slots = next_pool_slots
+    if codec_pool is not None:
         logger.info(
             f"Code2Wav incremental decode: {codec_pool.num_slots} codec state slots, "
             f"{codec_pool.bytes_per_slot / 2**20:.2f} MiB each, {pool_bytes / 2**20:.1f} MiB"
         )
-    elif codec_state_slots > 0:
-        logger.info(
-            "Code2Wav incremental decode off: it needs the fused channels-last code2wav"
-        )
     else:
         pass
-    cuda_graph_runner = None
-    if enable_cuda_graph:
-        # note (ratish): with slots, stateless windows serve only slotless or short streams.
-        graph_keys = window_graph_keys(
-            stream_chunk_size,
-            left_context_size,
-            max(int(max_replay_rows), 1) if codec_pool is None else 1,
-            initial_codec_chunk_frames,
+    if cuda_graph_runner is not None:
+        graph_stats = json.dumps(
+            cuda_graph_runner.stats(), sort_keys=True, separators=(",", ":")
         )
-        # note (ratish): every length up to a full window is a threshold window or the
-        # last window of some stream length, so the lengths the threshold keys miss
-        # are exactly the final windows.
-        final_window_keys = tuple(
-            key
-            for key in (
-                GraphKey(batch_size=1, frames=frames)
-                for frames in range(1, left_context_size + stream_chunk_size + 1)
-            )
-            if key not in graph_keys
-        )
-        if codec_pool is not None:
-            graph_keys += incremental_graph_keys(
-                stream_chunk_size, slot_replay_rows, initial_codec_chunk_frames
-            )
-            # note (ratish): a stream with a slot ends on fewer new frames than a window.
-            final_window_keys += tuple(
-                GraphKey(batch_size=1, frames=frames, decode="next")
-                for frames in range(1, stream_chunk_size)
-            )
-        else:
-            pass
-        cuda_graph_runner = Code2WavCudaGraphRunner.build(
-            model,
-            device=concrete_device,
-            num_quantizers=int(model.config.num_quantizers),
-            total_gpu_memory_fraction=total_gpu_memory_fraction,
-            graph_keys=graph_keys,
-            best_effort_keys=final_window_keys,
-            model_footprint_bytes=pool_bytes
-            + sum(
-                tensor.nbytes
-                for tensor in itertools.chain(model.parameters(), model.buffers())
-            ),
-            decode_stream=decode_stream,
-            incremental_codec=incremental_codec,
-            codec_pool=codec_pool,
-        )
-        logger.info(
-            "Code2Wav device graph startup stats=%s",
-            json.dumps(
-                cuda_graph_runner.stats(), sort_keys=True, separators=(",", ":")
-            ),
-        )
+        logger.info(f"Code2Wav device graph startup stats={graph_stats}")
     else:
         pass
     return Code2WavScheduler(

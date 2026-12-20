@@ -17,7 +17,7 @@ def make_model_config(
 
 
 class TestApplyOmniQuantizationAdapters:
-    """Tests for ``model_worker._apply_omni_quantization_adapters``."""
+    """Tests for model_worker._apply_omni_quantization_adapters."""
 
     def test_auto_round_triggers_stage_normalization(self) -> None:
         from sglang_omni.model_runner import model_worker
@@ -56,3 +56,21 @@ class TestApplyOmniQuantizationAdapters:
 
         # Must not raise.
         model_worker.apply_omni_quantization_adapters(model_config)
+
+    def test_awq_minicpmo_talker_rewrites_exclusion(self) -> None:
+        from sglang_omni.model_runner import model_worker
+
+        quant_config = {
+            "quant_method": "awq",
+            "modules_to_not_convert": ["tts", "lm_head"],
+        }
+        model_config = make_model_config("MiniCPMOTalkerForCausalLM", quant_config)
+
+        model_worker.apply_omni_quantization_adapters(model_config)
+
+        # The stage-root rewrite runs at the adapter entry, whatever the quant
+        # method, so the talker's checkpoint-prefix exclusion names its runtime
+        # stripped model. decoder root when SGLang builds the AWQ layer
+        # dispatch (#4665).
+        assert quant_config["modules_to_not_convert"] == ["model", "lm_head"]
+        assert quant_config["quant_method"] == "awq"

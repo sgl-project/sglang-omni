@@ -48,7 +48,6 @@ class ByteTokenizer:
 def make_req_data(
     *,
     stream: bool = True,
-    inflight_middle_chunks: int = 0,
     finished: bool = False,
     language: str | None = "en",
 ) -> Any:
@@ -61,10 +60,7 @@ def make_req_data(
         ),
         data={},
     )
-    req = SimpleNamespace(
-        inflight_middle_chunks=inflight_middle_chunks,
-        finished=lambda: finished,
-    )
+    req = SimpleNamespace(finished=lambda: finished)
     return SimpleNamespace(
         req=req,
         stage_payload=stage_payload,
@@ -161,16 +157,12 @@ def test_qwen3_asr_auto_language_stream_flushes_transcript_tail() -> None:
     assert [message.data["text"] for message in messages] == ["B"]
 
 
-def test_qwen3_asr_stream_gates_prefill_and_non_streaming_requests() -> None:
+def test_qwen3_asr_stream_gates_non_streaming_requests() -> None:
     builder = make_builder({1: b"A"})
-    prefill_data = make_req_data(inflight_middle_chunks=1, language=None)
     non_stream_data = make_req_data(stream=False, language=None)
 
-    assert builder("prefill", prefill_data, make_req_output(1)) == []
     assert builder("non-stream", non_stream_data, make_req_output(1)) == []
-    assert not hasattr(prefill_data.req, "_qwen3_asr_stream_pending_ids")
     assert not hasattr(non_stream_data.req, "_qwen3_asr_stream_pending_ids")
-    assert not hasattr(prefill_data.req, "_qwen3_asr_stream_marker_match_len")
     assert not hasattr(non_stream_data.req, "_qwen3_asr_stream_marker_match_len")
 
 

@@ -8,6 +8,7 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.platforms.rocm import RocmDeviceMixin
 
 from sglang_omni.platforms.interface import (
+    AttentionDefaults,
     OmniPlatform,
     RMSNormKernel,
     build_cuda_compatible_stage_process_env,
@@ -23,13 +24,17 @@ else:
     pass
 
 
+CONSUMER_RDNA_GCN_ARCH_PREFIXES = ("gfx11", "gfx120")
+
+
 class ROCMOmniPlatform(RocmDeviceMixin, OmniPlatform):
     """ROCm policy with PyTorch's CUDA-compatible HIP device surface."""
 
     def _get_device_graph_backend(self) -> DeviceGraphBackend:
         from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend
 
-        return CudaDeviceGraphBackend()
+        # note (shawnka1zhang): PyTorch builds before 2.11 lack the InferenceMode(false) guard around CUDA/HIP RNG-state allocation in capture_begin; drop this once ROCm moves past PyTorch 2.10.
+        return CudaDeviceGraphBackend(opens_outside_inference_mode=True)
 
     def get_stage_process_env(
         self,
@@ -93,3 +98,17 @@ class ROCMOmniPlatform(RocmDeviceMixin, OmniPlatform):
 
     def enable_code2wav_graph(self) -> bool:
         return False
+
+    def get_attention_defaults(self, gpu_id: int) -> AttentionDefaults:
+        # note (shawnka1zhang): SGLang 0.5.23 AITER fails on consumer RDNA (including
+        # multimodal encoders) and Lean decode overflows 64 KB LDS.
+        if torch.cuda.get_device_properties(gpu_id).gcnArchName.startswith(
+            CONSUMER_RDNA_GCN_ARCH_PREFIXES
+        ):
+            return {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            }
+        else:
+            return {}

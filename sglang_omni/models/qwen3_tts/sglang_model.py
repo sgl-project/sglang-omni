@@ -11,15 +11,7 @@ import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import (
-    TYPE_CHECKING,
-    Iterable,
-    Literal,
-    Optional,
-    Tuple,
-    TypeAlias,
-    TypedDict,
-)
+from typing import TYPE_CHECKING, Iterable, Literal, TypeAlias, TypedDict
 
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend
@@ -29,11 +21,11 @@ from sglang.srt.layers.linear import RowParallelLinear
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.unquant import get_bf16_gemm_backend
 from sglang.srt.layers.sampler import multinomial_with_seed
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
 from sglang.srt.runtime_context import get_context, get_exec, get_parallel, get_schedule
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils import add_prefix
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 from torch import nn
 
 from sglang_omni.models.qwen3_omni.components.talker import (  # noqa: E501
@@ -285,7 +277,7 @@ class PredictorDecodeGraph:
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         live = layer0_codes.shape[0]
         if live > self.batch_size:
             raise ValueError(
@@ -337,7 +329,6 @@ class Qwen3TTSTalkerDecoderLayer(nn.Module):
             attention_bias=config.attention_bias,
             config=config,
             prefix=add_prefix("self_attn", prefix),
-            dual_chunk_attention_config=None,
             alt_stream=None,
         )
         self.mlp = Qwen3OmniMoeTalkerDenseMLP(
@@ -355,7 +346,7 @@ class Qwen3TTSTalkerDecoderLayer(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-        residual: Optional[torch.Tensor],
+        residual: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if residual is None:
             residual = hidden_states
@@ -416,7 +407,7 @@ class Qwen3TTSTalkerTextModel(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if forward_batch.forward_mode.is_decode():
             hidden_states = self.decode_feedback_embedding(input_ids)
@@ -1363,7 +1354,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         input_embeds_are_projected: bool = False,
         omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
@@ -1407,7 +1398,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if layer0_codes.ndim == 1:
             layer0_codes = layer0_codes.unsqueeze(1)
         else:
@@ -1678,7 +1669,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         # layer0_codes is an embedding index, so the capture stream waits here.
         capture_stream.wait_stream(current_stream)
 
-        def run_once() -> Tuple[torch.Tensor, torch.Tensor]:
+        def run_once() -> tuple[torch.Tensor, torch.Tensor]:
             return self.code_predictor_forward_incremental(
                 graph.layer0_codes,
                 graph.talker_hidden,
@@ -1694,7 +1685,6 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             # context restores it.
             with (
                 module.device(device),
-                current_platform.graph_capture_attention(),
                 self.predictor_graph_capture_state(bucket_size, signature),
                 module.stream(capture_stream),
             ):
@@ -1735,7 +1725,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None,
-    ) -> Tuple[torch.Tensor, torch.Tensor] | None:
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
         if self.predictor_graph_enabled is None:
             self.predictor_graph_enabled = self.resolve_predictor_graph_enabled()
         else:
@@ -1833,7 +1823,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
         semantic_positions: torch.Tensor | None = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if layer0_codes.ndim == 1:
             layer0_codes = layer0_codes.unsqueeze(1)
         else:
@@ -2391,7 +2381,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         )
         if use_fused_addmm:
             residual_2d = residual.reshape(attn_input.shape[0], weight.shape[0])
-            # Note (Jun Liu): The caller replaces ``residual`` immediately after
+            # Note (Jun Liu): The caller replaces residual immediately after
             # this call. Reuse its storage so addmm's beta term needs no copy.
             torch.addmm(
                 residual_2d,
@@ -2505,7 +2495,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             )
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         params_dict = self.cached_params_dict
         stacked_params = [
             (".qkv_proj", ".q_proj", "q"),

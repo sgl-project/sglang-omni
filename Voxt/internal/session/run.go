@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +52,7 @@ type run struct {
 	cleanupAttempt          uint64
 	cleanupWorkerRunning    bool
 	cleanupCandidate        *cleanupOutput
+	cleanupFallback         *cleanupOutput // delivered at the deadline when no candidate came
 	cleanupOutput           cleanupOutput
 	// think is the level the requests ask with: StartRequest.Thinking,
 	// then Rethink's (guarded by m.mu).
@@ -75,6 +74,7 @@ type run struct {
 	own          Snapshot
 
 	svc         Services
+	usedLLM     atomic.Bool // a language model was asked (set by the chat paths)
 	terms       []store.Term
 	snippets    []snippet.Snippet
 	speechHints []string
@@ -213,21 +213,37 @@ func (r *run) firstState() State {
 	return Recording
 }
 
+// Continue keeps the card's answer target but reads where the user continued.
+func (r *run) selectionSource() proto.App {
+	if r.req.SelectionSource.PID != 0 {
+		return r.req.SelectionSource
+	}
+	return r.req.Target
+}
+
 // canSelect says whether the session reads the selection: Translate and
 // Rewrite with a selector (a Rewrite follow-up too: the user may have
-// selected more text since, #3816), not a try, in an app that is not
-// VoxtNew.
+// selected more text since, #3816), and a task, which takes it along as
+// its context; not a try, in an app that is not VoxtNew.
 func (r *run) canSelect() bool {
 	cfg := r.m.cfg
-	t := r.req.Target
+	t := r.selectionSource()
 	return cfg.Select != nil && !r.req.Try && t.PID != 0 && (cfg.Self == 0 || t.PID != cfg.Self) &&
-		(r.req.Kind == store.KindTranslate || r.req.Kind == store.KindRewrite)
+		(r.req.Kind == store.KindTranslate || r.req.Kind == store.KindRewrite || r.req.Task)
 }
 
 // main is the session's goroutine: the selection, recording,
 // recognition, composition, delivery, history.
 func (r *run) main() {
-	defer r.cancel()
+	defer func() {
+		r.cancel()
+		r.m.mu.Lock()
+		ended := r.ended
+		r.m.mu.Unlock()
+		if !ended {
+			r.discardPCM()
+		}
+	}()
 	kind := r.req.Kind
 	switch kind {
 	case store.KindTranscribe, store.KindTranslate, store.KindRewrite:
@@ -286,6 +302,8 @@ func (r *run) main() {
 			r.previewClip()
 			selDone <- sel
 		}()
+	case r.req.Task && r.canSelect():
+		selDone, listened = r.taskSelection() // run_selection.go
 	}
 
 	raw, ok := r.listen()
@@ -301,6 +319,9 @@ func (r *run) main() {
 	text := r.spoken(raw)
 	switch kind {
 	case store.KindTranscribe:
+		if _, ok := r.awaitSelection(selDone); !ok { // a task's is in the snapshot before it ends
+			return
+		}
 		if !r.insertSnippet(text) {
 			if r.init.split && !r.awaitCleanupReadiness() {
 				if r.ctx.Err() != nil || r.cancelled.Load() {
@@ -314,14 +335,9 @@ func (r *run) main() {
 	case store.KindTranslate:
 		r.write(text, "")
 	case store.KindRewrite:
-		sel := ""
-		if selDone != nil {
-			select {
-			case sel = <-selDone:
-			case <-r.ctx.Done():
-				r.endCancelled(nil)
-				return
-			}
+		sel, ok := r.awaitSelection(selDone)
+		if !ok {
+			return
 		}
 		r.write(text, sel)
 	}
@@ -336,14 +352,14 @@ type finishOpts struct {
 	replace bool
 }
 
-// finish delivers result (unless it is a try or empty; a note's is
+// finish delivers result (unless it is a try, a task or empty; a note's is
 // saved), keeps the history entry and ends the session.
 func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 	cfg := r.m.cfg
 	var dres deliver.Result
 	noted := false
 	switch {
-	case result == "" || r.req.Try:
+	case result == "" || r.req.Try || r.req.Task:
 	case r.req.Note:
 		if err := r.saveNote(result); err != nil {
 			r.logf("error", "note not saved, the card shows it: %v", err)
@@ -413,7 +429,7 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		// A text that did not go in shows in the card only when it must (a
 		// forced card, an unsaved note, Rewrite's follow-ups) or the
 		// feature's card is on; else the app copies it and says so.
-		s.Card = result != "" && !r.req.Try && !dres.Inserted && !noted &&
+		s.Card = result != "" && !r.req.Try && !r.req.Task && !dres.Inserted && !noted &&
 			(o.card != "" || r.req.Note || r.req.Kind == store.KindRewrite || r.settings.Features.ShowsCard(string(r.req.Kind)))
 		s.Delivery = dres.Reason
 		s.Timings.Deliver, s.Timings.Total = dres.Elapsed, total
@@ -436,7 +452,7 @@ func (r *run) endFailed(p *Problem, stream asr.Stream, more ...func(*Snapshot)) 
 	r.cancel()
 	r.logf("warning", "failed: %s: %v", p.Code, p.Err)
 	total := r.now().Sub(r.m.snapshot(r).StartedAt)
-	audio := asr.Duration(r.pcm.bytes(), asr.SampleRate)
+	audio := pcmDuration(r.pcm.size())
 	r.m.end(r, Failed, func(s *Snapshot) {
 		s.Problem = p
 		s.Timings.Total = total
@@ -460,7 +476,7 @@ func (r *run) endCancelled(stream asr.Stream) {
 	}
 	r.logf("info", "cancelled")
 	total := r.now().Sub(r.m.snapshot(r).StartedAt)
-	audio := asr.Duration(r.pcm.bytes(), asr.SampleRate)
+	audio := pcmDuration(r.pcm.size())
 	r.m.end(r, Cancelled, func(s *Snapshot) {
 		s.Timings.Total = total
 		s.Timings.Audio = audio
@@ -482,7 +498,7 @@ func (r *run) asrProblem(err error) *Problem {
 
 func (r *run) ctxErr(ctx context.Context) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return &asr.Error{Kind: asr.KindTimeout, Detail: fmt.Sprintf("no result within %v (%v of audio)", r.asrLimit, asr.Duration(r.pcm.bytes(), asr.SampleRate).Round(time.Second)), Retryable: true}
+		return &asr.Error{Kind: asr.KindTimeout, Detail: fmt.Sprintf("no result within %v (%v of audio)", r.asrLimit, pcmDuration(r.pcm.size()).Round(time.Second)), Retryable: true}
 	}
 	return &asr.Error{Kind: asr.KindCancelled, Detail: "cancelled"}
 }
@@ -519,7 +535,7 @@ func (r *run) keep(s Snapshot, status store.Status) {
 	if r.req.Kind == store.KindRewrite {
 		e.PromptText, e.RawText = s.Raw, "" // the spoken instruction
 	}
-	if s.Timings.LLM == 0 {
+	if !r.usedLLM.Load() {
 		e.LLMProvider, e.LLMModel = "", ""
 	}
 	if r.req.Text != nil || s.Timings.Audio == 0 {
@@ -545,16 +561,13 @@ func (r *run) keep(s Snapshot, status store.Status) {
 	}
 	if s.Recording {
 		name := r.id + ".wav"
-		dir := cfg.History.AudioDir()
-		if err := os.MkdirAll(dir, 0o755); err == nil {
-			if err := os.WriteFile(filepath.Join(dir, name), asr.WAV(r.pcm.bytes(), asr.SampleRate), 0o644); err == nil {
-				e.Audio = name
-				if !r.settings.Privacy.KeepAudio {
-					e.AudioUntil = r.now().Add(cfg.AudioRetention)
-					r.logf("info", "the recording is kept until %s, for Retry", e.AudioUntil.Format(time.DateTime))
-				}
-			} else {
-				r.logf("warning", "keeping the recording: %v", err)
+		if err := r.pcm.saveWAV(cfg.History.AudioDir(), name); err != nil {
+			r.logf("warning", "keeping the recording: %v", err)
+		} else {
+			e.Audio = name
+			if !r.settings.Privacy.KeepAudio {
+				e.AudioUntil = r.now().Add(cfg.AudioRetention)
+				r.logf("info", "the recording is kept until %s, for Retry", e.AudioUntil.Format(time.DateTime))
 			}
 		}
 	}
@@ -574,17 +587,6 @@ func (r *run) inHistory(status store.Status) bool {
 		return false
 	}
 	return !(r.req.Note && status == store.StatusDone && !r.recognitionFailed)
-}
-
-// keepsRecording reports whether the session's history entry keeps the
-// recording: the settings keep recordings, recognition failed, or the
-// user cancelled (for a while: Config.AudioRetention), so Retry can
-// recover it.
-func (r *run) keepsRecording(status store.Status) bool {
-	if !r.inHistory(status) || r.req.Text != nil || len(r.pcm.bytes()) == 0 {
-		return false
-	}
-	return r.settings.Privacy.KeepAudio || r.recognitionFailed || r.cancelled.Load()
 }
 
 func isHelperErr(err error) bool { return errors.Is(err, core.ErrHelper) }

@@ -388,7 +388,7 @@ def test_chat_media_follows_the_server_media_policy(
             assert url == reference
         else:
             # Native's video loader reads the handed reference back to the file.
-            from sglang.srt.utils.common import get_video_bytes
+            from sglang.srt.multimodal.media_io import get_video_bytes
 
             assert get_video_bytes(url) == (allowed / outcome).read_bytes()
 

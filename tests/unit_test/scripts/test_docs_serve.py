@@ -41,9 +41,9 @@ def test_docs_preview_from_another_directory(
         text=True,
         check=False,
     )
-    expected_targets = [f"clean:{docs_directory}"]
+    expected_targets = [f"clean:{docs_directory.as_posix()}"]
     if clean_exit_code == 0:
-        expected_targets.append(f"serve:{docs_directory}:8081")
+        expected_targets.append(f"serve:{docs_directory.as_posix()}:8081")
         assert completed.returncode == 0, completed.stderr
     else:
         assert completed.returncode != 0
