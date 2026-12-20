@@ -232,6 +232,31 @@ struct KeyboardAndHost {
         #expect(k.input.typed == ["For the first field.", " Second field."])
     }
 
+    /// The app's main thread stalls past its heartbeat mid-recording (a model load): the keyboard shows off. The beats
+    /// come back, the user taps done, and the answer for that recording is offered, not dropped as late.
+    @Test func anAnswerAfterAStalledHeartbeatIsOffered() async throws {
+        let k = await KeyboardAndHost()
+        k.core.answer = ProcessResult(text: "After the stall.", latencyMillis: 1)
+        k.keyboard.press()
+        k.host.handleCommand()
+        await waitUntil { k.session.state == .recording }
+        k.keyboard.refresh()
+        var state = try #require(k.channel.state())
+        state.aliveUntil = Date().addingTimeInterval(-7)
+        try k.channel.publish(state)
+        k.keyboard.refresh()
+        #expect(k.keyboard.status == .off)
+        state.aliveUntil = Date().addingTimeInterval(6)
+        try k.channel.publish(state)
+        k.keyboard.refresh()
+        #expect(k.keyboard.isRecording)
+        k.keyboard.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        k.keyboard.refresh()
+        #expect(k.keyboard.recoveryText == "After the stall.", "\(k.keyboard.events.map(\.kind))")
+    }
+
     /// APP-02 the app process is rebuilt mid-recording: the keyboard stops showing a recording, says to open Voxt,
     /// and once the new process is on, the next dictation types once and the cut one never.
     @Test func theKeyboardRecoversWhenTheAppProcessIsRebuilt() async throws {

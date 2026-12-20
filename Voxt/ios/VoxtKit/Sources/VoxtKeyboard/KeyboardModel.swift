@@ -823,7 +823,10 @@ public final class KeyboardModel: ObservableObject {
                                                                 "off": state.offReason?.rawValue ?? NSNull()])
             }
             if saved != nil { saved = nil }
-            if working != nil { retire() }  // the session it went to is off or gone
+            // Not retired: an app that only stalled (a model load) may still answer, and that answer is offered.
+            if let working { _ = channel.takePendingRequest(working) }
+            working = nil
+            workingSession = nil
             stage = nil
             awaitingStop = nil
             recordingDocumentID = nil
