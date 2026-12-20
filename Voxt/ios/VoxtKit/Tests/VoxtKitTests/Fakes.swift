@@ -1,5 +1,6 @@
 import Foundation
 import VoxtBridge
+import VoxtKeyboard
 @testable import VoxtKit
 
 final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
@@ -74,10 +75,10 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     var holdError: Error?
     private(set) var heldCount = 0
     private(set) var releases = 0
-    private var lost: (@Sendable () -> Void)?
+    private var lost: (@Sendable (Error?) -> Void)?
     var isHeld: Bool { heldCount > releases }
 
-    func hold(onLost: @escaping @Sendable () -> Void) async throws {
+    func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {
         if let holdError {
             throw holdError
         }
@@ -87,9 +88,9 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
 
     func release() { releases += 1 }
 
-    func loseMicrophone() {
+    func loseMicrophone(_ error: Error? = nil) {
         let cb = lock.withLock { lost }
-        cb?()
+        cb?(error)
     }
 }
 
@@ -209,6 +210,15 @@ func waitUntil(_ done: () -> Bool) async {
     }
 }
 
+/// Waits for done() however long a busy machine takes: there is no deadline to miss, and the suite's
+/// time limit bounds a run where it never holds. The 1 ms pause only keeps the loop from spinning.
+@MainActor
+func eventually(_ done: () -> Bool) async {
+    while !done() && !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
 /// Waits in real time, for the timers (heartbeat, polling).
 @MainActor
 func waitUntil(seconds: Double, _ done: () -> Bool) async {
@@ -242,5 +252,31 @@ final class MemoryKeyStore: KeyStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         keys[account] = key?.isEmpty == false ? key : nil
+    }
+}
+
+extension DictationCommand {
+    /// The command without its request, a UUID the keyboard makes at random.
+    var unnamed: DictationCommand { DictationCommand(id: id, action: action, feature: feature, take: take) }
+}
+
+extension KeyboardModel {
+    /// For stubs that play the app: the press and the Finish tap a user makes, so the answer published next can name
+    /// this keyboard's own request (a real UUID). An answer that names none is of unknown owner and only offered.
+    func ask(_ channel: DictationChannel) -> DictationCommand? {
+        press()
+        release()
+        release()
+        return channel.command()
+    }
+}
+
+extension DictationState {
+    /// This answer, named for the request of asked (the keyboard's last command) and past it.
+    func named(_ asked: DictationCommand?) -> DictationState {
+        var state = self
+        state.resultFor = asked?.request
+        state.command = max(command, asked?.id ?? 0)
+        return state
     }
 }

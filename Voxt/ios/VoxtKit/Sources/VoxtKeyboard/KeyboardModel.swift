@@ -1,6 +1,13 @@
 import Foundation
 import VoxtBridge
 
+/// UITextDocumentProxy.documentIdentifier is typed UUID, but iOS hands back nil while focus moves to another field, and
+/// reading it through Swift's bridge then traps (the keyboard crashed on a device, 12-19). Key-value coding gives nil.
+public func proxyDocumentIdentifier(_ proxy: AnyObject?) -> UUID? {
+    guard let object = proxy as? NSObject, object.responds(to: NSSelectorFromString("documentIdentifier")) else { return nil }
+    return object.value(forKey: "documentIdentifier") as? UUID
+}
+
 /// What the keyboard types into: the other app's text field (the
 /// extension's UITextDocumentProxy).
 @MainActor
@@ -35,9 +42,11 @@ public final class KeyboardModel: ObservableObject {
     public enum Status: Equatable {
         /// The keyboard has no full access, so no shared container.
         case needsFullAccess
-        /// No session in the app: a press opens it.
+        /// No session in the app (or it did not answer): Open Voxt shows, and only its tap switches apps.
         case off
         case ready
+        /// A press asked an idle or late app to record: listening shows once the app says it records.
+        case waking
         case recording(Float)
         case processing(translating: Bool)
         case failed(String)
@@ -64,6 +73,8 @@ public final class KeyboardModel: ObservableObject {
         case undo
         /// The idle hint.
         case speak
+        /// The app is taking the microphone again for the press.
+        case waking
     }
 
     private struct Field: Equatable {
@@ -93,6 +104,10 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// The app's words while it records or works on the answer (the 4B coming back), shown in place of "Transcribing…".
+    @Published public private(set) var progressMessage = ""
+    /// Why the app's session is off, in the app's words, shown above Open Voxt; empty when it does not say.
+    @Published public private(set) var offMessage = ""
     /// A completed transcript that arrived after the user moved to a different text field,
     /// offered as a one-tap Copy pill so it is never lost or typed into the wrong app.
     @Published public private(set) var recoveryText: String?
@@ -106,6 +121,41 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var preferredChoice = DictationFeature.transcribe
     /// The UI language preference synced from the app ("", "en", "zh-Hans").
     @Published public private(set) var language = ""
+
+    /// A/E: what happened to each answer, oldest first, at most 64. Lengths and times only, never text, so a failed
+    /// insert shows the last step it reached.
+    public struct InsertEvent: Equatable, Sendable {
+        public enum Kind: String, Sendable { case received, inserted, typed, offered, acknowledged, late }
+        public let kind: Kind, resultID: Int, chars: Int
+        /// inserted: whether the read-back changed; nil when the host gives none.
+        public let readBackChanged: Bool?
+        public let at: Date
+    }
+    public private(set) var events: [InsertEvent] = []
+    var clock: () -> Date = Date.init
+    /// E2: when set, each event is also appended to this file (off by default).
+    public var eventStream: EventStream?
+
+    private func log(_ kind: InsertEvent.Kind, chars: Int, changed: Bool? = nil) {
+        events.append(InsertEvent(kind: kind, resultID: lastTyped, chars: chars, readBackChanged: changed, at: clock()))
+        let attempt = events.filter { $0.kind == .inserted && $0.resultID == lastTyped }.count  // 0 until the first insert call
+        eventStream?.append(kind.rawValue, id: lastTyped, ["chars": chars, "changed": changed.map { $0 as Any } ?? NSNull(), "attempt": attempt,
+                                                           "request": lastFor ?? NSNull()], at: events.last!.at)
+        if events.count > 64 { events.removeFirst(events.count - 64) }
+    }
+
+    /// Seconds from receiving each answer to its verdict (typed or offered), recomputed from the events alone.
+    public static func insertSeconds(_ events: [InsertEvent]) -> [Int: TimeInterval] {
+        var received: [Int: Date] = [:], out: [Int: TimeInterval] = [:]
+        for e in events {
+            switch e.kind {
+            case .received: received[e.resultID] = e.at
+            case .typed, .offered: if let r = received[e.resultID], out[e.resultID] == nil { out[e.resultID] = e.at.timeIntervalSince(r) }
+            default: break
+            }
+        }
+        return out
+    }
     /// The recent levels, oldest first, for the waveform.
     @Published public private(set) var levels: [Float] = []
     /// When the recording started, for its timer.
@@ -119,6 +169,7 @@ public final class KeyboardModel: ObservableObject {
     /// not hide the Undo pill.
     public var caption: Caption {
         if stage == .choosing { return .choosing(choice) }
+        if status == .waking { return .waking }
         if let alert = alertMessage { return .warning(alert, undo: canUndo) }
         return canUndo ? .undo : .speak
     }
@@ -148,6 +199,8 @@ public final class KeyboardModel: ObservableObject {
     /// (the app's heartbeat running out, a missed notification).
     var poll: Duration = .seconds(1)
     private var lastTyped: Int
+    /// The request the answer lastTyped is for.
+    private var lastFor: String?
     /// The start sent for this recording: the app's state after it tells
     /// whether the recording ended on the app's side.
     private var started = 0
@@ -174,6 +227,24 @@ public final class KeyboardModel: ObservableObject {
     /// Document identifier where the current or most recent dictation started,
     /// so returning to the same field after a brief dismiss auto-inserts at the caret.
     private var recordingDocumentID: UUID?
+    /// The request (a UUID string) of the dictation this keyboard waits for: an answer named for another is not typed.
+    private var working: String?
+    /// The app's session that request went to: a newer session never heard of it.
+    private var workingSession: String?
+    /// Requests given up (cancelled, or their app session is gone): a late answer for one is not typed.
+    private var retired: Set<String> = []
+    /// The id the next command had at the last cancel: work started by an earlier command was cancelled.
+    private var cancelledBefore = 0
+    /// A press the app did not take: Open Voxt shows, and its tap opens Voxt, until the app holds the microphone again.
+    private var unanswered = false
+    /// The press waiting for an idle or late app to record: past deadline it is given up; lifted, the finger is up.
+    private var waking: (deadline: Date, lifted: Bool)?
+    /// The last request whose recording was logged as confirmed.
+    private var confirmed: String?
+    /// How long after the app's last heartbeat a press still tries the app before opening Voxt (the app may be busy,
+    /// such as loading a model, rather than gone), and how long that press waits for the app to take it.
+    var staleGrace: TimeInterval = 30
+    var handshakeTimeout: TimeInterval = 6
     /// Avoids re-reading language.json on 100 ms recording level ticks.
     private static let languageRefreshInterval: TimeInterval = 5
     private var lastPhase: DictationState.Phase?
@@ -186,15 +257,28 @@ public final class KeyboardModel: ObservableObject {
         // A keyboard recreated after an extension reload does not blindly auto-type
         // into an unknown field, but surfaces any fresh unacknowledged answer for
         // 1-tap Insert/Copy so dictated text is never silently lost.
+        let pending = channel?.pendingRequest()
+        working = pending?.request
+        workingSession = pending?.session
+        recordingDocumentID = pending?.document
         if let state = channel?.state() {
-            lastTyped = state.resultID
-            if state.resultID > (channel?.acknowledgedResultID() ?? 0),
-               !state.result.isEmpty,
-               state.isAlive(at: Date()) {
-                recoveryText = state.result
+            let acknowledged = channel?.acknowledgedResultID() ?? 0
+            if let pending, state.resultFor == pending.request, state.resultID > acknowledged {
+                lastTyped = acknowledged  // its own answer, never taken: refresh types it if the field is the same
+            } else {
+                lastTyped = state.resultID
+                if state.resultID > acknowledged, !state.result.isEmpty, state.isAlive(at: Date()) {
+                    recoveryText = state.result
+                }
             }
         } else {
             lastTyped = 0
+        }
+        if let command = channel?.command(), command.action == .start, !command.expired(at: Date()),
+           command.deadline != nil, channel?.state()?.listening != command.request {
+            // A keyboard rebuilt while the app woke for its press: nobody shows that press any more.
+            working = command.request
+            send(.cancel)
         }
         refresh(checkLanguage: true)
     }
@@ -215,7 +299,7 @@ public final class KeyboardModel: ObservableObject {
         let now = Date()
         if let state = channel?.state() {
             let alive = state.isAlive(at: now)
-            if alive && state.phase == .recording {
+            if alive && state.phase == .recording && waking == nil {
                 if stage == nil {
                     stage = .listening
                     choice = state.feature
@@ -282,6 +366,7 @@ public final class KeyboardModel: ObservableObject {
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         insertion = nil
+        if waking != nil { endWaking() }  // the keyboard left before the app recorded: the press is given up
         if stage == .choosing {
             // Finger lifted or keyboard closed while choosing: keep listening in host.
             stage = .listening
@@ -307,8 +392,14 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         guard stage == nil else { return }
-        guard let state = channel.state(), state.isAlive(at: Date()) else {
-            openApp(DictationChannel.startURL)
+        if waking != nil {  // a second tap while the app wakes gives the press up
+            endWaking()
+            return
+        }
+        let now = Date()
+        guard let state = channel.state(), state.isAlive(at: now) || recoverable(state, at: now),
+              !unanswered || state.isAlive(at: now) && state.phase != .idle else {
+            refresh()  // shows Open Voxt: only its tap switches apps
             return
         }
         if awaitingStop != nil {
@@ -317,7 +408,8 @@ public final class KeyboardModel: ObservableObject {
             show(.ready)
             return
         }
-        switch state.phase {
+        // A stale state's phase is old news: the press asks the app for a new dictation.
+        switch state.isAlive(at: now) ? state.phase : .ready {
         case .processing:
             send(.cancel)
         case .recording:
@@ -329,20 +421,30 @@ public final class KeyboardModel: ObservableObject {
             if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
             show(.recording(state.level))
         default:
-            guard let id = send(.start) else { return }
+            // Idle or late beats: the app has to take the microphone again first, so the press has a deadline.
+            let wakes = !state.isAlive(at: now) || state.phase == .idle
+            guard let id = send(.start, deadline: wakes ? now.addingTimeInterval(handshakeTimeout) : nil) else { return }
+            eventStream?.append("pressed", id: id, ["request": working ?? NSNull(),  // D7: id is the command id, not an answer's
+                                                    "from": state.isAlive(at: now) ? state.phase.rawValue : "late"])
             insertion = nil
             recoveryText = nil
             saved = nil
             cancelled = nil
             recordingDocumentID = input.documentIdentifier
+            if let working { try? channel.setPendingRequest(PendingRequest(request: working, session: workingSession, document: recordingDocumentID)) }
             started = id
-            stage = .choosing
             choice = preferredChoice
             note = ""
             liveTranscript = ""
             levels = []
             startedAt = Date()
-            show(.recording(0))
+            if wakes {
+                waking = (now.addingTimeInterval(handshakeTimeout), false)
+                show(.waking)
+            } else {
+                stage = .choosing
+                show(.recording(0))
+            }
         }
     }
 
@@ -361,7 +463,7 @@ public final class KeyboardModel: ObservableObject {
         switch stage {
         case .choosing: stage = .listening
         case .listening: finish()
-        case nil: break
+        case nil: waking?.lifted = true
         }
     }
 
@@ -372,6 +474,8 @@ public final class KeyboardModel: ObservableObject {
         liveTranscript = ""
         show(.processing(translating: choice == .translate))
         awaitingStop = send(.stop, feature: choice)
+        // MEAS-01: the Finish tap, under the stop command's id (the one "published" names); start links it to its press
+        if let id = awaitingStop { eventStream?.append("released", id: id, ["start": started]) }
     }
 
     /// Cancels an active recording with its chosen feature.
@@ -388,7 +492,7 @@ public final class KeyboardModel: ObservableObject {
     public func dismissRecovery() {
         recoveryText = nil
         if lastTyped > 0 {
-            try? channel?.acknowledge(lastTyped)
+            try? channel?.acknowledge(lastTyped, request: lastFor)
         }
     }
 
@@ -398,7 +502,7 @@ public final class KeyboardModel: ObservableObject {
         recoveryText = nil
         insert(text, at: Field(input), allowRetryAndRecovery: false)
         if lastTyped > 0 {
-            try? channel?.acknowledge(lastTyped)
+            try? channel?.acknowledge(lastTyped, request: lastFor)
         }
     }
 
@@ -408,6 +512,7 @@ public final class KeyboardModel: ObservableObject {
         saved = nil
         show(.processing(translating: false))
         awaitingStop = send(.retry, take: take)
+        if let working { try? channel?.setPendingRequest(PendingRequest(request: working, session: workingSession, document: nil)) }
     }
 
     /// Asks the app to delete the saved take.
@@ -437,6 +542,9 @@ public final class KeyboardModel: ObservableObject {
         if state.phase == .processing {
             send(.cancel)
         } else {
+            cancelledBefore = nextID(channel)  // the answer may be on disk unread: the user still cancelled it
+            eventStream?.append("cancelled", id: cancelledBefore, ["for": working ?? NSNull()])
+            retire()
             refresh()
         }
     }
@@ -448,11 +556,43 @@ public final class KeyboardModel: ObservableObject {
             show(.needsFullAccess)
             return
         }
-        if let state = channel.state(), state.isAlive(at: Date()) {
+        if let state = channel.state(), state.isAlive(at: Date()), !unanswered {
             refresh()
             return
         }
+        openVoxt(channel.state())
+    }
+
+    /// Whether a state past its heartbeat may still have the app behind it: an app that turned the session off said
+    /// so, and one that did not take the last press is gone.
+    private func recoverable(_ state: DictationState, at now: Date) -> Bool {
+        state.phase != .off && !unanswered && now.timeIntervalSince(state.aliveUntil) < staleGrace
+    }
+
+    /// Opens Voxt: the only way back to a session that is off or gone. Logged as needs_app, a dictation that could
+    /// not stay in this app.
+    private func openVoxt(_ state: DictationState?) {
+        let reason = unanswered ? "no_answer" : state.map { $0.phase == .off ? $0.offReason?.rawValue ?? "off" : "lost" } ?? "lost"
+        eventStream?.append("needs_app", id: state?.command ?? 0, ["reason": reason])
         openApp(DictationChannel.startURL)
+    }
+
+    /// Gives up the press an idle or late app has not recorded yet.
+    private func endWaking() {
+        waking = nil
+        recordingDocumentID = nil
+        send(.cancel, feature: choice)
+        show(.ready)
+    }
+
+    /// Gives up the request waited for: a late answer for it is dropped.
+    private func retire() {
+        if let working {
+            retired.insert(working)
+            _ = channel?.takePendingRequest(working)  // false when already taken or replaced by a newer press
+        }
+        working = nil
+        workingSession = nil
     }
 
     public func type(_ text: String) {
@@ -488,25 +628,38 @@ public final class KeyboardModel: ObservableObject {
         if let replaced = insertion.replaced { input.insertText(replaced) }
     }
 
+    /// An English answer after English text ("failing." then "Can you") gets one space, so two dictations in a row do
+    /// not run together; Chinese, and English after Chinese, go in as they are.
+    static func spaced(_ text: String, after before: String?) -> String {
+        func latin(_ c: Character?) -> Bool { c.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
+        guard let last = before?.last, latin(text.first), latin(last) || ".,!?;:".contains(last) else { return text }
+        return " " + text
+    }
+
     private func insert(_ text: String, at now: Field, allowRetryAndRecovery: Bool = true) {
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         input.insertText(text)
         let post = Field(input)
-        if post.id == now.id, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
+        // A read-back that already ended with the answer proves nothing: it must have changed (A3).
+        let changed = now.before == nil || post.before != now.before
+        log(.inserted, chars: text.count, changed: now.before == nil || post.before == nil ? nil : changed)
+        if post.id == now.id, changed, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
             insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
+            log(.typed, chars: text.count)
             return
         }
         insertion = nil
-        // When a host exposes documentContextBeforeInput AND nothing changed at all
-        // (excluding the case where the field already ended with the same text),
-        // recheck after a brief XPC settle window, retry once, or surface recovery.
-        guard allowRetryAndRecovery,
-              now.before != nil, post.before != nil,
-              post == now,
-              !Self.answerAtCaret(readBack: post.before, answer: text) else {
+        guard allowRetryAndRecovery, now.before != nil, post.before != nil, post.id == now.id else { return }
+        // Changed but not to the answer (part of it landed), or unchanged in a field that already ended with it
+        // (dropped, or landed past a short read-back): a retry could type it twice, so offer it instead.
+        if post != now || Self.answerAtCaret(readBack: post.before, answer: text) {
+            recoveryText = text
+            log(.offered, chars: text.count)
             return
         }
+        // Nothing changed at all: the host may have dropped it or not show it yet. Recheck after a brief XPC settle
+        // window; still unknown, offer it, never type it again (a second insert could land twice).
         let delay = insertionVerifyDelay
         verifyInsertionTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -514,20 +667,12 @@ public final class KeyboardModel: ObservableObject {
             let settled = Field(self.input)
             if settled.id == now.id, Self.answerAtCaret(readBack: settled.before, answer: text), settled.selected?.isEmpty != false {
                 self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: settled)
+                self.log(.typed, chars: text.count)
                 return
             }
-            if settled == now, self.onScreen, self.input.isReadyForInput {
-                self.input.insertText(text)
-                let retried = Field(self.input)
-                if retried.id == now.id, Self.answerAtCaret(readBack: retried.before, answer: text), retried.selected?.isEmpty != false {
-                    self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: retried)
-                    return
-                }
-                if retried == now {
-                    self.recoveryText = text
-                }
-            } else if settled == now {
+            if settled == now {
                 self.recoveryText = text
+                self.log(.offered, chars: text.count)
             }
         }
     }
@@ -547,11 +692,30 @@ public final class KeyboardModel: ObservableObject {
     }
 
     @discardableResult
-    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
+    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil,
+                      deadline: Date? = nil) -> Int? {
         guard let channel else { return nil }
-        let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
-        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take))) != nil else { return nil }
+        let id = nextID(channel)
+        let starts = action == .start || action == .retry
+        let request = starts ? UUID().uuidString : action == .discard ? nil : working
+        let command = DictationCommand(id: id, action: action, feature: feature, take: take, request: request, deadline: deadline)
+        guard (try? channel.send(command)) != nil else { return nil }
+        // D7/MEAS-01: a cancel or retry names the dictation it ends or starts, so a tool can tell a late or retried answer
+        if action == .cancel || action == .retry { eventStream?.append(action == .cancel ? "cancelled" : "retry", id: id, ["for": working ?? NSNull(), "request": request ?? NSNull()]) }
+        switch action {
+        case .start, .retry:
+            working = request
+            workingSession = channel.state()?.session
+        case .cancel:
+            cancelledBefore = id
+            retire()
+        case .stop, .discard: break
+        }
         return id
+    }
+
+    private func nextID(_ channel: DictationChannel) -> Int {
+        max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
     }
 
     private func follow() {
@@ -591,6 +755,20 @@ public final class KeyboardModel: ObservableObject {
             show(.off)
             return
         }
+        // Session first: an answer for a request whose session is gone is late, never typed.
+        if let session = state.session, let sent = workingSession, session != sent {
+            // The app was relaunched or turned on again: the request went to a session that is gone.
+            eventStream?.append("retired", id: state.command, ["request": working ?? NSNull(), "reason": "session"])
+            if stage != nil || awaitingStop != nil || waking != nil {
+                send(.cancel)  // the new session may have taken the start after all: nobody waits for that recording
+            } else {
+                retire()
+            }
+            stage = nil
+            awaitingStop = nil
+            waking = nil
+            recordingDocumentID = nil
+        }
         if state.resultID < lastTyped {
             lastTyped = state.resultID // the app's state started over
         }
@@ -600,25 +778,112 @@ public final class KeyboardModel: ObservableObject {
                 // so the answer is never silently swallowed and acknowledged while window == nil.
             } else {
                 lastTyped = state.resultID
+                lastFor = state.resultFor
+                // Only an answer named for this keyboard's request is its own; an unnamed one (an older build's, left
+                // on disk across an update) is of unknown owner and only offered.
+                let own = state.resultFor != nil && state.resultFor == working
                 if !state.result.isEmpty {
                     let field = Field(input)
-                    insert(state.result, at: field)
-                    try? channel.acknowledge(state.resultID)
+                    log(.received, chars: state.result.count)
+                    if let request = state.resultFor, retired.contains(request) {
+                        log(.late, chars: state.result.count)  // the user cancelled it, or its session is gone
+                    } else if !own || (recordingDocumentID != nil && field.id != recordingDocumentID)
+                                || !channel.takePendingRequest(state.resultFor ?? "") {
+                        // another dictation's (or one this keyboard cannot place), the user left the field, or another
+                        // keyboard took it or it could not be taken (a rebuilt keyboard could type it again): offer it
+                        recoveryText = state.result
+                        log(.offered, chars: state.result.count)
+                    } else {
+                        recoveryText = nil  // before the insert, which may offer this answer
+                        insert(Self.spaced(state.result, after: field.before), at: field)
+                    }
+                    if (try? channel.acknowledge(state.resultID, request: state.resultFor)) != nil { log(.acknowledged, chars: state.result.count) }
+                } else if own {
+                    recoveryText = nil
                 }
-                recordingDocumentID = nil
-                recoveryText = nil
-                note = state.message
+                if own {
+                    recordingDocumentID = nil
+                    note = state.message
+                    retire()
+                }
             }
         }
-        guard state.isAlive(at: now) else {
+        let alive = state.isAlive(at: now)
+        // Late beats with no dictation under way, or a press the app has not taken yet: the app may only be busy.
+        if let working, state.listening == working, confirmed != working {
+            confirmed = working  // press to recording confirmed, per press
+            eventStream?.append("confirmed", id: started, ["request": working, "ms": Int(now.timeIntervalSince(startedAt ?? now) * 1000),
+                                                           "woke": waking != nil])
+        }
+        let idle = stage == nil && awaitingStop == nil && waking == nil, unseen = stage != nil && state.command < started
+        guard alive || recoverable(state, at: now) && (idle || unseen || waking != nil) else {
+            if waking != nil {  // the app went off (iOS refused the microphone in the background) or away
+                waking = nil
+                eventStream?.append("unanswered", id: started, ["request": working ?? NSNull(), "phase": state.phase.rawValue,
+                                                                "off": state.offReason?.rawValue ?? NSNull()])
+            }
             if saved != nil { saved = nil }
+            if working != nil { retire() }  // the session it went to is off or gone
             stage = nil
             awaitingStop = nil
             recordingDocumentID = nil
-            show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
+            offMessage = state.phase == .off ? state.message : ""
+            show(.off)
             return
         }
-        if stage == nil && awaitingStop == nil && state.phase == .recording {
+        let progress = state.phase == .recording || state.phase == .processing ? state.message : ""
+        if progressMessage != progress { progressMessage = progress }
+        if alive && state.phase != .idle {
+            unanswered = false  // the app holds the microphone again
+        } else if unanswered && waking == nil {
+            offMessage = ""
+            show(.off)
+            return
+        }
+        if let wait = waking {
+            if state.listening == working {
+                waking = nil
+                stage = wait.lifted ? .listening : .choosing
+                startedAt = now
+            } else if input.isReadyForInput, recordingDocumentID != nil, input.documentIdentifier != recordingDocumentID {
+                eventStream?.append("retired", id: started, ["request": working ?? NSNull(), "reason": "field"])
+                endWaking()
+                return
+            } else if now >= wait.deadline {
+                // Nobody took the press: Open Voxt shows once. The cancel keeps an app that wakes later from recording.
+                waking = nil
+                unanswered = true
+                eventStream?.append("unanswered", id: started, ["request": working ?? NSNull(), "phase": state.phase.rawValue])
+                recordingDocumentID = nil
+                send(.cancel, feature: choice)
+                offMessage = ""
+                show(.off)
+                return
+            } else if alive && state.command >= started && state.phase != .recording {
+                waking = nil  // the app took it but did not record (a call holds the microphone): show what it says
+            } else {
+                show(.waking)
+                return
+            }
+        }
+        if !alive {
+            if unseen, now.timeIntervalSince(startedAt ?? now) >= handshakeTimeout {
+                // The press reached no app: say to open Voxt once. The cancel keeps an app that wakes later from recording.
+                unanswered = true
+                eventStream?.append("unanswered", id: started, ["request": working ?? NSNull()])
+                stage = nil
+                liveTranscript = ""
+                recordingDocumentID = nil
+                send(.cancel, feature: choice)
+                show(.off)
+                return
+            }
+            if idle {
+                show(.ready)  // a press tries the app before opening Voxt
+                return
+            }
+        }
+        if stage == nil && awaitingStop == nil && state.phase == .recording && state.command >= cancelledBefore {
             // Re-attach seamlessly if the host is actively recording (e.g. after a
             // temporary keyboard dismissal or extension process restart).
             stage = .listening
@@ -661,8 +926,8 @@ public final class KeyboardModel: ObservableObject {
         if saved != take { saved = take }
         switch state.phase {
         case .off: show(.off)
-        case .ready, .done: show(.ready)
-        case .recording: show(.recording(state.level))
+        case .ready, .idle, .done: show(.ready)
+        case .recording: show(state.command < cancelledBefore ? .ready : .recording(state.level))  // not taken the cancel yet
         case .processing: show(.processing(translating: state.feature == .translate))
         case .failed: show(.failed(state.message))
         }
