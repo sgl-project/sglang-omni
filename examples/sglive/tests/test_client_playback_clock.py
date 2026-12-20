@@ -151,7 +151,9 @@ const dispatchKey = (key) => {
     fn({ key });
   }
 };
+"""
 
+LOCAL_STOP_JS = r"""
 // Cycle 1: initial playback semantics (immediate start, back-to-back queueing, jump forward after gap)
 sendAudio(0.5);
 const ctx0 = contexts[0];
@@ -211,19 +213,8 @@ sandbox.AudioContext = class {
 sendAudio(0.3);
 sendAudio(0.2);
 
-// A spoken stop must silence queued audio without sending a stop back.
-const closedBeforeStop = nextCtx.closed;
-sandbox.AudioContext = FakeAudioContext;
-const stopped = JSON.stringify({ type: "stopped", reason: "voice", gateway_ms: 1, summary: {} });
-activeWs.onmessage({ data: stopped });
-activeWs.onmessage({ data: stopped });
-const closedOnStop = nextCtx.closed;
-sendAudio(0.25);
-
 console.log(JSON.stringify({
   sent,
-  closedBeforeStop,
-  closedOnStop,
   sentAfterNonEsc,
   samples: Array.from(firstBuffer.slice(0, 5)),
   ctx1ClosedAfterNonEsc,
@@ -238,11 +229,11 @@ console.log(JSON.stringify({
 
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
-    def run_client_harness(self) -> dict:
+    def run_client_harness(self, scenario: str) -> dict:
         html = CLIENT_HTML.read_text(encoding="utf-8")
         self.assertRegex(html, re.compile(r"<script>[\s\S]*</script>"))
         proc = subprocess.run(
-            ["node", "-e", HARNESS_JS, str(CLIENT_HTML)],
+            ["node", "-e", HARNESS_JS + scenario, str(CLIENT_HTML)],
             check=True,
             capture_output=True,
             text=True,
@@ -250,15 +241,13 @@ class ClientPlaybackClockTest(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
-        result = self.run_client_harness()
+        result = self.run_client_harness(LOCAL_STOP_JS)
         contexts = result["contexts"]
 
         self.assertEqual(
             result["samples"], [-1, -1 / 32768, 0, 1 / 32768, 32767 / 32768]
         )
-        self.assertEqual(result["closedBeforeStop"], 0)
-        self.assertEqual(result["closedOnStop"], 1)
-        self.assertEqual(len(contexts), 5)
+        self.assertEqual(len(contexts), 4)
         self.assertEqual(
             result["sent"],
             [{"type": "stop"}, {"type": "stop"}, {"type": "stop"}, {"type": "stop"}],
@@ -279,12 +268,29 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertEqual(contexts[2]["starts"], [0, 0.4, 12.0])
 
         # Cycle 4: after Escape with high stale playAt (13.0), new context starting at 0.03 plays immediately.
-        self.assertEqual(contexts[3]["closed"], 1)
+        self.assertEqual(contexts[3]["closed"], 0)
         self.assertAlmostEqual(contexts[3]["starts"][0], 0.03, places=6)
         self.assertAlmostEqual(contexts[3]["starts"][1], 0.33, places=6)
 
-        self.assertEqual(contexts[4]["starts"], [0])
-        self.assertEqual(contexts[4]["closed"], 0)
+    def test_gateway_stop_clears_queued_audio(self) -> None:
+        """A spoken stop left queued audio playing in the browser."""
+        result = self.run_client_harness(
+            """
+            sendAudio(1);
+            const stopped = JSON.stringify({
+              type: "stopped", reason: "voice", gateway_ms: 1, summary: {}
+            });
+            activeWs.onmessage({ data: stopped });
+            activeWs.onmessage({ data: stopped });
+            const closed = contexts[0].closed;
+
+            sendAudio(0.25);
+            console.log(JSON.stringify({ closed, starts: contexts[1]?.starts, sent }));
+            """
+        )
+        self.assertEqual(result["closed"], 1)
+        self.assertEqual(result["sent"], [])
+        self.assertEqual(result["starts"], [0])
 
 
 if __name__ == "__main__":
