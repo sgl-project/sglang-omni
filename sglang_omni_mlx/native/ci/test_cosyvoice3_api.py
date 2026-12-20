@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from speech_api import check_repeated_voice, corpus_reference
 from test_server_api import DATA_ROOT, RUNTIME_BIN, Server
 
 pytestmark = pytest.mark.skipif(
@@ -48,6 +49,8 @@ MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
 # A corpus clip and its transcript, the voice the cloning tests copy.
 REFERENCE_CLIP = "0000_en_short"
 REFERENCE_TEXT = "Socrates begins the Timaeus with a summary of the Republic."
+# Two voices no other test clones.
+VOICE_CLIPS = ["0009_en_short", "0011_en_short"]
 CLONED_SENTENCE = "The weather is lovely today, so let us take a walk in the park."
 # A cancelled synthesis stops within one speech token, one flow step or the
 # vocoder pass after the flow.
@@ -574,6 +577,14 @@ def test_cosyvoice3_clones_the_voice_of_ref_audio(
     assert int(headers["X-Prompt-Tokens"]) > int(plain_headers["X-Prompt-Tokens"]) + 100
     heard = transcript_words(asr_server, pcm)
     assert word_errors(words(CLONED_SENTENCE), heard) <= MAX_WORD_ERRORS, heard
+
+
+def test_cosyvoice3_repeats_a_voice(cosyvoice3_server: Server) -> None:
+    voice, other_voice = (
+        {"ref_audio": audio, "ref_text": transcript}
+        for audio, transcript in map(corpus_reference, VOICE_CLIPS)
+    )
+    check_repeated_voice(cosyvoice3_server, voice, other_voice)
 
 
 @pytest.mark.parametrize(

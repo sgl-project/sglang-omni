@@ -232,10 +232,10 @@ def fun_asr_prompt_overhead_tokens(
 ) -> int:
     """Token count of the non-audio prompt preamble (wrappers + prompt_text).
 
-    Audio placeholders are sized separately via ``encoder_token_count``; the
+    Audio placeholders are sized separately via encoder_token_count; the
     context-length budget needs only this overhead plus the per-request
     prompt tokens. Tokenizing without audio pads is exact because
-    ``_AUDIO_PAD`` is a special token with atomic boundaries.
+    _AUDIO_PAD is a special token with atomic boundaries.
     """
     prompt_text = build_prompt_text(language, itn, list(hotwords))
     return len(
@@ -349,7 +349,7 @@ def make_fun_asr_scheduler_adapters(
         else:
             hotwords = list(hotwords_raw)
         if not hotwords:
-            # Note(Audrey): the endpoint sends vocabulary hints as ``prompt``;
+            # Note(Audrey): the endpoint sends vocabulary hints as prompt;
             # comma-splitting round-trips through the ", " join below.
             prompt_hint = params.get("prompt")
             if prompt_hint:
@@ -412,6 +412,19 @@ def make_fun_asr_scheduler_adapters(
         request_max_new_tokens = request_token_budget(
             params, audio_duration_s, max_new_tokens
         )
+        # note (jiaxuan030331): the retained prefix is already transcribed, so a refresh
+        # only needs the rest of the context.
+        if (
+            streaming_prefix_token_ids
+            and context_length is not None
+            and params.get("max_new_tokens") is None
+            and context_length - len(input_ids) >= _MIN_GENERATION_TOKENS
+        ):
+            request_max_new_tokens = min(
+                request_max_new_tokens, context_length - len(input_ids)
+            )
+        else:
+            pass
         if (
             context_length is not None
             and len(input_ids) + request_max_new_tokens > context_length

@@ -36,15 +36,22 @@ type featureKeyRowViewState struct {
 }
 
 type featureShortcutsViewState struct {
-	Prefix            string                   `json:"prefix"`
-	HotkeysInstalled  bool                     `json:"hotkeys_installed"`
-	HelperRecordsKeys bool                     `json:"helper_records_keys"`
-	EmptyText         string                   `json:"empty_text"`
-	RewriteHint       bool                     `json:"rewrite_hint"`
-	Rows              []featureKeyRowViewState `json:"rows"`
-	Paste             *featureKeyRowViewState  `json:"paste,omitempty"`
-	Cancel            *featureKeyRowViewState  `json:"cancel,omitempty"`
-	EndWord           *featureEndWordViewState `json:"end_word,omitempty"`
+	Prefix            string                        `json:"prefix"`
+	NoTapNotice       string                        `json:"no_tap_notice"`
+	HotkeysInstalled  bool                          `json:"hotkeys_installed"`
+	HelperRecordsKeys bool                          `json:"helper_records_keys"`
+	EmptyText         string                        `json:"empty_text"`
+	RewriteHint       bool                          `json:"rewrite_hint"`
+	Rows              []featureKeyRowViewState      `json:"rows"`
+	Paste             *featureKeyRowViewState       `json:"paste,omitempty"`
+	Cancel            *featureKeyRowViewState       `json:"cancel,omitempty"`
+	EndWord           *featureEndWordViewState      `json:"end_word,omitempty"`
+	ReturnFinish      *featureReturnFinishViewState `json:"return_finish,omitempty"`
+}
+
+// featureReturnFinishViewState is Transcribe's Return-finishes switch.
+type featureReturnFinishViewState struct {
+	On bool `json:"on"`
 }
 
 type featureShortcutsStateInput struct {
@@ -62,6 +69,7 @@ func buildFeatureShortcutsViewState(translator *i18n.Translator, input featureSh
 	state := featureShortcutsViewState{
 		Prefix: uitext.FeaturePrefix(feature), HotkeysInstalled: input.HotkeysInstalled,
 		HelperRecordsKeys: input.HelperRecordsKeys, RewriteHint: feature == hotkey.Rewrite,
+		NoTapNotice: translator.T("Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.", uitext.HotkeyText("Control+Option+Space")),
 	}
 	local := input.Local
 	if local == nil {
@@ -93,8 +101,10 @@ func buildFeatureShortcutsViewState(translator *i18n.Translator, input featureSh
 			Problems:     uitext.HotkeyProblemsFor(translator, input.Settings.Features, hotkey.PasteLast)[0],
 			ProblemCodes: featureHotkeyProblemCodes(input.Settings.Features, hotkey.PasteLast)[0], UsedBy: input.UsedBy,
 		})
+		cancelLocal := local.cancel
+		cancelLocal.allowBare = true
 		cancel := buildFeatureKeyRowViewState(translator, featureKeyRowStateInput{
-			Hotkey: input.Settings.Features.Cancel, Local: local.cancel, Off: true, First: []string{settings.DefaultCancel},
+			Hotkey: input.Settings.Features.Cancel, Local: cancelLocal, Off: true, First: []string{settings.DefaultCancel},
 			Problems:     uitext.HotkeyProblemsFor(translator, input.Settings.Features, hotkey.CancelID)[0],
 			ProblemCodes: featureHotkeyProblemCodes(input.Settings.Features, hotkey.CancelID)[0], UsedBy: input.UsedBy,
 		})
@@ -161,7 +171,11 @@ func buildFeatureCustomKeysViewState(translator *i18n.Translator, local keyRow) 
 	chord, err := hotkey.Parse(local.text)
 	state.ErrorText = uitext.ParseErrorTextFor(translator, err)
 	if err == nil {
-		state.Parsed, state.Canonical = true, chord.String()
+		if !local.allowBare && hotkey.Refused(chord) {
+			state.ErrorText = translator.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.")
+		} else {
+			state.Parsed, state.Canonical = true, chord.String()
+		}
 	}
 	return state
 }

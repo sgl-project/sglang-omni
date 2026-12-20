@@ -3,14 +3,23 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 import torch
 
-from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
+from sglang_omni.models.dots_tts.codec_state_arena import CodecStateArena
+from sglang_omni.models.dots_tts.incremental_codec import DotsIncrementalDecoder
+from sglang_omni.models.dots_tts.incremental_codec_cuda_graph import (
+    IncrementalCodecRunner,
+)
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from dots_tts.modules.vocoder.vocoder_inference import VocoderInference
+
+    from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
 else:
     pass
 
@@ -102,6 +111,8 @@ class DotsVocoderSlotPool:
         else:
             pass
         self.inference = inference
+        self.incremental: IncrementalCodecRunner | None = None
+        self.arena: CodecStateArena | None = None
         self.graph_runner: DotsVocoderGraphRunner | None = None
         self.num_slots = int(num_slots)
         self.chunk_size = int(chunk_size)
@@ -125,6 +136,38 @@ class DotsVocoderSlotPool:
         self.emitted_frames = [0] * self.num_slots
         self.free_slots = list(reversed(range(self.num_slots)))
         self.in_use: set[int] = set()
+
+    @torch.no_grad()
+    def enable_incremental(self, step_batch_max: int, patch_size: int) -> None:
+        assert self.graph_runner is None and not self.in_use
+        try:
+            decoder = DotsIncrementalDecoder(self.inference)
+            if (
+                decoder.warm_frames + self.chunk_size > self.window_size
+                or self.window.size(1) != decoder.channels
+                or self.window.dtype != self.lstm_h.dtype
+            ):
+                raise ValueError(
+                    "Incompatible AudioVAE stream window or recurrent dtype"
+                )
+            else:
+                runner = IncrementalCodecRunner(decoder, self.chunk_size, patch_size)
+                if max(runner.cold_widths) > self.window_size:
+                    raise ValueError(
+                        "Incremental AudioVAE startup window exceeds stream window size"
+                    )
+                else:
+                    pass
+        except (ValueError, NotImplementedError) as error:
+            logger.warning(f"dots.tts falling back to window decode: {error}")
+            return
+        if self.device.type == "cuda":
+            runner.capture(min(step_batch_max, self.num_slots))
+        else:
+            pass
+        self.arena = CodecStateArena(self.lstm_h, decoder.history_size)
+        self.lstm_h, self.lstm_c = self.arena.lstm_h, self.arena.lstm_c
+        self.incremental = runner
 
     @property
     def device(self) -> torch.device:
@@ -229,6 +272,10 @@ class DotsVocoderSlotPool:
         )
         hidden_h = self.lstm_h.index_select(1, slot_index).contiguous()
         hidden_c = self.lstm_c.index_select(1, slot_index).contiguous()
+        if self.incremental is not None:
+            return self.incremental_step(slots, slot_index, packed, hidden_h, hidden_c)
+        else:
+            pass
         window = self.window.index_select(0, slot_index).contiguous()
         valid = torch.tensor(
             [min(self.total_frames[slot], self.window_size) for slot in slots],
@@ -258,6 +305,89 @@ class DotsVocoderSlotPool:
             self.total_frames[slot] += step_t
             out[slot] = self.slice_audio(slot, audio_window[row : row + 1], final=False)
         return out
+
+    def incremental_step(
+        self,
+        slots: list[int],
+        slot_index: torch.Tensor,
+        packed: torch.Tensor,
+        hidden_h: torch.Tensor,
+        hidden_c: torch.Tensor,
+    ) -> dict[int, torch.Tensor]:
+        runner, arena = self.incremental, self.arena
+        assert runner is not None and arena is not None
+        decoder = runner.decoder
+        frames = packed.size(2)
+        if frames > self.chunk_size:
+            raise ValueError("Incremental AudioVAE step exceeds configured chunk size")
+        else:
+            pass
+        inputs, (next_h, next_c) = (
+            self.inference._decode_stream_latents(  # noqa: leading-underscore  # AudioVAE API
+                packed, (hidden_h, hidden_c)
+            )
+        )
+        cold = [
+            i
+            for i, slot in enumerate(slots)
+            if self.total_frames[slot] < decoder.warm_frames
+        ]
+        if not cold:
+            audio, history = runner.run(
+                inputs, arena.history.index_select(0, slot_index)
+            )
+            outputs = {slot: audio[i : i + 1] for i, slot in enumerate(slots)}
+        else:
+            cold_rows = slot_index.new_tensor(cold)
+            cold_slots = slot_index.index_select(0, cold_rows)
+            lengths = [self.total_frames[slots[i]] for i in cold]
+            valid = slot_index.new_tensor(lengths)
+            windows = append_decoder_input_per_row(
+                inputs.index_select(0, cold_rows),
+                self.window.index_select(0, cold_slots),
+                valid,
+            )
+            audio, history = runner.run_cold(
+                windows, valid + frames, max(lengths) + frames
+            )
+            outputs = {}
+            for row, i in enumerate(cold):
+                slot = slots[i]
+                begin = self.emitted_frames[slot] * self.hop_size
+                end = (
+                    max(0, self.total_frames[slot] + frames - self.lookahead)
+                    * self.hop_size
+                )
+                outputs[slot] = audio[row : row + 1, :, begin:end]
+            if len(cold) < len(slots):
+                warm = [
+                    i
+                    for i, slot in enumerate(slots)
+                    if self.total_frames[slot] >= decoder.warm_frames
+                ]
+                warm_rows = slot_index.new_tensor(warm)
+                warm_audio, warm_history = runner.run(
+                    inputs.index_select(0, warm_rows),
+                    arena.history.index_select(
+                        0, slot_index.index_select(0, warm_rows)
+                    ),
+                )
+                for row, i in enumerate(warm):
+                    outputs[slots[i]] = warm_audio[row : row + 1]
+                combined = history.new_empty(len(slots), decoder.history_size)
+                combined.index_copy_(0, cold_rows, history)
+                combined.index_copy_(0, warm_rows, warm_history)
+                history = combined
+            else:
+                pass
+            self.window.index_copy_(0, cold_slots, windows)
+
+        # note (0xtoward): Publish under the codec lock after both groups succeed.
+        arena.commit(slot_index, next_h, next_c, history)
+        for slot in slots:
+            self.total_frames[slot] += frames
+            self.emitted_frames[slot] = max(0, self.total_frames[slot] - self.lookahead)
+        return outputs
 
     @torch.no_grad()
     def forward(
@@ -292,14 +422,34 @@ class DotsVocoderSlotPool:
             raise RuntimeError(f"dots.tts streaming flush referenced free slot {slot}")
         else:
             pass
+        if (
+            self.incremental is not None
+            and self.total_frames[slot] >= self.incremental.decoder.warm_frames
+        ):
+            assert self.arena is not None
+            remaining = self.total_frames[slot] - self.emitted_frames[slot]
+            if not remaining:
+                return self.window.new_empty(1, 1, 0)
+            else:
+                padding = self.window.new_zeros(1, self.window.size(1), remaining)
+                audio, _ = self.incremental.run(
+                    padding, self.arena.history[slot : slot + 1]
+                )
+                self.emitted_frames[slot] = self.total_frames[slot]
+                return audio
+        else:
+            pass
         audio_window = self.inference._decode_stream_window(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             self.window[slot : slot + 1]
         )
         return self.slice_audio(slot, audio_window, final=True)
 
     def reset_slot(self, slot: int) -> None:
-        self.lstm_h[:, slot].zero_()
-        self.lstm_c[:, slot].zero_()
+        if self.arena is None:
+            self.lstm_h[:, slot].zero_()
+            self.lstm_c[:, slot].zero_()
+        else:
+            self.arena.rows[slot].zero_()
         self.window[slot].zero_()
         self.total_frames[slot] = 0
         self.emitted_frames[slot] = 0

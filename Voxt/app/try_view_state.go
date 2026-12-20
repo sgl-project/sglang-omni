@@ -61,7 +61,8 @@ type tryCardViewState struct {
 	// Transcript: this card's own transcription, drawn on the transcript face.
 	Transcript bool `json:"transcript,omitempty"`
 	// CustomPalette: a chosen accent, so Start and Stop are accent buttons, not record ones.
-	CustomPalette bool `json:"custom_palette,omitempty"`
+	CustomPalette bool   `json:"custom_palette,omitempty"`
+	ReadingFont   string `json:"reading_font,omitempty"`
 }
 
 type tryNoticeStateInput struct {
@@ -72,14 +73,15 @@ type tryNoticeStateInput struct {
 }
 
 type tryCardStateInput struct {
-	Palette  string
-	Prefix   string
-	Feature  string
-	Mine     bool
-	Intro    string
-	Block    *tryNoticeStateInput
-	Snapshot session.Snapshot
-	Now      time.Time
+	Palette     string
+	ReadingFont string
+	Prefix      string
+	Feature     string
+	Mine        bool
+	Intro       string
+	Block       *tryNoticeStateInput
+	Snapshot    session.Snapshot
+	Now         time.Time
 }
 
 func newTryCardStateInput(prefix, feature string, mine bool, intro string, block *sessionNotice, snapshot session.Snapshot, now time.Time) tryCardStateInput {
@@ -116,6 +118,7 @@ func buildTryCardViewState(translator *i18n.Translator, input tryCardStateInput)
 		StartLabel: translator.T("Start"), Busy: snapshot.State.Live(), Block: buildTryNotice(translator, input.Block),
 		Transcript:    input.Mine && snapshot.Kind == store.KindTranscribe,
 		CustomPalette: input.Palette != "" && input.Palette != settings.DefaultPalette,
+		ReadingFont:   input.ReadingFont,
 	}
 	if snapshot.Problem != nil {
 		state.ProblemCode = snapshot.Problem.Code

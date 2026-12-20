@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestCardRedoKeepsScrollKeyWhenWritingStarts(t *testing.T) {
 	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 	card := &sessionCardViewState{ID: "old-card", Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: "old answer"}}}
 	tester := ui.NewTester(func(context *ui.Context) {
-		cardBody(context, "redo-session", card, 120, layout.AnswerW, false, 1, a, local, nil)
+		cardBody(context, "redo-session", card, 120, layout.AnswerW, false, 1, "", a, local, nil)
 	}, 400, 300)
 	frames(tester)
 	card.Writing = true
@@ -476,7 +477,7 @@ func TestRewriteInputBubbleFitsText(t *testing.T) {
 			card := &sessionCardViewState{Conversation: true, Blocks: []sessionCardBlock{{Kind: sessionCardBubble, User: true, Text: tc.text}}}
 			local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 			tt := hudTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Background(ui.RGB(30, 31, 36)).Children(func() { cardBlockView(c, "", card, card.Blocks[0], 0, layout.AnswerW, a, local, nil) })
+				ui.Column(c).Fill().Background(ui.RGB(30, 31, 36)).Children(func() { cardBlockView(c, "", card, card.Blocks[0], 0, layout.AnswerW, "", a, local, nil) })
 			}, layout.AnswerW, 500)
 			frames(tt)
 			said, ok := tt.Find(tc.text)
@@ -661,7 +662,11 @@ func TestCardHeaderFits(t *testing.T) {
 				first, _ := tt.Find(i18n.T(c.actions[0]))
 				// The name at its widest (112) and the capsule's padding and
 				// chevron; Chinese names are short.
-				if want := map[string]float32{"en": 140, "zh-Hans": 70}[lang]; c.name == "translate" && first.W < want {
+				want := map[string]float32{"en": 140, "zh-Hans": 70}[lang]
+				if runtime.GOOS == "windows" && lang == "en" {
+					want = layout.CardLangMaxW
+				}
+				if c.name == "translate" && first.W < want {
 					t.Errorf("the capsule is %v wide: the language's name is cut", first.W)
 				}
 				if c.name == "translate" {

@@ -94,7 +94,9 @@ def test_without_a_render_lead_a_reply_starts_one_chunk_ahead(tmp_path):
 def test_the_flashhead_profile_is_the_inkling_profile_with_a_speech_video_node_on_its_speech():
     flashhead = yaml.safe_load(FLASHHEAD_PROFILE.read_text())
     inkling = yaml.safe_load(INKLING_PROFILE.read_text())
-    assert flashhead.pop("stages").keys() == {FLASHHEAD_STAGE}
+    stages = flashhead.pop("stages")
+    stages.pop(FLASHHEAD_STAGE)
+    assert stages == inkling.pop("stages", {})
     assert flashhead["session_nodes"].pop("speech_video") == SPEECH_VIDEO_NODE
     assert flashhead["session_publish"].pop("speech_video") == [JPEG_FRAME]
     assert flashhead.pop("model_path") == str(

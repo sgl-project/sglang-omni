@@ -61,6 +61,63 @@ func TestKeyRecorder(t *testing.T) {
 	}
 }
 
+// A rejected bare key must not mask a later unknown key or outlive focus.
+func TestKeyRecorderWarningClears(t *testing.T) {
+	for _, feature := range []bool{false, true} {
+		name := "shared"
+		if feature {
+			name = "feature"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			row := keyRow{text: "Option+Space"}
+			saved := 0
+			save := func(string) { saved++ }
+			tester := ui.NewTester(func(c *ui.Context) {
+				ui.Column(c).Fill().Children(func() {
+					if feature {
+						state := buildFeatureCustomKeysViewState(i18n.CurrentTranslator(), row)
+						featureKeyRecorder(c, &row, "Shortcut", &state, false, a, save)
+					} else {
+						state := buildKeyRecorderViewState(i18n.CurrentTranslator(), false, row.text)
+						keyRecorder(c, &row, "Shortcut", save, state, a)
+					}
+					ui.Button(c.Key("leave"), "Leave")
+				})
+			}, 800, 400)
+			frames(tester)
+			const bareWarning = "A single key would be taken from every app."
+			tester.Key(0, ui.KeyBackspace)
+			frames(tester)
+			if !row.refused || !has(tester, bareWarning) {
+				t.Fatal("bare key was not rejected")
+			}
+			tester.Key(0, ui.KeyContextMenu)
+			frames(tester)
+			if row.refused || !row.unknown || has(tester, bareWarning) || !has(tester, "Voxt cannot use that key.") {
+				t.Errorf("old warning masks unknown key: refused=%v unknown=%v texts=%q", row.refused, row.unknown, tester.Texts())
+			}
+			tester.Key(0, ui.KeyBackspace)
+			frames(tester)
+			if !row.refused {
+				t.Fatal("second bare key was not rejected")
+			}
+			click(t, tester, "Leave")
+			if row.refused || has(tester, bareWarning) {
+				t.Error("bare-key warning survived losing focus")
+			}
+			row.refused, row.recFocused = true, false // a helper result arriving after focus left
+			frames(tester)
+			if row.refused || has(tester, bareWarning) {
+				t.Error("late rejection remained visible outside the recorder")
+			}
+			if saved != 0 || row.text != "Option+Space" {
+				t.Error("rejected keys changed the saved shortcut")
+			}
+		})
+	}
+}
+
 // TestKeyRecorderHidden: the shortcuts come back when the page with the
 // focused recorder goes away.
 func TestKeyRecorderHidden(t *testing.T) {

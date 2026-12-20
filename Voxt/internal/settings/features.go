@@ -23,6 +23,23 @@ type Features struct {
 	// session whose text goes to the Notes page instead of where the
 	// cursor is. Only a tap; empty keys: off.
 	Note Hotkey `json:"note"`
+	// TasksOn enables the experimental DeepSeek Harness integration.
+	TasksOn bool `json:"tasksOn,omitempty"`
+	// Task speaks a task for DeepSeek Harness (the Tasks page): a
+	// Transcribe session whose text waits there for the user to send it.
+	// Only a tap; empty keys, the default: off.
+	Task Hotkey `json:"task,omitzero"`
+	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
+	TaskDir string `json:"taskDir,omitempty"`
+	// TaskAsk: a task asks before it writes outside TaskDir. On by
+	// default. When off, it asks for nothing and can change or delete anything the
+	// user's account can.
+	TaskAsk    bool `json:"taskAsk"`
+	TaskBackup bool `json:"taskBackup,omitempty"`
+	// TaskTold: the user was told what a task may do, and that what it
+	// reads goes to DeepSeek (Got it, once). No task is sent before. Keep the
+	// existing consent field independent of the approval preference.
+	TaskTold bool `json:"taskToldAll,omitempty"`
 	// Sessions switch the session (#4005): the first three go to session
 	// 1, 2 and 3 when it exists (empty keys, the default: off), the
 	// fourth to the next session in the list, around. Rewrite, Translate
@@ -80,8 +97,13 @@ const (
 	HideMeetings       = "meetings"
 )
 
-// IsHidden reports whether feature id is hidden (Features.Hidden).
-func (f Features) IsHidden(id string) bool { return slices.Contains(f.Hidden, id) }
+// Tasks are opt-in under Experimental. Other pages are visible by default.
+func (f Features) IsHidden(id string) bool {
+	if id == "tasks" {
+		return !f.TasksOn
+	}
+	return slices.Contains(f.Hidden, id)
+}
 
 // CardSizeSteps is how many sizes the answer card has.
 const CardSizeSteps = 4
@@ -275,7 +297,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {

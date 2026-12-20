@@ -2,17 +2,17 @@
 """Streaming detokenizer scheduler for the Ming-Omni decode stage.
 
 Replaces the one-shot SimpleScheduler-based decode for text-only pipelines.
-Consumes per-token ``stream_chunk`` IncomingMessages from the thinker (each
+Consumes per-token stream_chunk IncomingMessages from the thinker (each
 carrying a single token id as a torch.LongTensor), incrementally detokenizes
 with UTF-8 boundary safety, and emits text deltas as
-``OutgoingMessage(type="stream", target=None)`` which the stage runtime
+OutgoingMessage(type="stream", target=None) which the stage runtime
 forwards to the Coordinator.
 
-Final result is emitted on ``new_request`` (the thinker's terminal payload),
-preserving the existing non-streaming result shape. When streaming, ``text``
+Final result is emitted on new_request (the thinker's terminal payload),
+preserving the existing non-streaming result shape. When streaming, text
 is stripped from the final result to avoid sending the full response twice.
 
-Incremental decode runs on the held ``pending_tokens`` buffer only, which is
+Incremental decode runs on the held pending_tokens buffer only, which is
 equality-safe for suffix-additive tokenizers (byte-level BPE, as Ming uses)
 but would drop inter-word spaces with a sentencepiece/metaspace tokenizer.
 """
@@ -72,7 +72,7 @@ class MingStreamingDetokenizeScheduler:
     """Stream-aware decode stage for Ming-Omni text-only pipelines.
 
     Public contract (used by Stage):
-        ``inbox``, ``outbox``, ``start()``, ``stop()``, ``abort(request_id)``
+        inbox, outbox, start(), stop(), abort(request_id)
     """
 
     def __init__(
@@ -379,7 +379,7 @@ def event_to_dict(event: MingOmniEvent) -> MingOmniEventDict:
 def text_output_requested(request: OmniRequest) -> bool:
     """Return True if text is among the requested output modalities.
 
-    Reads ``request.metadata["output_modalities"]``; defaults to True when
+    Reads request.metadata["output_modalities"]; defaults to True when
     the field is absent (text is always produced unless explicitly excluded).
     """
     metadata = request.metadata
