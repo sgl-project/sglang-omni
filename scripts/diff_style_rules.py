@@ -46,6 +46,9 @@ BANNED_TYPING_NAMES = frozenset(
 )
 BANNED_TYPING_CALLS = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple"})
 TEST_SUITE_PACKAGES = frozenset({"test_model", "test_ci"})
+SHARED_MODEL_INFRA_PACKAGES = frozenset(
+    {"common", "streaming_cascade", "tools", "turn_detection", "vad"}
+)
 NOQA_RE = re.compile(r"#\s*noqa:\s*([A-Za-z0-9_,\s-]+)")
 
 
@@ -118,7 +121,7 @@ def discover_model_packages(repo_root: Path) -> frozenset[str]:
             if entry.is_dir()
             and not entry.name.startswith("_")
             and not entry.name.endswith("_common")
-            and entry.name != "common"
+            and entry.name not in SHARED_MODEL_INFRA_PACKAGES
         )
 
 

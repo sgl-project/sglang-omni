@@ -32,6 +32,8 @@ def make_git_repo(tmp_path: Path) -> Path:
     (repo / "sglang_omni" / "models" / "alpha").mkdir(parents=True)
     (repo / "sglang_omni" / "models" / "beta").mkdir(parents=True)
     (repo / "sglang_omni" / "models" / "shared_common").mkdir(parents=True)
+    (repo / "sglang_omni" / "models" / "vad").mkdir(parents=True)
+    (repo / "sglang_omni" / "models" / "streaming_cascade").mkdir(parents=True)
     (repo / "sglang_omni" / "cli").mkdir(parents=True)
     (repo / "sglang_omni" / "vendor").mkdir(parents=True)
     (repo / "tests" / "unit_test" / "alpha").mkdir(parents=True)
@@ -426,3 +428,13 @@ def test_cross_scope_renames_and_special_filenames_are_checked(tmp_path: Path) -
     assert not any(
         v.path == "sglang_omni/models/alpha/new_name.py" for v in violations
     ), f"same-scope pure rename should not fail: {violations}"
+
+
+def test_discover_model_packages_excludes_shared_infra_directories(
+    tmp_path: Path,
+) -> None:
+    repo = make_git_repo(tmp_path)
+
+    discovered = MODULE.discover_model_packages(repo)
+
+    assert discovered == frozenset({"alpha", "beta"})
