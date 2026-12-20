@@ -37,13 +37,19 @@ def tiny_codec() -> DACVAECodec:
 def test_channels_last_decode_matches_the_module_path() -> None:
     codec = tiny_codec()
     latents = torch.randn(2, 9, 8)
+    original_parameters = {
+        name: parameter.detach().clone() for name, parameter in codec.named_parameters()
+    }
     with torch.inference_mode():
         expected = codec.decode_reference(latents)
         actual = codec.decode(latents)
         again = codec.decode_reference(latents)
     assert actual.shape == (2, 9 * codec.hop_length)
     torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-4)
-    torch.testing.assert_close(again, expected)
+    # note (onedaydayy): decode lays the shared weights out channels-last, so the module path can run other CPU kernels afterwards; its weights must stay exactly equal, its waveform only within kernel rounding.
+    for name, parameter in codec.named_parameters():
+        assert torch.equal(parameter, original_parameters[name]), name
+    torch.testing.assert_close(again, expected, atol=1e-5, rtol=1e-4)
 
 
 def test_a_clip_decodes_padded_and_is_cut_back_to_its_length() -> None:
