@@ -152,6 +152,41 @@ SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 `mem_fraction_static=0.70` to leave enough memory for all eight encoder graph
 buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then serve with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --port 8000
+```
+
+On CPU the engine runs eager with no decode, prefill, or encoder graphs, decodes synchronously, serves no DFlash draft, and uses the `intel_amx` attention backend. The ASR stage defaults to 4 running requests, and the engine caps the KV pool at one full 131,072-token context for each: 524,288 tokens, or 56 GiB of host RAM, where the uncapped pool would be sized from free host RAM. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+This has been validated in BF16 on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0. Transcripts match the checkpoint's own transformers implementation, every response format and streaming work unchanged, and a 10 minute four-speaker meeting excerpt transcribes in one request.
+
+That validation needed a workaround. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` binds the calling stage thread to one core, and the encoder worker and request-build pool started after it inherit that mask, so the command above does not report ready within 10 minutes. The validation started the server in the background and widened every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine's memory:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --port 8000 &
+SERVER_PID=$!
+NODE0_CPUS=$(cat /sys/devices/system/node/node0/cpulist)
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t0' "$task/status" 2>/dev/null &&
+        taskset -cp "$NODE0_CPUS" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+Widen only those threads: resetting every thread's mask also moves the engine's other threads onto node 0 and slows decode about tenfold.
+
 ### Ascend NPU
 
 ```bash

@@ -37,6 +37,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     get_prefill_cuda_graph_backend,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
 
@@ -211,11 +212,23 @@ class MossTranscribeDiarizeEngineBuilder(
         super().validate_before_infrastructure(server_args)
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        """Cap the host-RAM-sized CPU KV pool at a full context per running request, pin the platform graph and compile policy, and validate the draft."""
         # note (Dayuxiaoshui): context_length is an explicit server-args
         # parameter, so consume the operator override before the shared builder
         # expands overrides.
         if "context_length" in overrides:
             self.context_length = int(overrides.pop("context_length"))
+        else:
+            pass
+
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                overrides["max_running_requests"] * self.context_length
+            )
         else:
             pass
 
@@ -379,7 +392,8 @@ class MossTranscribeDiarizeEngineBuilder(
                     min_emit_interval_s=self.stream_emit_interval_s,
                 )
             ),
-            "enable_async_decode": self.enable_async_decode,
+            "enable_async_decode": self.enable_async_decode
+            and not current_platform.is_cpu(),
             "enable_plain_fallback": self.enable_plain_fallback,
             "async_decode_min_batch_size": self.async_decode_min_batch_size,
             "prefill_drain_below_batch_size": self.prefill_drain_below_batch_size,
