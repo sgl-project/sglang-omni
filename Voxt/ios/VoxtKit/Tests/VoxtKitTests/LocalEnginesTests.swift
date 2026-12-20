@@ -168,7 +168,7 @@ struct NamedSpeech: SpeechEngine {
         LocalEngines.preload(s)  // foreground
         let engines = [LocalEngines.speech(s), LocalEngines.speech(s)]  // keyboard and app recordings
         var other = s
-        other.localASR = "qasr17x"
+        other.localCleanup = false
         LocalEngines.preload(other)  // a settings change while the load runs
         LocalEngines.preload(s)
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -206,7 +206,7 @@ struct NamedSpeech: SpeechEngine {
         try await settle(1)
         let before = count.lock.withLock { count.n }
         await m.cameToForeground()
-        m.settings.speech.localASR = "qasr17x"
+        m.settings.speech.localCleanup.toggle()
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(count.lock.withLock { count.n } == before, "nothing loads under the take")
         m.session.cancel()
@@ -390,51 +390,8 @@ struct NamedSpeech: SpeechEngine {
         let dir = scratchDirectory()
         try Data(#"{"speech": {"engine": "remote"}}"#.utf8).write(to: dir.appendingPathComponent("settings.json"))
         let s = SettingsStore(directory: dir).load()
-        #expect(s.speech.engine == .remote && s.speech.localASR == "qasr06am" && s.speech.localCleanup && s.speech.localKeepMeaning && !s.speech.localStopBeforeCJK && !s.speech.localFixedTemplate && !s.speech.localPartLanguage)
+        #expect(s.speech.engine == .remote && s.speech.localCleanup && s.speech.localKeepMeaning)
     }
-
-    /// B/C: the full-stop-before-Chinese cut reaches the core's request with the local engine and its switch on, only.
-    @Test func stopBeforeCJKReachesTheLocalRequestOnly() {
-        var s = AppSettings()
-        s.speech.engine = .local
-        let keys = MemoryKeyStore([:])
-        func asked() -> Bool? { VoiceSession.request(feature: .transcribe, speech: "a", source: "", turns: [], settings: s, keys: keys).stopBeforeCJK }
-        #expect(asked() == nil)
-        s.speech.localStopBeforeCJK = true
-        #expect(asked() == true)
-        let json = try! JSONEncoder().encode(VoiceSession.request(feature: .transcribe, speech: "a", source: "", turns: [], settings: s, keys: keys))
-        #expect(String(decoding: json, as: UTF8.self).contains("\"stopBeforeCJK\":true"))  // the Go core's JSON name
-        s.speech.engine = .onDevice
-        #expect(asked() == nil)
-    }
-
-    /// B/C: the one-template switch reaches the core's request with the local engine and its switch on, only.
-    @Test func fixedTemplateReachesTheLocalRequestOnly() throws {
-        var s = AppSettings()
-        s.speech.engine = .local
-        let keys = MemoryKeyStore([:])
-        func request() -> ProcessRequest { VoiceSession.request(feature: .transcribe, speech: "a", source: "", turns: [], settings: s, keys: keys) }
-        #expect(request().fixedTemplate == nil)
-        s.speech.localFixedTemplate = true
-        #expect(request().fixedTemplate == true)
-        #expect(String(decoding: try JSONEncoder().encode(request()), as: UTF8.self).contains("\"fixedTemplate\":true"))
-        s.speech.engine = .onDevice
-        #expect(request().fixedTemplate == nil)
-    }
-
-    /// C: the per-part template switch reaches the core's request with the local engine and its switch on, only.
-    @Test func partLanguageReachesTheLocalRequestOnly() throws {
-        var s = AppSettings()
-        s.speech.engine = .local
-        let keys = MemoryKeyStore([:])
-        func request() -> ProcessRequest { VoiceSession.request(feature: .transcribe, speech: "a", source: "", turns: [], settings: s, keys: keys) }
-        #expect(request().partLanguage == nil)
-        s.speech.localPartLanguage = true
-        #expect(String(decoding: try JSONEncoder().encode(request()), as: UTF8.self).contains("\"partLanguage\":true"))
-        s.speech.engine = .onDevice
-        #expect(request().partLanguage == nil)
-    }
-
 }
 
 /// APP-02: with cleanup chosen, the settings page tells recognition-only-for-now from missing and from both ready.
@@ -516,9 +473,9 @@ extension LocalEnginesTests {
     @Test func recognitionOnlyDoesNotNeedThe4B() throws {
         let dir = scratchDirectory()
         try makeASRPackage(dir.appendingPathComponent("qasr06am"))
-        #expect(LocalInstall.missing(dir, asr: "qasr06am", cleanup: false).isEmpty)
-        #expect(LocalInstall.missing(dir, asr: "qasr06am", cleanup: true) == ["coreml-4b-am", "q4b.gguf"])
-        #expect(LocalInstall.missing(dir, asr: "qasr17x", cleanup: false) == ["qasr17x"])
+        #expect(LocalInstall.missing(dir, cleanup: false).isEmpty)
+        #expect(LocalInstall.missing(dir, cleanup: true) == ["coreml-4b-am", "q4b.gguf"])
+        #expect(LocalInstall.missing(scratchDirectory(), cleanup: false) == ["qasr06am"])
     }
 
     /// M5: the zero-config switch loads recognition only when the 4B is missing; a missing ASR stays an error.
@@ -526,15 +483,15 @@ extension LocalEnginesTests {
         let dir = scratchDirectory()
         try makeASRPackage(dir.appendingPathComponent("qasr06am"))
         #expect(throws: LocalEngineError.unavailable("missing coreml-4b-am, q4b.gguf")) {
-            try LocalInstall.plan(dir, asr: "qasr06am", cleanup: true, recognizeOnly: false)
+            try LocalInstall.plan(dir, cleanup: true, recognizeOnly: false)
         }
-        #expect(try LocalInstall.plan(dir, asr: "qasr06am", cleanup: true, recognizeOnly: true) == false)
-        #expect(try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: true) == false)
-        #expect(throws: LocalEngineError.unavailable("missing qasr17x, coreml-4b-am, q4b.gguf")) {
-            try LocalInstall.plan(dir, asr: "qasr17x", cleanup: true, recognizeOnly: true)
+        #expect(try LocalInstall.plan(dir, cleanup: true, recognizeOnly: true) == false)
+        #expect(try LocalInstall.plan(dir, cleanup: false, recognizeOnly: true) == false)
+        #expect(throws: LocalEngineError.unavailable("missing qasr06am, coreml-4b-am, q4b.gguf")) {
+            try LocalInstall.plan(scratchDirectory(), cleanup: true, recognizeOnly: true)
         }
         try makeCleanupPackage(dir)
-        #expect(try LocalInstall.plan(dir, asr: "qasr06am", cleanup: true, recognizeOnly: true) == true)
+        #expect(try LocalInstall.plan(dir, cleanup: true, recognizeOnly: true) == true)
     }
 
     /// M5: a failed load leaves the failed state with its reason.
@@ -554,17 +511,13 @@ extension LocalEnginesTests {
         try makeASRPackage(dir.appendingPathComponent("qasr06am"))
         LocalInstall.register(models: dir)
         defer { LocalEngines.factory = nil; LocalEngines.status = nil }
-        #expect(LocalEngines.status?().first { $0.0 == "qasr17x" }?.1 == "missing")
+        #expect(LocalEngines.status?().first { $0.0 == "coreml-4b-am" }?.1 == "missing")
         var s = AppSettings().speech
         s.engine = .local
         let input = SpeechInput(recording: Recording(samples: [0]), language: nil, terms: [])
         LocalInstall.recognizeWhenCleanupMissing = false  // the strict mode; the default falls back to recognition
         defer { LocalInstall.recognizeWhenCleanupMissing = true }
         await #expect(throws: LocalEngineError.unavailable("missing coreml-4b-am, q4b.gguf")) {
-            try await LocalEngines.speech(s).transcribe(input)
-        }
-        s.localASR = "other"
-        await #expect(throws: LocalEngineError.unavailable("unknown speech model other")) {
             try await LocalEngines.speech(s).transcribe(input)
         }
     }
@@ -694,13 +647,13 @@ struct NegatedChangeTests {
         CoreMLDecoder.trace = { line in lines.lock.withLock { lines.all.append(line) } }
         defer { CoreMLDecoder.trace = nil }
         let t0 = Date()
-        let first = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        let first = try cache.models(folder: folder, cleanup: true)
         print("STAGED recognition_ready_s", Date().timeIntervalSince(t0))
         #expect(first.clean == nil && LocalEngines.cleanupPhase == .preparing)
         for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 100_000_000) }
         print("STAGED cleanup_ready_s", Date().timeIntervalSince(t0))
         #expect(LocalEngines.cleanupPhase == .ready)
-        let again = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        let again = try cache.models(folder: folder, cleanup: true)
         #expect(again === first && again.clean != nil)
     }
 
@@ -772,7 +725,7 @@ struct NegatedChangeTests {
         }
         for name in ["qasr06am", "coreml-4b-am", "q4b.gguf"] { try link(name, to: src.appendingPathComponent(name).resolvingSymlinksInPath()) }
         let cache = LocalInstall.Cache()
-        let first = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        let first = try cache.models(folder: folder, cleanup: true)
         for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(first.clean != nil)
         final class Lines: @unchecked Sendable { let lock = NSLock(); var all: [String] = [] }
@@ -782,14 +735,14 @@ struct NegatedChangeTests {
         for name in ["coreml-4b-am", "qasr06am"] {
             try link(name, to: bad.appendingPathComponent(name))
             for _ in 0..<2 {
-                let now = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+                let now = try cache.models(folder: folder, cleanup: true)
                 #expect(now === first && now.clean != nil, "swap to a bad \(name) dropped the models in use")
             }
             #expect(cache.notice.first?.1.contains(name) == true, "\(cache.notice)")
         }
         #expect(lines.lock.withLock { lines.all }.filter { $0.hasPrefix("package rejected") }.count == 2, "each bad set is checked once")
         for name in ["qasr06am", "coreml-4b-am"] { try link(name, to: src.appendingPathComponent(name).resolvingSymlinksInPath()) }
-        let back = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)  // a good package again: taken
+        let back = try cache.models(folder: folder, cleanup: true)  // a good package again: taken
         #expect(cache.notice.isEmpty)
         for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(back.clean != nil)
@@ -807,14 +760,14 @@ struct NegatedChangeTests {
         CoreMLDecoder.trace = { line in lines.lock.withLock { lines.all.append(line) } }
         defer { CoreMLDecoder.trace = nil }
         func count(_ prefix: String) -> Int { lines.lock.withLock { lines.all.filter { $0.hasPrefix(prefix) }.count } }
-        let models = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        let models = try cache.models(folder: folder, cleanup: true)
         #expect(LocalEngines.cleanupPhase == .preparing)
         cache.shed(.lowMemory)  // the first 4B load is in flight
         #expect(LocalEngines.cleanupPhase == .lowMemory && models.clean == nil)
-        #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === models)
+        #expect(try cache.models(folder: folder, cleanup: true) === models)
         #expect(LocalEngines.cleanupPhase == .lowMemory, "inside the backoff the 4B stays out")
         cache.forgetFailures()  // Try again
-        #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === models)
+        #expect(try cache.models(folder: folder, cleanup: true) === models)
         #expect(LocalEngines.cleanupPhase == .preparing)
         for _ in 0..<2400 where count("4B load dropped") < 1 || LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(count("4B load dropped") == 1, "the first load ends after a newer state")

@@ -206,22 +206,11 @@ struct SpeechSettings: View {
             switch model.settings.speech.engine {
             case .local:
                 Section {
-                    Picker(L("Speech model"), selection: speech.localASR) {
-                        Text(verbatim: "Qwen3-ASR 0.6B").tag("qasr06am")
-                        Text(verbatim: "Qwen3-ASR 1.7B").tag("qasr17x")
-                    }
-                    .accessibilityIdentifier("speech.localASR")
                     Toggle(L("Clean up with the 4B model"), isOn: speech.localCleanup)
                         .accessibilityIdentifier("speech.localCleanup")
                     if model.settings.speech.localCleanup {
                         Toggle(L("Keep questions and doubts the cleanup drops"), isOn: speech.localKeepMeaning)
                             .accessibilityIdentifier("speech.localKeepMeaning")
-                        Toggle(L("Split English and Chinese at a full stop"), isOn: speech.localStopBeforeCJK)
-                            .accessibilityIdentifier("speech.localStopBeforeCJK")
-                        Toggle(L("One template for mixed languages"), isOn: speech.localFixedTemplate)
-                            .accessibilityIdentifier("speech.localFixedTemplate")
-                        Toggle(L("Clean each language with its own template"), isOn: speech.localPartLanguage)
-                            .accessibilityIdentifier("speech.localPartLanguage")
                     }
                     TimelineView(.periodic(from: .now, by: 1)) { _ in  // the load runs in the background
                         LabeledContent(L("Models"), value: Self.text(LocalEngines.loadState, cleanup: model.settings.speech.localCleanup, phase: LocalEngines.cleanupPhase,

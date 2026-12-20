@@ -81,15 +81,6 @@ type ProcessRequest struct {
 	Notes    string    `json:"notes,omitempty"`
 	Terms    []Term    `json:"terms,omitempty"`
 	Snippets []Snippet `json:"snippets,omitempty"`
-	// StopBeforeCJK (experimental, off): a full stop directly followed by Chinese, Japanese or Korean also ends a
-	// sentence when the text is cut into parts (compose.StopBeforeCJK).
-	StopBeforeCJK bool `json:"stopBeforeCJK,omitempty"`
-	// FixedTemplate (experimental, off): transcribe keeps the template set MainLanguage picks, also when the text is
-	// mostly Chinese, so a mixed recording asks with one template as it grows.
-	FixedTemplate bool `json:"fixedTemplate,omitempty"`
-	// PartLanguage (experimental, off): each part of a transcribe is asked with the template set of its own
-	// language (mostly Chinese or not), not the one the whole text picked.
-	PartLanguage bool `json:"partLanguage,omitempty"`
 	Previous []Turn    `json:"previous,omitempty"`
 	Provider Provider  `json:"provider"`
 }

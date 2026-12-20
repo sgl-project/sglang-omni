@@ -67,9 +67,6 @@ public struct SessionEnvironment: Sendable {
     public var enableLiveStreaming: Bool = true
     /// How often live PCM chunks are forwarded to the active streaming ASR session.
     public var streamInterval: Duration = .milliseconds(200)
-    /// Off by default. When the stop comes before the live stream is set up, wait for that stream and give it the whole
-    /// recording, instead of recognising the whole recording on the other path (which can give different text, M2).
-    public var waitForLiveStream: Bool = false
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -141,8 +138,6 @@ public final class VoiceSession: ObservableObject {
     private var liveStream: (any StreamingSpeechSession)?
     private var liveStreamFailed = false
     private var streamSent = 0
-    private var streamReady: Task<(any StreamingSpeechSession)?, Error>?
-    private var streamHandedOff = false  // a stop took the stream still being set up: the stream task must not cancel it
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -288,9 +283,6 @@ public final class VoiceSession: ObservableObject {
         let sentCount = streamSent
         let streamBroken = liveStreamFailed
         let salvagedPartial = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingStream = env.waitForLiveStream && activeLiveStream == nil && !streamBroken ? streamReady : nil
-        streamHandedOff = pendingStream != nil
-        streamReady = nil
         liveStream = nil
         liveStreamFailed = false
         streamSent = 0
@@ -301,7 +293,6 @@ public final class VoiceSession: ObservableObject {
             if let activeLiveStream {
                 Task { await activeLiveStream.cancel() }
             }
-            if let pendingStream { Task { await (try? pendingStream.value)??.cancel() } }
             if let take { discard(take) }
             take = nil
             state = .failed(.noSpeech)
@@ -313,7 +304,6 @@ public final class VoiceSession: ObservableObject {
         recognize(
             recording,
             liveStream: streamBroken ? nil : activeLiveStream,
-            pendingStream: pendingStream,
             streamSent: sentCount,
             salvagedPartial: salvagedPartial
         )
@@ -322,7 +312,6 @@ public final class VoiceSession: ObservableObject {
     private func recognize(
         _ recording: Recording,
         liveStream: (any StreamingSpeechSession)? = nil,
-        pendingStream: Task<(any StreamingSpeechSession)?, Error>? = nil,
         streamSent: Int = 0,
         salvagedPartial: String = ""
     ) {
@@ -337,10 +326,6 @@ public final class VoiceSession: ObservableObject {
             guard let self, let audio = box.recording else { return }
             box.recording = nil
             let text: String?
-            var liveStream = liveStream
-            if liveStream == nil, let pendingStream, let ready = try? await pendingStream.value {
-                liveStream = ready  // nothing was appended to it yet: streamSent is 0, finish appends the whole recording
-            }
             if let liveStream {
                 if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
                     text = streamed
@@ -391,8 +376,6 @@ public final class VoiceSession: ObservableObject {
         warmupTask = nil
         streamTask?.cancel()
         streamTask = nil
-        streamReady = nil
-        streamHandedOff = false
         liveTranscript = ""
         if let active = liveStream {
             liveStream = nil
@@ -555,17 +538,14 @@ public final class VoiceSession: ObservableObject {
         let lang = speechLanguage(for: snapshot)
         let terms = snapshot.activeTerms
         let interval = env.streamInterval
-        let ready = Task { try await streamingEngine.startStreaming(language: lang, terms: terms) }
-        streamReady = ready
-        streamHandedOff = false
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let session = try await ready.value else {
+                guard let session = try await streamingEngine.startStreaming(language: lang, terms: terms) else {
                     return
                 }
                 guard !Task.isCancelled, self.state == .recording else {
-                    if !self.streamHandedOff { await session.cancel() }
+                    await session.cancel()
                     return
                 }
                 session.setPartialHandler { [weak self] partial in
@@ -579,9 +559,8 @@ public final class VoiceSession: ObservableObject {
                 }
                 self.liveStream = session
                 while !Task.isCancelled, self.state == .recording {
-                    // drain: a recorder that hands out less than one interval per read must not fall behind
-                    var next = self.env.recorder.samples(from: self.streamSent)
-                    while !next.isEmpty {
+                    let next = self.env.recorder.samples(from: self.streamSent)
+                    if !next.isEmpty {
                         self.streamSent += next.count
                         do {
                             try await session.append(next[...])
@@ -591,7 +570,6 @@ public final class VoiceSession: ObservableObject {
                             self.liveStream = nil
                             return
                         }
-                        next = self.env.recorder.samples(from: self.streamSent)
                     }
                     try? await Task.sleep(for: interval)
                 }
@@ -711,9 +689,6 @@ public final class VoiceSession: ObservableObject {
             let f = settings.transcribe
             request.feature = CoreFeature(cleanup: f.cleanup, structure: f.structure, prompt: f.prompt)
             request.snippets = settings.snippets
-            if settings.speech.engine == .local, settings.speech.localStopBeforeCJK { request.stopBeforeCJK = true }
-            if settings.speech.engine == .local, settings.speech.localFixedTemplate { request.fixedTemplate = true }
-            if settings.speech.engine == .local, settings.speech.localPartLanguage { request.partLanguage = true }
         case .translate:
             let f = settings.translate
             request.feature = CoreFeature(cleanup: f.cleanup, prompt: f.prompt)

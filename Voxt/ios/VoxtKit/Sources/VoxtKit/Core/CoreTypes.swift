@@ -106,13 +106,6 @@ public struct ProcessRequest: Codable, Equatable, Sendable {
     public var feature: CoreFeature
     public var notes: String?
     public var terms: [Term]?
-    /// Experimental, off: a full stop directly followed by Chinese, Japanese or Korean also ends a sentence when the
-    /// core cuts the text into parts.
-    public var stopBeforeCJK: Bool?
-    /// Experimental, off: keep the template set the main language picks, also for a mostly Chinese text.
-    public var fixedTemplate: Bool?
-    /// Experimental, off: each part asked with the template set of its own language.
-    public var partLanguage: Bool?
     public var snippets: [Snippet]?
     public var previous: [CoreTurn]?
     public var provider: CoreProvider

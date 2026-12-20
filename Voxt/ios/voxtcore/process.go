@@ -46,7 +46,6 @@ type chatter interface {
 // Process runs req's language-model step over client (nil:
 // http.DefaultClient).
 func Process(ctx context.Context, req ProcessRequest, client *http.Client) (ProcessResult, error) {
-	compose.StopBeforeCJK.Store(req.StopBeforeCJK)
 	backend, err := openLLM(req.Provider, client)
 	if err != nil && req.Task != string(compose.Transcribe) {
 		return ProcessResult{}, err
@@ -128,7 +127,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
-	if !req.FixedTemplate && isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
+	if isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
 		if prev := strings.TrimSpace(in.MainLanguage); prev != "" {
 			in.OtherLanguages = append(append([]string(nil), in.OtherLanguages...), prev)
 		}
@@ -139,9 +138,6 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	parts, err := compose.GrowingParts(in) // the app asks again as a recording grows (LocalEngines.earlyParts)
 	if err != nil {
 		return ProcessResult{}, err
-	}
-	if req.PartLanguage && len(parts) > 1 {
-		parts = partLanguage(in, parts)
 	}
 	if len(parts) == 0 {
 		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
@@ -377,26 +373,4 @@ func isPredominantlyChinese(s string) bool {
 		}
 	}
 	return han >= 4 && han*10 >= letters*3
-}
-
-// partLanguage gives each part whose own language is the other template set's the part built with that set. The
-// pieces depend on the text only, so both builds cut the same parts.
-func partLanguage(in compose.Input, parts []compose.Part) []compose.Part {
-	alt := in
-	alt.MainLanguage = "zh"
-	if compose.TemplateSet(in.MainLanguage) == compose.Chinese {
-		alt.MainLanguage = "en"
-	}
-	other, err := compose.GrowingParts(alt)
-	if err != nil || len(other) != len(parts) {
-		return parts
-	}
-	altChinese := compose.TemplateSet(alt.MainLanguage) == compose.Chinese
-	out := append([]compose.Part(nil), parts...)
-	for i := range out {
-		if isPredominantlyChinese(out[i].Text) == altChinese {
-			out[i] = other[i]
-		}
-	}
-	return out
 }

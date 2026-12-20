@@ -81,7 +81,6 @@ func runLocal(ctx context.Context, req ProcessRequest, b *localBackend) (Process
 	if compose.Task(req.Task) != compose.Transcribe {
 		return ProcessResult{}, &Error{Code: CodeParams, Message: errLocalTask.Error()}
 	}
-	compose.StopBeforeCJK.Store(req.StopBeforeCJK)
 	client := &llm.Client{Backend: b, Timeout: LLMTimeout, Retry: llm.RetryPolicy{MaxAttempts: 1}}
 	start := time.Now()
 	res, err := transcribe(ctx, client, nil, req)

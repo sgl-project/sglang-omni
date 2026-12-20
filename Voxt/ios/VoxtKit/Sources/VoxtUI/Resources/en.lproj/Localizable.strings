@@ -133,9 +133,6 @@
 "Recognition only: the cleanup model is missing or incomplete" = "Recognition only: the cleanup model is missing or incomplete";
 "Recognition ready" = "Recognition ready";
 "Keep questions and doubts the cleanup drops" = "Keep questions and doubts the cleanup drops";
-"Split English and Chinese at a full stop" = "Split English and Chinese at a full stop";
-"One template for mixed languages" = "One template for mixed languages";
-"Clean each language with its own template" = "Clean each language with its own template";
 "Recognition ready; preparing cleanup… the first time after an install takes a few minutes" = "Recognition ready; preparing cleanup… the first time after an install takes a few minutes";
 "Recognition only: the cleanup model failed to load" = "Recognition only: the cleanup model failed to load";
 "Try loading again" = "Try loading again";

@@ -36,7 +36,7 @@ extension LocalEnginesTests {
         try makeSplitPackage(dir)
         func state() -> String { LocalInstall.status(dir).first { $0.0 == "qasr06am" }!.1 }
         func planError() -> String? {
-            do { _ = try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false); return nil }
+            do { _ = try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false); return nil }
             catch { return (error as? LocalEngineError).flatMap { if case .unavailable(let w) = $0 { w } else { nil } } ?? "\(error)" }
         }
         #expect(state() == "ready")
@@ -92,7 +92,7 @@ extension LocalEnginesTests {
         defer { try? fm.removeItem(at: dir) }
         try makeSplitPackage(dir)
         func kind() -> PackageProblem? {
-            do { _ = try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false); return nil }
+            do { _ = try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false); return nil }
             catch { return (error as? LocalEngineError).flatMap { if case .unavailable(let w) = $0 { PackageProblem(w) } else { nil } } }
         }
         #expect(kind() == nil)
@@ -144,20 +144,20 @@ extension StagedModels {
         func waitFailed() async throws {
             for _ in 0..<200 where !{ if case .failed = LocalEngines.cleanupPhase { true } else { false } }() { try await Task.sleep(nanoseconds: 25_000_000) }
         }
-        let first = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        let first = try cache.models(folder: folder, cleanup: true)
         try await waitFailed()
         guard case .failed = LocalEngines.cleanupPhase else { Issue.record("4B did not fail"); return }
         LocalEngines.report(.none)  // mark it, to see whether the next recording tries again
-        #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === first, "recognition kept")
+        #expect(try cache.models(folder: folder, cleanup: true) === first, "recognition kept")
         try await waitFailed()
         guard case .failed = LocalEngines.cleanupPhase else { Issue.record("the next recording did not try the 4B again"); return }
         // item 3: failed twice in a row, the next recordings wait out the backoff (recognition only), until Try again
         LocalEngines.report(.none)
-        #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === first)
+        #expect(try cache.models(folder: folder, cleanup: true) === first)
         try await Task.sleep(nanoseconds: 500_000_000)
         #expect(LocalEngines.cleanupPhase == .none, "no 4B load inside the backoff")
         cache.forgetFailures()
-        _ = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
+        _ = try cache.models(folder: folder, cleanup: true)
         try await waitFailed()
         guard case .failed = LocalEngines.cleanupPhase else { Issue.record("Try again did not load the 4B"); return }
     }
@@ -177,7 +177,7 @@ extension LocalEnginesTests {
         defer { CoreMLDecoder.trace = nil }
         func tried() -> Bool {  // the loader looked at the files (it did not answer from the last failure)
             let before = box.lock.withLock { box.skipped }
-            #expect(throws: LocalEngineError.unavailable("missing qasr06am")) { try cache.models(folder: dir, asr: "qasr06am", cleanup: false) }
+            #expect(throws: LocalEngineError.unavailable("missing qasr06am")) { try cache.models(folder: dir, cleanup: false) }
             return box.lock.withLock { box.skipped } == before
         }
         func wait(_ s: TimeInterval) { box.lock.withLock { box.t += s } }
@@ -191,7 +191,7 @@ extension LocalEnginesTests {
         wait(15)
         #expect(tried())
         try fm.createDirectory(at: dir.appendingPathComponent("qasr06am"), withIntermediateDirectories: true)  // a copy starts
-        #expect(throws: LocalEngineError.self) { try cache.models(folder: dir, asr: "qasr06am", cleanup: false) }
+        #expect(throws: LocalEngineError.self) { try cache.models(folder: dir, cleanup: false) }
         try fm.removeItem(at: dir.appendingPathComponent("qasr06am"))
         #expect(tried(), "other files than the failed ones: tried at once, and the count starts again")
         #expect(tried() && !tried())
@@ -231,7 +231,7 @@ extension LocalEnginesTests {
         #expect(try LocalInstall.prepare(from: src, to: models) { seen.append($0) } == [])
         #expect(seen.last == 1)
         #expect(!fm.fileExists(atPath: src.path), "nothing left: Import goes")
-        #expect(try LocalInstall.plan(models, asr: "qasr06am", cleanup: false, recognizeOnly: false) == false)
+        #expect(try LocalInstall.plan(models, cleanup: false, recognizeOnly: false) == false)
         #expect(try Data(contentsOf: models.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights/weight.bin")) == Data("abc".utf8))
     }
 
@@ -256,12 +256,12 @@ extension LocalEnginesTests {
         let weight = dir.appendingPathComponent("qasr06am/dec_14-21.mlmodelc/weights/weight.bin")
         let time = Date(timeIntervalSince1970: 1_700_000_000)  // whole seconds: setting a Date back can lose precision
         try fm.setAttributes([.modificationDate: time], ofItemAtPath: weight.path)
-        #expect(try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false) == false)
+        #expect(try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false) == false)
         try Data("abd".utf8).write(to: weight)
         try fm.setAttributes([.modificationDate: time], ofItemAtPath: weight.path)
-        #expect(try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false) == false, "the stamp answered")
+        #expect(try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false) == false, "the stamp answered")
         try fm.setAttributes([.modificationDate: time.addingTimeInterval(1)], ofItemAtPath: weight.path)
-        #expect(throws: LocalEngineError.self) { try LocalInstall.plan(dir, asr: "qasr06am", cleanup: false, recognizeOnly: false) }
+        #expect(throws: LocalEngineError.self) { try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false) }
     }
 }
 extension LocalEnginesTests {
@@ -293,7 +293,8 @@ extension LocalEnginesTests {
 
         try fm.createDirectory(at: src, withIntermediateDirectories: true)  // the finished install may have removed it
         try Data("{}".utf8).write(to: src.appendingPathComponent("manifest.json"))
-        s.localASR = "qasr17x"  // not in Models: its install is never held
+        try fm.removeItem(at: models.appendingPathComponent("qasr06am"))
+        LocalEngines.deviceStrain = { .lowPower }  // the ASR missing: its install is never held
         #expect(LocalEngines.prepare?(s) == true)
         #expect(LocalEngines.installHeld == nil && LocalEngines.preparing?() != nil)
     }

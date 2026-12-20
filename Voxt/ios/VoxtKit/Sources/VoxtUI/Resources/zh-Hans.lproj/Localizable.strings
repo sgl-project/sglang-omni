@@ -133,9 +133,6 @@
 "Recognition only: the cleanup model is missing or incomplete" = "仅识别可用：润色模型缺失或不完整";
 "Recognition ready" = "识别可用";
 "Keep questions and doubts the cleanup drops" = "润色删掉问句或“不确定”时保留原话";
-"Split English and Chinese at a full stop" = "句号后紧跟中文时分段";
-"One template for mixed languages" = "中英混说用同一套模板";
-"Clean each language with its own template" = "中英各段用各自语言的模板";
 "Recognition ready; preparing cleanup… the first time after an install takes a few minutes" = "识别可用，正在准备润色…安装后第一次需要几分钟";
 "Recognition only: the cleanup model failed to load" = "仅识别可用：润色模型加载失败";
 "Try loading again" = "重新加载";

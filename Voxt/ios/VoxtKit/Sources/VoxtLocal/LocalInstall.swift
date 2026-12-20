@@ -2,13 +2,13 @@ import CryptoKit
 import Foundation
 import VoxtKit
 
-/// The app's local models, from one folder: an ASR package per size (qasr06am, qasr17x), the Core ML 4B
-/// (coreml-4b-am) and its tokenizer (q4b.gguf).
+/// The app's local models, from one folder: the Qwen3-ASR 0.6B package (qasr06am), the Core ML 4B (coreml-4b-am)
+/// and its tokenizer (q4b.gguf).
 public enum LocalInstall {
-    public static let asrPackages = ["qasr06am", "qasr17x"]
+    static let asr = "qasr06am"
     /// The Core ML 4B's package folder.
     static let cleanFolder = "coreml-4b-am"
-    static let parts = asrPackages + [cleanFolder, "q4b.gguf"]
+    static let parts = [asr, cleanFolder, "q4b.gguf"]
 
     /// On by default (12-19): with cleanup chosen but the 4B or its tokenizer missing, load recognition only, so a
     /// dictation still types (logged raw_only) instead of failing. A missing ASR is an error either way; nothing falls
@@ -20,10 +20,9 @@ public enum LocalInstall {
 
     /// Whether a load with these choices loads the 4B, or the error that stops it. MEM-04: parts listed in
     /// manifest.json must also match it byte for byte (sha256) before anything loads.
-    static func plan(_ folder: URL, asr: String, cleanup: Bool, recognizeOnly: Bool) throws -> Bool {
-        guard asrPackages.contains(asr) else { throw LocalEngineError.unavailable("unknown speech model \(asr)") }
+    static func plan(_ folder: URL, cleanup: Bool, recognizeOnly: Bool) throws -> Bool {
         let listed = try manifest(folder)
-        let needed = status(folder).filter { $0.0 == asr || (cleanup && !asrPackages.contains($0.0)) }
+        let needed = status(folder).filter { $0.0 == asr || cleanup }
         let asrBad = needed.contains { $0.0 == asr && $0.1 != "ready" }  // fails anyway: do not spend seconds hashing the 4B
         let bad = needed.compactMap { p, s -> (String, String)? in
             if s != "ready" { return (p, s) }
@@ -221,10 +220,10 @@ public enum LocalInstall {
         LocalEngines.prepare = { s in
             LocalEngines.installHeld = nil
             guard let incoming, FileManager.default.fileExists(atPath: incoming.appendingPathComponent("manifest.json").path) else { return false }
-            let need = missing(folder, asr: s.localASR, cleanup: s.localCleanup)
+            let need = missing(folder, cleanup: s.localCleanup)
             guard !need.isEmpty else { return false }
             // H4: only the 4B waits for the strain to pass; without the ASR nothing works, so its install goes ahead
-            if !need.contains(s.localASR), let strain = LocalEngines.strain() {
+            if !need.contains(asr), let strain = LocalEngines.strain() {
                 if preparer.progress == nil { LocalEngines.installHeld = strain; CoreMLDecoder.trace?("import held: \(strain.rawValue)") }
                 return false
             }
@@ -233,13 +232,13 @@ public enum LocalInstall {
                 guard left.isEmpty else { return }
                 Task { @MainActor in LocalEngines.retry(s, busy: LocalEngines.dictating?() ?? false) }
             }
-            return need.contains(s.localASR)  // a ready ASR loads now; only the 4B waits for the install
+            return need.contains(asr)  // a ready ASR loads now; only the 4B waits for the install
         }
         LocalEngines.forgetFailures = { cache.forgetFailures() }
         LocalEngines.relieveMemory = { cache.shed(.lowMemory) }
         LocalEngines.factory = { s in
             let models: LocalModels
-            do { models = try cache.models(folder: folder, asr: s.localASR, cleanup: s.localCleanup) } catch {
+            do { models = try cache.models(folder: folder, cleanup: s.localCleanup) } catch {
                 CoreMLDecoder.trace?("load failed: \(error)")  // the raw reason; the user sees what to do (PackageProblem)
                 throw error as? LocalEngineError ?? .unavailable("load failed: \(error)")
             }
@@ -249,9 +248,9 @@ public enum LocalInstall {
         }
     }
 
-    /// The parts a load needs and does not find: the chosen ASR, plus the 4B and its tokenizer only with cleanup.
-    static func missing(_ folder: URL, asr: String, cleanup: Bool) -> [String] {
-        status(folder).filter { $0.1 != "ready" && ($0.0 == asr || (cleanup && !asrPackages.contains($0.0))) }.map(\.0)
+    /// The parts a load needs and does not find: the ASR, plus the 4B and its tokenizer only with cleanup.
+    static func missing(_ folder: URL, cleanup: Bool) -> [String] {
+        status(folder).filter { $0.1 != "ready" && ($0.0 == asr || cleanup) }.map(\.0)
     }
 
     /// Each part: "ready" when it is complete, "incomplete" when some of it is there, "missing" otherwise.
@@ -299,7 +298,7 @@ public enum LocalInstall {
 
     final class Cache: @unchecked Sendable {
         private let lock = NSLock()
-        private var loaded: (asr: String, cleanup: Bool, print: String, models: LocalModels, with4B: Bool)?
+        private var loaded: (cleanup: Bool, print: String, models: LocalModels, with4B: Bool)?
         /// H2: a changed package that failed its check while the models in memory kept working: its fingerprint (so the
         /// same files are not checked again on every recording) and why.
         private var rejected: (print: String, why: String)?
@@ -349,8 +348,8 @@ public enum LocalInstall {
         /// under an older generation neither attaches nor reports, so a late callback cannot overwrite a newer state.
         private var generation = 0
 
-        func models(folder: URL, asr: String, cleanup: Bool) throws -> LocalModels {
-            try load(folder: folder, asr: asr, cleanup: cleanup)
+        func models(folder: URL, cleanup: Bool) throws -> LocalModels {
+            try load(folder: folder, cleanup: cleanup)
         }
 
         /// APP-02: the 4B on its own thread, attached only if `models` are still the ones in use.
@@ -386,10 +385,10 @@ public enum LocalInstall {
             }
         }
 
-        private func load(folder: URL, asr: String, cleanup: Bool) throws -> LocalModels {
+        private func load(folder: URL, cleanup: Bool) throws -> LocalModels {
             try lock.withLock {
                 let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, reloads
-                let same = loaded.map { $0.asr == asr && $0.cleanup == cleanup } ?? false
+                let same = loaded.map { $0.cleanup == cleanup } ?? false
                 if loaded?.print == print { rejected = nil }  // the files in use are back
                 if let loaded, same, loaded.print == print || rejected?.print == print {
                     if let rejected, dropped {  // the files on disk failed their check: do not load the 4B from them
@@ -403,7 +402,7 @@ public enum LocalInstall {
                     }
                     return loaded.models
                 }
-                let key = "\(asr) \(cleanup) \(print)"
+                let key = "\(cleanup) \(print)"
                 if let f = failure, f.key == key, waiting(f.at, f.count) {
                     CoreMLDecoder.trace?("load skipped: failed \(f.count)x with these files")
                     throw f.error
@@ -413,7 +412,7 @@ public enum LocalInstall {
                     let with4B: Bool
                     do {
                         // H2: a version swap must not take away a 4B in use, so the same choice may not drop to recognition only
-                        with4B = try LocalInstall.plan(folder, asr: asr, cleanup: cleanup,
+                        with4B = try LocalInstall.plan(folder, cleanup: cleanup,
                                                        recognizeOnly: LocalInstall.recognizeWhenCleanupMissing && !(same && loaded?.with4B == true))
                     } catch where same {  // H2: a bad or half-copied swap keeps the models in memory and says why
                         rejected = (print, "\(error)")
@@ -426,13 +425,13 @@ public enum LocalInstall {
                     loaded = nil  // free the old models before loading the new ones
                     // APP-02: recognition first; the 4B (minutes on a first launch) loads after it, off this lock, and
                     // recordings until then are recognised only. The same choice then gets the same models back.
-                    let models = try LocalModels(asr: folder.appendingPathComponent(asr), clean: nil,
+                    let models = try LocalModels(asr: folder.appendingPathComponent(LocalInstall.asr), clean: nil,
                                                  vocab: folder.appendingPathComponent("q4b.gguf").path)
                     models.relay = LocalModels.Relay(earlyPass: true, draft: true, parts: true)
                     models.earlyParts = { await LocalEngines.earlyParts?($0) }
                     // the settled parts are cleaned apart (relay.parts); the early pass takes the last one
                     models.earlyMessages = { text in await LocalEngines.earlyParts?(text)?.last }
-                    loaded = (asr, cleanup, print, models, with4B)
+                    loaded = (cleanup, print, models, with4B)
                     failure = nil
                     LocalInstall.state = .ready(cleanup: false)
                     LocalEngines.report(with4B ? .preparing : .none)

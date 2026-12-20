@@ -2,8 +2,6 @@ package compose
 
 import (
 	"regexp"
-	"sort"
-	"sync/atomic"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -423,33 +421,12 @@ func pack(text string, level, most int, growing bool) []Piece {
 	return out
 }
 
-// StopBeforeCJK (experimental, off): a full stop directly followed by Chinese, Japanese or Korean also ends a
-// sentence. Recognisers write "converge.嗯，我觉得" with no space, and without the cut the English sentence opens
-// the Chinese run's piece, where the model then writes the whole piece in English (ios round 5, C).
-// shortcut: one value per process, set by each request; per-request threading if two settings ever run at once.
-var StopBeforeCJK atomic.Bool
-
-var stopCJK = regexp.MustCompile(`\.[”’"'」』）)\]]*([\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}])`)
-
-// cuts are the [start, end) of each boundary of level, in order.
-func cuts(text string, level int) [][]int {
-	ms := boundaries[level].FindAllStringIndex(text, -1)
-	if level != 0 || !StopBeforeCJK.Load() {
-		return ms
-	}
-	for _, m := range stopCJK.FindAllStringSubmatchIndex(text, -1) {
-		ms = append(ms, []int{m[0], m[2]})
-	}
-	sort.Slice(ms, func(i, j int) bool { return ms[i][0] < ms[j][0] })
-	return ms
-}
-
 // units are text cut after each boundary of level, the white space after
 // a cut in After.
 func units(text string, level int) []Piece {
 	var out []Piece
 	start := 0
-	for _, m := range cuts(text, level) {
+	for _, m := range boundaries[level].FindAllStringIndex(text, -1) {
 		if inMark(text, m[0]) {
 			continue
 		}

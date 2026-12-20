@@ -91,21 +91,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
-        /// The local speech model's package (engine .local): "qasr06am" (0.6B) or "qasr17x" (1.7B). A change is used
-        /// from the next recording.
-        public var localASR = "qasr06am"
         /// Engine .local: the local 4B cleans up the text; off types what was recognised.
         public var localCleanup = true
         /// Engine .local with cleanup: before typing, refuse a cleaned-up part that dropped a question or a "not sure"
         /// (Dictation.keepMeaning); the part then goes in as recognised. Read when the models load, so a change
         /// applies from the next recording.
         public var localKeepMeaning = true  // on since 12-19: the north-star sentence lost its question to cleanup
-        /// Engine .local with cleanup: cut "end.中文" into an English and a Chinese part before cleanup (experimental).
-        public var localStopBeforeCJK = false
-        /// Engine .local with cleanup: one template set for a mixed recording, never switched by its majority language.
-        public var localFixedTemplate = false
-        /// Engine .local with cleanup: each part of a mixed recording cleaned with the template of its own language.
-        public var localPartLanguage = false
     }
 
     /// The Voxt keyboard (iOS only).

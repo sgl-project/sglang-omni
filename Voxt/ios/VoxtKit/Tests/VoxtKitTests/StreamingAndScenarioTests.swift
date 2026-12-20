@@ -61,10 +61,8 @@ struct StreamingAndScenarioTests {
     }
 
     @MainActor
-    /// M2: a stop before the live stream is set up. By default the whole recording goes to the other path; with
-    /// waitForLiveStream the session waits for the stream and gives it every sample, so one path makes the text.
-    @Test(arguments: [false, true])
-    func stopBeforeTheStreamIsReady(waitForLiveStream: Bool) async throws {
+    /// M2: a stop before the live stream is set up sends the whole recording to the other path.
+    @Test func stopBeforeTheStreamIsReady() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-stream-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let recorder = FakeRecorder()
@@ -75,18 +73,12 @@ struct StreamingAndScenarioTests {
         var env = SessionEnvironment(core: StreamingTrackingCore(answer: "Done."), recorder: recorder, keys: MemoryKeyStore(),
                                      history: HistoryStore(directory: dir), speech: { _, _ in engine }, microphoneAllowed: { true })
         env.streamInterval = .milliseconds(30)
-        env.waitForLiveStream = waitForLiveStream
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
         session.stop()  // at once: the stream is still being set up
         engine.finishStart()
         #expect(await Self.waitUntil { session.state == .done || Self.isFailed(session.state) })
-        if waitForLiveStream {
-            #expect(session.speech == "from the stream" && engine.batchCalls == 0)
-            #expect(stream.finished && !stream.cancelled && stream.appendedSamples == 16_000)
-        } else {
-            #expect(session.speech == "from the whole recording" && engine.batchCalls == 1 && !stream.finished)
-        }
+        #expect(session.speech == "from the whole recording" && engine.batchCalls == 1 && !stream.finished)
     }
 
     @MainActor
