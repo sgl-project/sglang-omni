@@ -6148,6 +6148,138 @@ def test_transcription_srt_returns_diarized_segments() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("form_fields", "expected_keyterms", "expected_applied_keyterms"),
+    [
+        ({}, None, None),
+        ({"keyterms": json.dumps([" RadixArk ", "赵晨阳"])}, ["RadixArk", "赵晨阳"], 2),
+        (
+            {
+                "keyterms": json.dumps(["SGLang"]),
+                "response_format": "verbose_json",
+            },
+            ["SGLang"],
+            1,
+        ),
+        ({"keyterms[]": ["RadixArk", "SGLang"]}, ["RadixArk", "SGLang"], 2),
+    ],
+)
+def test_moss_transcription_forwards_keyterms_and_reports_how_many_applied(
+    form_fields: dict[str, str | list[str]],
+    expected_keyterms: list[str] | None,
+    expected_applied_keyterms: int | None,
+) -> None:
+    """Clients detect a server without keyterms by applied_keyterms being absent."""
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="moss-transcribe-diarize",
+            architectures=["MossTranscribeDiarizeForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "moss-transcribe-diarize", **form_fields},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert (
+        transcription_client.requests[0].extra_params.get("keyterms")
+        == expected_keyterms
+    )
+    assert response.json().get("applied_keyterms") == expected_applied_keyterms
+
+
+def test_streamed_moss_transcription_forwards_keyterms() -> None:
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="moss-transcribe-diarize",
+            architectures=["MossTranscribeDiarizeForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "moss-transcribe-diarize",
+            "stream": "true",
+            "keyterms": json.dumps(["SGLang"]),
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert transcription_client.requests[0].extra_params["keyterms"] == ["SGLang"]
+
+
+@pytest.mark.parametrize(
+    ("architecture", "form_fields", "detail"),
+    [
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": "RadixArk"},
+            "JSON array",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": '["SGLang", 7]'},
+            "non-empty",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms[]": ["SGLang", " "]},
+            "non-empty",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": json.dumps([f"term{index}" for index in range(21)])},
+            "the limit is 20",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms[]": ["x" * 31]},
+            "longer than 30 characters",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": '["SGLang"]', "keyterms[]": ["RadixArk"]},
+            "not both",
+        ),
+        (
+            "WhisperForConditionalGeneration",
+            {"keyterms": '["SGLang"]'},
+            "takes hotwords",
+        ),
+    ],
+)
+def test_transcription_rejects_keyterms_before_inference(
+    architecture: str, form_fields: dict[str, str | list[str]], detail: str
+) -> None:
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="asr",
+            architectures=[architecture],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", **form_fields},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 400
+    assert detail in response.json()["detail"]
+    assert transcription_client.requests == []
+
+
 def test_transcription_subtitle_format_requires_model_timestamps() -> None:
     transcription_client = SuccessfulTranscriptionClient()
     client = TestClient(
