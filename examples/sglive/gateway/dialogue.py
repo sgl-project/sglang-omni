@@ -10,7 +10,10 @@ from PIL import Image, ImageChops, ImageStat
 # Measured in screenshot pixels on the 1280 x 800 browser viewport.
 HALF_WIDTH = 120
 MIN_DISTANCE = 16
-SEARCH_HEIGHT = 120
+# Allow clicks on the first line of a tall panel without expanding the
+# maximum distance between its edges.
+SEARCH_HEIGHT = 160
+MAX_PANEL_HEIGHT = 238
 MIN_CONTRAST = 50
 REPEAT_RADIUS = 8
 
@@ -49,6 +52,8 @@ def compare_panel(
     if len(edges) != 2:
         return None
     top, bottom = edges
+    if bottom - top > MAX_PANEL_HEIGHT:
+        return None
     with Image.open(io.BytesIO(after)) as image:
         if image.size != size:
             return None

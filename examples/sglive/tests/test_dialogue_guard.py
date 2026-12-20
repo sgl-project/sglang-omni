@@ -44,6 +44,24 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
             PanelChange.CHANGED,
         )
 
+    def test_click_near_top_of_tall_panel(self) -> None:
+        def panel(text: str, top: int = 125) -> bytes:
+            image = Image.new("RGB", (1280, 800), "white")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((460, top, 1020, 330), outline="black", width=2)
+            draw.text((640, 174), text, fill="black")
+            output = io.BytesIO()
+            image.save(output, "JPEG", quality=70)
+            return output.getvalue()
+
+        point = (742, 178)
+        before = panel("Take the north path")
+        after = panel("Leave the station")
+        self.assertTrue(executor.looks_same(before, after))
+        self.assertEqual(compare_panel(before, after, point), PanelChange.CHANGED)
+        self.assertEqual(compare_panel(before, frame(), point), PanelChange.LOST)
+        self.assertIsNone(compare_panel(panel("Too tall", top=60), frame(), point))
+
     async def test_lost_panel_only_blocks_a_repeat_in_the_same_request(self) -> None:
         page = AsyncMock()
         page.evaluate.return_value = ""
