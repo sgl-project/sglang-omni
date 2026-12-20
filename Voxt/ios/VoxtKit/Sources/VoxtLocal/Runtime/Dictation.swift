@@ -227,7 +227,42 @@ enum Meaning {
         if count(negatedChange, answer) > count(negatedChange, input) { return "negation added" }
         if has(hedge, input) && !has(hedge, answer) { return "hedge dropped" }
         if let r = Correction.reversed(input: input, answer: answer) { return r }
+        if let x = excluded(input).subtracting(ruledOut(answer)).first { return "exclusion dropped: \(x)" }
         return cut(input: input, answer: answer)
+    }
+
+    /// TEXT 3: an alternative the speaker rules out ("改成 POST，不是 PUT", "部署到 K8S，不是 ECS", "use Postgres, not Redis",
+    /// "instead of v2") must stay ruled out: "改成POST" alone leaves PUT open. A dropped "不要 X" is mostly caught as a
+    /// negation already; this also covers the values and capitals that count skips. Not counted: a value the speaker said
+    /// before the cue and now takes back ("三点，不对，不是三点，是四点"), a bare cue ("三点，不，改成四点"), an A-not-A
+    /// question (是不是 X), either-or (不是 X 就是 Y). After an English cue only a value or a word with a capital or
+    /// digit counts ("not sure" is no term).
+    /// shortcut: a lower-case English term ("instead of redis") is not read; add the glossary if answers drop one.
+    static let exclusion = AddedNumbers.re(#"(?<![是要])(?:不是|不要|不用|而非)\s*(?:用|选|走)?\s*((?:"# + Correction.value.pattern
+        + #")|[A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])(?!\s*[就便])|\b(?:not|instead of|rather than)\s+((?-i:"# + Correction.value.pattern
+        + #"|[A-Z][a-z]+[A-Za-z0-9]*|[a-z]+[A-Z0-9][A-Za-z0-9]*))(?![A-Za-z0-9])"#, [.caseInsensitive])
+    /// The values and terms s rules out, each as Correction.norm writes it, lower-cased; one also said before its cue is
+    /// taken back, not ruled out.
+    static func excluded(_ s: String) -> Set<String> {
+        let ns = s as NSString
+        var out = Set<String>()
+        for m in exclusion.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            let r = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+            let x = Correction.norm(ns.substring(with: r)).lowercased(), before = ns.substring(to: m.range.location)
+            let said = AddedNumbers.all(Correction.value, before) + AddedNumbers.all(latinWord, before)
+            if !said.contains(where: { Correction.norm($0).lowercased() == x }) { out.insert(x) }
+        }
+        return out
+    }
+    /// The answer may rule a value out in its own words ("PUT不行", "不要PUT", "而非PUT"): any value or term in a clause
+    /// that holds a negation or an exclusion.
+    static func ruledOut(_ answer: String) -> Set<String> {
+        var out = Set<String>()
+        for clause in answer.split(whereSeparator: { "，,。！!？?；;\n".contains($0) }).map(String.init)
+        where has(negation, clause) || !excluded(clause).isEmpty {
+            for t in AddedNumbers.all(Correction.value, clause) + AddedNumbers.all(latinWord, clause) { out.insert(Correction.norm(t).lowercased()) }
+        }
+        return out
     }
 
     /// F3: a question or request said without "？" (the ASR often ends it with "。"): a closing 吗/呢, an A-not-A

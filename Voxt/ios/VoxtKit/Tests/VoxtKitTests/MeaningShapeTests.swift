@@ -26,6 +26,14 @@ struct MeaningShapeTests {
         // North star: the last correction holds; the hour taken back must not come back, nor be turned into "not changed".
         ("明天下午三点，不，改成四点，会议室 B。", "明天下午3点，会议室B。", "correction reversed: wrote 3, said 4"),
         ("明天下午三点，不，改成四点，会议室 B。", "明天下午3点不改成4点，会议室B。", "negation added"),
+        // TEXT 3: an alternative the speaker rules out must stay ruled out, whatever the term.
+        ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，可以吗？", "exclusion dropped: put"),
+        ("这次部署到 K8S，不是 ECS。", "这次部署到K8S。", "exclusion dropped: ecs"),
+        ("接口走 gRPC，不是 REST。", "接口走gRPC。", "exclusion dropped: rest"),
+        ("这个不是 API 的问题，是网络的问题。", "这是网络的问题。", "exclusion dropped: api"),
+        ("预算定八十万，不是六十万。", "预算定80万。", "exclusion dropped: 600000"),
+        ("Use Postgres for the cache, not Redis.", "Use Postgres for the cache.", "exclusion dropped: redis"),
+        ("Ship it on v3 instead of v2.", "Ship it on v3.", "exclusion dropped: v2"),
         ("能不能把会议改到周四。", "把会议改到周四。", "question dropped"),
         ("这个接口是不是已经废弃了。", "这个接口已经废弃了。", "question dropped"),
         ("can you send me the file by Friday.", "Send the file by Friday.", "question dropped"),
@@ -47,6 +55,12 @@ struct MeaningShapeTests {
         ("先别发，改成 POST，不是 PUT，可以吗。", "先别发，改成 POST，不是 PUT，可以吗？"),
         ("明天下午三点，不，改成四点，会议室 B。", "明天下午4点，会议室B。"),
         ("明天下午三点不改成四点了，还是三点。", "明天下午3点不改成4点了，还是3点。"),
+        ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST而非PUT，可以吗？"),
+        ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，PUT不行，可以吗？"),
+        // A value taken back is no exclusion; neither is either-or, nor a plain word after "not".
+        ("明天下午三点，不对，不是三点，是四点，会议室 B。", "明天下午4点，会议室B。"),
+        ("不是 PUT 就是 POST，你定。", "PUT或POST，你定。"),
+        ("Let's do it now, not later.", "Let's do it now."),
         ("能不能帮我把会议改到周四。", "请帮我把会议改到周四。"),
         ("那个怎么说呢，这个方案有点复杂。", "这个方案有点复杂。"),
         ("嗯那个就是我们这个版本呢先不发吧，然后周五的时候再看一下。", "这个版本先不发，周五再看一下。"),
