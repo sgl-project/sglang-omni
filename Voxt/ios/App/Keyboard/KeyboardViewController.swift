@@ -63,7 +63,6 @@ final class KeyboardViewController: UIInputViewController {
         // Without full access the keyboard has no shared container.
         let channel = hasFullAccess ? DictationChannel.shared() : nil
         let model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
-        model.eventStream = channel?.events("keyboard")  // nil unless a local test build turned events on
         let host = UIHostingController(rootView: makeRootView(model: model))
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false

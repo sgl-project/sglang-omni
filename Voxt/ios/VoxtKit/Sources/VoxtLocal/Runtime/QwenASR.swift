@@ -253,17 +253,14 @@ final class QwenASR {
     static let no = 16530, comma = 3837, asciiComma = 11, change: Set = [116893, 113552, 109762, 22418, 71134]
     /// C6: the gap (decoded token's logit minus the comma's) below which 不 gets a comma. Synthetic speech: a pause after 不
     /// gave 0.7-7.3 for one voice and up to 10.2 for another; spoken straight through, 10.5-15.3 and 6.05 at the lowest.
-    nonisolated(unsafe) static var commaGap: Float = 5.5
-    nonisolated(unsafe) static var gaps: [Float] = []  // measurement: every gap the last decode read
+    static let commaGap: Float = 5.5
     /// C6: a spoken "三点，不，改成四点" often comes out as "三点，不改成四点", which reads as a negation. At each 不 followed by
     /// 改成/换成/改为/改/换, `gap(i)` re-reads the step after the 不 at ids[i]; when the comma came close to the decoded token,
     /// the speaker paused after 不 and the comma goes back. nil (no logits) leaves the ids as decoded.
     static func commaAfterNo(_ ids: [Int], gap: (Int) throws -> Float?) rethrows -> [Int] {
-        gaps = []
         var out = ids
         for i in ids.indices.dropLast().reversed() where ids[i] == no && change.contains(ids[i + 1]) {
             guard let g = try gap(i) else { continue }
-            gaps.append(g)
             if g < commaGap { out.insert(comma, at: i + 1) }
         }
         return out

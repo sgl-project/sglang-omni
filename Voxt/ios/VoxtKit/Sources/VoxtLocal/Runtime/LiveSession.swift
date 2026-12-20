@@ -5,21 +5,13 @@ import Foundation
 /// the transcripts of finished pieces (A1 reuse) and their token ids (A4 drafts). `earlyIfDue` transcribes the newest
 /// multiple of `every` seconds heard; the caller runs it off the audio thread and only ever with the newest snapshot.
 /// Cleanup is not here yet: K2 first proves the transcript path.
-/// J1.3: the options a live transcript can take. Replay, probe and session each log what was asked and what ran.
-struct LiveConfig: Equatable {
-    var every = 4.0, asrSpec = true, segmented = true, prune = true, pauseGate = false
-    var record: [String: Any] {
-        ["every_s": every, "asr_spec": asrSpec, "segmented": segmented, "prune": prune, "pause_gate": pauseGate]
-    }
-}
 
 final class LiveASRSession {
-    enum Failure: Error, Equatable { case outOfOrder(expected: Int, got: Int), closed, unsupported(String) }
+    enum Failure: Error, Equatable { case outOfOrder(expected: Int, got: Int), closed }
     enum State: Equatable { case recording, finished, cancelled }
 
     let asr: QwenASR
     let every: Int  // samples between early transcripts
-    let asrSpec: Bool
     private(set) var samples: [Float] = []
     private(set) var state = State.recording
     private(set) var earlyRuns = 0
@@ -27,21 +19,10 @@ final class LiveASRSession {
     private(set) var lastEarly = 0
     let tc: TranscriptCache
 
-    let requested: LiveConfig
-    /// What this session runs, read back from the parts that run it.
-    var effective: LiveConfig {
-        LiveConfig(every: Double(every) / 16000, asrSpec: tc.asrSpec, segmented: tc.segmented, prune: tc.prune, pauseGate: false)
-    }
-
-    convenience init(asr: QwenASR, everySeconds: Double = 4, asrSpec: Bool = true) {
-        try! self.init(asr: asr, config: LiveConfig(every: everySeconds, asrSpec: asrSpec))  // the L2/M6 choice: segmented, pruned
-    }
-
-    /// Throws for an option the session does not have (the pause gate exists only in the replay), instead of ignoring it.
-    init(asr: QwenASR, config: LiveConfig) throws {
-        if config.pauseGate { throw Failure.unsupported("pause_gate") }
-        self.asr = asr; self.every = Int(config.every * 16000); self.asrSpec = config.asrSpec; requested = config
-        tc = TranscriptCache(asr: asr, asrSpec: config.asrSpec, segmented: config.segmented, prune: config.prune)
+    /// The L2/M6 choice: segmented, pruned, with ASR drafts from an earlier pass of the same segment.
+    init(asr: QwenASR, everySeconds: Double = 4) {
+        self.asr = asr; every = Int(everySeconds * 16000)
+        tc = TranscriptCache(asr: asr, asrSpec: true, segmented: true, prune: true)
     }
 
     /// 16 kHz mono Float PCM. `seq` must be 0, 1, 2, ... with no gap or repeat; nothing is accepted after finish or cancel.

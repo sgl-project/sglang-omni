@@ -509,14 +509,13 @@ import Testing
         await s.host.activate()
         try await s.dictate(1, .transcribe)  // FakeCore: no local outcome
         try s.channel.acknowledge(1)
-        s.harness.core.answer = ProcessResult(text: "done", latencyMillis: 1, local: LocalOutcome(source: "rejected", cleanStart: 5.0, cleanDone: 6.5, skip: .refused(.number)))
+        s.harness.core.answer = ProcessResult(text: "done", latencyMillis: 1, local: LocalOutcome(source: "rejected", skip: .refused(.number)))
         try await s.dictate(3, .transcribe)
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
             .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
         #expect(lines.filter { $0["e"] as? String == "asr_done" }.map { $0["id"] as? Int } == [2, 4], "\(lines)")
         let published = lines.filter { $0["e"] as? String == "published" }
         #expect(published.map { $0["source"] as? String } == ["unknown", "rejected"], "\(published)")
-        #expect(published[0]["clean_start"] is NSNull && published[1]["clean_start"] as? Double == 5.0 && published[1]["clean_done"] as? Double == 6.5)
         #expect(published.map { $0["command"] as? Int } == [2, 4])
         // H4: the degraded-result reason is logged by name, so the daily report can count guard families
         #expect(published[0]["skip"] is NSNull && published[1]["skip"] as? String == "refused:number", "\(published)")
@@ -535,7 +534,7 @@ import Testing
         defer { s.host.end() }
         var start = 1
         for source in [nil, "fallback", "raw_only", "not_attached", "rejected"] {
-            s.harness.core.answer = ProcessResult(text: "done", latencyMillis: 1, local: source.map { LocalOutcome(source: $0, cleanStart: nil, cleanDone: nil) })
+            s.harness.core.answer = ProcessResult(text: "done", latencyMillis: 1, local: source.map { LocalOutcome(source: $0) })
             try await s.dictate(start, .transcribe)
             try s.channel.acknowledge(s.state.resultID)
             start += 2
@@ -563,16 +562,6 @@ import Testing
         #expect(kb.first { $0["e"] as? String == "retry" }?["id"] as? Int == retry.id, "\(kb)")
         let cancelled = kb.filter { $0["e"] as? String == "cancelled" }
         #expect(cancelled.count == 1 && cancelled[0]["for"] as? Int == pressed.id, "\(kb)")
-    }
-
-    /// D7: a shipped build writes no event files; a local test build turns them on for both processes at once.
-    @Test func eventFilesExistOnlyAfterATestBuildTurnsThemOn() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chan-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let channel = DictationChannel(directory: dir, name: "test")
-        #expect(channel.events("app") == nil)
-        channel.turnEventsOn()
-        #expect(channel.events("keyboard")?.url.lastPathComponent == "events-keyboard.jsonl")
     }
 
     /// A3: the next answer still being made keeps the last one the keyboard has not acknowledged.

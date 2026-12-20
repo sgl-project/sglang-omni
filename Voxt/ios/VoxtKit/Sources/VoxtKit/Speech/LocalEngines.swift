@@ -53,27 +53,11 @@ public enum LocalEngines {
     /// The system warned of low memory. Never mid-take: with a dictation in progress (`busy`) the models stay and the
     /// release waits for the end of its final processing (`takeEnded`).
     public static func memoryWarning(busy: Bool) {
-        noteMemory("warning", ["busy": busy])
         stateLock.withLock { relievePending = busy }
         if !busy { relieveMemory?() }
     }
     static func takeEnded() {
-        noteMemory("dictation_end")
         if stateLock.withLock({ defer { relievePending = false }; return relievePending }) { relieveMemory?() }
-    }
-
-    /// M3: the app's event stream (nil unless events are on): one "memory" line per model load, release, memory warning
-    /// and dictation end, so a daily-use log tells the files on disk, the resident pages and the footprint apart.
-    nonisolated(unsafe) public static var events: EventStream?
-    /// Set by the loader (M3): which models are held and their bytes on disk, for the memory lines.
-    nonisolated(unsafe) public static var held: (@Sendable () -> [String: Any])?
-    /// Metadata only: memory numbers, model names and sizes. Written on the main queue, so lines from the loader's
-    /// threads never interleave with DictationHost's.
-    public static func noteMemory(_ why: String, _ extra: [String: Any] = [:]) {
-        guard let events else { return }
-        var f = MemoryUse.now().fields.merging(held?() ?? [:]) { $1 }.merging(extra) { $1 }
-        f["why"] = why
-        DispatchQueue.main.async { events.append("memory", id: 0, f) }
     }
 
     static func load(_ s: AppSettings.Speech) throws -> Loaded {

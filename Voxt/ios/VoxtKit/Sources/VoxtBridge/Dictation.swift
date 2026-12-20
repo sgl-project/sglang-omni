@@ -143,18 +143,6 @@ public final class DictationChannel: @unchecked Sendable {
         return DictationChannel(directory: container.appendingPathComponent("Dictation", isDirectory: true), name: group)
     }
 
-    /// E2/D7: one process's event file in the shared container ("app", "keyboard"), or nil until a local test build
-    /// called turnEventsOn(), so a shipped build writes none. Ids, kinds, lengths, hashes and times only.
-    public func events(_ process: String) -> EventStream? {
-        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("events-on").path) else { return nil }
-        return EventStream(url: directory.appendingPathComponent("events-\(process).jsonl"))
-    }
-
-    public func turnEventsOn() {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: directory.appendingPathComponent("events-on").path, contents: nil)
-    }
-
     let directory: URL
     /// Prefixes the Darwin notifications, which are system-wide.
     let name: String

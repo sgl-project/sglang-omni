@@ -462,10 +462,9 @@ public final class DictationHost: ObservableObject {
             try channel.publish(state) // the keyboard reads it again on its next beat
             if !state.result.isEmpty && loggedPublish != state.resultID {
                 loggedPublish = state.resultID
-                // MEAS-05: source and clean-up times (seconds since boot) of this answer; "unknown" off the local path
+                // MEAS-05: the source of this answer; "unknown" off the local path
                 eventStream?.append("published", id: state.resultID, ["chars": state.result.count, "sha": EventStream.sha(state.result), "command": state.command,
-                                                                      "source": resultLocal?.source ?? "unknown", "clean_start": resultLocal?.cleanStart ?? NSNull(),
-                                                                      "clean_done": resultLocal?.cleanDone ?? NSNull(), "skip": resultLocal?.skip?.logKey ?? NSNull(),
+                                                                      "source": resultLocal?.source ?? "unknown", "skip": resultLocal?.skip?.logKey ?? NSNull(),
                                                                       "for": state.resultFor.map { $0 as Any } ?? NSNull()])
             }
         } catch {

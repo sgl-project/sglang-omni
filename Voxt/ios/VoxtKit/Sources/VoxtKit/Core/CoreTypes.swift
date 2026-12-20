@@ -134,14 +134,11 @@ public struct ProcessResult: Codable, Equatable, Sendable {
     public var local: LocalOutcome? = nil
 }
 
-/// MEAS-05/ENG-014: where a local Dictation's final text came from, and when the clean-up model ran (seconds since
-/// boot, the event streams' "m" clock). No text. source: adopted (every part the 4B's), rejected (a release rule
+/// MEAS-05: where a local Dictation's final text came from. No text. source: adopted (every part the 4B's), rejected (a release rule
 /// refused a part), fallback (the 4B failed or was cut, or the Go core kept a part), not_called (the 4B was attached
 /// but the core needed no model), not_attached (cleanup chosen, 4B not loaded), raw_only (cleanup off).
 public struct LocalOutcome: Codable, Equatable, Sendable {
     public var source: String
-    public var cleanStart: Double?
-    public var cleanDone: Double?
     /// H4: why the text is not the full clean-up, for the history and the keyboard; nil when it is (or cleanup is off).
     public var skip: CleanupSkip? = nil
 }

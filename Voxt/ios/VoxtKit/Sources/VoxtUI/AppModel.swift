@@ -86,12 +86,6 @@ public final class AppModel: ObservableObject {
             DictationHost(channel: $0, session: keyboard, microphone: recorder, microphoneAllowed: microphoneAllowed,
                           describe: { $0.message })
         }
-        // AU2: the microphone's stage diagnostics go to the keyboard session's event file, in order, on the main thread
-        if let mic = recorder as? MicRecorder, let host = dictation {
-            mic.trace = { [weak host] event, fields in
-                DispatchQueue.main.async { MainActor.assumeIsolated { host?.audioEvent(event, fields) } }
-            }
-        }
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
         retrying.settings = session.settings
@@ -125,8 +119,8 @@ public final class AppModel: ObservableObject {
 
     /// The app came to the screen: turns the keyboard's session on when the
     /// user opted into Ready when Voxt opens in Settings → Voxt keyboard.
-    /// Back in the foreground: load the local models an idle release let go (MEM-01), so the first dictation after it
-    /// does not pay the load, and ready the keyboard.
+    /// Back in the foreground: load the local models a memory warning let go, so the first dictation after it does not
+    /// pay the load, and ready the keyboard.
     public func cameToForeground() async {
         LocalEngines.preload(settings.speech, busy: dictating)
         await readyKeyboard()

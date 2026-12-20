@@ -147,14 +147,5 @@ struct CoreMLInputsTests {
         #expect(p.toks == [7] && !p.fromEarly)
         #expect(CoreMLClean.pick(src: src, early: early, hist: [2], k: 0, cursor: -1, earlyCursor: -1).toks.isEmpty)
     }
-
-    /// M2: the final-input fingerprint tells two inputs of the same length apart.
-    @Test func sampleFingerprintSeesContentNotOnlyLength() {
-        #expect(LocalModels.fingerprint([]) == "cbf29ce484222325")
-        let a: [Float] = [0.1, -0.2, 0.3], b: [Float] = [0.1, -0.2, 0.30001]
-        #expect(LocalModels.fingerprint(a) == LocalModels.fingerprint(a))
-        #expect(LocalModels.fingerprint(a) != LocalModels.fingerprint(b))
-        #expect(LocalModels.fingerprint([0, 1]) != LocalModels.fingerprint([1, 0]))
-    }
 }
 #endif

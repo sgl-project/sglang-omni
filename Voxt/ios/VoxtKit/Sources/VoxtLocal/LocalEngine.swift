@@ -17,8 +17,6 @@ public final class LocalModels: @unchecked Sendable {
     private var _clean: CoreMLClean?
     private let cleanLock = NSLock()
     let queue = DispatchQueue(label: "voxt.local.model")
-    /// Model calls so far (read on the queue): early transcripts, final transcripts, clean-ups, early clean-ups.
-    public private(set) var calls = (early: 0, final: 0, clean: 0, earlyClean: 0)
 
     /// J4, all off by default. earlyPass: clean each early transcript while recording, with the prompt the final
     /// clean-up will send. reuseKV: the final clean-up keeps that pass's KV up to the first token that differs.
@@ -33,26 +31,6 @@ public final class LocalModels: @unchecked Sendable {
         }
     }
     public var relay = Relay()
-    /// J1.3: what the last stream's live transcript was asked to run and what it runs (LiveConfig.record of each).
-    /// ASR drafts from an earlier pass of the same segment (asrSpec). Off makes the transcript independent of when the
-    /// early passes ran; on is the shipped choice.
-    public var asrDrafts = true
-    /// M4 experiments only, nil (the default) sends the system prompt the core built. Otherwise the clean-ups send what
-    /// this returns for it, such as a shorter prompt; `promptTokens` records each clean-up's prompt length.
-    public var systemPrompt: (@Sendable (String) -> String)?
-    public internal(set) var promptTokens: [Int] = []
-    /// Draft tokens verified and accepted over all clean-ups (M5: compares draft sources).
-    public internal(set) var drafts = (drafted: 0, accepted: 0)
-    /// What the last final transcript was made of: sample count and segment cuts (diagnostics).
-    public internal(set) var lastFinal: [String: Any] = [:]
-
-    /// FNV-1a over the samples' bits: equal counts and cuts do not prove equal audio, this does (up to collisions).
-    static func fingerprint(_ x: [Float]) -> String {
-        var h: UInt64 = 0xcbf29ce484222325
-        for v in x { h = (h ^ UInt64(v.bitPattern)) &* 0x100000001b3 }
-        return String(h, radix: 16)
-    }
-    public internal(set) var liveConfig: (requested: [String: Any], effective: [String: Any]) = ([:], [:])
     /// The messages the final clean-up would send for this transcript, or nil (no model call, or more than one part).
     /// Set by whoever builds the app's request: the prompt lives in the Go core.
     public var earlyMessages: (@Sendable (String) async -> [CoreMessage]?)?
@@ -60,22 +38,8 @@ public final class LocalModels: @unchecked Sendable {
     public var earlyParts: (@Sendable (String) async -> [[CoreMessage]]?)?
     // On the queue: the recording now, the recording the KV was last filled for, the newest early answer.
     private var recording = 0, cleanedFor = -1, earlyTokens: [llama_token] = []
-    // relay.parts: answers kept for this recording, by exact messages; how many final clean-ups took one.
-    private var kept: [String: LlamaClean.Result] = [:], reused = 0, used: Set<String> = []
-    /// C1: parts cleaned while recording that the final could not take, by app-side cause (see missCause; "unused":
-    /// kept but the final asked other messages; "recording_cancelled": kept, then the recording was cancelled).
-    /// A model reload starts a new LocalModels, so every kept part is lost with it and is not counted here.
-    public internal(set) var partMisses: [String: Int] = [:]
-
-    static func missCause(_ error: Error?, eos: Bool) -> String? {
-        switch error {
-        case is LlamaClean.Cancelled: return "cancelled"
-        case is LlamaClean.TooLong: return "too_long"
-        case nil: return eos ? nil : "no_eos"
-        default: return "error"
-        }
-    }
-
+    // relay.parts: answers kept for this recording, by exact messages.
+    private var kept: [String: LlamaClean.Result] = [:]
     /// asr: the Core ML ASR folder; clean: the Core ML 4B folder; vocab: the 4B's GGUF (its tokenizer and template).
     public init(asr: URL, clean: URL?, vocab: String) throws {
         self.asr = try QwenASR(models: asr, assets: asr)
@@ -102,25 +66,14 @@ public final class LocalModels: @unchecked Sendable {
         }
     }
 
-    /// Final clean-ups answered from a part cleaned while recording (relay.parts).
-    public func reusedCount() async -> Int { (try? await run { self.reused }) ?? 0 }
-
-    public func callCounts() async -> (early: Int, final: Int, clean: Int, earlyClean: Int) {
-        (try? await run { self.calls }) ?? (0, 0, 0, 0)
-    }
-
-    fileprivate func count(_ kind: WritableKeyPath<(early: Int, final: Int, clean: Int, earlyClean: Int), Int>) { calls[keyPath: kind] += 1 }
-
     // The rest runs on the queue.
     fileprivate func begin() -> Int {
-        partMisses["unused", default: 0] += kept.keys.filter { !used.contains($0) }.count
-        recording += 1; earlyTokens = []; kept = [:]; used = []; return recording
+        recording += 1; earlyTokens = []; kept = [:]; return recording
     }
     /// A cancelled recording leaves nothing for the next one: it reuses only the fixed prompt.
     fileprivate func drop(_ id: Int) {
         guard id == recording else { return }
-        partMisses["recording_cancelled", default: 0] += kept.count
-        earlyTokens = []; cleanedFor = -1; kept = [:]; used = []
+        earlyTokens = []; cleanedFor = -1; kept = [:]
     }
 
     static func key(_ m: [CoreMessage]) -> String { m.map { $0.role + "\u{0}" + $0.content }.joined(separator: "\u{1}") }
@@ -131,25 +84,19 @@ public final class LocalModels: @unchecked Sendable {
         let k = Self.key(m)
         guard kept[k] == nil else { return }
         guard let clean else { throw LocalEngineError.unavailable("loaded for recognition only") }
-        count(\.earlyClean)
-        let r: LlamaClean.Result
-        do { r = try clean.clean(system: systemPrompt?(m[0].content) ?? m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled) }
-        catch { partMisses[Self.missCause(error, eos: false)!, default: 0] += 1; throw error }
+        let r = try clean.clean(system: m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled)
         cleanedFor = recording
-        if let miss = Self.missCause(nil, eos: r.stop == .eos) { partMisses[miss, default: 0] += 1 } else { kept[k] = r }
+        if r.stop == .eos { kept[k] = r }
     }
 
     /// One clean-up; for the recording now, it relays what the early passes left.
     fileprivate func clean(_ m: [CoreMessage], maxTokens: Int, early: Bool, cancelled: @escaping () -> Bool) throws -> LlamaClean.Result {
-        if !early, let r = kept[Self.key(m)] { reused += 1; used.insert(Self.key(m)); return r }
+        if !early, let r = kept[Self.key(m)] { return r }
         guard let clean else { throw LocalEngineError.unavailable("loaded for recognition only") }
         clean.sameRecording = relay.reuseKV && cleanedFor == recording
         clean.earlyDraft = relay.draft ? earlyTokens : []
         defer { clean.sameRecording = false; clean.earlyDraft = [] }
-        count(early ? \.earlyClean : \.clean)
-        let r = try clean.clean(system: systemPrompt?(m[0].content) ?? m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled)
-        promptTokens.append(r.promptTokens)
-        drafts.drafted += r.drafted; drafts.accepted += r.accepted
+        let r = try clean.clean(system: m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled)
         cleanedFor = recording
         if early { earlyTokens = LlamaClean.tokenize(clean.vocab, r.text, special: false) }
         return r
@@ -169,12 +116,7 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
         let models = self.models
-        let r = try await models.run { () -> QwenASR.Result in
-            models.count(\.final)
-            let x = input.recording.samples
-            defer { models.lastFinal = ["path": "whole", "samples": x.count, "fingerprint": LocalModels.fingerprint(x)] }
-            return try models.asr.transcribeLong(x)
-        }
+        let r = try await models.run { try models.asr.transcribeLong(input.recording.samples) }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
         return r.text
     }
@@ -199,8 +141,7 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
 
     init(models: LocalModels) {
         self.models = models
-        live = LiveASRSession(asr: models.asr, asrSpec: models.asrDrafts)  // an early transcript every 4 s
-        models.liveConfig = (live.requested.record, live.effective.record)
+        live = LiveASRSession(asr: models.asr)  // an early transcript every 4 s
         models.queue.async { [self] in id = models.begin() }
     }
 
@@ -245,12 +186,11 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
                 let kind: String  // ENG-015: each early clean-up, done or why not, against the audio so far
                 do { _ = try models.clean(m, maxTokens: 512, early: true, cancelled: { self.stopEarly }); kind = "clean" }
                 catch { kind = "fail:" + "\(error)".prefix(60).replacingOccurrences(of: " ", with: "_") }
-                CoreMLDecoder.trace?("stream \(kind) upto=\(upto) fed=\(self.lock.withLock { self.appended })")
+                CoreMLDecoder.trace?("stream \(kind) upto=\(upto)")
             }
         }
     }
 
-    private var appended = 0  // samples handed to this stream, to tell a short feed from a wrong one
     func append(_ samples: ArraySlice<Float>) async throws {
         let chunk = Array(samples)
         let (s, early) = lock.withLock { () -> (Int, Bool) in
@@ -260,15 +200,13 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
             return (seq, early)
         }
         models.queue.async { [live] in try? live.append(chunk, seq: s) }
-        lock.withLock { appended += chunk.count }
         guard early else { return }
         models.queue.async { [self] in
             lock.withLock { earlyQueued = false }
             guard !isCancelled else { return }
             if let r = try? live.earlyIfDue(cancelled: { self.isCancelled }) {
-                models.count(\.early)
                 let upto = live.lastEarly  // ENG-015: how far recognition has got against what has arrived
-                CoreMLDecoder.trace?("stream asr upto=\(upto) fed=\(lock.withLock { appended })")
+                CoreMLDecoder.trace?("stream asr upto=\(upto)")
                 relay(r.text, upto: upto)
             }
         }
@@ -276,14 +214,8 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
 
     func finish() async throws -> String {
         lock.withLock { finishing = true }
-        let live = self.live, models = self.models, fed = lock.withLock { appended }
-        let r = try await models.run { [self] () -> QwenASR.Result in
-            models.count(\.final)
-            defer {
-                models.lastFinal = ["path": "stream", "samples": live.samples.count, "cuts": live.tc.cuts, "fingerprint": LocalModels.fingerprint(live.samples), "stream": self.id, "appended": fed]
-            }
-            return try live.finish()
-        }
+        let live = self.live
+        let r = try await models.run { try live.finish() }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
         return r.text
     }

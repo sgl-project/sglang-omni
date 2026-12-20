@@ -358,7 +358,6 @@ struct NamedSpeech: SpeechEngine {
         let ok = LocalAnswer(text: "cleaned", finishReason: "stop")
         let adopted = try await source(Fixed(a: ok))
         #expect(adopted?.source == "adopted")
-        #expect(adopted.map { $0.cleanStart! <= $0.cleanDone! } == true)
         #expect(try await source(Fixed(a: .failed("refused: digits changed")))?.source == "rejected")
         #expect(try await source(Fixed(a: .failed("timeout")))?.source == "fallback")
         #expect(try await source(Fixed(a: LocalAnswer(text: "cleaned", finishReason: "length")))?.source == "fallback")
@@ -436,30 +435,6 @@ struct NamedSpeech: SpeechEngine {
         #expect(request().partLanguage == nil)
     }
 
-    /// M3: a memory warning and a dictation's end each write one memory line: the process's footprint and resident
-    /// size, the models held and their bytes on disk, and nothing of what was said.
-    @Test func memoryLinesOnWarningAndDictationEnd() async throws {
-        let dir = scratchDirectory(), url = dir.appendingPathComponent("events-app.jsonl")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        LocalEngines.events = EventStream(url: url)
-        LocalEngines.held = { ["models": "qasr06am+4b", "asr_disk": 7] }
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: CountingModel()) }
-        defer { LocalEngines.events = nil; LocalEngines.held = nil; LocalEngines.factory = nil; try? FileManager.default.removeItem(at: dir) }
-        let core = LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) })
-        LocalEngines.memoryWarning(busy: true)
-        _ = try await core.process(try request())
-        await MainActor.run {}  // the lines are appended on the main queue
-        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
-            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
-        #expect(lines.map { $0["why"] as? String } == ["warning", "dictation_end"])
-        #expect(lines[0]["busy"] as? Bool == true)
-        for l in lines {
-            #expect(l["e"] as? String == "memory")
-            #expect((l["footprint"] as? Int ?? 0) > 0 && (l["resident"] as? Int ?? 0) > 0)
-            #expect(l["models"] as? String == "qasr06am+4b" && l["asr_disk"] as? Int == 7)
-            #expect(l["available"] == nil, "os_proc_available_memory is iOS only")
-        }
-    }
 }
 
 /// APP-02: with cleanup chosen, the settings page tells recognition-only-for-now from missing and from both ready.
@@ -671,13 +646,6 @@ struct NegatedChangeTests {
     }
 }
 
-@Test func aPartCleanedWhileRecordingNamesWhyTheFinalCannotTakeIt() {
-    #expect(LocalModels.missCause(LlamaClean.Cancelled(), eos: false) == "cancelled")
-    #expect(LocalModels.missCause(LlamaClean.TooLong(promptTokens: 3000, maxTokens: 512, capacity: 2048), eos: false) == "too_long")
-    #expect(LocalModels.missCause(nil, eos: false) == "no_eos")
-    #expect(LocalModels.missCause(nil, eos: true) == nil)
-}
-
 /// APP-01: one trace line per final clean-up names the rule that refused it, never the text.
 @Test func finalOutcomeLinesNameTheRuleOnly() {
     let user = "<input>ab 504 cd</input>"
@@ -861,19 +829,6 @@ struct NegatedChangeTests {
 
 @Test func aMissingCleanupModelFallsBackToRecognitionByDefault() {
     #expect(LocalInstall.recognizeWhenCleanupMissing)
-}
-
-/// M3: the memory line's disk sizes add every file of a package folder, or the one file; nothing loaded names nothing.
-@Test func memoryLinesCountModelBytesOnDisk() throws {
-    let dir = scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: dir) }
-    try FileManager.default.createDirectory(at: dir.appendingPathComponent("p/a.mlmodelc"), withIntermediateDirectories: true)
-    try Data(count: 3).write(to: dir.appendingPathComponent("p/a.mlmodelc/weights.bin"))
-    try Data(count: 4).write(to: dir.appendingPathComponent("p/vocab.bin"))
-    #expect(LocalInstall.diskBytes(dir.appendingPathComponent("p")) == 7)
-    #expect(LocalInstall.diskBytes(dir.appendingPathComponent("p/vocab.bin")) == 4)
-    #expect(LocalInstall.diskBytes(dir.appendingPathComponent("none")) == 0)
-    #expect(LocalInstall.Cache().held(dir)["models"] as? String == "")
 }
 #endif
 

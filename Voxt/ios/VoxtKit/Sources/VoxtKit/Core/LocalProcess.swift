@@ -94,15 +94,13 @@ public struct LocalProcessCore: CoreService {
             throw CoreError(code: "internal", message: "prepare returned neither a result nor parts")
         }
         var answers: [LocalAnswer] = []
-        let cleanStart = ProcessInfo.processInfo.systemUptime
         for part in parts {
             try Task.checkCancellation()
             answers.append(try await model.answer(part))
         }
-        let cleanDone = ProcessInfo.processInfo.systemUptime
         try Task.checkCancellation()
         var result = try await base.finalize(FinalizeRequest(request: request, digest: digest, answers: answers))
-        result.local = LocalOutcome(source: Self.source(answers, degraded: result.degraded == true), cleanStart: cleanStart, cleanDone: cleanDone,
+        result.local = LocalOutcome(source: Self.source(answers, degraded: result.degraded == true),
                                     skip: Self.skip(answers, degraded: result.degraded == true))
         return result
     }

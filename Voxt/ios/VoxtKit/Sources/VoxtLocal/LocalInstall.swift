@@ -213,7 +213,6 @@ public enum LocalInstall {
     /// are not ready and it holds a manifest.json, the next preload (launch, foreground) installs it without a tap.
     public static func register(models folder: URL, incoming: URL? = nil) {
         let cache = Cache(), preparer = Preparer()
-        LocalEngines.held = { cache.held(folder) }
         LocalEngines.status = {
             let left = preparer.left  // a set in Import that cannot install yet: still copying, or damaged
             return status(folder) + cache.notice + (left.isEmpty ? [] : [("Import", "incomplete " + left.prefix(3).joined(separator: ", "))])
@@ -285,20 +284,6 @@ public enum LocalInstall {
         return whole && needs ? "ready" : "incomplete"
     }
 
-    /// M3: the bytes of a file, or of every file under a folder; 0 when there is none.
-    static func diskBytes(_ url: URL) -> Int {
-        let fm = FileManager.default, url = url.resolvingSymlinksInPath()
-        var dir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &dir) else { return 0 }
-        guard dir.boolValue else { return (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0 }
-        var n = 0
-        let e = fm.enumerator(atPath: url.path)
-        while e?.nextObject() != nil {
-            if e?.fileAttributes?[.type] as? FileAttributeType == .typeRegular { n += (e?.fileAttributes?[.size] as? Int) ?? 0 }
-        }
-        return n
-    }
-
     /// Changes when a part arrives, goes or is replaced: names, sizes and modification times of the parts' top entries.
     static func fingerprint(_ folder: URL) -> String {
         let fm = FileManager.default
@@ -326,7 +311,6 @@ public enum LocalInstall {
             lock.withLock { loaded = nil; dropped = false; rejected = nil; generation += 1 }
             LocalInstall.state = .idle
             LocalEngines.released(phase)
-            LocalEngines.noteMemory("release_all", ["phase": "\(phase)"])
         }
 
         /// M2 memory pressure: lets go of the 4B first (attached or still loading; recognition stays),
@@ -345,7 +329,7 @@ public enum LocalInstall {
                 return (l.models, false)
             }
             CoreMLDecoder.trace?("let go of \(models != nil ? "the 4B" : all ? "every model" : "nothing"): \(phase)")
-            if let models { models.detach(); LocalEngines.noteMemory("release_4b", ["phase": "\(phase)"]) } else if all { release(phase) }
+            if let models { models.detach() } else if all { release(phase) }
         }
 
         /// Item 3: the last failed load (its choice and files) and the failures in a row, and the same for the 4B
@@ -368,21 +352,7 @@ public enum LocalInstall {
         func models(folder: URL, asr: String, cleanup: Bool) throws -> LocalModels {
             let before = lock.withLock { loaded?.models }
             let models = try load(folder: folder, asr: asr, cleanup: cleanup)
-            if before !== models { LocalEngines.noteMemory("load_asr") }
             return models
-        }
-
-        /// M3, for the memory lines: the models held (the ASR, "+4b" once attached) and the bytes on disk of each
-        /// part loaded or loading.
-        func held(_ folder: URL) -> [String: Any] {
-            guard let l = lock.withLock({ loaded }) else { return ["models": ""] }
-            var f: [String: Any] = ["models": l.asr + (l.models.clean != nil ? "+4b" : ""),
-                                    "asr_disk": LocalInstall.diskBytes(folder.appendingPathComponent(l.asr))]
-            if l.with4B {
-                f["clean_disk"] = LocalInstall.diskBytes(folder.appendingPathComponent(cleanFolder))
-                    + LocalInstall.diskBytes(folder.appendingPathComponent("q4b.gguf"))
-            }
-            return f
         }
 
         /// APP-02: the 4B on its own thread, attached only if `models` are still the ones in use.
@@ -405,7 +375,6 @@ public enum LocalInstall {
                         LocalEngines.report(.ready)
                         return true
                     }) else { models.detach(); CoreMLDecoder.trace?("4B load dropped: ended after a newer state"); return }
-                    LocalEngines.noteMemory("load_4b")
                 } catch {
                     let current = lock.withLock { () -> Bool in
                         cleanupFailure = (now(), (cleanupFailure?.count ?? 0) + 1)

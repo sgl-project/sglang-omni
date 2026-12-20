@@ -20,13 +20,8 @@ final class CoreMLDecoder {
     let q: Int  // tokens per prefill call
     let hidden: Int
     let theta: Double
-    let name: String  // the model folder, to tell the ASR's calls from the cleanup model's
     private var states: [MLState]?  // nil: make fresh ones from whichever function runs next
     var failLoads = 0  // tests: make the next n model loads throw
-    /// D1: one entry per model call while non-nil. `asked` is the caller's operation (prefill, decode, verify),
-    /// `function` the Core ML function that ran, `rows` the graph's physical rows, `valid` the rows that carried tokens.
-    struct Call: Equatable { let model: String, asked: String, function: String, rows: Int, valid: Int, kv: Int, ms: Double; var prepMs = 0.0, predictMs = 0.0 }
-    nonisolated(unsafe) static var calls: [Call]?
     /// The logits of the last call, when its head outputs them (nil after a `tokens` head). C6 reads the comma's.
     private(set) var lastLogits: MLMultiArray?
 
@@ -67,7 +62,6 @@ final class CoreMLDecoder {
         q = ins["hidden_states"]!.multiArrayConstraint!.shape[1].intValue
         hidden = ins["hidden_states"]!.multiArrayConstraint!.shape[2].intValue
         self.theta = theta
-        name = models.lastPathComponent
         self.dec = dec
         self.pre = pre
     }
@@ -137,7 +131,7 @@ final class CoreMLDecoder {
         var next = 0
         for s in stride(from: rows.startIndex, to: rows.endIndex, by: q) {
             let part = rows[s..<min(s + q, rows.endIndex)]
-            next = try step(try models("prefill"), part, start: start + (s - rows.startIndex), q: q, asked: "prefill", function: "prefill")
+            next = try step(try models("prefill"), part, start: start + (s - rows.startIndex), q: q)
             Self.trace?("prefilled \(start + s - rows.startIndex + part.count)")
         }
         return next
@@ -147,8 +141,8 @@ final class CoreMLDecoder {
     func decode(_ row: [Float16], pos: Int) throws -> Int {
         guard pos < maxLen else { throw Self.fail("position \(pos) is past the \(maxLen)-position cache") }
         if pos % 16 == 0 { Self.trace?("decode at \(pos)") }
-        if mode == .prefillOnly { return try step(try models("prefill"), [row][...], start: pos, q: q, asked: "decode", function: "prefill") }
-        return try step(try models("decode"), [row][...], start: pos, q: 1, asked: "decode", function: "decode")
+        if mode == .prefillOnly { return try step(try models("prefill"), [row][...], start: pos, q: q) }
+        return try step(try models("decode"), [row][...], start: pos, q: 1)
     }
 
     /// Writes `rows` (at most q) at start..<start+rows.count in one call; returns the greedy token after each row.
@@ -157,47 +151,25 @@ final class CoreMLDecoder {
         guard !rows.isEmpty, rows.count <= q, start + rows.count <= maxLen else {
             throw Self.fail("verify of \(rows.count) at \(start) does not fit q \(q) and \(maxLen) positions")
         }
-        return try autoreleasepool { try stepInPool(try models("prefill"), rows, start: start, q: q, all: true, asked: "verify", function: "prefill") }
+        return try autoreleasepool { try stepInPool(try models("prefill"), rows, start: start, q: q, all: true) }
     }
 
-    private func step(_ models: [MLModel], _ h: ArraySlice<[Float16]>, start: Int, q: Int, asked: String, function: String) throws -> Int {
+    private func step(_ models: [MLModel], _ h: ArraySlice<[Float16]>, start: Int, q: Int) throws -> Int {
         // Core ML hands back autoreleased outputs; without a pool per call they pile up for a whole request.
-        try autoreleasepool { try stepInPool(models, h, start: start, q: q, all: false, asked: asked, function: function).last! }
+        try autoreleasepool { try stepInPool(models, h, start: start, q: q, all: false).last! }
     }
 
     /// The greedy token after the last row of `h`, or with `all` after every row.
-    /// Seconds spent building inputs, in each model's prediction, and reading the answer, summed over calls (profiling).
-    static var prof = (prep: 0.0, predict: [Double](), read: 0.0, calls: 0)
-    nonisolated(unsafe) static var makeStateS = 0.0  // J1: time spent making fresh KV states
-    private func stepInPool(_ models: [MLModel], _ h: ArraySlice<[Float16]>, start: Int, q: Int, all: Bool, asked: String, function: String) throws -> [Int] {
-        let p0 = DispatchTime.now().uptimeNanoseconds
-        var prepNs: UInt64 = 0, predictNs: UInt64 = 0
-        defer {
-            if Self.calls != nil {
-                Self.calls!.append(Call(model: name, asked: asked, function: function, rows: q, valid: h.count, kv: start,
-                                        ms: Double(DispatchTime.now().uptimeNanoseconds - p0) / 1e6,
-                                        prepMs: Double(prepNs) / 1e6, predictMs: Double(predictNs) / 1e6))
-            }
-        }
+    private func stepInPool(_ models: [MLModel], _ h: ArraySlice<[Float16]>, start: Int, q: Int, all: Bool) throws -> [Int] {
         let (hs, cs, sn, am, up, sel) = try Self.inputs(h, start: start, q: q, hidden: hidden, maxLen: maxLen, theta: theta)
         var feeds: [String: MLMultiArray] = ["hidden_states": hs, "position_cos": cs, "position_sin": sn, "attention_mask": am, "update_mask": up]
         var out: MLFeatureProvider?
-        var p1 = DispatchTime.now().uptimeNanoseconds
-        Self.prof.prep += Double(p1 - p0) / 1e9; Self.prof.calls += 1
-        prepNs = p1 - p0
-        if Self.prof.predict.count < models.count { Self.prof.predict = Array(repeating: 0, count: models.count) }
-        if states == nil {
-            let t = DispatchTime.now().uptimeNanoseconds
-            states = models.map { $0.makeState() }
-            Self.makeStateS += Double(DispatchTime.now().uptimeNanoseconds - t) / 1e9
-        }
+        if states == nil { states = models.map { $0.makeState() } }
         for (i, (m, st)) in zip(models, states!).enumerated() {
             if i == models.count - 1 && m.modelDescription.inputDescriptionsByName["select"] != nil { feeds["select"] = sel }
             out = try m.prediction(from: MLDictionaryFeatureProvider(dictionary: feeds), using: st)
             if let next = out!.featureValue(for: "hidden")?.multiArrayValue { feeds["hidden_states"] = next }
-            let p2 = DispatchTime.now().uptimeNanoseconds; Self.prof.predict[i] += Double(p2 - p1) / 1e9; predictNs += p2 - p1; p1 = p2
         }
-        defer { Self.prof.read += Double(DispatchTime.now().uptimeNanoseconds - p1) / 1e9 }
         lastLogits = out!.featureValue(for: "logits")?.multiArrayValue
         if let t = out!.featureValue(for: "tokens")?.multiArrayValue {
             let tp = t.dataPointer.bindMemory(to: Int32.self, capacity: t.count)

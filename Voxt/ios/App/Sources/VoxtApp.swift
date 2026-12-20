@@ -2,7 +2,6 @@ import SwiftUI
 import VoxtUI
 #if canImport(VoxtLocal)
 import VoxtKit
-import VoxtBridge
 import VoxtLocal
 #endif
 
@@ -27,17 +26,6 @@ struct VoxtApp: App {
     /// (onChange(of: scenePhase) does not fire for the launch itself.)
     private func preloadLocalModels() {
         #if canImport(VoxtLocal)
-        // D7: a test driver launches with VOXT_TEST_EVENTS=1 so the app and the keyboard log ids, hashes and times.
-        // AU2: later launches from the home screen keep logging while events-on is there, as the keyboard does.
-        let channel = DictationChannel.shared()
-        if ProcessInfo.processInfo.environment["VOXT_TEST_EVENTS"] == "1" { channel?.turnEventsOn() }
-        if let events = channel?.events("app") {
-            model.dictation?.eventStream = events
-            LocalEngines.events = events  // M3: memory lines on load, release, warning and dictation end
-            model.dictation?.appState = {
-                switch UIApplication.shared.applicationState { case .active: "active"; case .inactive: "inactive"; default: "background" }
-            }
-        }
         LocalEngines.preload(model.settings.speech)
         #endif
     }
