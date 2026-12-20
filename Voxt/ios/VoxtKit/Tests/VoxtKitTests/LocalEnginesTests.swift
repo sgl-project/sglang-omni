@@ -338,8 +338,10 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         LocalEngines.memoryWarning(busy: true)
         #expect(relieved.value == 0, "nothing goes under the take")
         _ = try await core.process(try request())
+        for _ in 0..<100 where relieved.value < 1 { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(relieved.value == 1, "the take's end lets go")
         _ = try await core.process(try request())
+        try await Task.sleep(nanoseconds: 50_000_000)
         #expect(relieved.value == 1, "once")
         LocalEngines.memoryWarning(busy: false)
         for _ in 0..<100 where relieved.value < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
@@ -348,7 +350,7 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
 
     /// M2: a memory warning held back during a take lets go of the models when the take ends without a local
     /// clean-up too: a failed recognition, a cancel.
-    @MainActor @Test func aTakeThatEndsWithoutACleanUpStillLetsGo() async {
+    @MainActor @Test func aTakeThatEndsWithoutACleanUpStillLetsGo() async throws {
         let relieved = Counter()
         LocalEngines.relieveMemory = { relieved.add() }
         defer { LocalEngines.relieveMemory = nil }
@@ -359,11 +361,31 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         LocalEngines.memoryWarning(busy: true)
         session.stop()
         await session.settled()
+        for _ in 0..<100 where relieved.value < 1 { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(session.state == .failed(.noSpeech) && relieved.value == 1, "a failed recognition")
         await session.start()
         LocalEngines.memoryWarning(busy: true)
         session.cancel()
+        for _ in 0..<100 where relieved.value < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(relieved.value == 2, "a cancelled take")
+    }
+
+    /// The end of a take comes on the main thread (the session's state), and letting go of the models waits for a 4B
+    /// call in flight: it runs on another thread, so the main thread does not wait for that call.
+    @MainActor @Test func theEndOfATakeLetsGoOffTheMainThread() async throws {
+        final class Release: @unchecked Sendable { let lock = NSLock(); var main: [Bool] = []; let fourB = DispatchSemaphore(value: 0) }
+        let release = Release()
+        LocalEngines.relieveMemory = {
+            release.lock.withLock { release.main.append(Thread.isMainThread) }
+            if !Thread.isMainThread { release.fourB.wait() }  // detach() waiting for the 4B call in flight
+        }
+        defer { LocalEngines.relieveMemory = nil; release.fourB.signal() }
+        let session = Harness().session(.transcribe)
+        await session.start()
+        LocalEngines.memoryWarning(busy: true)
+        session.cancel()
+        for _ in 0..<100 where release.lock.withLock({ release.main.isEmpty }) { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(release.lock.withLock { release.main } == [false], "the main thread ran on while the 4B call held the release")
     }
 
     /// A memory warning and Try again come on the main thread, and the loader's lock is held through a model load:

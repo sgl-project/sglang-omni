@@ -93,8 +93,11 @@ public enum LocalEngines {
         stateLock.withLock { relievePending = busy }
         if !busy { DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() } }
     }
+    /// Off the caller's thread too: the take's end comes on the main thread, and letting go waits for a 4B call in flight.
     static func takeEnded() {
-        if stateLock.withLock({ defer { relievePending = false }; return relievePending }) { relieveMemory?() }
+        if stateLock.withLock({ defer { relievePending = false }; return relievePending }) {
+            DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() }
+        }
     }
 
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
