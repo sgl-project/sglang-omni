@@ -150,7 +150,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
 			}
-			if state.Answering {
+			if state.DraftAnswer != "" {
+				readingFont(ui.Text(c.Key("mt-draft-answer"), state.DraftAnswer).TextColor(colors.Text2).Selectable(), state.ReadingFont)
+			} else if state.Answering {
 				caption(c, i18n.T("Answering…"))
 			}
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
