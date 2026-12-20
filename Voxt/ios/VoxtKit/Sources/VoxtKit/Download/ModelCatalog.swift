@@ -83,15 +83,26 @@ public struct ModelCatalog: Sendable {
 
     static func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
 
-    /// Whether `folder`'s manifest.json (the installed Models) lists every file of this catalog with its size and SHA-256:
-    /// this version is installed and nothing needs downloading. The files themselves are checked when they load.
-    public func isInstalled(in folder: URL) -> Bool { files.allSatisfy { Self.lists(folder, $0) } }
+    /// Whether `folder`'s manifest.json (the installed Models) lists every file of this catalog with its size and SHA-256
+    /// and each file is there with that size: this version is installed and nothing needs downloading. The contents are
+    /// checked when they load.
+    public func isInstalled(in folder: URL) -> Bool {
+        let listed = Self.listed(folder)
+        return files.allSatisfy { file in
+            let size = try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(file.path).path)[.size] as? NSNumber
+            return Self.lists(listed, file) && size?.int64Value == file.bytes
+        }
+    }
 
-    /// Whether `folder`'s manifest.json lists `file` with its size and SHA-256.
-    static func lists(_ folder: URL, _ file: File) -> Bool {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")),
-              let listed = (try? JSONSerialization.jsonObject(with: data)) as? [String: [Any]],
-              let entry = listed[file.path], entry.count == 2 else { return false }
+    /// `folder`'s manifest.json, read once per scan.
+    static func listed(_ folder: URL) -> [String: [Any]]? {
+        (try? Data(contentsOf: folder.appendingPathComponent("manifest.json")))
+            .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: [Any]] }
+    }
+
+    /// Whether a manifest (`listed`) lists `file` with its size and SHA-256.
+    static func lists(_ listed: [String: [Any]]?, _ file: File) -> Bool {
+        guard let entry = listed?[file.path], entry.count == 2 else { return false }
         return (entry[0] as? NSNumber)?.int64Value == file.bytes && entry[1] as? String == file.sha256
     }
 

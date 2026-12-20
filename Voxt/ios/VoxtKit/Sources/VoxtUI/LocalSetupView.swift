@@ -66,8 +66,8 @@ struct LocalSetup: Equatable {
     var network = false
     var actions: [Action] = []
 
-    /// nil: nothing to show. `download` nil: this build has no download source. `installed`: the catalog's version is
-    /// in Models already. `started`: the user asked for the download once (ModelDownloader.wasStarted).
+    /// nil: nothing to show. `download` nil: this build has no download source. `installed`: every file of the catalog's
+    /// version is in Models with its size (ModelCatalog.isInstalled), not only listed in its manifest.json. `started`: the user asked for the download once (ModelDownloader.wasStarted).
     static func make(download: DownloadState?, installed: Bool, started: Bool, shortfall: Int64,
                      readiness: LocalReadiness, speech: AppSettings.Speech) -> LocalSetup? {
         let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !speech.localCleanup)

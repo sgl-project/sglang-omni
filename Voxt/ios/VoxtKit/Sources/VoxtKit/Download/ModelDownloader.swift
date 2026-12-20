@@ -341,9 +341,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         for name in try files.contentsOfDirectory(atPath: chunksFolder.path) {
             if wanted.contains(name) { verifiedChunks.insert(name) } else { try files.removeItem(at: chunksFolder.appendingPathComponent(name)) }
         }
-        let reuseSources = reuseFolders + (try files.contentsOfDirectory(atPath: root.path))
+        let reuseSources = (reuseFolders + (try files.contentsOfDirectory(atPath: root.path))
             .filter { ModelCatalog.isHash($0) && $0 != catalog.version }
-            .map { root.appendingPathComponent($0, isDirectory: true) }
+            .map { root.appendingPathComponent($0, isDirectory: true) })
+            .map { ($0, ModelCatalog.listed($0)) }  // each manifest read once per scan
         for file in catalog.files {
             let final = try safeURL(readyFolder, file.path), partial = try safeURL(partialFolder, file.path)
             if let size = Self.size(final), size == file.bytes {
@@ -362,12 +363,14 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         refreshProgress()
     }
 
-    /// Clones a file another version or the installed Models already has (same path, size and SHA-256 in its manifest).
-    private func reuse(_ file: ModelCatalog.File, from sources: [URL], to partial: URL) throws -> Bool {
-        for source in sources {
-            guard ModelCatalog.lists(source, file),
+    /// Clones a file another version or the installed Models already has (same path, size and SHA-256 in its manifest,
+    /// and that size on disk).
+    private func reuse(_ file: ModelCatalog.File, from sources: [(URL, [String: [Any]]?)], to partial: URL) throws -> Bool {
+        for (source, listed) in sources {
+            guard ModelCatalog.lists(listed, file),
                   let existing = try? safeURL(source, file.path),
-                  (try? existing.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                  (try? existing.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  Self.size(existing) == file.bytes else { continue }  // one cut short is fetched instead
             try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: existing, to: partial)
             return true

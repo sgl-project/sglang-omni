@@ -177,13 +177,61 @@ extension LocalEnginesTests {
         await waitFor(second) { $0.phase == .ready }
         #expect(!recognitionOnly.settings.speech.localCleanup)
 
-        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: second.readyFolder.appendingPathComponent("manifest.json"), to: models.appendingPathComponent("manifest.json"))
+        try FileManager.default.copyItem(at: second.readyFolder, to: models)
         let requests = fixture.site.requests.count, installed = makeDownloader(fixture, root: dir.appendingPathComponent("other"))
         try FileManager.default.createDirectory(at: installed.readyFolder, withIntermediateDirectories: true)
         app { $0.speech.engine = .local }.attach(installed, models: models)
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(installed.snapshot.phase == .idle && fixture.site.requests.count == requests, "installed: not started again")
+    }
+
+    /// Models/manifest.json still lists the version but one installed file is gone: a relaunch fetches that file again
+    /// (the others are cloned from Models), and so does the retry entry when a file goes while the app runs.
+    @MainActor @Test func aFileGoneFromModelsIsFetchedAgain() async throws {
+        let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
+        defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil }
+        LocalEngines.factory = fakeLoader(cleanup: nil)
+        let fixture = try makeModelsFixture(dir, files: sampleModels), root = dir.appendingPathComponent("staging")
+        let first = makeDownloader(fixture, root: root, reuseFolders: [models])
+        first.start()
+        await waitFor(first) { $0.phase == .ready }
+        first.invalidate()
+        // the install moved every file into Models and left the downloader its manifest.json
+        try fm.copyItem(at: first.readyFolder, to: models)
+        for path in sampleModels.keys { try fm.removeItem(at: first.readyFolder.appendingPathComponent(path)) }
+        func launch() -> (AppModel, ModelDownloader) {
+            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
+                               saveDelay: .zero, microphoneAllowed: { true })
+            app.settings.speech.engine = .local
+            let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
+            app.attach(downloader, models: models)
+            return (app, downloader)
+        }
+
+        let lost = "coreml-4b-am/dec.mlmodelc/weight.bin"
+        try fm.removeItem(at: models.appendingPathComponent(lost))
+        #expect(!fixture.catalog.isInstalled(in: models), "listed but not there")
+        var requests = fixture.site.requests.count
+        let (_, relaunched) = launch()
+        await waitFor(relaunched) { $0.phase == .ready }
+        #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(lost), "only the lost file")
+        #expect(try Data(contentsOf: relaunched.readyFolder.appendingPathComponent(lost)) == sampleModels[lost])
+        relaunched.invalidate()
+
+        for path in sampleModels.keys {  // installed again: the files move into Models
+            try? fm.removeItem(at: models.appendingPathComponent(path))
+            try fm.moveItem(at: relaunched.readyFolder.appendingPathComponent(path), to: models.appendingPathComponent(path))
+        }
+        #expect(fixture.catalog.isInstalled(in: models))
+        requests = fixture.site.requests.count
+        let (app, running) = launch()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(running.snapshot.phase == .idle && fixture.site.requests.count == requests, "installed: not started")
+        let cut = "q4b.gguf"
+        try Data(sampleModels[cut]!.prefix(3)).write(to: models.appendingPathComponent(cut))  // cut short while the app runs
+        app.perform(.retryModels)
+        await waitFor(running) { $0.phase == .ready }
+        #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(cut), "Try again fetches the damaged file")
     }
 }
 

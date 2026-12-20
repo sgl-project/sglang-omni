@@ -39,8 +39,9 @@ public final class AppModel: ObservableObject {
     /// P0 UI: the in-app download of the local models, as its downloader last said; nil when this build has none.
     @Published public private(set) var download: DownloadState?
     private(set) var downloader: ModelDownloader?
-    /// The download's version is in Models already (read at launch).
+    /// The download's version is in Models already: listed, and each file there with its size (read at launch and on a retry).
     private var modelsInstalled = false
+    private var models: URL?
 
     public let session: VoiceSession
     /// The keyboard's session, when the app has its App Group.
@@ -153,15 +154,23 @@ public final class AppModel: ObservableObject {
         await dictation?.activate()
     }
 
-    /// The settings page's prepare, repair and try-again entry for the local models.
-    func retryLocalModels() { LocalEngines.retry(settings.speech, busy: dictating) }
+    /// The settings page's prepare, repair and try-again entry for the local models. A file gone from Models since
+    /// launch is downloaded again (the files still there are cloned, not fetched).
+    func retryLocalModels() {
+        if let downloader, let models, modelsInstalled, !downloader.catalog.isInstalled(in: models) {
+            modelsInstalled = false
+            downloader.start()
+        }
+        LocalEngines.retry(settings.speech, busy: dictating)
+    }
 
     /// Set once at launch by a build with the local models and a download source (`models`: the installed Models). A
     /// download the user asked for goes on at launch while the local models are chosen, unless its version is in
-    /// Models already; nothing else changes the user's choices.
+    /// Models already (a file missing or cut short there is fetched again); nothing else changes the user's choices.
     public func attach(_ downloader: ModelDownloader, models: URL) {
         guard self.downloader == nil else { return }  // the launch task may run again
         self.downloader = downloader
+        self.models = models
         modelsInstalled = downloader.catalog.isInstalled(in: models)
         download = downloader.state
         Task { [weak self] in
