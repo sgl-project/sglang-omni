@@ -44,6 +44,28 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
             PanelChange.CHANGED,
         )
 
+    def test_restyled_or_shifted_button_is_not_a_lost_target(self) -> None:
+        def button(top: int, dark: bool = False) -> bytes:
+            image = Image.new("RGB", (1280, 800), "white")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle(
+                (450, top, 830, top + 80),
+                fill="black" if dark else "white",
+                outline="white" if dark else "black",
+                width=3,
+            )
+            draw.text((625, top + 32), "Next", fill="white" if dark else "black")
+            output = io.BytesIO()
+            image.save(output, "JPEG", quality=70)
+            return output.getvalue()
+
+        point = (640, 400)
+        self.assertIsNone(compare_panel(button(360), button(360, dark=True), point))
+        self.assertIsNone(compare_panel(button(360), button(370), point))
+        # The top edge has moved within MIN_DISTANCE of the original click.
+        self.assertIsNone(compare_panel(button(380), button(390), point))
+        self.assertEqual(compare_panel(button(360), frame(), point), PanelChange.LOST)
+
     def test_click_near_top_of_tall_panel(self) -> None:
         def panel(text: str, top: int = 125) -> bytes:
             image = Image.new("RGB", (1280, 800), "white")
