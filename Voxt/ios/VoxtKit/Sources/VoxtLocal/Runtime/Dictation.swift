@@ -223,6 +223,8 @@ enum Meaning {
         if asked(input) && !asked(answer) && !has(request, answer) { return "question dropped" }
         if count(negation, answer) < count(negation, input) { return "negation dropped" }
         if has(dontFirst, input) && !has(dont, answer) { return "negation dropped" }
+        // The mirror of C6: "三点，不，改成四点" written "3点不改成4点" keeps the hour the speaker dropped.
+        if count(negatedChange, answer) > count(negatedChange, input) { return "negation added" }
         if has(hedge, input) && !has(hedge, answer) { return "hedge dropped" }
         if let r = Correction.reversed(input: input, answer: answer) { return r }
         return cut(input: input, answer: answer)
@@ -240,6 +242,7 @@ enum Meaning {
     }
     /// F3: an order not to do something that opens a sentence ("先别发", "don't merge") must stay an order not to.
     /// The count above misses it when the answer gains a negation elsewhere. "别，改成" (a cue) and 不要紧 are not orders.
+    static let negatedChange = try! NSRegularExpression(pattern: #"不(?:改成|换成|改为|改到)"#)
     static let bie = #"(?<![特区分告类级性派识差辨鉴])别(?![人的墅针致扭])"#
     static let dontFirst = try! NSRegularExpression(pattern: #"(?:^|[，,。.！!？?；;\n])\s*(?:(?:嗯|呃|那个|哎)[，,\s]*)?(?:先|千万|可)?(?:别|不要)(?=[\p{Han}A-Za-z])(?!紧)|(?:^|[,.!?;\n])\s*(?:please\s+)?(?:don't|do not)\b"#, options: [.caseInsensitive])
     static let dont = try! NSRegularExpression(pattern: bie + #"|不要(?!紧)|先不|暂不|暂时不|不用|\b(?:don't|do not|never)\b"#, options: [.caseInsensitive])
@@ -295,7 +298,8 @@ enum Meaning {
 /// upper-case identifiers count; the answer is refused when it writes a rejected value and not the chosen one.
 enum Correction {
     static let cn = "零一二两三四五六七八九十百千万"
-    static let value = AddedNumbers.re(#"\d+(?:\.\d+)?|(?:百分之)?["# + cn + #"]{2,}|百分之["# + cn + #"]|(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{1,}(?![A-Za-z0-9_])"#)  // \b treats CJK as word characters
+    /// A lone numeral counts before 点 (an hour: "三点，不，改成四点"); 一点 is mostly "a bit".
+    static let value = AddedNumbers.re(#"\d+(?:\.\d+)?|(?:百分之)?["# + cn + #"]{2,}|百分之["# + cn + #"]|(?:十[一二]?|[二两三四五六七八九])(?=点)|(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{1,}(?![A-Za-z0-9_])"#)  // \b treats CJK as word characters
     static let forward = AddedNumbers.re(#"不对|错了|说错了?|我是说|应该是|更正|(?<![不别没])改成|不是[，,。.\s]|(?<!没有|还)不(?![到止少多超够过是对错改换变])|\bno\b|\bwait\b|\bsorry\b|\bactually\b|\bI mean\b|\bmake (?:that|it)\b|\bscratch that\b"#, [.caseInsensitive])
     static let reverse = AddedNumbers.re(#"(?:而)?不是$|\bnot$|\brather than$|\binstead of$"#, [.caseInsensitive])
     static let gap = 16
@@ -399,8 +403,11 @@ enum Correction {
     }
 
     static func reversed(input: String, answer: String) -> String? {
-        for (chosen, rejected) in choices(input) where !says(answer, chosen) {
-            if let r = rejected.first(where: { says(answer, $0) }) { return "correction reversed: wrote \(r), said \(chosen)" }
+        let wrote = choices(answer)
+        for (chosen, rejected) in choices(input) {
+            if !says(answer, chosen), let r = rejected.first(where: { says(answer, $0) }) { return "correction reversed: wrote \(r), said \(chosen)" }
+            // Both values kept, roles swapped: "POST，不是 PUT" written "PUT，不是 POST".
+            if let w = wrote.first(where: { rejected.contains($0.0) && $0.1.contains(chosen) }) { return "correction reversed: wrote \(w.0), said \(chosen)" }
         }
         return nil
     }

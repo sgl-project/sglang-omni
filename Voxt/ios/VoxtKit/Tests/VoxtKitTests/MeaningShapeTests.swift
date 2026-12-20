@@ -22,6 +22,10 @@ struct MeaningShapeTests {
         ("先别发，改成 POST，不是 PUT，可以吗？", "改成POST，不是PUT。", "question dropped"),
         ("先别发，改成 POST，不是 PUT，可以吗。", "先别发，改成POST，不是PUT。", "question dropped"),
         ("先别发，改成 POST，不是 PUT，可以吗。", "改成POST，不是PUT，可以吗？", "negation dropped"),
+        ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成PUT，不是POST，可以吗？", "correction reversed: wrote PUT, said POST"),
+        // North star: the last correction holds; the hour taken back must not come back, nor be turned into "not changed".
+        ("明天下午三点，不，改成四点，会议室 B。", "明天下午3点，会议室B。", "correction reversed: wrote 3, said 4"),
+        ("明天下午三点，不，改成四点，会议室 B。", "明天下午3点不改成4点，会议室B。", "negation added"),
         ("能不能把会议改到周四。", "把会议改到周四。", "question dropped"),
         ("这个接口是不是已经废弃了。", "这个接口已经废弃了。", "question dropped"),
         ("can you send me the file by Friday.", "Send the file by Friday.", "question dropped"),
@@ -41,6 +45,8 @@ struct MeaningShapeTests {
     @Test(arguments: [
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，不是PUT，可以吗？"),
         ("先别发，改成 POST，不是 PUT，可以吗。", "先别发，改成 POST，不是 PUT，可以吗？"),
+        ("明天下午三点，不，改成四点，会议室 B。", "明天下午4点，会议室B。"),
+        ("明天下午三点不改成四点了，还是三点。", "明天下午3点不改成4点了，还是3点。"),
         ("能不能帮我把会议改到周四。", "请帮我把会议改到周四。"),
         ("那个怎么说呢，这个方案有点复杂。", "这个方案有点复杂。"),
         ("嗯那个就是我们这个版本呢先不发吧，然后周五的时候再看一下。", "这个版本先不发，周五再看一下。"),

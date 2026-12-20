@@ -914,7 +914,7 @@ extension LocalEnginesTests {
             ("term translated: POST", .language), ("term changed: GitHub", .term), ("name dropped: Ann", .name),
             ("correction reversed: wrote 3, said 4", .correction), ("taken-back words kept", .correction),
             ("question dropped", .meaning), ("uncertainty dropped", .meaning), ("negation dropped", .meaning),
-            ("hedge dropped", .meaning), ("person flipped", .meaning), ("answer too short", .omission),
+            ("negation added", .meaning), ("hedge dropped", .meaning), ("person flipped", .meaning), ("answer too short", .omission),
             ("last sentence dropped", .omission), ("empty answer", nil), ("no </output>", nil),
         ]
         for (why, family) in families { #expect(CleanupSkip.Guard(reason: "refused: " + why) == family, "\(why)") }
