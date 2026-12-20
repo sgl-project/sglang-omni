@@ -52,11 +52,11 @@ func TestModelErrorDoesNotStoreKey(t *testing.T) {
 		}
 	}
 	for _, name := range []string{CompatibleKeyEnv, "DEEPSEEK_API_KEY"} {
-		for _, key := range []string{"test-value-with=padding", "sk", "1"} {
+		for _, key := range []string{"test-value-with=padding", "ab-CD42", "sk", "1", "a+b?"} {
 			s := New(Config{Env: []string{name + "=" + key}})
-			s.fail(&turnError{ReasonKey, "HTTP 401: Invalid API key: " + key})
+			s.fail(&turnError{ReasonKey, "HTTP 401: Invalid API key: " + key + " (api_key='" + key + "')"})
 			got := s.Snapshot()
-			if got.Reason != ReasonKey || got.Err == nil || got.Err.Error() != "HTTP 401: Invalid API key: [redacted]" {
+			if got.Reason != ReasonKey || got.Err == nil || got.Err.Error() != "HTTP 401: Invalid API key: [redacted] (api_key='[redacted]')" {
 				t.Fatalf("wrong or unredacted error for %s", name)
 			}
 		}

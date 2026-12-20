@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -525,6 +526,8 @@ func (s *Session) atRest() {
 	s.rest(Waiting, "", nil)
 }
 
+var shortKeyWord = regexp.MustCompile(`^\w{1,7}$`)
+
 func (s *Session) fail(err error) {
 	if s.Snapshot().State == Stopping {
 		return
@@ -536,10 +539,10 @@ func (s *Session) fail(err error) {
 		if (name != CompatibleKeyEnv && name != "DEEPSEEK_API_KEY") || key == "" || key == "no-key" || !strings.Contains(err.Error(), key) {
 			continue
 		}
-		if len(key) < 8 {
-			// Only redact explicit echoes of short keys. "1" can be part of HTTP 401.
-			r := strings.NewReplacer("API key: "+key, "API key: [redacted]", "Bearer "+key, "Bearer [redacted]")
-			err = errors.New(r.Replace(err.Error()))
+		if shortKeyWord.MatchString(key) {
+			// Match a whole value, not "1" in HTTP 401 or "sk" in "task".
+			value := regexp.MustCompile(`\b` + regexp.QuoteMeta(key) + `\b`)
+			err = errors.New(value.ReplaceAllLiteralString(err.Error(), "[redacted]"))
 		} else {
 			err = errors.New(strings.ReplaceAll(err.Error(), key, "[redacted]"))
 		}
