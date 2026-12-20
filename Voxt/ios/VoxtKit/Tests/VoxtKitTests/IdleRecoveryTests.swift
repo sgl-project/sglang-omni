@@ -77,6 +77,7 @@ import Testing
     /// second one's start, or the stop sent before the second records is lost and that recording never ends.
     @Test func aCancelledStartDoesNotLoseTheNextStartsStop() async throws {
         let s = Setup()
+        s.host.diagnostics = true  // the cancelled press's task logs its end
         await s.host.activate()
         defer { s.host.end() }
         s.harness.recorder.loseMicrophone()
@@ -88,9 +89,10 @@ import Testing
         try s.command(3, .start)
         await eventually { s.harness.recorder.waitingHolds == 2 }
         s.harness.recorder.openHold()  // the cancelled press ends first
-        // Activation held once already. Wait for the cancelled press to finish its own hold.
-        await eventually { s.harness.recorder.heldCount == 2 }
-        await waitUntil { false }  // yields until the cancelled press's task has ended on the main actor
+        // The cancelled press's task has ended on the main actor once its line is written. A count of yields here spun
+        // the main actor all tests share for 4 to 9 s in a full run, and pushed this test toward the suite's time limit.
+        let events = s.channel.directory.appendingPathComponent("events-app.jsonl")
+        await eventually { (try? String(contentsOf: events, encoding: .utf8))?.contains(#""e":"cancelled","from":"hold""#) == true }
         try s.command(4, .stop, .transcribe)  // before the second press records
         s.harness.recorder.openHold()
         await waitUntil { s.state.phase == .done }
