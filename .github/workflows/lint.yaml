@@ -87,7 +87,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
           echo "Diff-scoped lint base=${BASE_SHA} head=$(git rev-parse HEAD)"
-          python scripts/check_diff_style.py --base "$BASE_SHA"
+          python -m scripts.check_diff_style --base "$BASE_SHA"
 
       - name: Test CI workflows and scripts
         if: ${{ github.event_name != 'push' }}

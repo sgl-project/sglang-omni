@@ -3,23 +3,16 @@
 
 from __future__ import annotations
 
-import importlib.util
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-SCRIPT_PATH = REPO_ROOT / "scripts" / "check_diff_style.py"
-STRICT_CONFIG_PATH = REPO_ROOT / ".ruff-diff-strict.toml"
+from scripts import check_diff_style as MODULE
 
-SPEC = importlib.util.spec_from_file_location("check_diff_style", SCRIPT_PATH)
-assert SPEC is not None and SPEC.loader is not None
-MODULE = importlib.util.module_from_spec(SPEC)
-sys.modules["check_diff_style"] = MODULE
-SPEC.loader.exec_module(MODULE)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+STRICT_CONFIG_PATH = REPO_ROOT / ".ruff-diff-strict.toml"
 
 
 def find_ruff_binary() -> str:
