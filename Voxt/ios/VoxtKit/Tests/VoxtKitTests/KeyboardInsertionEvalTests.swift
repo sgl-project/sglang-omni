@@ -118,18 +118,20 @@ struct KeyboardInsertionEvalTests {
         #expect(input.text == "回到同一个输入框" && model.recoveryText == nil && channel.acknowledgedResultID() == 2)
     }
 
-    @Test func scenario3_flakyHostDropsFirstInsertAutoRetriesAndSucceedsWithZeroFriction() async {
+    @Test func scenario3_flakyHostDropsFirstInsertIsOfferedNotRetyped() async {
         let (model, channel, input) = makeModel()
         input.mode = .dropFirst(1)
         model.appear()
 
-        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: "重试一次就插进去了", command: 1))
+        try! channel.publish(KeyboardModelTests.alive(.done, resultID: 3, result: "插入结果不明就不重试", command: 1))
         model.refresh()
         #expect(input.text == "" && input.insertCalls.count == 1)
 
-        await eventually { input.text == "重试一次就插进去了" }
-        #expect(input.insertCalls == ["重试一次就插进去了", "重试一次就插进去了"])
-        #expect(model.recoveryText == nil && model.canUndo)
+        // Whether the first insert landed is unknown: typing it again could write it twice.
+        await eventually { model.recoveryText == "插入结果不明就不重试" }
+        #expect(input.insertCalls == ["插入结果不明就不重试"] && input.text == "")
+        model.insertRecovery()
+        #expect(input.text == "插入结果不明就不重试" && model.recoveryText == nil)
     }
 
     @Test func scenario4_permanentlyRejectingHostSurfacesRecoveryAndSupportsOneTapInsert() async {

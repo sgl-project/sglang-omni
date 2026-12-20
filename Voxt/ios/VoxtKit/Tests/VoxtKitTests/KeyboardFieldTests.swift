@@ -237,7 +237,8 @@ import Testing
         #expect(s.input.text == "After brief dismiss" && s.model.recoveryText == nil && s.channel!.acknowledgedResultID() == 7)
     }
 
-    @Test func silentlyDroppedInsertionRetriesOnceAndSurfacesRecoveryIfHostStillRejects() async {
+    /// INSERT: an insert the read-back does not show may have landed or not; it is offered, never typed again.
+    @Test func anInsertTheReadBackDoesNotShowIsOfferedNotTypedAgain() async {
         let s = ready()
         s.model.insertionVerifyDelay = .milliseconds(15)
         s.model.appear()
@@ -246,7 +247,7 @@ import Testing
         #expect(s.input.typed == ["Host ignored me"] && s.input.text == "")
 
         await eventually { s.model.recoveryText == "Host ignored me" }
-        #expect(s.input.typed == ["Host ignored me", "Host ignored me"])
+        #expect(s.input.typed == ["Host ignored me"])
         #expect(s.model.recoveryText == "Host ignored me")
 
         // User taps 1-tap Insert once field accepts input again.

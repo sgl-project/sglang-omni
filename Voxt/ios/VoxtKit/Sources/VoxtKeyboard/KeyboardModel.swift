@@ -117,9 +117,9 @@ public final class KeyboardModel: ObservableObject {
     /// A/E: what happened to each answer, oldest first, at most 64. Lengths and times only, never text, so a failed
     /// insert shows the last step it reached.
     public struct InsertEvent: Equatable, Sendable {
-        public enum Kind: String, Sendable { case received, inserted, typed, offered, retried, acknowledged, dropped }
+        public enum Kind: String, Sendable { case received, inserted, typed, offered, acknowledged, dropped }
         public let kind: Kind, resultID: Int, chars: Int
-        /// inserted, retried: whether the read-back changed; nil when the host gives none.
+        /// inserted: whether the read-back changed; nil when the host gives none.
         public let readBackChanged: Bool?
         public let at: Date
     }
@@ -569,7 +569,8 @@ public final class KeyboardModel: ObservableObject {
             log(.offered, chars: text.count)
             return
         }
-        // Nothing changed at all: recheck after a brief XPC settle window, retry once, or surface recovery.
+        // Nothing changed at all: the host may have dropped it or not show it yet. Recheck after a brief XPC settle
+        // window; still unknown, offer it, never type it again (a second insert could land twice).
         let delay = insertionVerifyDelay
         verifyInsertionTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -580,20 +581,7 @@ public final class KeyboardModel: ObservableObject {
                 self.log(.typed, chars: text.count)
                 return
             }
-            if settled == now, self.onScreen, self.input.isReadyForInput {
-                self.input.insertText(text)
-                let retried = Field(self.input)
-                self.log(.retried, chars: text.count, changed: retried.before != now.before)
-                if retried.id == now.id, Self.answerAtCaret(readBack: retried.before, answer: text), retried.selected?.isEmpty != false {
-                    self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: retried)
-                    self.log(.typed, chars: text.count)
-                    return
-                }
-                if retried == now {
-                    self.recoveryText = text
-                    self.log(.offered, chars: text.count)
-                }
-            } else if settled == now {
+            if settled == now {
                 self.recoveryText = text
                 self.log(.offered, chars: text.count)
             }
