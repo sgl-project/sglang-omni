@@ -98,6 +98,7 @@ jobs:
               - 'tests/unit_test/models/test_ellsa2_xpu.py'
               - 'tests/unit_test/benchmarks/test_ellsa2_parity.py'
               - 'tests/unit_test/fixtures/ellsa2.py'
+              - 'tests/unit_test/fixtures/index_translate.py'
               - 'tests/unit_test/ming3_tts/**'
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
@@ -137,7 +138,7 @@ jobs:
   preflight:
     name: xpu-ci-gate
     needs: [check-changes, secbot-gate]
-    if: always() && needs.check-changes.result == 'success' && needs.check-changes.outputs.xpu == 'true' && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.xpu == 'true' && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -229,6 +230,8 @@ jobs:
     name: xpu-ci (device_layer)
     needs: [check-changes, preflight]
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
+      needs.check-changes.result == 'success' &&
       needs.check-changes.outputs.xpu == 'true' &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
@@ -343,6 +346,8 @@ jobs:
             pytest tests/unit_test/xpu/test_device_layer.py \
               tests/unit_test/xpu/test_fishaudio_s2_pro.py \
               tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_registers_the_default_entry_points \
+              tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_requires_the_default_silero_vad \
+              tests/unit_test/xpu/test_index_echo_s2tt.py \
               tests/unit_test/xpu/test_moss_tts_local.py \
               tests/unit_test/xpu/test_moss_tts.py \
               tests/unit_test/miburi/test_miburi_gesture_xpu.py \

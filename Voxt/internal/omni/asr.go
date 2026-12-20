@@ -220,7 +220,7 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 		return asr.Result{}, err
 	}
 	if r.length {
-		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "speaker diarization reached the token limit", Retryable: true}
+		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit", Retryable: true}
 	}
 	// The tags are in the segments' times and speakers; a text the server
 	// could not split into segments still carries them.
