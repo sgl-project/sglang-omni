@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 
 from pr_ci_approval import (
@@ -32,6 +33,14 @@ COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
 COMMENT_HEADER = f"{COMMENT_MARKER}\n### CI label recommendations"
 DOCS_PREVIEW_MARKER = "<!-- docs-preview -->"
 DOCS_PATH_PREFIX = "docs/"
+DOCS_CHECK_PATHS = {
+    "scripts/check_doc_style.py",
+    ".github/scripts/docs_diff.py",
+    "tests/unit_test/scripts/test_docs_diff.py",
+}
+DOC_STYLE_TEST_PATTERN = re.compile(
+    r"tests/unit_test/scripts/test_check_doc_style[^/]*\.py"
+)
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
@@ -185,7 +194,13 @@ def build_comment_body(
         pass
 
     omni_paths = [path for path in changed_paths if not is_mlx_only_path(path)]
-    has_omni_code = any(
+    docs_check_only = all(
+        is_documentation_path(path)
+        or path in DOCS_CHECK_PATHS
+        or DOC_STYLE_TEST_PATTERN.fullmatch(path)
+        for path in changed_paths
+    )
+    has_omni_code = not docs_check_only and any(
         path != MAC_METAL_CI_WORKFLOW_PATH and not is_documentation_path(path)
         for path in omni_paths
     )
@@ -253,9 +268,14 @@ def build_comment_body(
     )
     if lint_only and not voxt_docs_only and not has_any_ci_label:
         docs_only = all(is_documentation_path(path) for path in changed_paths)
-        reason = "Documentation only" if docs_only else "No Mac job matches these files"
+        if docs_only:
+            reason = "Documentation only"
+        elif docs_check_only:
+            reason = "Docs Check covers the documentation tools and their tests"
+        else:
+            reason = "No Mac job matches these files"
         recommendations = [
-            f"- `{RUN_LINT_ONLY_LABEL}` — {reason}. No hardware tests or CI approval needed."
+            f"- `{RUN_LINT_ONLY_LABEL}` — {reason}. No hardware tests or hardware approval needed."
         ]
     else:
         recommendations = recommend_labels(

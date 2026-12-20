@@ -771,6 +771,24 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
     ("paths", "expected_labels"),
     [
         ([DOCS_ONLY_PATH], {"run-lint-only"}),
+        (
+            [
+                "docs/README.md",
+                "scripts/check_doc_style.py",
+                "tests/unit_test/scripts/test_check_doc_style.py",
+            ],
+            {"run-lint-only"},
+        ),
+        (
+            [
+                ".github/scripts/docs_diff.py",
+                "tests/unit_test/scripts/test_docs_diff.py",
+                "tests/unit_test/scripts/test_check_doc_style_navigation.py",
+            ],
+            {"run-lint-only"},
+        ),
+        (["scripts/check_doc_style.py", TEST_ONLY_PATH], {"run-unit-test-ci-only"}),
+        (["scripts/check_doc_style.py", WHISPER_PATH], {"run-whisper-large-v3"}),
         ([DOCS_ONLY_PATH, MLX_DOCS_PATH], {"run-lint-only"}),
         (["playground/README.md"], {"run-unit-test-ci-only"}),
         (

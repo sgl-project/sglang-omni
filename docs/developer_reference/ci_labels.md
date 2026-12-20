@@ -25,6 +25,8 @@ Removing `approved-to-run-ci` revokes authorization and cancels the protected wo
 
 The PR labeler automatically applies classification labels such as `bug`, `enhancement`, `model support` and `documentation` for all authors. Maintainers choose every `run-*` label manually, including `run-lint-only`. The labeler clears `run-lint-only` only on a push to a PR already labeled `documentation` when the complete file list includes a path outside `docs/`, the root `README.md` and `CONTRIBUTING.md`. Both paths of a rename count.
 
+The bot recommends `run-lint-only` when a PR changes only documentation, the documentation style checker (`scripts/check_doc_style.py`), the rendered diff tool (`.github/scripts/docs_diff.py`), or their tests (`tests/unit_test/scripts/test_check_doc_style*.py` and `tests/unit_test/scripts/test_docs_diff.py`). Docs Check runs these tests on GitHub-hosted runners. Changes to these tools or tests do not qualify for the `documentation` label.
+
 On an open, non-draft PR, the suggestion bot maintains one comment with exact label names and reasons. Review the changed files and select the relevant labels from the PR sidebar. A recommendation never grants `approved-to-run-ci`. When CI approval is already in place, adding a label can start the corresponding jobs.
 
 ## Choosing labels
