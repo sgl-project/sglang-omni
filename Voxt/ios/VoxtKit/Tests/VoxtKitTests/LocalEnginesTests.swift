@@ -343,6 +343,26 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         #expect(relieved.value == 2)
     }
 
+    /// M2: a memory warning held back during a take lets go of the models when the take ends without a local
+    /// clean-up too: a failed recognition, a cancel.
+    @MainActor @Test func aTakeThatEndsWithoutACleanUpStillLetsGo() async {
+        let relieved = Counter()
+        LocalEngines.relieveMemory = { relieved.add() }
+        defer { LocalEngines.relieveMemory = nil }
+        let h = Harness()
+        h.speech.error = SpeechError.noSpeech
+        let session = h.session(.transcribe)
+        await session.start()
+        LocalEngines.memoryWarning(busy: true)
+        session.stop()
+        await session.settled()
+        #expect(session.state == .failed(.noSpeech) && relieved.value == 1, "a failed recognition")
+        await session.start()
+        LocalEngines.memoryWarning(busy: true)
+        session.cancel()
+        #expect(relieved.value == 2, "a cancelled take")
+    }
+
     /// A memory warning and Try again come on the main thread, and the loader's lock is held through a model load:
     /// both let go of the models or forget the failures on another thread, so the screen does not wait for the load.
     @MainActor @Test func aMemoryWarningAndTryAgainLeaveTheMainThread() async throws {

@@ -103,7 +103,11 @@ public struct SessionEnvironment: Sendable {
 /// up: the next instruction carries the turns before it.
 @MainActor
 public final class VoiceSession: ObservableObject {
-    @Published public private(set) var state = SessionState.idle
+    @Published public private(set) var state = SessionState.idle {
+        // M2: a memory warning held back during the take lets go of the models once it ends, on every path
+        // (cancelled, failed recognition, Translate or Rewrite), not only after a local clean-up.
+        didSet { if Self.busy(oldValue) && !isBusy { LocalEngines.takeEnded() } }
+    }
     /// The take kept for the last failure or cancel, if it was written.
     @Published public private(set) var kept: UUID?
     @Published public private(set) var level: Float = 0
@@ -153,7 +157,9 @@ public final class VoiceSession: ObservableObject {
         self.settings = settings
     }
 
-    public var isBusy: Bool {
+    public var isBusy: Bool { Self.busy(state) }
+
+    private static func busy(_ state: SessionState) -> Bool {
         switch state {
         case .starting, .recording, .recognizing, .composing: return true
         default: return false
