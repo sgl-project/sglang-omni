@@ -197,6 +197,8 @@ public struct LocalReadiness: Equatable, Sendable {
     public var cleanup: Model
     /// The user's choice of the 4B, apart from whether it can run.
     public var cleanupWanted: Bool
+    /// Why newer model files on disk were refused while the models in use keep working (a bad or half-copied swap).
+    public var refusedUpdate: String?
 
     public init(asr: Model = .released(.idle), cleanup: Model = .released(.idle), cleanupWanted: Bool = true) {
         self.asr = asr

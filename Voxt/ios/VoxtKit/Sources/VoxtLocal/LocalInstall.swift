@@ -315,7 +315,9 @@ public enum LocalInstall {
         private var cleanup = Cleanup.out
         /// H2: a changed package that failed its check while the models in memory kept working: its fingerprint (so the
         /// same files are not checked again on every recording) and why.
-        private var rejected: (print: String, why: String)?
+        private var rejected: (print: String, why: String)? {
+            didSet { LocalEngines.update { $0.refusedUpdate = rejected?.why } }
+        }
 
         /// M2 memory pressure: lets go of the 4B first (attached or still loading; recognition stays), and only with
         /// no 4B of every model. The detach waits for the model call in flight.

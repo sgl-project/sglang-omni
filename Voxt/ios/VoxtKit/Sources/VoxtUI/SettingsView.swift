@@ -530,7 +530,7 @@ extension SpeechSettings {
             default: continue
             }
         }
-        return nil
+        return readiness.refusedUpdate.map { L("New model files were not used: %@ Voxt keeps the models it has.", PackageProblem($0).message) }
     }
 
     /// The prepare, repair or try-again entry, apart from the choice: it loads the 4B too while recognition only is

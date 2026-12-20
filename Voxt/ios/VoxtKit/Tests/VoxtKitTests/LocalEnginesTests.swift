@@ -492,6 +492,10 @@ extension LocalEnginesTests {
         #expect(SpeechSettings.action(R(asr: .ready, cleanup: .ready)) == nil)
         #expect(SpeechSettings.advice(R(asr: .ready, cleanup: .released(.memory))) == L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now."))
         #expect(SpeechSettings.advice(R(asr: .ready, cleanup: .ready)) == nil)
+        var refused = R(asr: .ready, cleanup: .ready)
+        refused.refusedUpdate = "incomplete coreml-4b-am"
+        #expect(SpeechSettings.advice(refused) == L("New model files were not used: %@ Voxt keeps the models it has.", PackageProblem("incomplete coreml-4b-am").message),
+                "a refused swap keeps the models ready but still tells the user")
     }
 }
 
@@ -799,12 +803,14 @@ struct NegatedChangeTests {
                 #expect(now === first && now.clean != nil, "swap to a bad \(name) dropped the models in use")
             }
             #expect(LocalEngines.readiness.cleanup == .ready)
+            #expect(LocalEngines.readiness.refusedUpdate != nil, "a refused \(name) swap is not shown")
         }
         #expect(lines.lock.withLock { lines.all }.filter { $0.hasPrefix("package rejected") }.count == 2, "each bad set is checked once")
         for name in ["qasr06am", "coreml-4b-am"] { try link(name, to: src.appendingPathComponent(name).resolvingSymlinksInPath()) }
         let back = try cache.models(folder: folder, cleanup: true)  // a good package again: taken
         for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(back.clean != nil)
+        #expect(LocalEngines.readiness.refusedUpdate == nil)
     }
 
     /// M2 items 2 and 3 on real models: a memory warning while the first 4B still loads lets it go; Try again starts a

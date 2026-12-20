@@ -180,3 +180,4 @@
 "Try again" = "Try again";
 "Check the models again" = "Check the models again";
 "Prepare now" = "Prepare now";
+"New model files were not used: %@ Voxt keeps the models it has." = "New model files were not used: %@ Voxt keeps the models it has.";
