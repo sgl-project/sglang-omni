@@ -1,0 +1,12 @@
+{
+  "changed": [
+    {
+      "page": "developer_reference/ci_labels.html",
+      "title": "CI Workflows and Labels",
+      "added": 2,
+      "removed": 2
+    }
+  ],
+  "added": [],
+  "removed": []
+}
