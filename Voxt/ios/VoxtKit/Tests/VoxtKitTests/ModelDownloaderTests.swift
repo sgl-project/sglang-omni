@@ -213,6 +213,44 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(readyManifest(second)[path] == ["\(bytes.count)", sha256Hex(sampleModels[path]!)])
     }
 
+    /// A staged file in the ready folder is cut short or grows before it is installed: a relaunch or Retry keeps its
+    /// good chunks (or a partial already there), fetches only what is missing and stages the file whole again.
+    @Test(arguments: [(-1, false, false), (-1, true, false), (1, false, false), (1, true, false), (-1, false, true)])
+    func aWrongLengthStagedFileIsStagedAgain(change: Int, retry: Bool, partialThere: Bool) async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), root = dir.appendingPathComponent("staging")
+        let first = makeDownloader(fixture, root: root)
+        first.start()
+        await waitFor(first) { $0.phase == .ready }
+        let path = "coreml-4b-am/dec.mlmodelc/weight.bin", url = first.readyFolder.appendingPathComponent(path)
+        let content = sampleModels[path]!
+        try (change < 0 ? content.dropLast() : content + Data("x".utf8)).write(to: url)
+        if partialThere {
+            let partial = root.appendingPathComponent(fixture.catalog.version + ".partial/" + path)
+            try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.prefix(4).write(to: partial)
+        }
+        let before = fixture.site.requests.count
+        let downloader: ModelDownloader
+        if retry {
+            downloader = first
+            first.repair()
+        } else {
+            first.invalidate()
+            downloader = makeDownloader(fixture, root: root)
+            downloader.start()
+        }
+        let state = await waitFor(downloader) { state in
+            if case .failed = state.phase { return true }
+            return state.phase == .ready && (try? Data(contentsOf: url)) == content
+        }
+        #expect(state.phase == .ready)
+        let fetched = Set(fixture.site.requests.dropFirst(before)), chunks = fixture.chunks(path)
+        #expect(fetched == (partialThere ? Set(chunks.dropFirst()) : change < 0 ? [chunks[2]] : []))
+        #expect(readyManifest(downloader)[path] == ["\(content.count)", sha256Hex(content)])
+    }
+
     /// A crash cut the last append of a .partial file in the middle of a chunk: a restart keeps the whole chunks before
     /// the cut, fetches the rest from the cut chunk on, and the file is whole.
     @Test func aPartialCutInsideAChunkResumesFromItsLastWholeChunk() async throws {

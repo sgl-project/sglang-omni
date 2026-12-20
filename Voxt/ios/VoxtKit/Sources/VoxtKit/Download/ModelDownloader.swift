@@ -426,7 +426,16 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                     try files.moveItem(at: final, to: partial)
                     try repair(file, partial: partial, final: final)
                 }
+            } else if let size = Self.size(final), Self.size(partial) == nil {
+                // a final cut short or grown since it was staged: kept as the partial, its good chunks are kept
+                try files.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try files.moveItem(at: final, to: partial)
+                let handle = try FileHandle(forWritingTo: partial)
+                try handle.truncate(atOffset: UInt64(min(size, file.bytes)))
+                try handle.close()
+                try repair(file, partial: partial, final: final)
             } else if let size = Self.size(partial) {
+                try? files.removeItem(at: final)  // a wrong-length final: the partial is kept, it blocks completeFile's move
                 // a crash can cut the last append short: keep whole chunks only
                 let whole = min(Int(size / catalog.chunkBytes), file.chunks.count)
                 let handle = try FileHandle(forWritingTo: partial)
