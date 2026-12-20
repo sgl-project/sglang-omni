@@ -66,9 +66,6 @@ extension SessionProblem {
         switch self {
         case .microphoneDenied: return L("Voxt cannot use the microphone. Allow it in Settings → Privacy → Microphone.")
         case .microphoneBusy: return L("Another recording is already in progress.")
-        case .microphoneInUse: return L("Another app is using the microphone, such as a call. Try again when it ends.")
-        case .microphoneUnavailable: return L("The microphone could not start for now. Tap to try again.")
-        case .microphoneNeedsApp: return L("The microphone can only restart with Voxt open. Tap to open Voxt.")
         case .speechNotAuthorized: return L("Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition.")
         case .noSpeech: return L("No speech was heard.")
         case .notOffline(let locale): return L("This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.", locale)

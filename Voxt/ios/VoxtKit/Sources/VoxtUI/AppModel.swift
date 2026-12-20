@@ -53,6 +53,7 @@ public final class AppModel: ObservableObject {
     let takes: TakeStore
     /// The session that retries takes from History.
     private let retrying: VoiceSession
+    private weak var keyboardSession: VoiceSession?
     private var pendingSave: Task<Void, Never>?
     private let saveDelay: Duration
     /// The settings for LocalSwitchCore, which answers off the main actor.
@@ -90,6 +91,7 @@ public final class AppModel: ObservableObject {
         // The keyboard has a session of its own so its state is independent of the
         // Voice screen, while both share one MicRecorder (recording is exclusive).
         let keyboard = VoiceSession(environment: env, settings: { loaded })
+        keyboardSession = keyboard
         dictation = channel.map {
             DictationHost(channel: $0, session: keyboard, microphone: recorder, microphoneAllowed: microphoneAllowed,
                           describe: { $0.message })
@@ -103,11 +105,9 @@ public final class AppModel: ObservableObject {
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
-        dictation?.restoringMessage = L("Restoring the cleanup")
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
-                self?.dictation?.localReadinessChanged(LocalEngines.readiness)
             }
         }
     }
@@ -122,7 +122,7 @@ public final class AppModel: ObservableObject {
             return AppModel(
                 core: VoxtCore(),
                 keys: KeychainStore(),
-                recorder: FileAudioRecorder(paths: testAudioPath),
+                recorder: FileAudioRecorder(url: URL(fileURLWithPath: testAudioPath)),
                 directory: support,
                 channel: DictationChannel.shared(),
                 microphoneAllowed: { true }
@@ -146,7 +146,7 @@ public final class AppModel: ObservableObject {
     /// M2: the system warned of low memory: the local models let go of the 4B first, never under a take.
     public func memoryWarning() { LocalEngines.memoryWarning(busy: dictating) }
 
-    var dictating: Bool { session.isBusy || retrying.isBusy || dictation?.isBusy == true }
+    var dictating: Bool { session.isBusy || retrying.isBusy || keyboardSession?.isBusy == true }
 
     public func readyKeyboard() async {
         guard settings.keyboard.ready else { return }

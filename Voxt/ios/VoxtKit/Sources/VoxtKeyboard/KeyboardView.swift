@@ -346,11 +346,6 @@ public struct KeyboardView: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color.secondary)
                 .frame(minHeight: 24)
-        case .waking:
-            Text(K("Waking Voxt…"))
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
-                .frame(minHeight: 24)
         }
     }
 
@@ -432,7 +427,7 @@ public struct KeyboardView: View {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .tint(heroForeground)
-                            Text(model.progressMessage.isEmpty ? (translating ? K("Translating…") : K("Transcribing…")) : model.progressMessage)
+                            Text(translating ? K("Translating…") : K("Transcribing…"))
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(heroForeground)
                                 .lineLimit(1)
@@ -485,7 +480,7 @@ public struct KeyboardView: View {
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(Color.secondary)
             }
-            Text(model.offMessage.isEmpty ? K("Open Voxt once to keep voice input ready in any app.") : model.offMessage)
+            Text(K("Open Voxt once to keep voice input ready in any app."))
                 .font(.system(size: 13))
                 .foregroundStyle(Color.secondary)
                 .multilineTextAlignment(.center)

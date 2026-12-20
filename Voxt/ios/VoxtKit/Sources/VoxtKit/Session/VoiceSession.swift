@@ -1,19 +1,10 @@
 import Combine
 import Foundation
-#if os(iOS) && canImport(CallKit)
-import CallKit
-#endif
 
 /// Why a session ended without a result.
 public enum SessionProblem: Codable, Equatable, Sendable {
     case microphoneDenied
     case microphoneBusy
-    /// APP-04: another app holds the microphone (a call, a recording app); the system refused to share it.
-    case microphoneInUse
-    /// AU2: the microphone did not start (a format or engine error); a tap tries again. The system's error goes to diagnostics only.
-    case microphoneUnavailable
-    /// AU2: the microphone can only open again with Voxt on screen (a keyboard retry failed in the background).
-    case microphoneNeedsApp
     case speechNotAuthorized
     case noSpeech
     /// The device cannot recognise this language offline (its locale).
@@ -245,25 +236,9 @@ public final class VoiceSession: ObservableObject {
             case .busy:
                 state = .failed(.microphoneBusy)
             default:
-                state = .failed(Self.microphoneTaken(error) ? .microphoneInUse : .microphoneUnavailable)
+                state = .failed(.other(error.localizedDescription))
             }
         }
-    }
-
-    /// APP-04: the audio session refused because another app has the microphone: insufficient priority ('!pri',
-    /// 561017449) or cannot interrupt others ('!int', 560557684). H3: or any failure, or a loss with no error, while a
-    /// phone or VoIP call is in progress: the system then often reports a generic engine error instead.
-    nonisolated static func microphoneTaken(_ error: Error?, inCall: Bool = callInProgress()) -> Bool {
-        guard let e = error.map({ $0 as NSError }) else { return inCall }
-        return inCall || e.domain == NSOSStatusErrorDomain && [561_017_449, 560_557_684].contains(e.code)
-    }
-
-    nonisolated static func callInProgress() -> Bool {
-        #if os(iOS) && canImport(CallKit)
-        CXCallObserver().calls.contains { !$0.hasEnded }
-        #else
-        false
-        #endif
     }
 
     /// Stops recording and runs the rest of the session; while the

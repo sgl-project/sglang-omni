@@ -123,9 +123,6 @@
 "Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.";
 "This build of Voxt has no local models. Choose another speech model." = "This build of Voxt has no local models. Choose another speech model.";
-"Another app is using the microphone, such as a call. Try again when it ends." = "Another app is using the microphone, such as a call. Try again when it ends.";
-"The microphone could not start for now. Tap to try again." = "The microphone could not start for now. Tap to try again.";
-"The microphone can only restart with Voxt open. Tap to open Voxt." = "The microphone can only restart with Voxt open. Tap to open Voxt.";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "The model list (manifest.json) is damaged. Copy it again together with the models.";
 "The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app." = "The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "The models were not copied completely. Copy them again and wait until the copy finishes.";

@@ -123,9 +123,6 @@
 "Voxt's models on this iPhone (experimental)" = "本机运行 Voxt 模型（实验）";
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "转录在这台 iPhone 上运行，识别和润色都不发往服务器。翻译和改写仍使用设置里的语言模型。换模型后从下一次录音起生效。";
 "This build of Voxt has no local models. Choose another speech model." = "这个版本的 Voxt 不含本地模型，请选择其他语音识别模型。";
-"Another app is using the microphone, such as a call. Try again when it ends." = "另一个 App 正在使用麦克风（例如通话），结束后再试。";
-"The microphone could not start for now. Tap to try again." = "麦克风暂时无法启动，请点按重试";
-"The microphone can only restart with Voxt open. Tap to open Voxt." = "需要打开 Voxt 才能重新启动麦克风，请点按打开 Voxt";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "模型清单（manifest.json）已损坏。请把它和模型一起重新拷贝。";
 "The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app." = "这台 iPhone 上还没有模型。请在“语音”页点“在本机使用 Voxt”，或用“文件”App 把模型拷贝到 Voxt 的 Models 文件夹。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "模型没有拷贝完整。请重新拷贝，并等拷贝完成。";
