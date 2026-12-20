@@ -4067,6 +4067,68 @@ def test_stream_output_sets_finish_reason_and_drains_runner_before_terminal() ->
     assert data.req is req
 
 
+def test_crash_propagates_while_deferred_copies_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stuck copy delayed the scheduler error that the stage reports to every request."""
+    scheduler = object.__new__(OmniScheduler)
+    init_sync_request_build_state(scheduler)
+    scheduler.enable_async_decode = False
+    scheduler.should_run_top_priority_stream = False
+    scheduler.prefill_start_done = {"active", "queued"}
+    end_trace = Mock()
+    monkeypatch.setattr(omni_scheduler_module, "_emit_model_path_end", end_trace)
+    scheduler.aborted_request_ids = set()
+    scheduler.max_running_requests = 2
+    scheduler.outbox = Queue()
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = None
+    scheduler.async_d2h_worker = None
+    copying = threading.Event()
+    release = threading.Event()
+    discarded = threading.Event()
+
+    def finish() -> StagePayload:
+        copying.set()
+        assert release.wait(timeout=5)
+        return new_stage_payload("active")
+
+    def fail_loop() -> None:
+        result = DeferredResult(
+            lambda: PreparedResult(finish=finish, discard=discarded.set),
+            buffer_bytes=8,
+        )
+        assert scheduler.reserve_request_result("active", 8)
+        scheduler.defer_request_result("active", result)
+        assert copying.wait(timeout=5)
+        assert scheduler.reserve_request_result("queued", 8)
+        scheduler.defer_request_result("queued", result)
+        raise RuntimeError("scheduler failed")
+
+    scheduler.event_loop_normal = fail_loop
+    with (
+        ThreadPoolExecutor(max_workers=1) as results,
+        ThreadPoolExecutor(max_workers=1) as stage,
+    ):
+        scheduler.result_executor = results
+        run = stage.submit(scheduler.start)
+        try:
+            with pytest.raises(RuntimeError, match="scheduler failed"):
+                run.result(timeout=2)
+            assert set(scheduler.pending_results) == {"active", "queued"}
+            assert not discarded.is_set()
+            assert [
+                (event.args[0], event.kwargs["status"])
+                for event in end_trace.call_args_list
+            ] == [("active", "error"), ("queued", "error")]
+        finally:
+            release.set()
+    assert discarded.is_set()
+    assert not scheduler.pending_results
+    assert end_trace.call_count == 2
+    assert scheduler.outbox.empty()
+
+
 @pytest.mark.parametrize("status", ["success", "error", "aborted"])
 def test_deferred_result_keeps_scheduler_trace_stage(
     status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

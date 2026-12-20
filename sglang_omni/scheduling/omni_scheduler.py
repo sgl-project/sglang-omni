@@ -275,9 +275,9 @@ class PendingResult:
         else:
             pass
 
-    def cancel(self) -> None:
+    def cancel(self, *, status: str = "aborted") -> None:
         self.cancelled = True
-        self.end_trace("aborted")
+        self.end_trace(status)
 
 
 @dataclass(kw_only=True)
@@ -4604,7 +4604,9 @@ class OmniScheduler(Generic[RequestDataT]):
                         self.shutdown_request_build_executor()
                     finally:
                         self.discard_pending_request_admissions()
-                        self.shutdown_resources()
+                        self.shutdown_resources(
+                            scheduler_failed=model_path_status == "error"
+                        )
                 finally:
                     self.scheduler_thread_id = None
 
@@ -4650,7 +4652,7 @@ class OmniScheduler(Generic[RequestDataT]):
         with self.request_admission_lock:
             self.pending_request_admissions.clear()
 
-    def shutdown_resources(self) -> None:
+    def shutdown_resources(self, *, scheduler_failed: bool = False) -> None:
         with self.shutdown_lock:
             callback = self.shutdown_callback
             self.shutdown_callback = None
@@ -4659,7 +4661,14 @@ class OmniScheduler(Generic[RequestDataT]):
             executor = self.result_executor
             self.result_executor = None
         if executor is not None:
-            executor.shutdown(wait=True)
+            if scheduler_failed:
+                with self.request_admission_lock:
+                    for job in (self.pending_results or {}).values():
+                        job.cancel(status="error")
+            else:
+                pass
+            # note (zhumengzhiren): Let the stage report a crash immediately. Queued tasks still own their buffers and must wait for the copies before discarding them.
+            executor.shutdown(wait=not scheduler_failed)
         else:
             pass
         if worker is not None:
