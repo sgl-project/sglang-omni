@@ -73,7 +73,8 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
 
     // MicrophoneHolder: the keyboard's session.
     var holdError: Error?
-    private(set) var heldCount = 0
+    private var completedHolds = 0
+    var heldCount: Int { lock.withLock { completedHolds } }
     private(set) var releases = 0
     private var lost: (@Sendable (Error?) -> Void)?
     var isHeld: Bool { heldCount > releases }
@@ -96,8 +97,10 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
                 lock.withLock { holdWaiters.append(continuation) }
             }
         }
-        heldCount += 1
-        lock.withLock { lost = onLost }
+        lock.withLock {
+            completedHolds += 1
+            lost = onLost
+        }
     }
 
     func release() { releases += 1 }

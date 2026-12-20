@@ -88,7 +88,8 @@ import Testing
         try s.command(3, .start)
         await eventually { s.harness.recorder.waitingHolds == 2 }
         s.harness.recorder.openHold()  // the cancelled press ends first
-        await eventually { s.harness.recorder.heldCount == 1 }
+        // Activation held once already. Wait for the cancelled press to finish its own hold.
+        await eventually { s.harness.recorder.heldCount == 2 }
         await waitUntil { false }  // yields until the cancelled press's task has ended on the main actor
         try s.command(4, .stop, .transcribe)  // before the second press records
         s.harness.recorder.openHold()
