@@ -1,0 +1,18 @@
+self-hosted-runner:
+  labels:
+    - h100
+    - intel-omni-bmg
+    - intel-omni-spr
+    - linux-aarch64-a2-sglang-omni-fed-2
+    - mlx-pr
+
+paths:
+  # actions/checkout@v4 added allow-unsafe-pr-checkout after actionlint 1.7.12's built-in schema.
+  ".github/workflows/{mac-ci,mac-metal-ci,omni-ci,omni-cpu-ci,omni-npu-ci,omni-xpu-ci,test,test-*-ci}.yaml":
+    ignore:
+      - '^input "allow-unsafe-pr-checkout" is not defined in action "actions/checkout@v4"\.'
+
+  # GitHub Actions supports concurrency.queue; remove once actionlint adds it to its schema.
+  ".github/workflows/{omni-npu-ci,test-duplex-ci,test-mps-ci}.yaml":
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'

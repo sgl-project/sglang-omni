@@ -58,7 +58,7 @@ jobs:
   preflight:
     name: mac-metal-ci-gate
     needs: [secbot-gate]
-    if: always() && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
     concurrency:
       group: mac-metal-ci-preflight-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -166,7 +166,12 @@ jobs:
   mac-metal:
     name: native MLX Metal (API + golden)
     needs: [preflight]
-    if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac_metal == 'true' && needs.preflight.outputs.has_mlx_changes == 'true'
+    if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_mac_metal == 'true' &&
+      needs.preflight.outputs.has_mlx_changes == 'true'
     # Serialize GPU runs on the Apple Silicon host so concurrent PRs do not contend for unified memory.
     concurrency:
       group: mac-metal-runner-serial
