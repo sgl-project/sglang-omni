@@ -5,9 +5,11 @@ import Testing
 @testable import VoxtKit
 
 /// SESSION and INSERT: one request per press, named by the press, the answer and the receipt; a request to a session
-/// that is gone is retired.
+/// that is gone is retired; a press on late beats tries the app before it says to open Voxt.
 @MainActor
 @Suite struct KeyboardSessionTests {
+    final class Opened { var urls: [URL] = [] }
+
     private func json(_ url: URL) throws -> [String: Any] {
         try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] ?? [:]
     }
@@ -52,5 +54,59 @@ import Testing
         k.host.handleCommand()
         await k.dictate("New session.")
         #expect(k.input.typed == ["New session."])
+    }
+
+    /// Stale-ready: the app missed its beats (busy, such as loading a model) but is there. The keyboard still offers
+    /// the press, the app takes it once it is free, and nothing opens Voxt.
+    @Test func aPressOnLateBeatsReachesABusyAppWithoutOpeningVoxt() async throws {
+        let k = await KeyboardAndHost()
+        let opened = Opened()
+        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        var late = try #require(k.channel.state())
+        late.aliveUntil = Date().addingTimeInterval(-2)
+        try k.channel.publish(late)
+        keyboard.refresh()
+        #expect(keyboard.status == .ready)
+        k.core.answer = ProcessResult(text: "Busy app.", latencyMillis: 1)
+        keyboard.press()
+        #expect(keyboard.isRecording && opened.urls.isEmpty)
+        k.host.handleCommand()
+        await waitUntil { k.session.state == .recording }
+        keyboard.refresh()
+        keyboard.release()
+        keyboard.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        keyboard.refresh()
+        #expect(k.input.typed == ["Busy app."] && opened.urls.isEmpty)
+    }
+
+    /// Process lost: no app takes the press. The keyboard says to open Voxt once (it does not jump there, the field
+    /// keeps what the user typed), cancels the press so an app that wakes later does not record it, and the next press
+    /// opens Voxt, logged as needs_app.
+    @Test func aPressNoAppTakesSaysToOpenVoxtOnceThenOpensIt() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kb-lost-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let channel = testChannel()
+        try channel.publish(DictationState(phase: .ready, command: 4, aliveUntil: Date().addingTimeInterval(-2), session: "gone"))
+        let opened = Opened()
+        let input = FakeInput()
+        input.text = "Typed by hand"
+        input.caret = input.text.count
+        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { opened.urls.append($0) })
+        keyboard.eventStream = EventStream(url: url)
+        keyboard.handshakeTimeout = 0
+        keyboard.press()
+        #expect(keyboard.isRecording && opened.urls.isEmpty)
+        let request = try #require(channel.command()?.request)
+        keyboard.refresh()
+        #expect(!keyboard.isRecording && keyboard.status == .off && opened.urls.isEmpty)
+        #expect(channel.command()?.action == .cancel && channel.command()?.request == request)
+        keyboard.press()
+        #expect(opened.urls == [DictationChannel.startURL] && input.text == "Typed by hand")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        let needsApp = lines.filter { $0["e"] as? String == "needs_app" }
+        #expect(needsApp.count == 1 && needsApp[0]["reason"] as? String == "no_answer", "\(lines)")
     }
 }

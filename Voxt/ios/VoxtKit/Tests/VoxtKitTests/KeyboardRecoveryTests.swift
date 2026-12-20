@@ -245,7 +245,7 @@ struct KeyboardAndHost {
         keyboard.refresh()
         var last = try #require(k.channel.state())
         k.host.end()  // the process is gone: what it left on disk is its last state, past its heartbeat
-        last.aliveUntil = Date().addingTimeInterval(-1)
+        last.aliveUntil = Date().addingTimeInterval(-60)
         try k.channel.publish(last)
         keyboard.refresh()
         #expect(!keyboard.isRecording && keyboard.status == .off)

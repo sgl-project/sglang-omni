@@ -858,8 +858,8 @@ final class FakeInput: TextInput {
         #expect(s.model.status == .off)
         s.model.press()
         #expect(s.opened.urls == [DictationChannel.startURL] && !s.model.isRecording)
-        // A session whose heartbeat ran out is gone too.
-        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
+        // A session whose heartbeat ran out long ago is gone too.
+        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-60)))
         #expect(s.model.status == .off)
         s.model.press()
         #expect(s.opened.urls.count == 2 && s.channel!.command() == nil)
@@ -955,7 +955,7 @@ final class FakeInput: TextInput {
         s.handled(.processing) // a call interrupted it: the app goes on with what it has
         #expect(!s.model.isRecording && s.model.status == .processing(translating: false))
         s.record()
-        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
+        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-60)))
         #expect(!s.model.isRecording && s.model.status == .off)
     }
 
@@ -1046,7 +1046,7 @@ final class FakeInput: TextInput {
         #expect(s.channel!.command()?.id == 1 && !s.model.isRecording && s.model.stage == nil)
         #expect(s.input.typed == ["Done."] && s.model.status == .ready)
         // Heartbeat expired: refresh to .off, never open the app.
-        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
+        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-60)))
         s.model.cancelProcessing()
         #expect(s.model.status == .off && s.opened.urls.isEmpty)
     }

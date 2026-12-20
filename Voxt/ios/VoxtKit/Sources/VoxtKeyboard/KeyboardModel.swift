@@ -226,6 +226,12 @@ public final class KeyboardModel: ObservableObject {
     private var retired: Set<String> = []
     /// The id the next command had at the last cancel: work started by an earlier command was cancelled.
     private var cancelledBefore = 0
+    /// The heartbeat of a stale state that a press could not wake: the next press opens Voxt instead.
+    private var unanswered: Date?
+    /// How long after the app's last heartbeat a press still tries the app before opening Voxt (the app may be busy,
+    /// such as loading a model, rather than gone), and how long that press waits for the app to take it.
+    var staleGrace: TimeInterval = 30
+    var handshakeTimeout: TimeInterval = 6
     /// Avoids re-reading language.json on 100 ms recording level ticks.
     private static let languageRefreshInterval: TimeInterval = 5
     private var lastPhase: DictationState.Phase?
@@ -366,8 +372,9 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         guard stage == nil else { return }
-        guard let state = channel.state(), state.isAlive(at: Date()) else {
-            openApp(DictationChannel.startURL)
+        let now = Date()
+        guard let state = channel.state(), state.isAlive(at: now) || recoverable(state, at: now) else {
+            openVoxt(channel.state())
             return
         }
         if awaitingStop != nil {
@@ -376,7 +383,8 @@ public final class KeyboardModel: ObservableObject {
             show(.ready)
             return
         }
-        switch state.phase {
+        // A stale state's phase is old news: the press asks the app for a new dictation.
+        switch state.isAlive(at: now) ? state.phase : .ready {
         case .processing:
             send(.cancel)
         case .recording:
@@ -519,6 +527,20 @@ public final class KeyboardModel: ObservableObject {
             refresh()
             return
         }
+        openVoxt(channel.state())
+    }
+
+    /// Whether a state past its heartbeat may still have the app behind it: an app that turned the session off said
+    /// so, and one that did not take the last press is gone.
+    private func recoverable(_ state: DictationState, at now: Date) -> Bool {
+        state.phase != .off && state.aliveUntil != unanswered && now.timeIntervalSince(state.aliveUntil) < staleGrace
+    }
+
+    /// Opens Voxt: the only way back to a session that is off or gone. Logged as needs_app, a dictation that could
+    /// not stay in this app.
+    private func openVoxt(_ state: DictationState?) {
+        let reason = state.map { $0.aliveUntil == unanswered ? "no_answer" : $0.phase == .off ? "paused" : "lost" } ?? "lost"
+        eventStream?.append("needs_app", id: state?.command ?? 0, ["reason": reason])
         openApp(DictationChannel.startURL)
     }
 
@@ -740,7 +762,10 @@ public final class KeyboardModel: ObservableObject {
             awaitingStop = nil
             recordingDocumentID = nil
         }
-        guard state.isAlive(at: now) else {
+        let alive = state.isAlive(at: now)
+        // Late beats with no dictation under way, or a press the app has not taken yet: the app may only be busy.
+        let idle = stage == nil && awaitingStop == nil, unseen = stage != nil && state.command < started
+        guard alive || recoverable(state, at: now) && (idle || unseen) else {
             if saved != nil { saved = nil }
             if working != nil { retire() }  // the session it went to is off or gone
             stage = nil
@@ -748,6 +773,23 @@ public final class KeyboardModel: ObservableObject {
             recordingDocumentID = nil
             show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
             return
+        }
+        if !alive {
+            if unseen, now.timeIntervalSince(startedAt ?? now) >= handshakeTimeout {
+                // The press reached no app: say to open Voxt once. The cancel keeps an app that wakes later from recording.
+                unanswered = state.aliveUntil
+                eventStream?.append("unanswered", id: started, ["request": working ?? NSNull()])
+                stage = nil
+                liveTranscript = ""
+                recordingDocumentID = nil
+                send(.cancel, feature: choice)
+                show(.off)
+                return
+            }
+            if idle {
+                show(.ready)  // a press tries the app before opening Voxt
+                return
+            }
         }
         if stage == nil && awaitingStop == nil && state.phase == .recording && state.command >= cancelledBefore {
             // Re-attach seamlessly if the host is actively recording (e.g. after a
