@@ -410,11 +410,17 @@ public enum LocalInstall {
         /// M2 item 3: bumped when a 4B load starts, when the 4B is let go and when every model is. A 4B load that ends
         /// under an older generation neither attaches nor reports, so a late callback cannot overwrite a newer state.
         private var generation = 0
+        /// A 4B load thread runs, current or dropped: one copy is near the app's memory limit, so no second starts.
+        private var loadInFlight = false
 
         /// APP-02: the 4B on its own thread, checked against manifest.json and attached only if `models` are still the
         /// ones in use. Call with `lock` held.
         private func startCleanup(_ models: LocalModels, folder: URL) {
             guard cleanup == .out else { return }
+            if loadInFlight {  // a load let go by shed() still runs: the next request after it ends loads again
+                CoreMLDecoder.trace?("4B load waits: one in flight")
+                return
+            }
             if let rejected {  // the files on disk failed their check: do not load the 4B from them
                 LocalEngines.update { $0.cleanup = LocalReadiness.Model(problem: rejected.why) }
                 return
@@ -425,9 +431,11 @@ public enum LocalInstall {
             }
             cleanup = .loading
             generation += 1
+            loadInFlight = true
             let mine = generation
             LocalEngines.update { $0.cleanup = .loading }
             Thread.detachNewThread { [self] in
+                defer { lock.withLock { loadInFlight = false } }
                 let current = { self.generation == mine && self.loaded?.models === models }
                 if let why = LocalInstall.problem(folder, LocalInstall.cleanParts) {
                     lock.withLock {

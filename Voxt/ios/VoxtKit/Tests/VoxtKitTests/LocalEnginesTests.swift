@@ -828,9 +828,9 @@ struct NegatedChangeTests {
         #expect(LocalEngines.readiness.refusedUpdate == nil)
     }
 
-    /// M2 items 2 and 3 on real models: a memory warning while the first 4B still loads lets it go; Try again starts a
-    /// second 4B load while the first runs. The first ends late and is dropped; the second attaches; the phase follows
-    /// the newest step only. A second warning inside the backoff keeps the 4B out (recognition only).
+    /// M2 items 2 and 3 on real models: a memory warning while the first 4B still loads lets it go; Try again while it
+    /// runs starts no second load (one copy is near the memory limit). The first ends late and is dropped; the next
+    /// request loads the 4B and it attaches. A second warning inside the backoff keeps the 4B out (recognition only).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
     func aLate4BLoadDoesNotOverwriteANewerOne() async throws {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
@@ -848,9 +848,12 @@ struct NegatedChangeTests {
         #expect(LocalEngines.readiness.cleanup == .released(.memory), "inside the backoff the 4B stays out")
         cache.forgetFailures()  // Try again
         #expect(try cache.models(folder: folder, cleanup: true) === models)
-        #expect(LocalEngines.readiness.cleanup == .loading)
-        for _ in 0..<2400 where count("4B load dropped") < 1 || LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        let phase = LocalEngines.readiness.cleanup
+        #expect(phase != .loading || count("4B load dropped") == 1, "a second 4B load started while the first ran")
+        for _ in 0..<2400 where count("4B load dropped") < 1 { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(count("4B load dropped") == 1, "the first load ends after a newer state")
+        #expect(try cache.models(folder: folder, cleanup: true) === models)
+        for _ in 0..<2400 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(LocalEngines.readiness.cleanup == .ready && models.clean != nil)
         #expect(try cache.models(folder: folder, cleanup: false) === models && models.clean != nil, "recognition only chosen: the 4B stays")
         cache.shed()
