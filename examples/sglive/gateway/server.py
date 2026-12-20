@@ -216,7 +216,6 @@ class Gateway:
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
-        self.stopped_response_id = self.front_response_id
         if reason == "superseded":
             pending = None
         else:
@@ -251,6 +250,7 @@ class Gateway:
             self.dictating = False
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
+            self.stopped_response_id = self.front_response_id
             await self.front_send({"type": "response.cancel"})
         await self.broadcast(
             {
@@ -567,10 +567,12 @@ class Gateway:
                             self.front = front
                             await self.broadcast({"type": "front_ready"})
                         elif kind == "response.created":
-                            self.front_response_id = event.get("response", {}).get("id")
+                            self.front_response_id = (event.get("response") or {}).get(
+                                "id"
+                            )
                         elif (
                             kind == "response.done"
-                            and event.get("response", {}).get("id")
+                            and (event.get("response") or {}).get("id")
                             == self.front_response_id
                         ):
                             self.front_response_id = None
