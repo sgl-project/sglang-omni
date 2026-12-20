@@ -54,7 +54,7 @@ func Process(ctx context.Context, req ProcessRequest, client *http.Client) (Proc
 	var res ProcessResult
 	switch compose.Task(req.Task) {
 	case compose.Transcribe:
-		res, err = transcribe(ctx, backend, err, req)
+		res, err = transcribe(ctx, backend, err, req, false)
 	case compose.Translate:
 		res, err = translate(ctx, backend, req)
 	case compose.Rewrite:
@@ -102,8 +102,10 @@ func appendRules(out compose.Output, rules string) compose.Output {
 
 // transcribe cleans up the speech in parts, as internal/session's
 // cleanParts does: a part the model fails on stays as recognised. A
-// backend that could not be opened (openErr) keeps all of it so.
-func transcribe(ctx context.Context, backend chatter, openErr error, req ProcessRequest) (ProcessResult, error) {
+// backend that could not be opened (openErr) keeps all of it so. local
+// (the on-device 4B, runLocal) adds its own rules: English speech under
+// Chinese rules, growing parts, the term check and the restored case.
+func transcribe(ctx context.Context, backend chatter, openErr error, req ProcessRequest, local bool) (ProcessResult, error) {
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
 		return ProcessResult{}, ErrNoText
@@ -131,7 +133,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	speech := ""
 	if chinese := compose.TemplateSet(in.MainLanguage) == compose.Chinese; isPredominantlyChinese(text) && !chinese {
 		speech = "zh"
-	} else if chinese && isLatinOnly(text) {
+	} else if local && chinese && isLatinOnly(text) {
 		speech = "en"
 	}
 	if speech != "" {
@@ -142,7 +144,11 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	}
 	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
-	parts, err := compose.GrowingParts(in) // the app asks again as a recording grows (LocalEngines.earlyParts)
+	build := compose.BuildParts
+	if local {
+		build = compose.GrowingParts // the app asks again as a recording grows (LocalEngines.earlyParts)
+	}
+	parts, err := build(in)
 	if err != nil {
 		return ProcessResult{}, err
 	}
@@ -166,13 +172,20 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		if err == nil {
 			res.PromptTokens += resp.Usage.PromptTokens
 			res.CompletionTokens += resp.Usage.CompletionTokens
-			cleaned, err = keptTerms(p.Text, compose.CleanOutput(resp.Text, p.Text, p.Custom()), req.Terms)
+			cleaned = compose.CleanOutput(resp.Text, p.Text, p.Custom())
+			if local {
+				cleaned, err = keptTerms(p.Text, cleaned, req.Terms)
+			}
 		}
 		if err != nil {
 			if !res.Degraded {
 				res.Degraded, res.Warning = true, fmt.Sprintf("piece %d of %d kept as recognised: %v", i+1, len(parts), err)
 			}
-			answers = append(answers, rawCase(p.Text, req.Terms, isPredominantlyChinese(text))) // marked: expandSnippets restores it
+			raw := p.Text // marked: expandSnippets restores it
+			if local {
+				raw = rawCase(raw, req.Terms, isPredominantlyChinese(text))
+			}
+			answers = append(answers, raw)
 			continue
 		}
 		answers = append(answers, cleaned)

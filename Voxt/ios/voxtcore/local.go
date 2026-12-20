@@ -83,7 +83,7 @@ func runLocal(ctx context.Context, req ProcessRequest, b *localBackend) (Process
 	}
 	client := &llm.Client{Backend: b, Timeout: LLMTimeout, Retry: llm.RetryPolicy{MaxAttempts: 1}}
 	start := time.Now()
-	res, err := transcribe(ctx, client, nil, req)
+	res, err := transcribe(ctx, client, nil, req, true)
 	res.LatencyMillis = time.Since(start).Milliseconds()
 	return res, err
 }

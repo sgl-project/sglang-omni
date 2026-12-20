@@ -12,8 +12,9 @@ import (
 // longSpeech is long enough for compose to split it into parts.
 var longSpeech = strings.Repeat("um so the quarterly numbers look fine and we can ship on friday. ", 60)
 
-// A local answer goes through the same steps as a remote one: the same
-// parts are asked, and the same answers give the same result.
+// A local answer goes through the same steps as a remote one with the
+// local rules: the same parts are asked, and the same answers give the
+// same result.
 func TestLocalPrepareFinalizeMatchesProcess(t *testing.T) {
 	req := ProcessRequest{Task: "transcribe", Text: longSpeech, MainLanguage: "en",
 		Feature: Feature{Cleanup: true, Prompt: "Keep it short."}, Terms: []Term{{Term: "Voxt", Aliases: []string{"vox"}}}}
@@ -29,9 +30,11 @@ func TestLocalPrepareFinalizeMatchesProcess(t *testing.T) {
 		answers[i] = LocalAnswer{Text: text, FinishReason: llm.FinishStop, PromptTokens: 10, CompletionTokens: 3}
 		f.answers = append(f.answers, fakeAnswer{text: text})
 	}
-	remote := req
-	remote.Provider = startChat(t, f)
-	want, err := Process(context.Background(), remote, nil)
+	backend, err := openLLM(startChat(t, f), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := transcribe(context.Background(), backend, nil, req, true)
 	if err != nil {
 		t.Fatal(err)
 	}
