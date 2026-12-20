@@ -504,3 +504,21 @@ def test_bad_partial_interval_is_ignored_when_the_flag_is_off() -> None:
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_partials_come_every_second_by_default() -> None:
+    # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
+    env = {k: v for k, v in os.environ.items() if k != "PARTIAL_EVERY_S"}
+    env["LISTEN_AHEAD"] = "1"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import gateway.listen_ahead as m; print(m.PARTIAL_EVERY_S)",
+        ],
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.strip() == "1.0", result.stderr

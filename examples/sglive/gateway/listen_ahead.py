@@ -30,7 +30,7 @@ if LISTEN_AHEAD and DESKTOP:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
 # A new partial transcript every this much speech.
 PARTIAL_EVERY_S = (
-    float(os.environ.get("PARTIAL_EVERY_S", "0.6")) if LISTEN_AHEAD else 0.6
+    float(os.environ.get("PARTIAL_EVERY_S", "1.0")) if LISTEN_AHEAD else 1.0
 )
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
