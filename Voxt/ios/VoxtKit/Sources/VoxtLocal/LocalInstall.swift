@@ -338,10 +338,10 @@ public enum LocalInstall {
         return whole && needs ? "ready" : "incomplete"
     }
 
-    /// Changes when a part arrives, goes or is replaced: names, sizes and modification times of the parts' top entries.
-    static func fingerprint(_ folder: URL) -> String {
+    /// Changes when one of `ps` arrives, goes or is replaced: names, sizes and modification times of their top entries.
+    static func fingerprint(_ folder: URL, _ ps: [String] = parts) -> String {
         let fm = FileManager.default
-        return parts.map { p -> String in
+        return ps.map { p -> String in
             let u = folder.appendingPathComponent(p)
             let entries = ((try? fm.contentsOfDirectory(atPath: u.path)) ?? []).sorted().map { u.appendingPathComponent($0) } + [u]
             return p + ":" + entries.map { e in
@@ -353,7 +353,8 @@ public enum LocalInstall {
 
     final class Cache: @unchecked Sendable {
         private let lock = NSLock()
-        private var loaded: (print: String, models: LocalModels)?
+        /// The models in memory, the fingerprint of every part when they were taken and of the ASR they were loaded from.
+        private var loaded: (print: String, asr: String, models: LocalModels)?
         /// The 4B of `loaded`: out (not loaded, let go or failed), checked and loading on its own thread, attached, or
         /// unusable with these files (damaged or missing: not checked again until they change or Try again).
         private enum Cleanup { case out, loading, attached, unusable }
@@ -477,7 +478,8 @@ public enum LocalInstall {
         /// `cleanup` the 4B follows on its own thread; without, a 4B already there stays.
         func models(folder: URL, cleanup wanted: Bool) throws -> LocalModels {
             try lock.withLock {
-                let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, reloads
+                let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, is looked at
+                let asrPrint = LocalInstall.fingerprint(folder, [LocalInstall.asr])  // only the ASR's own files reload it
                 if loaded?.print == print { rejected = nil }  // the files in use are back
                 if let loaded, loaded.print == print || rejected?.print == print {
                     if wanted { startCleanup(loaded.models, folder: folder) }
@@ -488,10 +490,11 @@ public enum LocalInstall {
                     LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(f.error)", retryAt: Cache.retryAt(f.at, f.count)) }
                     throw f.error
                 }
-                LocalEngines.update { $0.asr = .loading }
+                let sameASR = loaded?.asr == asrPrint
+                if !sameASR { LocalEngines.update { $0.asr = .loading } }
                 do {
                     do {
-                        if let why = LocalInstall.problem(folder, [LocalInstall.asr]) { throw LocalEngineError.unavailable(why) }
+                        if !sameASR, let why = LocalInstall.problem(folder, [LocalInstall.asr]) { throw LocalEngineError.unavailable(why) }
                         // H2: a version swap must not take a 4B in use away for a bad copy of it
                         if cleanup == .attached, let why = LocalInstall.problem(folder, LocalInstall.cleanParts) {
                             throw LocalEngineError.unavailable(why)
@@ -504,6 +507,16 @@ public enum LocalInstall {
                         return loaded!.models
                     }
                     rejected = nil
+                    if let l = loaded, sameASR {  // only the 4B's files changed (it installs, or is replaced): the ASR stays
+                        loaded = (print, asrPrint, l.models)
+                        if cleanup != .loading {
+                            if cleanup == .attached { generation += 1; l.models.detach() }  // the new files load instead
+                            cleanup = .out
+                            LocalEngines.update { $0.cleanup = LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) }
+                        }
+                        if wanted { startCleanup(l.models, folder: folder) }
+                        return l.models
+                    }
                     loaded = nil  // free the old models before loading the new ones
                     cleanup = .out
                     // APP-02: recognition first; the 4B (minutes on a first launch) loads after it, off this lock, and
@@ -514,7 +527,7 @@ public enum LocalInstall {
                     models.earlyParts = { await LocalEngines.earlyParts?($0) }
                     // the settled parts are cleaned apart (relay.parts); the early pass takes the last one
                     models.earlyMessages = { text in await LocalEngines.earlyParts?(text)?.last }
-                    loaded = (print, models)
+                    loaded = (print, asrPrint, models)
                     failure = nil
                     LocalEngines.update { $0.asr = .ready; $0.cleanup = LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) }
                     if wanted { startCleanup(models, folder: folder) }

@@ -848,6 +848,32 @@ struct NegatedChangeTests {
         #expect(LocalEngines.readiness.refusedUpdate == nil)
     }
 
+    /// A 4B that installs beside a loaded ASR, file by file, does not reload the ASR (a take may be using it); once
+    /// the 4B is whole it loads and attaches to the same ASR (real models).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func a4BInstallingBesideTheASRDoesNotReloadIt() async throws {
+        let fm = FileManager.default
+        let src = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let folder = fm.temporaryDirectory.appendingPathComponent("install-\(UUID())"), clean = folder.appendingPathComponent("coreml-4b-am")
+        defer { try? fm.removeItem(at: folder) }
+        try fm.createDirectory(at: clean, withIntermediateDirectories: true)
+        for name in ["qasr06am", "q4b.gguf"] {
+            try fm.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: src.appendingPathComponent(name).resolvingSymlinksInPath())
+        }
+        let cache = LocalInstall.Cache()
+        let first = try cache.models(folder: folder, cleanup: true)
+        for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(first.clean == nil)
+        try Data([1]).write(to: clean.appendingPathComponent("embed.f16"))  // the first 4B file moves in
+        #expect(try cache.models(folder: folder, cleanup: true) === first, "the ASR reloaded for a 4B file")
+        for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        try fm.removeItem(at: clean)
+        try fm.createSymbolicLink(at: clean, withDestinationURL: src.appendingPathComponent("coreml-4b-am").resolvingSymlinksInPath())
+        #expect(try cache.models(folder: folder, cleanup: true) === first)
+        for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.cleanup == .ready && first.clean != nil, "the whole 4B is taken")
+    }
+
     /// Appends that overlap (the stream task's and finishLiveStream's) reach the recognition in the order they were
     /// numbered: no chunk is dropped as out of order (real ASR).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
