@@ -14,7 +14,7 @@ import (
 
 // The layering of internal/ (docs/architecture.md §1 and "Code structure
 // rules"). Package names here are paths under internal/, "a/**" is a and
-// the packages under it, "main" is the app at the module root. Imports
+// the packages under it, "main" is the app in app/. Imports
 // are read from every non-test file whatever its build constraints.
 const (
 	mygoUI   = "github.com/egoist/mygo/ui"
@@ -39,6 +39,7 @@ var textPackages = []string{"uitext"}
 // packages, and which.
 var mygoOther = map[string]string{
 	"store/sqlitestore": "github.com/egoist/mygo/plugins/sqlite",
+	"datadir":           "github.com/egoist/mygo/plugins/sqlite",
 	// mygo.Rectangle only: the display's work area and the overlay
 	// window's frame, which its geometry computes.
 	"overlay/layout": "github.com/egoist/mygo",
@@ -144,7 +145,7 @@ func TestImports(t *testing.T) {
 		}
 		var from string
 		switch dir := f.dir(); {
-		case dir == ".":
+		case dir == appDir:
 			from = "main"
 		case strings.HasPrefix(dir, "internal/"):
 			from = strings.TrimPrefix(dir, "internal/")

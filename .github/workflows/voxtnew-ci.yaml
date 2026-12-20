@@ -148,7 +148,7 @@ jobs:
         if: matrix.shard == 'rest'
         run: |
           set -o pipefail
-          CGO_ENABLED=0 go test -timeout=15m -count=1 -cover $(go list ./... | grep -vx "$(go list .)") | tee "$RUNNER_TEMP/go-test.txt"
+          CGO_ENABLED=0 go test -timeout=15m -count=1 -cover $(go list ./... | grep -vx "$(go list ./app)") | tee "$RUNNER_TEMP/go-test.txt"
           {
             echo "### Coverage by package"
             echo '```'
@@ -160,15 +160,15 @@ jobs:
         if: matrix.shard != 'rest'
         run: |
           set -o pipefail
-          run="$(CGO_ENABLED=0 go test -list . . | scripts/test-shard.sh ${{ matrix.shard }} $(( ${{ strategy.job-total }} - 1 )))"
-          CGO_ENABLED=0 go test -timeout=15m -count=1 -run "$run" .
+          run="$(CGO_ENABLED=0 go test -list . ./app | scripts/test-shard.sh ${{ matrix.shard }} $(( ${{ strategy.job-total }} - 1 )))"
+          CGO_ENABLED=0 go test -timeout=15m -count=1 -run "$run" ./app
 
       # Two --smoke folders stand for two Macs: one exports the library, the
       # other imports it and restarts (scripts/library-e2e.sh).
       - name: Library export and import end to end
         if: matrix.shard == 'rest'
         run: |
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/voxt/Voxt" .
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/voxt/Voxt" ./app
           scripts/library-e2e.sh "$RUNNER_TEMP/voxt/Voxt"
 
       # The test skips on a machine without Chrome. The runner has it, so a
@@ -183,16 +183,16 @@ jobs:
       - name: Vet and test the update-check build
         if: matrix.shard == 'rest'
         run: |
-          go vet -tags updatecheck .
-          CGO_ENABLED=0 go test -tags updatecheck -count=1 -run '^TestUpdateCheck' .
+          go vet -tags updatecheck ./app
+          CGO_ENABLED=0 go test -tags updatecheck -count=1 -run '^TestUpdateCheck' ./app
 
       # The fixture demo (Voxt/AGENTS.md) is this package with the tag.
       - name: Build and vet the fixture demo
         if: matrix.shard == 'rest'
         run: |
-          CGO_ENABLED=0 go build -tags meetingdemo -o /dev/null .
-          CGO_ENABLED=0 go vet -tags meetingdemo .
-          GOFLAGS=-tags=meetingdemo go tool mygo vet .
+          CGO_ENABLED=0 go build -tags meetingdemo -o /dev/null ./app
+          CGO_ENABLED=0 go vet -tags meetingdemo ./app
+          GOFLAGS=-tags=meetingdemo go tool mygo vet ./app
 
       - name: Vendored MyGo is MyGo with the patches
         if: matrix.shard == 'rest'

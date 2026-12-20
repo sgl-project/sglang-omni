@@ -13,6 +13,7 @@ asr core
 asr lang
 asr vad
 asr/aliyun asr
+asr/ane asr
 asr/doubao asr
 asr/gemini asr
 asr/mimo asr
@@ -20,6 +21,8 @@ asr/openai asr
 asr/openai core
 compose lang
 compose snippet
+datadir settings
+datadir store
 datadir store/sqlitestore
 deliver helper/proto
 dict store
@@ -28,7 +31,10 @@ dictation helper/proto
 dictation local
 dsp vad
 fileasr asr
+fileasr historyapi
 fileasr meeting
+harness appbundle
+harness foldersnap
 helper core
 helper helper/proto
 helper/helpertest helper/proto
@@ -123,3 +129,18 @@ learn store
 learn compose
 learn llm
 learn local
+dictation speaker
+local speaker
+meeting speaker
+providers speaker
+speakerrt speaker
+transfer appctx
+transfer datadir
+transfer dict
+transfer hotkey
+transfer llm
+transfer providers
+transfer settings
+transfer snippet
+transfer store
+transfer store/sqlitestore

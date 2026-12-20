@@ -39,12 +39,10 @@ class PartitionPlan:
     unselected_relative_paths: frozenset[str]
     oversized_relative_paths: frozenset[str]
     fixture_plugin_relative_paths: frozenset[str]
-    skippable_directories: frozenset[Path]
     normal_loads: tuple[float, ...]
     file_durations: dict[str, float]
     item_durations: dict[str, float]
     disable_ignore_collect: bool
-    allow_directory_skip: bool
 
 
 def partition_whole_files(

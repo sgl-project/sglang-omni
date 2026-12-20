@@ -48,23 +48,31 @@ def resolver() -> Iterator[ModuleType]:
         sys.modules.pop("resolve_ci_labels")
 
 
-def test_intel_xpu_and_qwen3_asr_targets_test_qwen3_asr_on_h100_and_xpu(
-    resolver: ModuleType,
+@pytest.mark.parametrize(
+    "model_target,preset,test_path",
+    [
+        ("qwen3-asr", "qwen3", "tests/unit_test/qwen3_asr"),
+        ("whisper-asr", "whisper", "tests/unit_test/whisper_asr"),
+    ],
+)
+def test_intel_xpu_and_a_listed_asr_model_target_test_that_model_on_h100_and_xpu(
+    resolver: ModuleType, model_target: str, preset: str, test_path: str
 ) -> None:
     labels_by_target = resolver.build_labels_by_target()
-    labels = labels_by_target["intel-xpu"] | labels_by_target["qwen3-asr"]
+    labels = labels_by_target["intel-xpu"] | labels_by_target[model_target]
     plan = resolver.resolve_ci_plan(labels, seed="1")
     assert resolver.select_workflows(labels) == frozenset({"Omni CI", "XPU CI"})
-    assert plan.preset_by_stage_name["asr_seedtts"] == "qwen3"
-    assert plan.intel_xpu_test_paths == ("tests/unit_test/qwen3_asr",)
+    assert plan.preset_by_stage_name["asr_seedtts"] == preset
+    assert plan.intel_xpu_test_paths == (test_path,)
 
 
 @pytest.mark.parametrize(
     "labels",
     [
         ["run-qwen3-asr-1.7b"],
+        ["run-whisper-large-v3"],
         ["run-intel-xpu-ci"],
-        ["run-intel-xpu-ci", "run-whisper-large-v3"],
+        ["run-intel-xpu-ci", "run-fun-asr-nano-2512"],
     ],
 )
 def test_xpu_ci_runs_model_tests_only_for_a_listed_model_with_the_xpu_label(

@@ -103,9 +103,7 @@ def build_partition_plan(
     if discovered is None:
         return None
     else:
-        files, scanned_roots, conftests, non_skippable_directories, invocation = (
-            discovered
-        )
+        files, conftests, invocation = discovered
     rootpath = discovery.normalized_path(config.rootpath)
     search_roots = discovery.build_module_search_roots(rootpath, invocation)
     has_active_lastfailed = (
@@ -145,37 +143,15 @@ def build_partition_plan(
     selected = frozenset(selected_normal)
     unselected = frozenset(unselected_normal)
     oversized_paths = frozenset(oversized)
-    kept_directories = set(non_skippable_directories)
-    for relative_path in selected | oversized_paths | fixture_paths:
-        kept_directories.update(
-            discovery.ancestor_directories(files[relative_path], rootpath)
-        )
-    unselected_directories = {
-        directory
-        for relative_path in unselected - fixture_paths
-        for directory in discovery.ancestor_directories(files[relative_path], rootpath)
-    }
-    skippable_directories = frozenset(
-        directory
-        for directory in unselected_directories - kept_directories
-        if any(
-            directory == root or directory.is_relative_to(root)
-            for root in scanned_roots
-        )
-    )
     return PartitionPlan(
         selected_relative_paths=selected,
         unselected_relative_paths=unselected,
         oversized_relative_paths=oversized_paths,
         fixture_plugin_relative_paths=frozenset(fixture_paths),
-        skippable_directories=skippable_directories,
         normal_loads=normal_loads,
         file_durations=file_durations,
         item_durations=item_durations,
         disable_ignore_collect=disable_skip,
-        allow_directory_skip=not bool(
-            config.getoption("doctestmodules", default=False)
-        ),
     )
 
 
@@ -254,6 +230,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Skip only files owned by another shard, never directories."""
     if is_probe_mode():
         return None
     else:
@@ -268,26 +245,16 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
         return None
     else:
         plan = state.plan
-    normalized = discovery.normalized_path(collection_path)
-    if normalized.is_dir():
-        if plan.allow_directory_skip and normalized in plan.skippable_directories:
-            state.skipped_any = True
-            return True
-        else:
-            return None
+    # note (onedaydayy): a directory can hold symlinked tests or conftest hooks that the plan never saw, so pruning one can hide a failure on every shard.
+    relative_path = discovery.in_tree_relative_path(collection_path, config.rootpath)
+    if (
+        relative_path in plan.unselected_relative_paths
+        and relative_path not in plan.fixture_plugin_relative_paths
+    ):
+        state.skipped_any = True
+        return True
     else:
-        relative_path = (
-            discovery.in_tree_relative_path(normalized, config.rootpath)
-            or normalized.resolve().as_posix()
-        )
-        if (
-            relative_path in plan.unselected_relative_paths
-            and relative_path not in plan.fixture_plugin_relative_paths
-        ):
-            state.skipped_any = True
-            return True
-        else:
-            return None
+        return None
 
 
 @pytest.hookimpl(trylast=True)

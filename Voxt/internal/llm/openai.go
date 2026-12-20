@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -387,8 +388,7 @@ func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Durat
 		return Response{}, e
 	}
 	if len(r.Error) > 0 && string(r.Error) != "null" {
-		// Some servers answer 200 with an error body.
-		return Response{}, HTTPError(o.preset.ID, r.Model, 500, errorDetail(o.hide(raw)), 0)
+		return Response{}, o.chatFailure(r)
 	}
 	if len(r.Choices) == 0 || r.Choices[0].Message == nil {
 		return Response{}, newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no choices")
@@ -414,11 +414,29 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 	case o.messagesAPI():
 		return o.readMessagesStream(ctx, body, onDelta, timeout)
 	}
+	// A stream request can get a plain JSON error instead of SSE.
+	reader := bufio.NewReader(body)
+	for {
+		first, err := reader.Peek(1)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return Response{}, ctxErr(ctx, o.preset.ID, err, timeout)
+		}
+		if first[0] == '{' {
+			return o.readOne(ctx, reader, timeout)
+		}
+		if !strings.ContainsRune(" \t\r\n", rune(first[0])) {
+			break
+		}
+		_, _ = reader.Discard(1) // Peek already buffered this byte.
+	}
 	var out Response
 	var text strings.Builder
 	var perr error
 	done := false
-	err := readSSE(body, func(data string) bool {
+	err := readSSE(reader, func(data string) bool {
 		if data == "[DONE]" {
 			done = true
 			return false
@@ -431,7 +449,7 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 			return false
 		}
 		if len(r.Error) > 0 && string(r.Error) != "null" {
-			perr = HTTPError(o.preset.ID, r.Model, 500, errorDetail(o.hide([]byte(data))), 0)
+			perr = o.chatFailure(r)
 			return false
 		}
 		if r.Model != "" {

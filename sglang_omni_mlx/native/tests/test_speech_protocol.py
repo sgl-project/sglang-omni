@@ -178,6 +178,26 @@ def test_a_chunked_body_is_capped_as_it_is_read(
     connection.close()
 
 
+def test_a_client_that_waits_for_100_continue_gets_it_before_its_body(
+    speech_server: SupervisedServer,
+) -> None:
+    statuses = speech_server.post_after_continue(
+        "/v1/audio/speech", "application/json", json.dumps(SPEECH_REQUEST).encode()
+    )
+    assert statuses == [100, 200]
+
+
+def test_a_declared_body_over_the_limit_gets_413_without_100_continue(
+    speech_server: SupervisedServer,
+) -> None:
+    statuses = speech_server.post_after_continue(
+        "/v1/audio/speech",
+        "application/json",
+        json.dumps({"input": "x" * STUB_MAX_REQUEST_BODY_BYTES}).encode(),
+    )
+    assert statuses == [413]
+
+
 def test_a_response_format_is_trimmed_and_lowercased(
     speech_server: SupervisedServer,
 ) -> None:

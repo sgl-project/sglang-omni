@@ -87,7 +87,10 @@ def cuda_platform_for_engine_builder_tests(
         fish_engine,
         "current_platform",
         SimpleNamespace(
-            is_cpu=lambda: False, is_musa=lambda: False, is_npu=lambda: False
+            is_cpu=lambda: False,
+            is_musa=lambda: False,
+            is_npu=lambda: False,
+            is_xpu=lambda: False,
         ),
     )
 
@@ -238,8 +241,8 @@ def test_fish_preprocessing_uses_bounded_cpu_threads(
 def run_configure_preprocessing_threads(
     env_overrides: dict[str, str], *, worker_count: int = 8
 ) -> tuple[int, int, int]:
-    """Run ``_configure_preprocessing_threads`` in a fresh interpreter and return
-    ``(returned_value, real_get_num_threads, cap)``."""
+    """Run _configure_preprocessing_threads in a fresh interpreter and return
+    (returned_value, real_get_num_threads, cap)."""
     snippet = (
         "import torch\n"
         "from sglang_omni.models.fishaudio_s2_pro.stages import (\n"

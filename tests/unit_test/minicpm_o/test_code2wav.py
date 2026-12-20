@@ -58,6 +58,7 @@ from sglang_omni.pipeline.stage.input import AggregatedInput
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.serve.openai_api import (
     ChatCompletionRequest,
     build_chat_generate_request,
@@ -619,6 +620,55 @@ def test_flow_graph_capture_follows_compile_warmup(
         )
     finally:
         model.close_reference_pool()
+
+
+@pytest.mark.parametrize(
+    ("dit_compile", "hift_compile", "expected_limit"),
+    [(False, False, 8), (True, False, 8), (False, True, 8), (True, True, 64)],
+)
+def test_combined_compile_raises_dynamo_cache_limit(
+    tmp_path: Path,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    dit_compile: bool,
+    hift_compile: bool,
+    expected_limit: int,
+) -> None:
+    import torch._dynamo as torch_dynamo
+
+    # note: torch._dynamo.config serves this name through a module __getattr__,
+    # so monkeypatch's undo would delattr it out of the backing store; set and
+    # restore it by hand instead.
+    original_limit = torch_dynamo.config.cache_size_limit
+    torch_dynamo.config.cache_size_limit = 8
+    block = MagicMock()
+    fake_token2wav.flow.decoder.estimator.blocks = [block]
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        MagicMock(side_effect=lambda target, **kwargs: target),
+    )
+    monkeypatch.setattr(torch, "zeros", MagicMock(return_value=torch.empty(1)))
+    monkeypatch.setattr(torch, "tensor", MagicMock(return_value=torch.empty(1)))
+    monkeypatch.setattr(MiniCPMOCode2Wav, "flow_mel", MagicMock())
+    model = MiniCPMOCode2Wav(
+        str(tmp_path),
+        enable_dit_torch_compile=dit_compile,
+        enable_hift_torch_compile=hift_compile,
+        enable_flow_variable_length=False,
+        enable_flow_cuda_graph=False,
+        flow_cuda_graph_capture_shapes=(),
+        packed_dit_cuda_graph_capture_shapes=(),
+        reference_workers=1,
+        prompt_cache_capacity=1,
+        decode_stream_priority=0,
+        enable_flow_block_compile=False,
+    )
+    try:
+        assert torch_dynamo.config.cache_size_limit == expected_limit
+    finally:
+        model.close_reference_pool()
+        torch_dynamo.config.cache_size_limit = original_limit
 
 
 @pytest.fixture(scope="module")
@@ -1296,6 +1346,39 @@ def test_prefetched_reference_serves_its_batch_without_second_preparation(
     prompts = model.prepare_references([b"a"])
     assert prompts[0].prompt_tokens[0, 0].item() == ord("a")
     fake_token2wav.prepare_prompt.assert_called_once()
+
+
+def test_flush_refuses_reserved_speaker_prompts_then_clears_them_after_release(
+    build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
+) -> None:
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        model = build_code2wav_model(reference_workers=1)
+    model.prefetch_reference("req-a", b"a")
+    drain_reference_worker(model)
+
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": None,
+        "entries": 1,
+        "bytes": None,
+    }
+    expected_ids = list(registry.cache_stats())
+    assert expected_ids == ["prompt_cache:1"]
+    assert registry.busy_cache_ids() == expected_ids
+    assert registry.clear() == ([], expected_ids)
+    model.prepare_references([b"a"])
+    fake_token2wav.prepare_prompt.assert_called_once()
+
+    model.release_reference("req-a")
+    assert registry.busy_cache_ids() == []
+    assert registry.clear() == (expected_ids, [])
+    assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
+    model.prepare_references([b"a"])
+    assert fake_token2wav.prepare_prompt.call_count == 2
 
 
 def test_queued_references_survive_cache_overflow(

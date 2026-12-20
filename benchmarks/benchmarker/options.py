@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Literal
 
 from benchmarks.tasks.asr import AsrOptions, add_asr_arguments
+from benchmarks.tasks.omni_seedtts import TalkerOptions, add_talker_arguments
 from benchmarks.tasks.omni_understanding import OmniOptions, add_omni_arguments
+from benchmarks.tasks.tts_seedtts import TtsOptions, add_tts_arguments
 
 InputSelection = Literal["unique"]
 CacheState = Literal["shared", "warm", "cold"]
@@ -35,6 +37,7 @@ class RunOptions:
     fingerprint: bool = False
 
     max_samples: int | None = None
+    sample_offset: int = 0
     revision: str | None = None
     dataset_source: str | None = None
     subset: str | None = None
@@ -47,16 +50,23 @@ class RunOptions:
 
     concurrency: list[int] | None = None
     request_rate: float | None = None
+    arrival_seed: int | None = None
+    duration_s: float | None = None
     repeats: int | None = None
 
     stream: bool = False
     timeout_s: int | None = None
     max_tokens: int | None = None
     temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    repetition_penalty: float | None = None
     seed: int | None = None
 
     asr: AsrOptions = field(default_factory=AsrOptions)
     omni: OmniOptions = field(default_factory=OmniOptions)
+    tts: TtsOptions = field(default_factory=TtsOptions)
+    talker: TalkerOptions = field(default_factory=TalkerOptions)
 
     output_dir: Path | None = None
     progress: bool = False
@@ -92,6 +102,14 @@ def positive_int_list(value: str) -> list[int]:
         raise argparse.ArgumentTypeError("expected a non-empty comma-separated list")
     else:
         return [positive_int(token) for token in tokens]
+
+
+def concurrency_list(value: str) -> list[int]:
+    tokens = [token.strip() for token in value.split(",")]
+    if not tokens or any(not token for token in tokens):
+        raise argparse.ArgumentTypeError("expected a non-empty comma-separated list")
+    else:
+        return [non_negative_int(token) for token in tokens]
 
 
 def positive_float(value: str) -> float:
@@ -169,6 +187,12 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
 
     data = parser.add_argument_group("data")
     data.add_argument("--max-samples", type=positive_int, default=None)
+    data.add_argument(
+        "--sample-offset",
+        type=non_negative_int,
+        default=0,
+        help="Skip this many rows before --max-samples, so several clients can each take a disjoint part. TTS benchmarks only, for now.",
+    )
     data.add_argument("--revision", default=None, help="Overrides the pinned revision.")
     data.add_argument(
         "--dataset-source",
@@ -205,13 +229,30 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
 
     load = parser.add_argument_group("load")
     load.add_argument(
-        "--concurrency", type=positive_int_list, default=None, metavar="N[,N...]"
+        "--concurrency",
+        type=concurrency_list,
+        default=None,
+        metavar="N[,N...]",
+        help="Requests in flight per load. 0 lifts the cap for an open-loop TTS load.",
     )
     load.add_argument(
         "--request-rate",
         type=positive_float,
         default=None,
-        help="Open loop: Poisson arrivals at this many requests per second, with --concurrency as the cap on requests in flight. Transcribe-diarize and omni benchmarks only, for now.",
+        help="Open loop: Poisson arrivals at this many requests per second, with --concurrency as the cap on requests in flight. Transcribe-diarize, omni and TTS benchmarks only, for now.",
+    )
+    load.add_argument(
+        "--arrival-seed",
+        type=int,
+        default=None,
+        help="Seeds the arrivals of --request-rate, so every run offers the same sequence. TTS benchmarks only, for now.",
+    )
+    load.add_argument(
+        "--duration",
+        dest="duration_s",
+        type=positive_float,
+        default=None,
+        help="Hold the load for this many seconds over cycled samples: a soak, or the measured window of a --mixture. TTS benchmarks only, for now.",
     )
     load.add_argument("--repeats", type=positive_int, default=None)
 
@@ -222,18 +263,26 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--max-tokens",
         type=positive_int,
         default=None,
-        help="Token budget sent with each request. Unset, the benchmark's own default applies; transcribe-diarize and omni benchmarks only, for now.",
+        help="Token budget sent with each request. Unset, the benchmark's own default applies; transcribe-diarize, omni and TTS benchmarks only, for now.",
     )
 
     sampling = parser.add_argument_group("sampling")
     sampling.add_argument(
-        "--temperature", type=float, default=None, help="Omni benchmarks only, for now."
+        "--temperature",
+        type=float,
+        default=None,
+        help="Omni and TTS benchmarks only, for now.",
+    )
+    sampling.add_argument("--top-p", type=float, default=None, help="TTS only.")
+    sampling.add_argument("--top-k", type=int, default=None, help="TTS only.")
+    sampling.add_argument(
+        "--repetition-penalty", type=float, default=None, help="TTS only."
     )
     sampling.add_argument(
         "--seed",
         type=int,
         default=None,
-        help="Sampler seed sent with each request; it also shuffles MMSU, MMAU and MMAR before --max-samples. Omni benchmarks only, for now.",
+        help="Sampler seed sent with each request; it also shuffles MMSU, MMAU and MMAR before --max-samples. Omni and TTS benchmarks only, for now.",
     )
 
     output = parser.add_argument_group("output")
@@ -248,6 +297,8 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     # note (wilsonzheng0327): a family declares the options only its benchmarks take, in a help group of its own.
     add_asr_arguments(parser.add_argument_group("asr options"))
     add_omni_arguments(parser.add_argument_group("omni options"))
+    add_tts_arguments(parser.add_argument_group("tts options"))
+    add_talker_arguments(parser.add_argument_group("talker options"))
 
     observability = parser.add_argument_group("observability")
     observability.add_argument(
@@ -306,13 +357,19 @@ def run_options_from_arguments(arguments: argparse.Namespace) -> RunOptions:
         **{
             name: values[name]
             for name in RunOptions.__dataclass_fields__
-            if name not in ("server_info", "asr", "omni")
+            if name not in ("server_info", "asr", "omni", "tts", "talker")
         },
         asr=AsrOptions(
             **{name: values[name] for name in AsrOptions.__dataclass_fields__}
         ),
         omni=OmniOptions(
             **{name: values[name] for name in OmniOptions.__dataclass_fields__}
+        ),
+        tts=TtsOptions(
+            **{name: values[name] for name in TtsOptions.__dataclass_fields__}
+        ),
+        talker=TalkerOptions(
+            **{name: values[name] for name in TalkerOptions.__dataclass_fields__}
         ),
     )
     options.server_info = dict(arguments.server_info)

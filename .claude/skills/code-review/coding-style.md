@@ -51,9 +51,7 @@ section below is the rule.
   Avoid verbose "why" rationale in comments.
 - Preserve license/copyright notices and concise upstream attribution.
 - Sign non-obvious/note comments with the author's name: `# note (name): ...`.
-- No backticks in Python comments or docstrings. Identifiers stay in plain
-  text: `"""Valid frame counts after the encoder's stride-2 conv2."""`
-  is correct; wrapping the name in double backticks is not.
+- No backticks in Python comments or docstrings (neither Markdown single backticks nor reST double backticks). Identifiers stay in plain text: `"""Valid frame counts after the encoder's stride-2 conv2."""` is correct; wrapping names in backticks is not. Enforced by `scripts/check_comment_backticks.py` in pre-commit.
 - NO process markers: no ★, `# P1`, `# [FIX]`, `# TODO` without a ticket, `# === SECTION ===`
   banners.
 - NO provenance leakage: never name other repos/upstream/"the closed source" in source.
