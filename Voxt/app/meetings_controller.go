@@ -44,6 +44,7 @@ type meetingsView struct {
 	hasMore    bool
 	detail     *meetingDetail
 	detailView *meetingDetailViewState
+	followUps  map[string]*strings.Builder
 	typing     summaryTyping
 	// The detail's other inputs that change outside its own events, to rebuild it when they do.
 	detailMTD    bool
