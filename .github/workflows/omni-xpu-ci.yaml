@@ -98,6 +98,7 @@ jobs:
               - 'tests/unit_test/models/test_ellsa2_xpu.py'
               - 'tests/unit_test/benchmarks/test_ellsa2_parity.py'
               - 'tests/unit_test/fixtures/ellsa2.py'
+              - 'tests/unit_test/fixtures/index_translate.py'
               - 'tests/unit_test/ming3_tts/**'
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
