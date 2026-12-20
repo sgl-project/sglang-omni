@@ -273,8 +273,9 @@ class CaseResult:
     # (or an accepted alternative).
     rule_agreed: list[str] = field(default_factory=list)
     # Judge verdicts on the extra findings, by finding key: same_defect
-    # (with the defect id), real_defect (held for human review) or
-    # not_a_defect (a false positive). Empty without a judge.
+    # (with the defect id), real_defect (held for human review),
+    # not_a_defect (a false positive) or unjudged (the judge failed).
+    # Empty without a judge.
     judgements: dict[str, "Judgement"] = field(default_factory=dict)
 
     def judged_sample(self) -> EvaluationSample:
@@ -282,7 +283,9 @@ class CaseResult:
 
         A finding the judge says reports a labeled defect counts as that
         defect; one it says is a real unlabeled defect is held for human
-        review and counts neither way; the rest stay false positives.
+        review and counts neither way; the rest stay false positives. An
+        unjudged finding keeps its strict status, so a failing judge cannot
+        improve the judged figures.
         """
         predicted = [
             d
@@ -329,6 +332,8 @@ class CaseResult:
         return {
             "sample_id": self.case.sample_id,
             "pull_request_number": self.case.pull_request_number,
+            "base_commit_sha": self.case.base_commit_sha,
+            "head_commit_sha": self.case.head_commit_sha,
             "split": self.case.split,
             "execution": self.report.execution,
             "incomplete_reason": self.report.incomplete_reason,
@@ -795,6 +800,7 @@ def run_replay(
     workers: int = 1,
     require_rule: bool = False,
     cases_path: Path | None = None,
+    judge_model_name: str | None = None,
 ) -> ReplayRun:
     """Replay every case and score it.
 
@@ -851,6 +857,8 @@ def run_replay(
         judged=judge is not None,
         call_cost_cents=budget.call_cost_cents if budget else None,
         dataset=dataset_version(cases_path, cases),
+        reviewer_commit=reviewer_commit_sha(),
+        judge_model_name=judge_model_name,
     )
 
 
@@ -863,6 +871,8 @@ def finish_run(
     judged: bool,
     call_cost_cents: int | None = None,
     dataset: dict[str, object] | None = None,
+    reviewer_commit: str | None = None,
+    judge_model_name: str | None = None,
 ) -> ReplayRun:
     """Score the results and write every output file of a run."""
     complete = [result for result in results if result.complete]
@@ -922,7 +932,11 @@ def finish_run(
     )
     baseline = describe_baseline(results, settings)
     baseline["matching"] = "file, lines and rule" if require_rule else "file and lines"
-    baseline["reviewer_commit_sha"] = reviewer_commit_sha()
+    baseline["reviewer_commit_sha"] = reviewer_commit
+    baseline["judge_model_name"] = judge_model_name
+    baseline["judge_is_reviewer_model"] = (
+        judge_model_name is not None and judge_model_name == baseline["model_name"]
+    )
     baseline["model_config_sha256"] = model_config_fingerprint(settings)
     baseline["run_id"] = (
         f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-"
@@ -1007,6 +1021,16 @@ def rescore_run(
         else:
             pass
         report = Report.model_validate_json(report_path.read_text(encoding="utf-8"))
+        if (report.base_commit_sha, report.head_commit_sha) != (
+            case.base_commit_sha,
+            case.head_commit_sha,
+        ):
+            raise ValueError(
+                f"{case.sample_id}: the saved report reviewed other commits than "
+                "the case pins; run the case again instead of rescoring it"
+            )
+        else:
+            pass
         predicted, matched, missed, extra, neutral, ignored = match_findings(
             case, report.findings, require_rule
         )
@@ -1061,6 +1085,8 @@ def rescore_run(
     output_directory.mkdir(parents=True, exist_ok=True)
     settings = dict(baseline.get("model_settings") or {})
     unit = baseline.get("call_cost_cents")
+    reviewer_commit = baseline.get("reviewer_commit_sha")
+    judge_model_name = baseline.get("judge_model_name")
     run = finish_run(
         results,
         output_directory,
@@ -1070,6 +1096,10 @@ def rescore_run(
         judged,
         call_cost_cents=unit if isinstance(unit, int) else None,
         dataset=dataset_version(cases_path, cases),
+        reviewer_commit=reviewer_commit if isinstance(reviewer_commit, str) else None,
+        judge_model_name=(
+            judge_model_name if isinstance(judge_model_name, str) else None
+        ),
     )
     known = {case.sample_id for case in cases}
     coverage = {
@@ -1228,7 +1258,7 @@ def figures_row(label: str, evaluation: EvaluationReport) -> str:
 
 FIGURES_HEADER = (
     "| Split | Samples | Defects | Precision (95% interval) "
-    "| Recall (95% interval) | False positives per PR |"
+    "| Recall (95% interval) | False positives per case |"
 )
 
 
@@ -1255,7 +1285,7 @@ def render_replay(
         f"({evaluation.precision_low:.2f} to {evaluation.precision_high:.2f}), "
         f"recall {evaluation.recall:.2f} "
         f"({evaluation.recall_low:.2f} to {evaluation.recall_high:.2f}), "
-        f"{evaluation.false_positives_per_pull_request:.2f} false positives per pull request "
+        f"{evaluation.false_positives_per_pull_request:.2f} false positives per case "
         f"over {evaluation.labeled_defect_count} labeled defects."
     )
     lines.append("")
@@ -1289,7 +1319,42 @@ def render_replay(
             for j in r.judgements.values()
             if j.verdict == "real_defect"
         )
+        unjudged = sum(
+            finding_key(f) not in r.judgements
+            or r.judgements[finding_key(f)].verdict == "unjudged"
+            for r in complete
+            for f in r.extra
+        )
+        judge_model_name = baseline.get("judge_model_name")
         lines.append("## Figures with the judge")
+        lines.append("")
+        if judge_model_name is None:
+            lines.append("The judge model was not recorded.")
+        elif judge_model_name == baseline["model_name"]:
+            lines.append(
+                f"Judge model `{judge_model_name}`, the reviewer's own model, so its "
+                "verdicts are not independent."
+            )
+        else:
+            lines.append(f"Judge model `{judge_model_name}`.")
+        judged_count = sum(len(r.extra) for r in complete) - unjudged
+        lines.append("")
+        lines.append(
+            f"The judge reached a verdict on {judged_count} of "
+            f"{judged_count + unjudged} unmatched findings."
+        )
+        for r in complete:
+            for f in r.extra:
+                judgement = r.judgements.get(finding_key(f))
+                if judgement is None:
+                    reason = "the judge was not asked about it"
+                elif judgement.verdict == "unjudged":
+                    reason = judgement.reason
+                else:
+                    continue
+                lines.append(
+                    f"- Unjudged: {r.case.sample_id} {finding_key(f)}: {reason}"
+                )
         lines.append("")
         lines.append(FIGURES_HEADER)
         lines.append("| --- | --- | --- | --- | --- | --- |")
@@ -1300,7 +1365,9 @@ def render_replay(
         lines.append(
             "A finding the judge matched to a labeled defect counts as caught; "
             f"{held} findings the judge called real unlabeled defects are held for "
-            "human review (`findings` command) and count neither way. The strict "
+            "human review (`findings` command) and count neither way. "
+            f"{unjudged} findings have no verdict because the judge failed or never saw "
+            "them; they stay false positives. The strict "
             "figures above remain the reference until a person confirms."
         )
         lines.append("")
@@ -1414,7 +1481,7 @@ def compare_runs(runs: list[RunRecord]) -> str:
     lines.append("")
     lines.append(
         "| Run | Split | Samples | Defects | Precision (95% interval) "
-        "| Recall (95% interval) | False positives per PR | Spend (budget units) | Seconds |"
+        "| Recall (95% interval) | False positives per case | Spend (budget units) | Seconds |"
     )
     lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for run in runs:

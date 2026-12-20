@@ -19,6 +19,7 @@ from scripts.docs_review.adjudicate import (
     apply_labels,
     draft_labels,
     export_findings,
+    judge_finding,
     read_rows,
     write_rows,
 )
@@ -56,7 +57,13 @@ from scripts.docs_review.replay import (
     rescore_run,
     run_replay,
 )
-from scripts.docs_review.transport import ReviewerError
+from scripts.docs_review.transport import (
+    ChatMessage,
+    ReviewerError,
+    ToolChatTurn,
+    ToolDefinition,
+)
+from scripts.review_docs import main
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CASES_PATH = REPO_ROOT / "scripts/docs_review/replay_cases"
@@ -1488,6 +1495,141 @@ def test_the_judge_moves_findings_between_caught_held_and_false_positive(
     assert [d[2:] for d in calibration.disagreements] == [("not_a_defect", "defect")]
 
 
+class FailingModel:
+    def send(
+        self, messages: list[ChatMessage], tools: list[ToolDefinition], forced: None
+    ) -> ToolChatTurn:
+        raise ReviewerError("model request failed: HTTP 503")
+
+
+def test_a_judge_that_fails_or_answers_nonsense_leaves_the_finding_unjudged(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    case = make_case(base, head)
+    finding = make_finding(DOCS_MATCH_CODE, 9, 9, "port 8000")
+    answers = [
+        "I could not decide.",
+        '{"verdict": "maybe"}',
+        '{"verdict": "same_defect", "defect_id": "no-such-defect", "reason": "r"}',
+    ]
+    judge = ScriptedModel(answers)
+
+    failed = judge_finding(FailingModel(), case, finding)
+
+    assert failed.verdict == "unjudged" and "HTTP 503" in failed.reason
+    assert [judge_finding(judge, case, finding).verdict for _ in answers] == [
+        "unjudged"
+    ] * 3
+
+    output = tmp_path / "out"
+    run = run_replay(
+        [case],
+        repository=tmp_path / "repo",
+        ledger_path=tmp_path / "ledger",
+        output_directory=output,
+        thresholds=EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+        model_settings=None,
+        budget=sample_budget(),
+        reviewer=ScriptedReviewer([findings_json(finding)]),
+        clock=FixedClock(),
+        judge=FailingModel(),
+        judge_model_name="judge-model",
+    )
+
+    assert run.judged_evaluation is not None
+    assert run.judged_evaluation.false_positive_count == 1
+    summary = (output / "replay.md").read_text(encoding="utf-8")
+    assert "Judge model `judge-model`." in summary
+    assert "The judge reached a verdict on 0 of 1 unmatched findings." in summary
+    assert f"- Unjudged: guide {finding_key(finding)}: judge request failed" in summary
+    baseline = json.loads((output / "baseline.json").read_text(encoding="utf-8"))
+    assert baseline["judge_model_name"] == "judge-model"
+    assert baseline["judge_is_reviewer_model"] is False
+
+    (row,) = export_findings(
+        output, [case], {case.sample_id: run.results[0].judgements}
+    )
+    assert row.judge_verdict == "unjudged"
+    row.decision = "reject"
+    calibration = apply_findings([case], [row], "run")
+    assert calibration.decided == 1 and calibration.judged == 0
+
+
+def test_replay_refuses_the_reviewer_as_its_own_judge(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    cases = tmp_path / "cases"
+    write_cases(cases, [make_case(base, head)])
+    model_file = tmp_path / "model.json"
+    model_file.write_text(
+        json.dumps(
+            {
+                "model_name": "reviewer-model",
+                "endpoint_url": "https://example.invalid/v1/chat/completions",
+                "max_output_tokens": 100,
+                "api_key_environment_variable": "DOCS_REVIEW_TEST_KEY_NOT_SET",
+            }
+        ),
+        encoding="utf-8",
+    )
+    arguments = [
+        "replay",
+        "--repository",
+        str(tmp_path / "repo"),
+        "--cases",
+        str(cases),
+        "--model-file",
+        str(model_file),
+        "--judge-model-file",
+        str(model_file),
+        "--ledger",
+        str(tmp_path / "ledger"),
+        "--output-directory",
+        str(tmp_path / "out"),
+        "--precision-minimum",
+        "0.5",
+        "--recall-minimum",
+        "0.5",
+    ]
+
+    assert main(arguments) == 1
+    assert "the judge is the reviewer's own model" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+    # Without a budget file no request is made, so the flag can be tested offline.
+    assert main([*arguments, "--allow-same-judge-model"]) == 0
+    baseline = json.loads((tmp_path / "out/baseline.json").read_text(encoding="utf-8"))
+    assert baseline["judge_is_reviewer_model"] is True
+    assert "its verdicts are not independent" in " ".join(
+        (tmp_path / "out/replay.md").read_text(encoding="utf-8").split()
+    )
+
+
+def test_rescore_refuses_a_report_of_other_commits(tmp_path: Path) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    thresholds = EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5)
+    run_replay(
+        [make_case(base, head)],
+        repository=tmp_path / "repo",
+        ledger_path=tmp_path / "ledger",
+        output_directory=tmp_path / "out",
+        thresholds=thresholds,
+        model_settings=None,
+        budget=sample_budget(),
+        reviewer=ScriptedReviewer([findings_json()]),
+        clock=FixedClock(),
+    )
+
+    with pytest.raises(ValueError, match="reviewed other commits"):
+        rescore_run(
+            [make_case(base, "f" * 40)],
+            tmp_path / "out",
+            tmp_path / "rescored",
+            thresholds,
+        )
+
+
 def test_clean_discovery_keeps_documentation_pull_requests_nobody_reviewed() -> None:
     record = pull_record("a" * 40, "b" * 40)
     record["discovery"]["nodes"] = [
@@ -1714,6 +1856,7 @@ def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
 from scripts.docs_review.adjudicate import (  # noqa: E402
     AgreementRow,
     FindingRow,
+    finding_key,
     judge_agreement,
 )
 from scripts.docs_review.replay import AnchorRange  # noqa: E402
@@ -2023,11 +2166,21 @@ def test_judge_agreement_keeps_independent_decisions_apart() -> None:
             judge_verdict="real_defect",
             independent=False,
         ),
+        AgreementRow(
+            finding_id="6",
+            human_decision="reject",
+            judge_verdict="unjudged",
+            judge_reason="judge request failed: HTTP 503",
+            independent=True,
+        ),
     ]
     result = judge_agreement(rows)
     independent = result["independent_human_judge"]
     assert isinstance(independent, dict)
     assert independent["compared"] == 3 and independent["uncertain_excluded"] == 1
+    assert independent["unjudged_excluded"] == 1
+    assert independent["unjudged_reasons"] == {"6": "judge request failed: HTTP 503"}
+    assert independent["judge_coverage"] == pytest.approx(4 / 5)
     assert independent["agreement"] == pytest.approx(2 / 3)
     assert [d["finding_id"] for d in independent["disagreements"]] == ["3"]
     after = result["after_seeing_drafts"]

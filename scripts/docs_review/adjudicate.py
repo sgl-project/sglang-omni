@@ -19,8 +19,9 @@ a person fills in and a step that applies it:
 - **Judge.** With a judge model, each unmatched finding is asked whether
   it is the same defect as a labeled one (then it counts as caught), a
   real defect nobody labeled (then it is held for human review instead of
-  counted as a false positive) or not a defect. Judged figures are
-  reported next to the strict ones, never instead of them.
+  counted as a false positive) or not a defect. A request that failed or
+  an answer that cannot be read is unjudged, never a verdict. Judged
+  figures are reported next to the strict ones, never instead of them.
 
 Models are reached through the reviewer's own OpenAI-compatible chat
 sender; nothing here runs code from a pull request or writes to GitHub.
@@ -48,7 +49,7 @@ from scripts.docs_review.replay import (
 from scripts.docs_review.transport import ChatMessage, ReviewerError
 
 CRITERIA_PATH = Path(__file__).resolve().parent / "REPLAY_CASES.md"
-Verdict = Literal["same_defect", "real_defect", "not_a_defect"]
+Verdict = Literal["same_defect", "real_defect", "not_a_defect", "unjudged"]
 Decision = Literal["defect", "nit", "reject", "duplicate", ""]
 
 
@@ -417,22 +418,26 @@ def judge_finding(model: TextModel, case: ReplayCase, finding: Finding) -> Judge
     )
     try:
         answer = ask(model, JUDGE_SYSTEM_PROMPT, prompt)
-    except ReviewerError:
-        return Judgement(verdict="not_a_defect", reason="judge request failed")
+    except ReviewerError as error:
+        return Judgement(verdict="unjudged", reason=f"judge request failed: {error}")
     data = parse_json_object(answer)
     verdict = data.get("verdict")
     defect_id = data.get("defect_id")
+    reason = str(data.get("reason") or "")
     known = {d.defect_id for d in case.defects}
     if verdict == "same_defect" and isinstance(defect_id, str) and defect_id in known:
+        return Judgement(verdict="same_defect", defect_id=defect_id, reason=reason)
+    elif verdict == "same_defect":
         return Judgement(
-            verdict="same_defect",
-            defect_id=defect_id,
-            reason=str(data.get("reason") or ""),
+            verdict="unjudged",
+            reason=f"judge named no labeled defect of this case: {reason}",
         )
     elif verdict == "real_defect":
-        return Judgement(verdict="real_defect", reason=str(data.get("reason") or ""))
+        return Judgement(verdict="real_defect", reason=reason)
+    elif verdict == "not_a_defect":
+        return Judgement(verdict="not_a_defect", reason=reason)
     else:
-        return Judgement(verdict="not_a_defect", reason=str(data.get("reason") or ""))
+        return Judgement(verdict="unjudged", reason="judge answer had no verdict")
 
 
 def finding_key(finding: Finding) -> str:
@@ -539,7 +544,7 @@ class Calibration:
 
     def record(self, row: FindingRow) -> None:
         """Compare the person's decision with the judge's verdict, when there is one."""
-        if row.judge_verdict is not None:
+        if row.judge_verdict is not None and row.judge_verdict != "unjudged":
             self.judged += 1
             if JUDGE_TO_DECISION.get(row.judge_verdict) == row.decision:
                 self.agreed += 1
@@ -677,6 +682,7 @@ class AgreementRow(BaseModel):
     finding_id: str
     human_decision: Literal["defect", "nit", "reject", "duplicate", "uncertain"]
     judge_verdict: Verdict
+    judge_reason: str = ""
     independent: bool
 
 
@@ -692,7 +698,7 @@ def judge_agreement(rows: list[AgreementRow]) -> dict[str, object]:
                 row.finding_id,
             )
             for row in selected
-            if row.human_decision != "uncertain"
+            if row.human_decision != "uncertain" and row.judge_verdict != "unjudged"
         ]
         count = len(pairs)
         agreed = sum(human == judge for human, judge, _ in pairs)
@@ -717,6 +723,19 @@ def judge_agreement(rows: list[AgreementRow]) -> dict[str, object]:
             "rows": len(selected),
             "uncertain_excluded": sum(
                 row.human_decision == "uncertain" for row in selected
+            ),
+            "unjudged_excluded": sum(
+                row.judge_verdict == "unjudged" for row in selected
+            ),
+            "unjudged_reasons": {
+                row.finding_id: row.judge_reason
+                for row in selected
+                if row.judge_verdict == "unjudged"
+            },
+            "judge_coverage": (
+                sum(row.judge_verdict != "unjudged" for row in selected) / len(selected)
+                if selected
+                else None
             ),
             "compared": count,
             "agreement": observed,

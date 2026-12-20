@@ -295,6 +295,11 @@ def add_replay_arguments(replay_parser: argparse.ArgumentParser) -> None:
         "figures next to the strict ones.",
     )
     replay_parser.add_argument(
+        "--allow-same-judge-model",
+        action="store_true",
+        help="Let the reviewer's own model judge its findings; the report says so.",
+    )
+    replay_parser.add_argument(
         "--ledger",
         required=True,
         type=Path,
@@ -486,13 +491,27 @@ def run_replay_command(parsed: argparse.Namespace) -> int:
         precision_minimum=parsed.precision_minimum,
         recall_minimum=parsed.recall_minimum,
     )
+    model_settings = read_model(parsed.model_file)
+    judge_settings = read_model(parsed.judge_model_file)
+    if (
+        model_settings is not None
+        and judge_settings is not None
+        and model_settings.model_name == judge_settings.model_name
+        and not parsed.allow_same_judge_model
+    ):
+        raise ValueError(
+            f"the judge is the reviewer's own model ({judge_settings.model_name}); "
+            "use another one, or pass --allow-same-judge-model"
+        )
+    else:
+        pass
     run_replay(
         cases,
         repository=parsed.repository,
         ledger_path=parsed.ledger,
         output_directory=parsed.output_directory,
         thresholds=thresholds,
-        model_settings=read_model(parsed.model_file),
+        model_settings=model_settings,
         budget=read_budget(parsed.budget_file),
         reviewer=None,
         clock=SystemClock(),
@@ -501,6 +520,7 @@ def run_replay_command(parsed: argparse.Namespace) -> int:
         workers=parsed.workers,
         require_rule=parsed.require_rule,
         cases_path=parsed.cases,
+        judge_model_name=judge_settings.model_name if judge_settings else None,
     )
     print(parsed.output_directory / "replay.md")
     return 0
