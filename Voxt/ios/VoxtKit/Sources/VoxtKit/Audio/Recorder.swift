@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import os
 
 /// Records the microphone for a session.
 public protocol AudioRecorder: AnyObject, Sendable {
@@ -316,6 +317,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     private let session: AudioSessionDriver
     private let engine: AudioEngineDriver
+    static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "VoxtKit", category: "microphone")
     let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
     private let lock = NSLock()
     private let clock: @Sendable () -> TimeInterval
@@ -472,7 +474,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     private func report(_ stage: String, _ path: String, _ error: Error) {
         let e = error as NSError
-        trace?("mic_failed", audioFields().merging(["stage": stage, "path": path, "domain": e.domain, "code": e.code]) { $1 })
+        let route = session.route().merging(engine.inputFormat()) { $1 }
+        // Release builds set no trace: the failing stage, its code and the route (port types and formats only) go to the system log.
+        Self.log.error("mic_failed stage=\(stage, privacy: .public) path=\(path, privacy: .public) domain=\(e.domain, privacy: .public) code=\(e.code, privacy: .public) route=\(route.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "), privacy: .public)")
+        trace?("mic_failed", route.merging(["stage": stage, "path": path, "domain": e.domain, "code": e.code]) { $1 })
     }
 
     private func audioFields() -> [String: any Sendable] {
@@ -504,6 +509,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                 try startInputTap()
             } catch {
                 let e = error as NSError
+                Self.log.error("mic_rebuild ok=false domain=\(e.domain, privacy: .public) code=\(e.code, privacy: .public)")
                 trace?("mic_rebuild", ["ok": false, "domain": e.domain, "code": e.code])
                 throw error
             }

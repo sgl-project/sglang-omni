@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import OSLog
 import Testing
 @testable import VoxtKit
 
@@ -516,6 +517,19 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         engine.emit(makeSineBuffer(sampleRate: 48_000, channels: 1, frames: 4800))
         #expect(!recorder.stop().samples.isEmpty)
         recorder.release()
+    }
+
+    /// Release builds set no trace: a failed stage still leaves its stage and code in the system log.
+    @Test func aFailedStageIsInTheSystemLog() async throws {
+        let since = Date()
+        let session = FakeAudioSessionDriver()
+        session.configureError = NSError(domain: "test.audio", code: -51)
+        let recorder = MicRecorder(session: session, engine: FakeAudioEngineDriver(), clock: { 0 })
+        await #expect(throws: (any Error).self) { try await recorder.hold { _ in } }
+        let store = try OSLogStore(scope: .currentProcessIdentifier)
+        let lines = try store.getEntries(at: store.position(date: since), matching: NSPredicate(format: "category == 'microphone'"))
+            .map(\.composedMessage)
+        #expect(lines.contains { $0.contains("mic_failed stage=configure path=open domain=test.audio code=-51 route=hw_rate=16000.0 in=BluetoothHFP") })
     }
 }
 
