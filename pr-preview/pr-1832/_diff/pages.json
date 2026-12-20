@@ -1,0 +1,20 @@
+{
+  "changed": [
+    {
+      "page": "basic_usage/tts.html",
+      "title": "TTS Model Usage",
+      "added": 3,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/companies/other.html",
+      "title": "Other",
+      "added": 1,
+      "removed": 0
+    }
+  ],
+  "added": [
+    "cookbook/irodori_tts.html"
+  ],
+  "removed": []
+}
