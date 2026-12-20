@@ -812,10 +812,9 @@ class Executor:
                     )
                     if change is PanelChange.LOST:
                         lost_target = last_click
-                    elif change is None:
+                    elif change is not PanelChange.CHANGED:
+                        # A static button can update a counter elsewhere on the page.
                         unchanged = looks_same(shot, previous_shot)
-                    else:
-                        unchanged = change is PanelChange.UNCHANGED
                 last_click = None
                 if unchanged:
                     note = (

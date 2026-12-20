@@ -19,6 +19,8 @@ CASES = {
     "advance": (4, 4),
     "moving": (11, 11),
     "frozen": (4, 0),
+    "still": (4, 0),
+    "progress": (5, 5),
     "remove": (11, 4),
 }
 
@@ -59,8 +61,12 @@ async def replay(page: Page, scenario: str, guarded: bool, shifted: bool) -> boo
     assert capture.await_count == receipts + 1
     assert actions[-1]["type"] == "done"
     passed = state["advances"] == expected and state["misses"] == 0
-    if scenario == "frozen":
+    if scenario == "still":
         passed = passed and receipts == 3 and final.startswith("Stuck:")
+    elif scenario == "frozen":
+        # Distant motion is ambiguous. Preserve the baseline when the panel
+        # is static, since an external progress bar can change in the same way.
+        passed = passed and receipts == proposals and final == "End of proposals"
     elif scenario == "remove":
         passed = passed and receipts == expected and final.startswith("Target changed")
     else:

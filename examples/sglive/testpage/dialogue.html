@@ -20,12 +20,18 @@
   }
   const state = window.state = { advances: 0, misses: 0, hits: [] };
   panel.textContent = lines[0];
+  if (scenario === "progress") {
+    panel.textContent = "Add one";
+    motion.style.width = "0";
+  }
   document.addEventListener("click", event => {
     state.hits.push([event.clientX, event.clientY, event.target.id]);
-    if (scenario !== "advance") motion.style.background = motion.style.background === "white" ? "#123" : "white";
+    if (!["advance", "still", "progress"].includes(scenario)) motion.style.background = motion.style.background === "white" ? "#123" : "white";
     if (!panel.contains(event.target)) {
       state.misses++;
-    } else if (scenario !== "frozen") {
+    } else if (scenario === "progress") {
+      motion.style.width = (100 * ++state.advances) + "px";
+    } else if (scenario !== "frozen" && scenario !== "still") {
       state.advances++;
       panel.textContent = lines[state.advances % lines.length];
       if (scenario === "remove" && state.advances === 4) panel.remove();

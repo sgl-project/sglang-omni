@@ -62,6 +62,46 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(compare_panel(before, frame(), point), PanelChange.LOST)
         self.assertIsNone(compare_panel(panel("Too tall", top=60), frame(), point))
 
+    async def test_progress_outside_a_static_button(self) -> None:
+        page = AsyncMock()
+        page.evaluate.return_value = "Add one"
+        agent = Executor("offline", "scripted", Tabs([page]), AsyncMock(), AsyncMock())
+        agent.may_act.set()
+        shots = []
+        for count in range(6):
+            image = Image.open(io.BytesIO(frame("Add one")))
+            if count:
+                ImageDraw.Draw(image).rectangle(
+                    (200, 90, 200 + count * 100, 150), fill="black"
+                )
+            output = io.BytesIO()
+            image.save(output, "JPEG", quality=70)
+            shots.append(output.getvalue())
+
+        with (
+            patch.multiple(
+                executor,
+                DIALOGUE_GUARD=True,
+                DESKTOP=False,
+                MACOS=False,
+                SETTLE_S=0,
+                STYLE="line",
+            ),
+            patch.object(agent, "screenshot", side_effect=shots),
+            patch.object(
+                agent,
+                "deltas",
+                side_effect=[
+                    *(reply("click 500 500 Add one") for _ in range(5)),
+                    reply("done Complete"),
+                ],
+            ) as model,
+        ):
+            self.assertEqual(await agent.run("Increase to five"), "Complete")
+            self.assertEqual(page.mouse.click.await_count, 5)
+            for call in model.call_args_list:
+                self.assertNotIn("NO EFFECT", call.args[-1])
+
     async def test_lost_panel_only_blocks_a_repeat_in_the_same_request(self) -> None:
         page = AsyncMock()
         page.evaluate.return_value = ""
