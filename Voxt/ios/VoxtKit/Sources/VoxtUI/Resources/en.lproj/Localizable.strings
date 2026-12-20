@@ -125,8 +125,6 @@
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.";
 "This build of Voxt has no local models. Choose another speech model." = "This build of Voxt has no local models. Choose another speech model.";
 "Not loaded yet" = "Not loaded yet";
-"Installed, not loaded: the models load at the next recording" = "Installed, not loaded: the models load at the next recording";
-"Recognition ready; the cleanup model is installed, not loaded: it loads at the next recording" = "Recognition ready; the cleanup model is installed, not loaded: it loads at the next recording";
 "Not loaded: the phone was low on memory; the models load at the next recording" = "Not loaded: the phone was low on memory; the models load at the next recording";
 "Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later" = "Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later";
 "Preparing recognition and cleanup… the first time after an install takes a few minutes" = "Preparing recognition and cleanup… the first time after an install takes a few minutes";

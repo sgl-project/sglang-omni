@@ -39,14 +39,13 @@ public enum LocalEngines {
 
     /// APP-02: a build whose loader brings the clean-up model after recognition reports it here, so the settings
     /// page can say "recognition ready, preparing cleanup" and then "both ready" without another recording.
-    /// released: installed, let go after an idle period (MEM-01); the next recording loads it again.
     /// lowMemory: let go because the system warned of low memory (M2); it loads again at a later recording.
-    public enum CleanupPhase: Equatable, Sendable { case none, preparing, ready, released, lowMemory, failed(String) }
+    public enum CleanupPhase: Equatable, Sendable { case none, preparing, ready, lowMemory, failed(String) }
     nonisolated(unsafe) private static var cleanup = CleanupPhase.none
     public static var cleanupPhase: CleanupPhase { stateLock.withLock { cleanup } }
     public static func report(_ phase: CleanupPhase) { stateLock.withLock { cleanup = phase } }
-    /// MEM-01: every model was let go after an idle period; they are installed and load at the next recording.
-    public static func released(_ phase: CleanupPhase = .released) { stateLock.withLock { last = .notLoaded; cleanup = phase } }
+    /// M2: every model was let go; they are installed and load at the next recording.
+    public static func released(_ phase: CleanupPhase) { stateLock.withLock { last = .notLoaded; cleanup = phase } }
 
     /// Set by the loader (M2): lets go of the 4B, or with no 4B attached or loading, of every model.
     nonisolated(unsafe) public static var relieveMemory: (@Sendable () -> Void)?
@@ -59,7 +58,6 @@ public enum LocalEngines {
         if !busy { relieveMemory?() }
     }
     static func takeEnded() {
-        dictationEnded?()
         noteMemory("dictation_end")
         if stateLock.withLock({ defer { relievePending = false }; return relievePending }) { relieveMemory?() }
     }
@@ -69,8 +67,6 @@ public enum LocalEngines {
     nonisolated(unsafe) public static var events: EventStream?
     /// Set by the loader (M3): which models are held and their bytes on disk, for the memory lines.
     nonisolated(unsafe) public static var held: (@Sendable () -> [String: Any])?
-    /// Set by the loader (M3): a dictation ended, for the idle-gap history.
-    nonisolated(unsafe) public static var dictationEnded: (@Sendable () -> Void)?
     /// Metadata only: memory numbers, model names and sizes. Written on the main queue, so lines from the loader's
     /// threads never interleave with DictationHost's.
     public static func noteMemory(_ why: String, _ extra: [String: Any] = [:]) {
@@ -269,7 +265,6 @@ public struct LocalSwitchCore: CoreService {
         switch phase {
         case .preparing, .ready: "4B still loading"  // ready: attached after this request's load
         case .failed(let why): "4B failed to load: \(why)"
-        case .released: "4B released while idle"
         case .lowMemory: "4B released: low memory"
         case .none: "4B missing"
         }

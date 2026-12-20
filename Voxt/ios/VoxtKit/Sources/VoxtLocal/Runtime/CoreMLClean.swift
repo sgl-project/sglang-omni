@@ -39,11 +39,9 @@ final class CoreMLClean {
     private var fixedNow: [llama_token] = []  // fixed prompt the current KV was filled for
     private var other: (states: [MLState]?, cached: [llama_token], fixed: [llama_token]) = (nil, [], [])
 
-    init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0, prefixSlots: Int = 1, verifySizes: [Int] = []) throws {
+    init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0, prefixSlots: Int = 1) throws {
         self.prefixSlots = prefixSlots
         decoder = try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode)
-        decoder.verifySizes = verifySizes
-        decoder.preloadVerifySizes()
         guard draftK == 0 || (draftK < decoder.q && decoder.canVerify) else {
             throw LlamaClean.fail("draftK \(draftK) needs a tokens head and fewer than \(decoder.q) drafts")
         }
@@ -83,23 +81,10 @@ final class CoreMLClean {
         }
     }
 
-    /// D2 (experimental, off): when prompt + maxTokens does not fit the KV, generate up to what is left instead of
-    /// refusing, if at least `minOutput` positions remain. An answer cut at that limit ends with "length", which the
-    /// core keeps as recognised, the same as a refusal; an answer that ends earlier is cleaned as usual.
-    var fitOutputToKV = false
-    static let minOutput = 64
-
-    /// The output tokens a call may generate, or nil when it must be refused.
-    static func outputBudget(prompt: Int, maxTokens: Int, capacity: Int, fit: Bool) -> Int? {
-        guard prompt > 0 else { return nil }
-        if prompt + maxTokens <= capacity { return maxTokens }
-        return fit && capacity - prompt >= minOutput ? capacity - prompt : nil
-    }
-
     private func run(system: String, user: String, maxTokens: Int, cancelled: () -> Bool) throws -> LlamaClean.Result {
         let toks = LlamaClean.tokenize(vocab, try LlamaClean.chat(template: template, system: system, user: user), special: true)
         let n = toks.count
-        guard let maxTokens = Self.outputBudget(prompt: n, maxTokens: maxTokens, capacity: decoder.maxLen, fit: fitOutputToKV) else {
+        guard n > 0, n + maxTokens <= decoder.maxLen else {
             throw LlamaClean.TooLong(promptTokens: n, maxTokens: maxTokens, capacity: decoder.maxLen)
         }
         let fixed = try LlamaClean.fixedPrompt(vocab, template, system)

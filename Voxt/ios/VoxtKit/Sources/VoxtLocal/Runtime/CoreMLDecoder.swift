@@ -8,14 +8,13 @@ import Foundation
 //                          or `tokens` (the greedy token of every row, x4b_argmax.sh), the others `hidden`.
 // The KV cache lives in one MLState per chunk. Shared by Qwen3-ASR (QwenASR) and the cleanup model (CoreMLClean).
 // Each loaded function holds its own copy of the weights, so on iPhone the 4B cannot hold both (about 7 GB, the app
-// limit is 6.4 GB). `.swap` keeps one at a time and reloads the other from the Core ML cache when needed;
-// `.prefillOnly` never loads `decode` and runs single tokens through the q-token function, padded.
+// limit is 6.4 GB). `.prefillOnly` never loads `decode` and runs single tokens through the q-token function, padded.
 final class CoreMLDecoder {
     static let headDim = 128
     nonisolated(unsafe) static var trace: ((String) -> Void)?
     private var pre: [MLModel]?, dec: [MLModel]?
     private let load: (String) throws -> [MLModel]
-    enum Load { case both, swap, prefillOnly }
+    enum Load { case both, prefillOnly }
     let mode: Load
     let maxLen: Int  // KV positions, from the attention_mask input
     let q: Int  // tokens per prefill call
@@ -24,10 +23,6 @@ final class CoreMLDecoder {
     let name: String  // the model folder, to tell the ASR's calls from the cleanup model's
     private var states: [MLState]?  // nil: make fresh ones from whichever function runs next
     var failLoads = 0  // tests: make the next n model loads throw
-    /// D1 (experimental, empty = off): row counts of extra `q<n>` functions (d1_chain.sh) that verify may run on
-    /// instead of the full prefill graph. Loaded on first use, with `.both` only; a size that fails to load is dropped.
-    var verifySizes: [Int] = []
-    private var small: [Int: [MLModel]] = [:]
     /// D1: one entry per model call while non-nil. `asked` is the caller's operation (prefill, decode, verify),
     /// `function` the Core ML function that ran, `rows` the graph's physical rows, `valid` the rows that carried tokens.
     struct Call: Equatable { let model: String, asked: String, function: String, rows: Int, valid: Int, kv: Int, ms: Double; var prepMs = 0.0, predictMs = 0.0 }
@@ -59,11 +54,10 @@ final class CoreMLDecoder {
             return m
         } }
         self.mode = mode
-        var pre: [MLModel]? = try self.load("prefill")
-        let ins = pre![0].modelDescription.inputDescriptionsByName
-        if mode == .swap { pre = nil }  // never hold both functions, not even while loading
+        let pre = try self.load("prefill")
+        let ins = pre[0].modelDescription.inputDescriptionsByName
         let dec = mode == .prefillOnly ? nil : try self.load("decode")
-        for (i, m) in (dec ?? pre!).enumerated() {
+        for (i, m) in (dec ?? pre).enumerated() {
             let outs = m.modelDescription.outputDescriptionsByName
             guard (outs["logits"] != nil || outs["tokens"] != nil) == (i == spans.count - 1) else {
                 throw Self.fail("only the last chunk may output logits or tokens (\(spans[i].2))")
@@ -83,10 +77,9 @@ final class CoreMLDecoder {
         (try? models("prefill"))?.last?.modelDescription.outputDescriptionsByName["tokens"] != nil
     }
 
-    /// The models of `function`, loading them (and with swap, dropping the other function first) when needed.
+    /// The models of `function`, loading them when needed.
     private func models(_ function: String) throws -> [MLModel] {
         if let m = function == "prefill" ? pre : dec { return m }
-        if mode == .swap { pre = nil; dec = nil }
         if failLoads > 0 { failLoads -= 1; throw Self.fail("injected load failure (\(function))") }
         let t0 = Date()
         let m = try load(function)
@@ -164,36 +157,7 @@ final class CoreMLDecoder {
         guard !rows.isEmpty, rows.count <= q, start + rows.count <= maxLen else {
             throw Self.fail("verify of \(rows.count) at \(start) does not fit q \(q) and \(maxLen) positions")
         }
-        let g = mode == .both ? Self.graph(rows: rows.count, sizes: verifySizes, q: q) : q
-        if g < q {
-            do {
-                let m = try small[g] ?? load("q\(g)")
-                small[g] = m
-                return try autoreleasepool { try stepInPool(m, rows, start: start, q: g, all: true, asked: "verify", function: "q\(g)") }
-            } catch where small[g] == nil {
-                verifySizes.removeAll { $0 == g }
-                Self.trace?("q\(g) unavailable: \(error)")
-            }
-        }
         return try autoreleasepool { try stepInPool(try models("prefill"), rows, start: start, q: q, all: true, asked: "verify", function: "prefill") }
-    }
-
-    /// Loads the `verifySizes` functions now, so the first request does not wait for them (D1: loading them inside
-    /// the request cost more than they saved). A size that fails to load is dropped. Returns the sizes kept.
-    @discardableResult func preloadVerifySizes() -> [Int] {
-        guard mode == .both else { verifySizes = []; return [] }
-        for g in verifySizes where small[g] == nil {
-            do { small[g] = try load("q\(g)") } catch {
-                verifySizes.removeAll { $0 == g }
-                Self.trace?("q\(g) unavailable: \(error)")
-            }
-        }
-        return verifySizes
-    }
-
-    /// The smallest graph that holds `rows`: one of `sizes` below q, else q.
-    static func graph(rows: Int, sizes: [Int], q: Int) -> Int {
-        sizes.filter { $0 >= rows && $0 < q }.min() ?? q
     }
 
     private func step(_ models: [MLModel], _ h: ArraySlice<[Float16]>, start: Int, q: Int, asked: String, function: String) throws -> Int {

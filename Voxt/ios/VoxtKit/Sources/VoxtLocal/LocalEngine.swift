@@ -16,12 +16,6 @@ public final class LocalModels: @unchecked Sendable {
     var clean: CoreMLClean? { cleanLock.withLock { _clean } }
     private var _clean: CoreMLClean?
     private let cleanLock = NSLock()
-    private var lastUseAt = Date()
-    /// MEM-01: a recording's start, each piece of audio and its finish count as use; the idle release waits on the last one.
-    func touch() { cleanLock.withLock { lastUseAt = Date() } }
-    /// Waits for the model call in flight: a final clean-up longer than the idle time is use, not idleness (`run` touches
-    /// when each call ends). Never read it on `queue`.
-    var idleSeconds: TimeInterval { queue.sync { cleanLock.withLock { Date().timeIntervalSince(lastUseAt) } } }
     let queue = DispatchQueue(label: "voxt.local.model")
     /// Model calls so far (read on the queue): early transcripts, final transcripts, clean-ups, early clean-ups.
     public private(set) var calls = (early: 0, final: 0, clean: 0, earlyClean: 0)
@@ -43,58 +37,12 @@ public final class LocalModels: @unchecked Sendable {
     /// ASR drafts from an earlier pass of the same segment (asrSpec). Off makes the transcript independent of when the
     /// early passes ran; on is the shipped choice.
     public var asrDrafts = true
-    /// Off by default (M2). On: once the stream's finish is asked for, an early ASR pass still waiting on the queue is
-    /// skipped, so the final pass does not queue behind work nobody will read.
-    public var finalFirst = false
-    /// Off by default (M2 item 4, switch releaseEncoder). On: the ASR encoder goes after each take's final transcript
-    /// (all its audio is encoded then); the decoder and the 4B stay. The next take's first encode loads it again.
-    public var releaseEncoder = false
-    /// On the queue, after a take's final transcript.
-    fileprivate func takeEncoded() { if releaseEncoder { asr.releaseEncoder() } }
-    /// H4 (switch saveEnergy, on by default): no early clean-ups in Low Power Mode or while the phone is hot.
-    public var saveEnergy = true
     /// M4 experiments only, nil (the default) sends the system prompt the core built. Otherwise the clean-ups send what
     /// this returns for it, such as a shorter prompt; `promptTokens` records each clean-up's prompt length.
     public var systemPrompt: (@Sendable (String) -> String)?
     public internal(set) var promptTokens: [Int] = []
-    /// Seconds of new audio between early transcripts while recording (M5 early-pass frequency; the product runs 4).
-    public var earlyEverySeconds = 4.0
-    /// ENG-018: from `earlyAfterSeconds` of audio on, early transcripts every `earlyLaterSeconds` instead (0: off).
-    public var earlyLaterSeconds = 0.0, earlyAfterSeconds = 0.0
     /// Draft tokens verified and accepted over all clean-ups (M5: compares draft sources).
     public internal(set) var drafts = (drafted: 0, accepted: 0)
-    /// Early ASR passes that started after their stream's finish was asked for, and those skipped by finalFirst.
-    public internal(set) var lateEarly = (ran: 0, skipped: 0)
-    /// D: with a gate, an early transcript is cleaned only when the speaker has paused (the last `quietSeconds` of audio
-    /// below `quietRMS`) and it holds at least `minNewChars` more characters than the last one cleaned, so a tail still
-    /// being spoken is not cleaned again and again. nil (default): every early transcript, as before.
-    /// ENG-008: `maxBacklog` > 0 cleans without a pause once that many characters wait uncleaned, so a long take spoken
-    /// without pauses does not leave all of its text to the final clean-up. 0: off.
-    public var earlyGate: (minNewChars: Int, quietSeconds: Double, quietRMS: Float, maxBacklog: Int)?
-    /// The gate from a switches.json list [minNewChars, quietSeconds, quietRMS, maxBacklog]; anything else: no gate.
-    static func gate(_ g: [Double]) -> (minNewChars: Int, quietSeconds: Double, quietRMS: Float, maxBacklog: Int)? {
-        g.count == 4 ? (Int(g[0]), g[1], Float(g[2]), Int(g[3])) : nil
-    }
-    /// ENG-015 D2: an early pass also when the speaker pauses (`seconds` below `quietRMS` after speech), cleaned only if
-    /// its transcript holds at least `minNewChars` more characters than the last one cleaned; the early interval stays
-    /// as a ceiling from the last pass, so short sentences keep their pass. nil (default): the fixed interval only.
-    public var earlyPause: (seconds: Double, quietRMS: Float, minNewChars: Int)?
-    /// The trigger from a switches.json list [pauseSeconds, quietRMS, minNewChars]; anything else: off.
-    static func pause(_ p: [Double]) -> (seconds: Double, quietRMS: Float, minNewChars: Int)? {
-        p.count == 3 && p[0] > 0 ? (p[0], Float(p[1]), Int(p[2])) : nil
-    }
-    /// D: early transcripts the gate passed ("ran") or dropped, by reason ("no_pause", "little_new").
-    public internal(set) var earlyGateCounts: [String: Int] = [:]
-
-    /// D: why an early transcript of `chars` characters is not cleaned now, or nil to clean it. `tail` is the newest audio.
-    static func gateDrop(chars: Int, lastCleaned: Int, tail: ArraySlice<Float>, minNewChars: Int, quietRMS: Float,
-                         maxBacklog: Int = 0) -> String? {
-        if chars - lastCleaned < minNewChars { return "little_new" }
-        if maxBacklog > 0, chars - lastCleaned >= maxBacklog { return nil }
-        if tail.isEmpty { return "no_pause" }
-        let rms = (tail.reduce(Float(0)) { $0 + $1 * $1 } / Float(tail.count)).squareRoot()
-        return rms < quietRMS ? nil : "no_pause"
-    }
     /// What the last final transcript was made of: sample count and segment cuts (diagnostics).
     public internal(set) var lastFinal: [String: Any] = [:]
 
@@ -129,31 +77,28 @@ public final class LocalModels: @unchecked Sendable {
     }
 
     /// asr: the Core ML ASR folder; clean: the Core ML 4B folder; vocab: the 4B's GGUF (its tokenizer and template).
-    /// cleanDecode: also load the 4B's one-row decode function (D1, Mac only: on the phone both functions do not fit).
-    public init(asr: URL, clean: URL?, vocab: String, draftTokens: Int = 16, tailDraft: Int = 2, cleanDecode: Bool = false, verifySizes: [Int] = [], fitOutputToKV: Bool = false, asrPrefillOnly: Bool = false) throws {
-        self.asr = try QwenASR(models: asr, assets: asr, mode: asrPrefillOnly ? .prefillOnly : .both)
-        if let clean {
-            _clean = try Self.cleanup(clean, vocab: vocab, draftTokens: draftTokens, tailDraft: tailDraft, cleanDecode: cleanDecode, verifySizes: verifySizes, fitOutputToKV: fitOutputToKV)
-        }
+    public init(asr: URL, clean: URL?, vocab: String) throws {
+        self.asr = try QwenASR(models: asr, assets: asr)
+        if let clean { _clean = try Self.cleanup(clean, vocab: vocab) }
     }
 
-    /// The Core ML 4B as the clean-up, set up as `init` does.
-    static func cleanup(_ clean: URL, vocab: String, draftTokens: Int = 16, tailDraft: Int = 2, cleanDecode: Bool = false, verifySizes: [Int] = [], fitOutputToKV: Bool = false) throws -> CoreMLClean {
-        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: cleanDecode ? .both : .prefillOnly, draftK: draftTokens, verifySizes: verifySizes)
-        c.fitOutputToKV = fitOutputToKV
-        c.tailDraft = tailDraft
+    /// The Core ML 4B as the clean-up: prefill function only (on the phone the decode function does not fit beside it),
+    /// 16 draft tokens per verify and a tail draft of 2.
+    static func cleanup(_ clean: URL, vocab: String) throws -> CoreMLClean {
+        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: 16)
+        c.tailDraft = 2
         return c
     }
 
     /// APP-02: the clean-up loaded after recognition; recordings from then on are cleaned. Set on the queue, between
     /// model calls, so a recording in progress keeps what it started with.
     func attach(_ c: CoreMLClean) { queue.sync { cleanLock.withLock { _clean = c } } }
-    /// MEM-01: lets the clean-up go (idle), between model calls; recognition stays loaded.
+    /// M2: lets the clean-up go (low memory), between model calls; recognition stays loaded.
     func detach() { queue.sync { cleanLock.withLock { _clean = nil } } }
 
     func run<T>(_ body: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { done in
-            queue.async { done.resume(with: Result { defer { self.touch() }; return try body() }) }
+            queue.async { done.resume(with: Result { try body() }) }
         }
     }
 
@@ -169,7 +114,7 @@ public final class LocalModels: @unchecked Sendable {
     // The rest runs on the queue.
     fileprivate func begin() -> Int {
         partMisses["unused", default: 0] += kept.keys.filter { !used.contains($0) }.count
-        touch(); recording += 1; earlyTokens = []; kept = [:]; used = []; return recording
+        recording += 1; earlyTokens = []; kept = [:]; used = []; return recording
     }
     /// A cancelled recording leaves nothing for the next one: it reuses only the fixed prompt.
     fileprivate func drop(_ id: Int) {
@@ -227,7 +172,7 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
         let r = try await models.run { () -> QwenASR.Result in
             models.count(\.final)
             let x = input.recording.samples
-            defer { models.lastFinal = ["path": "whole", "samples": x.count, "fingerprint": LocalModels.fingerprint(x)]; models.takeEncoded() }
+            defer { models.lastFinal = ["path": "whole", "samples": x.count, "fingerprint": LocalModels.fingerprint(x)] }
             return try models.asr.transcribeLong(x)
         }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
@@ -250,15 +195,11 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     private let live: LiveASRSession
     private let lock = NSLock()
     private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
-    private var lastCleanedChars = 0  // D: characters of the last early transcript the gate passed
-    private var lastRelayedChars = 0  // D2: characters of the last early transcript handed to the clean-up
     private var id = 0  // the models' recording number, set on the queue before any other work of this stream
 
     init(models: LocalModels) {
         self.models = models
-        live = LiveASRSession(asr: models.asr, everySeconds: models.earlyEverySeconds, asrSpec: models.asrDrafts,
-                              laterSeconds: models.earlyLaterSeconds, afterSeconds: models.earlyAfterSeconds,
-                              pauseSeconds: models.earlyPause?.seconds ?? 0, pauseRMS: models.earlyPause?.quietRMS ?? 0)
+        live = LiveASRSession(asr: models.asr, asrSpec: models.asrDrafts)  // an early transcript every 4 s
         models.liveConfig = (live.requested.record, live.effective.record)
         models.queue.async { [self] in id = models.begin() }
     }
@@ -288,7 +229,7 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     /// early transcript. It stops between model calls once the recording finishes.
     private func relay(_ text: String, upto: Int = 0) {
         guard models.relay.parts || models.relay.earlyPass else { return }
-        if let strain = LocalEngines.strain(saveEnergy: models.saveEnergy) {
+        if let strain = LocalEngines.strain() {
             CoreMLDecoder.trace?("stream skip:\(strain.rawValue) upto=\(upto)")
             return
         }
@@ -318,36 +259,16 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
             earlyQueued = true
             return (seq, early)
         }
-        models.touch()
         models.queue.async { [live] in try? live.append(chunk, seq: s) }
         lock.withLock { appended += chunk.count }
         guard early else { return }
         models.queue.async { [self] in
             lock.withLock { earlyQueued = false }
             guard !isCancelled else { return }
-            let ending = lock.withLock { finishing }  // the take's final was asked for
-            if ending {
-                if models.finalFirst { models.lateEarly.skipped += 1; return }
-                models.lateEarly.ran += 1
-            }
-            if let r = try? live.earlyIfDue(pauses: !ending, cancelled: { self.isCancelled }) {
+            if let r = try? live.earlyIfDue(cancelled: { self.isCancelled }) {
                 models.count(\.early)
                 let upto = live.lastEarly  // ENG-015: how far recognition has got against what has arrived
-                CoreMLDecoder.trace?("stream asr upto=\(upto) fed=\(lock.withLock { appended })" + (live.lastByPause ? " by=pause" : ""))
-                if live.lastByPause, let p = models.earlyPause {
-                    let ok = r.text.count - lastRelayedChars >= p.minNewChars
-                    models.earlyGateCounts[ok ? "pause" : "pause_little_new", default: 0] += 1
-                    guard ok else { return }
-                }
-                if let g = models.earlyGate {
-                    let tail = live.samples.suffix(Int(g.quietSeconds * 16_000))
-                    let why = LocalModels.gateDrop(chars: r.text.count, lastCleaned: lastCleanedChars, tail: tail[...],
-                                                   minNewChars: g.minNewChars, quietRMS: g.quietRMS, maxBacklog: g.maxBacklog)
-                    models.earlyGateCounts[why ?? "ran", default: 0] += 1
-                    guard why == nil else { return }
-                    lastCleanedChars = r.text.count
-                }
-                lastRelayedChars = r.text.count
+                CoreMLDecoder.trace?("stream asr upto=\(upto) fed=\(lock.withLock { appended })")
                 relay(r.text, upto: upto)
             }
         }
@@ -356,12 +277,10 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     func finish() async throws -> String {
         lock.withLock { finishing = true }
         let live = self.live, models = self.models, fed = lock.withLock { appended }
-        models.touch()
         let r = try await models.run { [self] () -> QwenASR.Result in
             models.count(\.final)
             defer {
                 models.lastFinal = ["path": "stream", "samples": live.samples.count, "cuts": live.tc.cuts, "fingerprint": LocalModels.fingerprint(live.samples), "stream": self.id, "appended": fed]
-                models.takeEncoded()
             }
             return try live.finish()
         }

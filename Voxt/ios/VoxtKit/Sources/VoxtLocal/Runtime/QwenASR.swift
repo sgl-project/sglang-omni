@@ -15,11 +15,7 @@ final class QwenASR {
     nonisolated(unsafe) static var trace: ((String) -> Void)?
     nonisolated(unsafe) static var draftK = 16  // ASR draft length when replaying an early transcript
     nonisolated(unsafe) static var decodeCap = Int.max  // tests only: stop before EOS to exercise the incomplete path
-    /// M2 item 4: nil once let go after a take (switch releaseEncoder); the next encode loads it again. On the model queue.
-    private var enc: MLModel?
-    private let loadEncoder: () throws -> MLModel
-    var encoderLoaded: Bool { enc != nil }
-    func releaseEncoder() { enc = nil }
+    private let enc: MLModel
     let decoder: CoreMLDecoder
     let filters: [Float]  // [bins x nMel]
     let hidden: Int  // 1024 (0.6B) or 2048 (1.7B), read from the encoder's output
@@ -37,7 +33,7 @@ final class QwenASR {
         return (c, s)
     }()
 
-    init(models: URL, assets: URL, units: MLComputeUnits = .cpuAndNeuralEngine, mode: CoreMLDecoder.Load = .both) throws {
+    init(models: URL, assets: URL, units: MLComputeUnits = .cpuAndNeuralEngine) throws {
         func load(_ name: String, _ function: String? = nil) throws -> MLModel {
             let cfg = MLModelConfiguration()
             cfg.computeUnits = units
@@ -45,11 +41,9 @@ final class QwenASR {
             return try MLModel(contentsOf: models.appendingPathComponent(name), configuration: cfg)
         }
         let t0 = Date()
-        loadEncoder = { try load("enc.mlmodelc") }
-        let enc = try loadEncoder()
-        self.enc = enc
+        enc = try load("enc.mlmodelc")
         CoreMLDecoder.trace?("load enc.mlmodelc main \(Int(Date().timeIntervalSince(t0) * 1000)) ms")  // MEM-02
-        decoder = try CoreMLDecoder(models: models, theta: 1_000_000, units: units, mode: mode)  // ENG-013: .prefillOnly skips loading decode
+        decoder = try CoreMLDecoder(models: models, theta: 1_000_000, units: units)
         hidden = enc.modelDescription.outputDescriptionsByName["audio_embeds"]!.multiArrayConstraint!.shape.last!.intValue
         let f = try Data(contentsOf: assets.appendingPathComponent("mel_filters.f32"))
         filters = f.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
@@ -116,13 +110,6 @@ final class QwenASR {
     static func f16(_ shape: [Int]) throws -> MLMultiArray { try CoreMLDecoder.f16(shape) }
 
     func encode(_ mel: [Float], frames: Int, fromWindow: Int = 0) throws -> [[Float16]] {
-        let enc: MLModel
-        if let e = self.enc { enc = e } else {
-            let t0 = Date()
-            enc = try loadEncoder()
-            self.enc = enc
-            CoreMLDecoder.trace?("load enc.mlmodelc again \(Int(Date().timeIntervalSince(t0) * 1000)) ms")  // M2 item 4
-        }
         var rows: [[Float16]] = []
         var start = fromWindow * Self.winFrames
         while start < frames {
@@ -253,7 +240,6 @@ final class QwenASR {
         }
         let skip = out.firstIndex(of: asrText).map { $0 + 1 } ?? 0
         let body = try Self.commaAfterNo(Array(out[skip...])) { i in
-            guard decoder.mode != .prefillOnly else { return nil }  // its head outputs tokens, not logits
             _ = try decoder.decode(embedRow(Self.no), pos: start + skip + i)  // rewrites the same KV row; the ids stay as decoded
             return decoder.lastLogits.map { l in
                 let p = l.dataPointer.bindMemory(to: Float16.self, capacity: l.count)

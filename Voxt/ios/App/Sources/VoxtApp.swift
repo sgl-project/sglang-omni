@@ -19,8 +19,7 @@ struct VoxtApp: App {
         // into Documents/Import, from where they install checked, file by file, at launch or the next foreground.
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         LocalInstall.register(models: documents.appendingPathComponent("Models", isDirectory: true),
-                              incoming: documents.appendingPathComponent("Import", isDirectory: true),
-                              gaps: DictationChannel.appGroup.flatMap { UserDefaults(suiteName: $0) })
+                              incoming: documents.appendingPathComponent("Import", isDirectory: true))
         #endif
     }
 

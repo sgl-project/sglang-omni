@@ -125,8 +125,6 @@
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "转录在这台 iPhone 上运行，识别和润色都不发往服务器。翻译和改写仍使用设置里的语言模型。换模型后从下一次录音起生效。";
 "This build of Voxt has no local models. Choose another speech model." = "这个版本的 Voxt 不含本地模型，请选择其他语音识别模型。";
 "Not loaded yet" = "尚未加载";
-"Installed, not loaded: the models load at the next recording" = "已安装，未加载：下次录音时加载模型";
-"Recognition ready; the cleanup model is installed, not loaded: it loads at the next recording" = "识别可用；润色模型已安装，未加载：下次录音时加载";
 "Not loaded: the phone was low on memory; the models load at the next recording" = "未加载：手机内存不足；下次录音时加载模型";
 "Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later" = "仅识别：手机内存不足，已释放润色模型；稍后再加载";
 "Preparing recognition and cleanup… the first time after an install takes a few minutes" = "正在准备识别和润色…安装后第一次需要几分钟";

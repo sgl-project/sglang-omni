@@ -8,14 +8,8 @@ import Foundation
 /// J1.3: the options a live transcript can take. Replay, probe and session each log what was asked and what ran.
 struct LiveConfig: Equatable {
     var every = 4.0, asrSpec = true, segmented = true, prune = true, pauseGate = false
-    /// ENG-018: from `after` seconds on, early transcripts every `later` seconds instead (0: off).
-    var later = 0.0, after = 0.0
-    /// ENG-015 D2: also an early transcript once `pause` seconds below `pauseRMS` follow speech heard since the last one;
-    /// the interval above becomes a ceiling counted from the last early transcript (0: off, the fixed grid).
-    var pause = 0.0, pauseRMS: Float = 0
     var record: [String: Any] {
-        ["every_s": every, "asr_spec": asrSpec, "segmented": segmented, "prune": prune, "pause_gate": pauseGate, "later_s": later, "after_s": after,
-         "pause_s": pause, "pause_rms": pauseRMS]
+        ["every_s": every, "asr_spec": asrSpec, "segmented": segmented, "prune": prune, "pause_gate": pauseGate]
     }
 }
 
@@ -25,10 +19,7 @@ final class LiveASRSession {
 
     let asr: QwenASR
     let every: Int  // samples between early transcripts
-    let later: Int, after: Int  // ENG-018: samples between them once `after` samples are heard; 0: off
     let asrSpec: Bool
-    let pause: Int, pauseRMS: Float  // ENG-015 D2: samples of quiet that end a phrase; 0: off
-    private(set) var lastByPause = false  // the last early transcript came from a pause, not the ceiling
     private(set) var samples: [Float] = []
     private(set) var state = State.recording
     private(set) var earlyRuns = 0
@@ -39,22 +30,17 @@ final class LiveASRSession {
     let requested: LiveConfig
     /// What this session runs, read back from the parts that run it.
     var effective: LiveConfig {
-        LiveConfig(every: Double(every) / 16000, asrSpec: tc.asrSpec, segmented: tc.segmented, prune: tc.prune, pauseGate: false,
-                   later: Double(later) / 16000, after: Double(after) / 16000, pause: Double(pause) / 16000, pauseRMS: pauseRMS)
+        LiveConfig(every: Double(every) / 16000, asrSpec: tc.asrSpec, segmented: tc.segmented, prune: tc.prune, pauseGate: false)
     }
 
-    convenience init(asr: QwenASR, everySeconds: Double = 4, asrSpec: Bool = true, laterSeconds: Double = 0, afterSeconds: Double = 0,
-                     pauseSeconds: Double = 0, pauseRMS: Float = 0) {
-        try! self.init(asr: asr, config: LiveConfig(every: everySeconds, asrSpec: asrSpec, later: laterSeconds, after: afterSeconds,
-                                                    pause: pauseSeconds, pauseRMS: pauseRMS))  // the L2/M6 choice: segmented, pruned
+    convenience init(asr: QwenASR, everySeconds: Double = 4, asrSpec: Bool = true) {
+        try! self.init(asr: asr, config: LiveConfig(every: everySeconds, asrSpec: asrSpec))  // the L2/M6 choice: segmented, pruned
     }
 
     /// Throws for an option the session does not have (the pause gate exists only in the replay), instead of ignoring it.
     init(asr: QwenASR, config: LiveConfig) throws {
         if config.pauseGate { throw Failure.unsupported("pause_gate") }
         self.asr = asr; self.every = Int(config.every * 16000); self.asrSpec = config.asrSpec; requested = config
-        later = Int(config.later * 16000); after = Int(config.after * 16000)
-        pause = Int(config.pause * 16000); pauseRMS = config.pauseRMS
         tc = TranscriptCache(asr: asr, asrSpec: config.asrSpec, segmented: config.segmented, prune: config.prune)
     }
 
@@ -67,43 +53,12 @@ final class LiveASRSession {
     }
 
     /// The transcript of the newest whole multiple of `every` heard, if one is due; nil if none is due or `cancelled()` says stop.
-    /// `pauses` false: the ceiling only (a take being finished never starts a pause transcript).
-    func earlyIfDue(pauses: Bool = true, cancelled: () -> Bool = { false }) throws -> QwenASR.Result? {
+    func earlyIfDue(cancelled: () -> Bool = { false }) throws -> QwenASR.Result? {
         guard state == .recording else { throw Failure.closed }
-        let n: Int
-        if pause > 0 {
-            let interval = later > 0 && samples.count > after ? later : every
-            guard let t = Self.trigger(samples, last: lastEarly, interval: interval, pause: pauses ? pause : 0, quietRMS: pauseRMS) else { return nil }
-            n = t.at; lastByPause = t.byPause
-        } else {
-            n = Self.due(samples.count, every: every, later: later, after: after)
-        }
+        let n = samples.count / every * every
         guard n > lastEarly else { return nil }
         lastEarly = n; earlyRuns += 1
         return try transcript(n, stop: { cancelled() || self.state != .recording })
-    }
-
-    /// The newest point an early transcript is due at: multiples of `every`, then from the last of those at or before
-    /// `after`, multiples of `later`.
-    static func due(_ count: Int, every: Int, later: Int, after: Int) -> Int {
-        let start = after / every * every
-        guard later > 0, count > start else { return count / every * every }
-        return start + (count - start) / later * later
-    }
-
-    /// ENG-015 D2: where the next early transcript is due, or nil. The ceiling: `interval` samples after `last` (with no
-    /// pauses this is the fixed grid). A pause: all `samples` up to now, once their last `pause` samples (0: never) are
-    /// quiet (RMS below `quietRMS`) and some 20 ms frame between `last` and that quiet tail is speech (RMS at or above it).
-    static func trigger(_ samples: [Float], last: Int, interval: Int, pause: Int, quietRMS: Float) -> (at: Int, byPause: Bool)? {
-        let count = samples.count
-        if interval > 0, count - last >= interval { return (last + (count - last) / interval * interval, false) }
-        guard pause > 0, count - last > pause, rms(samples[(count - pause)...]) < quietRMS else { return nil }
-        let frame = 320
-        let spoke = stride(from: last, to: count - pause - frame + 1, by: frame).contains { rms(samples[$0..<($0 + frame)]) >= quietRMS }
-        return spoke ? (count, true) : nil
-    }
-    static func rms(_ x: ArraySlice<Float>) -> Float {
-        x.isEmpty ? 0 : (x.reduce(Float(0)) { $0 + $1 * $1 } / Float(x.count)).squareRoot()
     }
 
     /// Everything heard, including a tail shorter than one chunk or one interval. Ends the session.

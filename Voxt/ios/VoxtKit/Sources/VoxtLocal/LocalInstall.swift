@@ -211,12 +211,9 @@ public enum LocalInstall {
     /// loaded (D6); turning cleanup on reloads.
     /// H3: `incoming` is where a package set waits to be installed (Documents/Import); when the models the settings need
     /// are not ready and it holds a manifest.json, the next preload (launch, foreground) installs it without a tap.
-    /// M3: `gaps` (the app group's UserDefaults) keeps the recent gaps between dictations for adaptiveIdle.
-    public static func register(models folder: URL, incoming: URL? = nil, gaps: UserDefaults? = nil) {
+    public static func register(models folder: URL, incoming: URL? = nil) {
         let cache = Cache(), preparer = Preparer()
-        cache.gaps = gaps.map(IdleGaps.init)
         LocalEngines.held = { cache.held(folder) }
-        LocalEngines.dictationEnded = { cache.dictationEnded() }
         LocalEngines.status = {
             let left = preparer.left  // a set in Import that cannot install yet: still copying, or damaged
             return status(folder) + cache.notice + (left.isEmpty ? [] : [("Import", "incomplete " + left.prefix(3).joined(separator: ", "))])
@@ -324,15 +321,15 @@ public enum LocalInstall {
         /// The settings row for a rejected package: the models in use stay, and why the new files were not taken.
         var notice: [(String, String)] { lock.withLock { rejected.map { [("in use", "previous models; the changed package failed: \($0.why)")] } ?? [] } }
 
-        /// MEM-01: drops the loaded models (a 4B still loading is not attached); the next recording loads them again.
-        func release(_ phase: LocalEngines.CleanupPhase = .released) {
+        /// Drops the loaded models (a 4B still loading is not attached); the next recording loads them again.
+        func release(_ phase: LocalEngines.CleanupPhase) {
             lock.withLock { loaded = nil; dropped = false; rejected = nil; generation += 1 }
             LocalInstall.state = .idle
             LocalEngines.released(phase)
             LocalEngines.noteMemory("release_all", ["phase": "\(phase)"])
         }
 
-        /// MEM-01 idle and M2 memory pressure: lets go of the 4B first (attached or still loading; recognition stays),
+        /// M2 memory pressure: lets go of the 4B first (attached or still loading; recognition stays),
         /// and only with no 4B of every model. The detach waits for the model call in flight.
         /// Memory pressure also holds the 4B back for the cleanup backoff (15 s, doubling on each warning), so the next
         /// recordings stay recognition only instead of loading it straight back into the same pressure.
@@ -363,40 +360,17 @@ public enum LocalInstall {
         private func waiting(_ at: Date, _ count: Int) -> Bool { now() < at + Cache.backoff(count) }
         func forgetFailures() { lock.withLock { failure = nil; cleanupFailure = nil } }
 
-        private var uses = 0
-        private var dropped = false  // MEM-01: the 4B was let go for idleness (APP-02: or failed to load); the next request loads it again
+        private var dropped = false  // the 4B was let go for low memory (APP-02: or failed to load); the next request loads it again
         /// M2 item 3: bumped when a 4B load starts, when the 4B is let go and when every model is. A 4B load that ends
         /// under an older generation neither attaches nor reports, so a late callback cannot overwrite a newer state.
         private var generation = 0
-
-        /// MEM-01: every load request restarts the idle clock. When it runs out with no request since, the clean-up
-        /// model goes first (recognition stays); after one more idle period everything is released.
-        private func armIdle(_ seconds: Double, after delay: Double? = nil) {
-            guard seconds > 0 else { return }
-            let use = lock.withLock { uses += 1; return uses }
-            DispatchQueue.global().asyncAfter(deadline: .now() + (delay ?? seconds)) { [weak self] in
-                guard let self, let models = self.lock.withLock({ self.uses == use ? self.loaded?.models : nil }) else { return }
-                // MEM-01: a recording longer than the idle time is still in use; wait out the rest after its last use
-                if let wait = Cache.idleWait(idle: models.idleSeconds, after: seconds) { self.armIdle(seconds, after: wait); return }
-                self.shed(.released)
-                self.armIdle(seconds)  // after the 4B, the rest; with everything gone the timer finds nothing
-            }
-        }
-
-        /// MEM-01: nil when the models have been idle `after` seconds (release now), else how long to wait still.
-        static func idleWait(idle: TimeInterval, after seconds: Double) -> Double? { idle >= seconds ? nil : seconds - idle }
 
         func models(folder: URL, asr: String, cleanup: Bool) throws -> LocalModels {
             let before = lock.withLock { loaded?.models }
             let models = try load(folder: folder, asr: asr, cleanup: cleanup)
             if before !== models { LocalEngines.noteMemory("load_asr") }
-            armIdle(0)
             return models
         }
-
-        /// M3: the recent gaps between dictations; nil (tests, no app group) keeps none.
-        var gaps: IdleGaps?
-        func dictationEnded() { gaps?.record(now()) }
 
         /// M3, for the memory lines: the models held (the ASR, "+4b" once attached) and the bytes on disk of each
         /// part loaded or loading.
@@ -455,7 +429,7 @@ public enum LocalInstall {
                         LocalEngines.report(.failed(rejected.why))
                     } else if dropped, let f = cleanupFailure, waiting(f.at, f.count) {  // item 3: failed lately; recognition only
                         CoreMLDecoder.trace?("4B retry waits: failed \(f.count)x")
-                    } else if dropped {  // the 4B went for idleness or failed: bring it back after recognition, as on a first load
+                    } else if dropped {  // the 4B went for low memory or failed: bring it back after recognition, as on a first load
                         dropped = false
                         LocalEngines.report(.preparing)
                         cleanupLater(loaded.models, folder: folder)

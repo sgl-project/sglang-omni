@@ -480,17 +480,6 @@ struct NamedSpeech: SpeechEngine {
     #expect(!SpeechSettings.canRetry(.ready(cleanup: true), cleanup: true, phase: .ready))
 }
 
-/// MEM-01: after an idle release the settings page says the models are installed and not loaded, never "missing", and
-/// not "ready" either, whichever load state the last recording left.
-@Test func settingsSayAReleasedModelIsInstalledNotMissing() {
-    for state in [LocalEngines.LoadState.ready(cleanup: false), .ready(cleanup: true)] {
-        #expect(SpeechSettings.text(state, cleanup: true, phase: .released).hasPrefix("Recognition ready; the cleanup model is installed, not loaded"))
-    }
-    #expect(SpeechSettings.text(.notLoaded, cleanup: true, phase: .released).hasPrefix("Installed, not loaded"))
-    #expect(SpeechSettings.text(.notLoaded, cleanup: true, phase: .none) == "Not loaded yet")
-    #expect(LocalSwitchCore.noCleanup(.released) == "4B released while idle")
-}
-
 /// M2: a 4B let go for low memory reads as such on the settings page and in the trace, not as missing or idle.
 @Test func settingsSayTheCleanupModelWentForLowMemory() {
     for state in [LocalEngines.LoadState.ready(cleanup: false), .ready(cleanup: true)] {
@@ -689,27 +678,12 @@ struct NegatedChangeTests {
     #expect(LocalModels.missCause(nil, eos: true) == nil)
 }
 
-/// ENG-018 and APP-01.
-@Test func earlySpacingAndFinalOutcomeLines() {
-    // ENG-018: every 8 s up to 60 s (last at 56), then every 12 s from there
-    let due = { (t: Double) in Double(LiveASRSession.due(Int(t * 16000), every: 8 * 16000, later: 12 * 16000, after: 60 * 16000)) / 16000 }
-    #expect([7.9, 8, 55, 56, 67.9, 68, 80, 81].map(due) == [0, 8, 48, 56, 56, 68, 80, 80], "ENG-018: 8 s grid, then 12 s from 56 s")
-    #expect(LiveASRSession.due(100 * 16000, every: 8 * 16000, later: 0, after: 0) == 96 * 16000, "off: the 8 s grid")
+/// APP-01: one trace line per final clean-up names the rule that refused it, never the text.
+@Test func finalOutcomeLinesNameTheRuleOnly() {
     let user = "<input>ab 504 cd</input>"
     #expect(LocalCleanupModel.outcome(LocalAnswer(text: "xyz", finishReason: "stop"), user: user) == "final clean in=9 out=3 stop=stop")
     #expect(LocalCleanupModel.outcome(.failed("refused: digits changed: 504"), user: user) == "final plain:digits_changed in=9", "APP-01: rule name only")
     #expect(LocalCleanupModel.outcome(.failed("timeout"), user: user) == "final plain:error in=9")
-    let g = LocalModels.gate([12, 0.5, 0.01, 120])
-    #expect(g?.minNewChars == 12 && g?.maxBacklog == 120 && g?.quietSeconds == 0.5)
-    #expect(LocalModels.gate([12, 0.5]) == nil)
-}
-
-/// D: an early transcript is cleaned only after a pause and with enough new text.
-@Test func earlyCleanWaitsForAPauseWithNewText() {
-    let quiet = Array(repeating: Float(0.001), count: 8000)[...], loud = Array(repeating: Float(0.2), count: 8000)[...]
-    #expect(LocalModels.gateDrop(chars: 40, lastCleaned: 10, tail: quiet, minNewChars: 12, quietRMS: 0.01) == nil)
-    #expect(LocalModels.gateDrop(chars: 40, lastCleaned: 10, tail: loud, minNewChars: 12, quietRMS: 0.01) == "no_pause")
-    #expect(LocalModels.gateDrop(chars: 15, lastCleaned: 10, tail: quiet, minNewChars: 12, quietRMS: 0.01) == "little_new")
 }
 
 /// RES-01: the vectorised argmax picks what the scalar loop picked, the first index on ties.
@@ -722,14 +696,6 @@ struct NegatedChangeTests {
         for i in 1..<n where v[i] > v[best] { best = i }
         #expect(v.withUnsafeBufferPointer { CoreMLDecoder.argmax($0.baseAddress!, n) } == best)
     }
-}
-
-/// ENG-008: with a backlog cap, a long stretch spoken without a pause is cleaned once enough text waits.
-@Test func earlyCleanRunsWithoutAPauseOnceTheBacklogIsLong() {
-    let loud = Array(repeating: Float(0.2), count: 8000)[...]
-    #expect(LocalModels.gateDrop(chars: 90, lastCleaned: 10, tail: loud, minNewChars: 12, quietRMS: 0.01, maxBacklog: 60) == nil)
-    #expect(LocalModels.gateDrop(chars: 50, lastCleaned: 10, tail: loud, minNewChars: 12, quietRMS: 0.01, maxBacklog: 60) == "no_pause")
-    #expect(LocalModels.gateDrop(chars: 90, lastCleaned: 10, tail: loud, minNewChars: 12, quietRMS: 0.01) == "no_pause")
 }
 
 /// Section 6: a half-copied package reads "incomplete", not "ready"; a 4B that arrives changes the fingerprint.
@@ -821,37 +787,6 @@ struct NegatedChangeTests {
         #expect(Dictation.insertText("Open the settings page on my phone.", input: "Open the settings page on my phone, um.", keepMeaning: false).0 != nil)
     }
 
-    /// MEM-01 on real models (env VOXT_STAGED, as above): release frees the models, the next load brings them back
-    /// (recognition first, then cleanup). Prints resident memory and reload times for the record.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
-    func releasedModelsLoadAgainOnTheNextRecording() async throws {
-        func rssMB() -> Double {  // phys_footprint: what the iOS memory limit counts, mapped Core ML weights included
-            var info = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
-            _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
-            return Double(info.phys_footprint) / 1_048_576
-        }
-        func waitCleanup() async throws { for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 50_000_000) } }
-        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
-        let cache = LocalInstall.Cache()
-        weak var gone: LocalModels?
-        do {
-            let first = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
-            try await waitCleanup()
-            gone = first
-        }
-        print("MEM loaded_rss_mb", rssMB())
-        cache.release()
-        try await Task.sleep(nanoseconds: 200_000_000)
-        print("MEM released_rss_mb", rssMB())
-        #expect(gone == nil && LocalEngines.cleanupPhase == .released)
-        let t0 = Date()
-        let again = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
-        print("MEM reload_recognition_s", Date().timeIntervalSince(t0))
-        try await waitCleanup()
-        print("MEM reload_cleanup_s", Date().timeIntervalSince(t0), "rss_mb", rssMB())
-        #expect(again.clean != nil)
-    }
-
     /// H2: a version swap to a half-copied 4B or ASR keeps the models in use (the 4B included) and says why; the same
     /// files are not checked again on each recording, and a good package afterwards is taken (real models).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
@@ -922,73 +857,10 @@ struct NegatedChangeTests {
         #expect(LocalEngines.loadState == .notLoaded && LocalEngines.cleanupPhase == .lowMemory)
     }
 
-    /// M2 item 4 on real models: with releaseEncoder on, the encoder goes after each take's final transcript and the
-    /// next take loads it again with the same transcript; the decoder stays. Off (the default), it stays.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
-    func theEncoderGoesAfterATakeOnlyWithItsSwitch() async throws {
-        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
-        let models = try LocalModels(asr: folder.appendingPathComponent("qasr06am"), clean: nil, vocab: folder.appendingPathComponent("q4b.gguf").path)
-        let engine = LocalSpeechEngine(models: models)
-        let tone = (0..<48_000).map { Float(sin(Double($0) * 0.05)) * 0.1 }
-        let input = SpeechInput(recording: Recording(samples: tone), language: nil, terms: [])
-        let first = try? await engine.transcribe(input)
-        #expect(models.queue.sync { models.asr.encoderLoaded }, "off by default")
-        models.releaseEncoder = true
-        let second = try? await engine.transcribe(input)
-        #expect(!models.queue.sync { models.asr.encoderLoaded })
-        let third = try? await engine.transcribe(input)
-        #expect(!models.queue.sync { models.asr.encoderLoaded })
-        #expect(first == second && second == third, "the reloaded encoder gives the same transcript")
-    }
-
-    @Test func idleReleaseWaitsForTheLastUse() {
-        // MEM-01: 30 s idle release; a 45 s recording touched 5 s ago keeps its models 25 s more, one idle 30 s goes.
-        #expect(LocalInstall.Cache.idleWait(idle: 5, after: 30) == 25)
-        #expect(LocalInstall.Cache.idleWait(idle: 30, after: 30) == nil)
-        #expect(LocalInstall.Cache.idleWait(idle: 31.5, after: 30) == nil)
-    }
 }
 
 @Test func aMissingCleanupModelFallsBackToRecognitionByDefault() {
     #expect(LocalInstall.recognizeWhenCleanupMissing)
-}
-
-/// ENG-015 D2: the early pass fires when the speaker pauses after new speech; the interval stays as a ceiling.
-@Test func earlyPassFiresOnPauseWithTheIntervalAsCeiling() {
-    let sr = 16000.0
-    func speech(_ s: Double) -> [Float] { (0..<Int(s * sr)).map { Float(0.1 * sin(Double($0) * 0.2)) } }
-    func quiet(_ s: Double) -> [Float] { [Float](repeating: 0.001, count: Int(s * sr)) }
-    let every = 4 * 16000, pause = Int(0.4 * sr)
-    let t = { (x: [Float], last: Int, pause: Int) in LiveASRSession.trigger(x, last: last, interval: every, pause: pause, quietRMS: 0.01) }
-
-    // a 2.5 s sentence and a pause: a pass at once, where the 4 s timer alone gives this sentence none
-    let said = speech(2.5) + quiet(0.5)
-    #expect(t(said, 0, pause).map { [$0.at, $0.byPause ? 1 : 0] } == [said.count, 1])
-    #expect(t(speech(2.5) + quiet(0.3), 0, pause) == nil, "a pause shorter than 0.4 s is not one")
-    // no new speech since that pass: more silence never fires again
-    #expect(t(said + quiet(1.5), said.count, pause) == nil)
-    #expect(t(quiet(3), 0, pause) == nil, "silence alone is no new text")
-    // continuous speech: the ceiling still fires every 4 s, counted from the last pass
-    #expect(t(speech(3.9), 0, pause) == nil)
-    #expect(t(speech(4.1), 0, pause).map { [$0.at, $0.byPause ? 1 : 0] } == [every, 0])
-    #expect(t(said + speech(4.2), said.count, pause).map { [$0.at, $0.byPause ? 1 : 0] } == [said.count + every, 0])
-    // finishing (pause 0): the ceiling only, never a pause pass during the take's final
-    #expect(t(said, 0, 0) == nil)
-    #expect(t(speech(4.1), 0, 0)?.at == every)
-
-    #expect(LocalModels.pause([0.4, 0.01, 8])! == (0.4, Float(0.01), 8))
-    #expect(LocalModels.pause([]) == nil && LocalModels.pause([0.4]) == nil, "needs all three numbers")
-}
-
-/// M3: the idle time follows the usual gap (75th percentile): just past the base it holds longer, never under the base,
-/// never past the cap; long gaps let go at the floor; too few gaps keep the base.
-@Test func adaptiveIdleFollowsTheUsualGap() {
-    let f = { (gaps: [Double]) in IdleGaps.seconds(base: 60, gaps: gaps, floor: 20, cap: 300, margin: 30) }
-    #expect(f([80, 80, 80, 80]) == 60, "four gaps are not enough")
-    #expect(f([70, 80, 70, 80, 75]) == 110, "back after about 80 s: hold 80 + 30")
-    #expect(f([5, 10, 10, 10, 10]) == 60, "short gaps never shorten it")
-    #expect(IdleGaps.seconds(base: 60, gaps: [85, 85, 85, 85, 85], floor: 20, cap: 100, margin: 30) == 100, "capped")
-    #expect(f([600, 900, 30, 1200, 700]) == 20, "usually away longer: the floor")
 }
 
 /// M3: the memory line's disk sizes add every file of a package folder, or the one file; nothing loaded names nothing.

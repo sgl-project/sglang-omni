@@ -134,18 +134,6 @@ struct CoreMLInputsTests {
         #endif
     }
 
-    /// D2: with the switch off a prompt that leaves fewer than maxTokens positions is refused; with it on, the
-    /// output shrinks to what is left, down to minOutput.
-    @Test func outputBudgetShrinksOnlyWithTheSwitch() {
-        #expect(CoreMLClean.outputBudget(prompt: 1000, maxTokens: 512, capacity: 2048, fit: false) == 512)
-        #expect(CoreMLClean.outputBudget(prompt: 1078, maxTokens: 512, capacity: 1536, fit: false) == nil)
-        #expect(CoreMLClean.outputBudget(prompt: 1078, maxTokens: 512, capacity: 1536, fit: true) == 458)
-        #expect(CoreMLClean.outputBudget(prompt: 1500, maxTokens: 512, capacity: 1536, fit: true) == nil)
-        #expect(CoreMLClean.outputBudget(prompt: 0, maxTokens: 512, capacity: 1536, fit: true) == nil)
-    }
-
-    /// M4: the edges of the budget. With fit, 64 positions left is the least that still runs (63 is refused); an exact
-    /// fit of prompt + maxTokens keeps the full budget; at KV 1280 a 1100-token prompt runs only with fit.
     /// M5 dual cursor: the early draft is tried first; with its cursor set it drafts two past it when nothing matches.
     @Test func draftPickWithAnEarlyCursor() {
         let early: [Int32] = [1, 2, 3, 4, 5], src: [Int32] = [9, 8, 7]
@@ -158,27 +146,6 @@ struct CoreMLInputsTests {
         p = CoreMLClean.pick(src: src, early: [], hist: [99], k: 4, cursor: 0, earlyCursor: 1)
         #expect(p.toks == [7] && !p.fromEarly)
         #expect(CoreMLClean.pick(src: src, early: early, hist: [2], k: 0, cursor: -1, earlyCursor: -1).toks.isEmpty)
-    }
-
-    @Test func outputBudgetEdges() {
-        let cap = 1536
-        #expect(CoreMLClean.outputBudget(prompt: cap - 63, maxTokens: 512, capacity: cap, fit: true) == nil)
-        #expect(CoreMLClean.outputBudget(prompt: cap - 64, maxTokens: 512, capacity: cap, fit: true) == 64)
-        #expect(CoreMLClean.outputBudget(prompt: cap - 65, maxTokens: 512, capacity: cap, fit: true) == 65)
-        #expect(CoreMLClean.outputBudget(prompt: cap - 512, maxTokens: 512, capacity: cap, fit: false) == 512)
-        #expect(CoreMLClean.outputBudget(prompt: cap - 511, maxTokens: 512, capacity: cap, fit: false) == nil)
-        #expect(CoreMLClean.outputBudget(prompt: cap - 511, maxTokens: 512, capacity: cap, fit: true) == 511)
-        #expect(CoreMLClean.outputBudget(prompt: 1100, maxTokens: 512, capacity: 1280, fit: false) == nil)
-        #expect(CoreMLClean.outputBudget(prompt: 1100, maxTokens: 512, capacity: 1280, fit: true) == 180)
-        #expect(CoreMLClean.outputBudget(prompt: 1217, maxTokens: 512, capacity: 1280, fit: true) == nil)
-    }
-
-    /// D1: verify picks the smallest extra graph that holds the rows, and the full graph when none is configured.
-    @Test func verifyRunsOnTheSmallestGraphThatFits() {
-        let sizes = [32, 8, 16]
-        #expect([1, 8, 9, 16, 17, 32, 33, 64].map { CoreMLDecoder.graph(rows: $0, sizes: sizes, q: 64) } == [8, 8, 16, 16, 32, 32, 64, 64])
-        #expect(CoreMLDecoder.graph(rows: 3, sizes: [], q: 64) == 64)
-        #expect(CoreMLDecoder.graph(rows: 3, sizes: [64, 128], q: 64) == 64)
     }
 
     /// M2: the final-input fingerprint tells two inputs of the same length apart.

@@ -448,20 +448,17 @@ extension SpeechSettings {
             return line
         }
         return switch state {
-        case .notLoaded where phase == .released: L("Installed, not loaded: the models load at the next recording")
         case .notLoaded where phase == .lowMemory: L("Not loaded: the phone was low on memory; the models load at the next recording")
         case .notLoaded: L("Not loaded yet")
         case .loading: wanted ? L("Preparing recognition and cleanup… the first time after an install takes a few minutes")
                               : L("Preparing recognition… the first time after an install takes a few minutes")
-        case .ready where wanted && phase == .released:
-            L("Recognition ready; the cleanup model is installed, not loaded: it loads at the next recording")
         case .ready where wanted && phase == .lowMemory:
             L("Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later")
         case .ready(cleanup: true): L("Recognition and cleanup ready")
         case .ready(cleanup: false) where wanted:
             switch phase {
             case .preparing: L("Recognition ready; preparing cleanup… the first time after an install takes a few minutes")
-            case .ready, .released, .lowMemory: L("Recognition and cleanup ready")
+            case .ready, .lowMemory: L("Recognition and cleanup ready")
             case .failed(let why): L("Recognition only: the cleanup model failed to load") + ". " + PackageProblem(why).message
             case .none: L("Recognition only: the cleanup model is missing or incomplete")
             }
