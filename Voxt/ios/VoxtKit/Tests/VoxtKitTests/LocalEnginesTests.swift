@@ -1007,6 +1007,29 @@ struct NegatedChangeTests {
         #expect(!log.lock.withLock { log.states }.contains(.loading), "reused, not reloaded")
     }
 
+    /// S1 on real models, through the Go core's prompt (main zh) and the release rules: the hold before 改成, the
+    /// excluded value and the closing 可以吗 stay, so the 4B's answer is adopted; a real self-correction still keeps
+    /// only the last value.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func aHoldAndAClosingRequestForApprovalAreKept() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let cache = LocalInstall.Cache()
+        _ = try cache.models(folder: folder, cleanup: true)
+        for _ in 0..<2400 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        let models = try cache.models(folder: folder, cleanup: true)
+        #expect(models.clean != nil)
+        func clean(_ speech: String) async throws -> ProcessResult {
+            let req = ProcessRequest(task: "transcribe", text: speech, mainLanguage: "zh", feature: CoreFeature(cleanup: true), provider: CoreProvider(preset: "custom"))
+            return try await LocalProcessCore(base: VoxtCore(), model: LocalCleanupModel(models: models)).process(req)
+        }
+        for speech in ["先别发，改成 POST，不是 PUT，可以吗？", "先别发，改成POST，不是PUT，可以吗？", "先不要合并，改成 squash，可以吗？"] {
+            let r = try await clean(speech)
+            #expect(r.local?.source == "adopted" && r.text.hasPrefix("先") && r.text.hasSuffix("可以吗？"), "\(speech) -> \(r)")
+        }
+        let fixed = try await clean("明天下午三点，不，改成四点，会议室 B。")
+        #expect(fixed.local?.source == "adopted" && !fixed.text.contains("三") && !fixed.text.contains("3"), "\(fixed)")
+    }
+
 }
 
 #endif

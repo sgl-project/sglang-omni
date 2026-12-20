@@ -159,6 +159,9 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	answers := make([]string, 0, len(parts))
 	for i, p := range parts {
 		out := appendRules(p.Output, req.Feature.Prompt)
+		if local {
+			out.System = localZhRules.Replace(out.System)
+		}
 		resp, err := backend.Chat(ctx, llm.Request{
 			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: utf8.RuneCountInString(text),
 		})
