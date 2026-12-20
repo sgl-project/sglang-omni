@@ -232,7 +232,7 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 				return nil, err
 			}
 			if d != nil {
-				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script}, req, rate, pcm, speech, onProgress)
+				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script, ta.Spoken}, req, rate, pcm, speech, onProgress)
 				if err != nil {
 					return nil, err
 				}
