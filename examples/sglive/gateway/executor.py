@@ -282,21 +282,37 @@ def is_command(line: str) -> bool:
 
 # Words a model uses for a control's kind rather than its label, and tags that contain every label on a page.
 GENERIC = set(
-    "the field input box button link text area textarea checkbox dropdown menu first result and".split()
+    "the field input box button link text area textarea checkbox radio dropdown menu first result and".split()
 )
+# Note (Jiaxin Deng): a role word in a name says which kind of control is meant. Dropped as filler, "Call mom checkbox"
+# left "call mom", and a click on the box, which has no text of its own, was moved onto the link "Call mom" beside it.
+BOXES = "input[type=checkbox],input[type=radio],[role=checkbox],[role=radio]"
+KINDS = {
+    "checkbox": "input[type=checkbox],[role=checkbox]",
+    "radio": "input[type=radio],[role=radio]",
+    "link": "a,[role=link]",
+    "button": "button,[role=button],input[type=submit],input[type=button]",
+    "dropdown": "select,[role=combobox],[role=listbox]",
+}
 CONTAINERS = set("html body main form div ul ol li section nav table tbody tr".split())
 NAME_WORD = re.compile(r"[a-z0-9]{3,}|[\u4e00-\u9fff]+")
 CONTROLS = "a,button,input,select,textarea,label,[role=button]"
+# A checkbox or radio without a label of its own is named by the row it stands in.
+ROW_TEXT = (
+    f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
+    "((c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement||{}).innerText||''):'')"
+)
 CONTROL_TEXT = (
     "[c.innerText,c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
-    "c.labels?[...c.labels].map(l=>l.innerText).join(' '):''].filter(Boolean).join(' ')"
+    f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}].filter(Boolean).join(' ')"
 )
 DESCRIBE_JS = (
-    f"([x,y])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
-    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),text:{CONTROL_TEXT}.slice(0,300)}}}}"
+    f"([x,y,kind])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
+    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!e.closest(kind),"
+    f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
 )
 SNAP_JS = (
-    f"([x,y,words,radius])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll('{CONTROLS}')){{"
+    f"([x,y,words,radius,kind])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
     "const r=c.getBoundingClientRect();if(!r.width||!r.height)continue;"
     f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
     "if(!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
@@ -311,6 +327,12 @@ SNAP_RADIUS_PX = 80
 
 def name_words(name: str) -> list[str]:
     return [word for word in NAME_WORD.findall(name.lower()) if word not in GENERIC]
+
+
+def name_kind(name: str) -> str:
+    """The selector of the kind of control a name asks for, from its last role word; empty when it names none."""
+    kinds = [KINDS[word] for word in NAME_WORD.findall(name.lower()) if word in KINDS]
+    return kinds[-1] if kinds else ""
 
 
 def hits_named(words: list[str], target: dict | None) -> bool:
@@ -735,11 +757,21 @@ class Executor:
         words = name_words(action.get("element", ""))
         if not words:
             return
+        kind = name_kind(action["element"])
         x, y = self.pixel(action)
         try:
-            if hits_named(words, await self.page.evaluate(DESCRIBE_JS, [x, y])):
+            target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
+            named = hits_named(words, target)
+            if named and (target is None or target["kind"]):
                 return
-            centre = await self.page.evaluate(SNAP_JS, [x, y, words, SNAP_RADIUS_PX])
+            centre = await self.page.evaluate(
+                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
+            )
+            # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
+            if centre is None and kind and not named:
+                centre = await self.page.evaluate(
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                )
         except PlaywrightError:
             return
         if centre:

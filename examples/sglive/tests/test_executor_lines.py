@@ -162,3 +162,82 @@ def test_snap_prefers_the_exact_name_to_a_nearer_longer_one() -> None:
             return label
 
     assert asyncio.run(run()) == "Save"
+
+
+ROWS = (
+    "<ul>"
+    + "".join(
+        f'<li><input type="checkbox" id="{key}"> <a href="#{key}">{name}</a></li>'
+        for key, name in (
+            ("milk", "Buy milk"),
+            ("mom", "Call mom"),
+            ("rent", "Pay rent"),
+        )
+    )
+    + '</ul><a id="save" href="#saved" style="position:fixed;left:400px;top:300px">Save</a>'
+)
+
+
+def snapped(html: str, action: dict) -> str:
+    """Where the click lands after snap: the id of the element there, with the tag before it."""
+
+    async def run() -> str:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=executor.VIEWPORT)
+            await page.set_content(html)
+            runner = Executor("", "local", Tabs([page]), None, None)
+            box = await page.locator("#mom").bounding_box()
+            width, height = runner.image_size
+            action.update(
+                x=round(
+                    (box["x"] + box["width"] / 2 + action.pop("dx")) * 1000 / width
+                ),
+                y=round(
+                    (box["y"] + box["height"] / 2 + action.pop("dy")) * 1000 / height
+                ),
+            )
+            await runner.snap(action)
+            found = await page.evaluate(
+                "([x,y])=>{const e=document.elementFromPoint(x,y);return e.tagName.toLowerCase()+' '+(e.id||e.hash)}",
+                list(runner.pixel(action)),
+            )
+            await browser.close()
+            return found
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "name,dx,dy,found",
+    [
+        # The box carries no text of its own; its name is the link beside it.
+        ("Call mom checkbox", 0, 0, "input mom"),
+        # deepseek-flash wrote this box 9 px low, on the li: the click belongs on the box, not on the link.
+        ("Call mom checkbox", 1, 9, "input mom"),
+        ("Call mom link", 0, 0, "a #mom"),
+        ("Pay rent checkbox", 0, 0, "input rent"),
+    ],
+)
+def test_a_role_word_in_the_name_picks_the_kind_of_control(
+    name: str, dx: int, dy: int, found: str
+) -> None:
+    action = {"action": "click", "element": name, "dx": dx, "dy": dy}
+    assert snapped(ROWS, action) == found
+
+
+def test_a_role_word_no_control_answers_to_does_not_move_the_click() -> None:
+    # "Save" is drawn as a button and written as a link: the click on it stays.
+    html = ROWS.replace('id="mom"', 'id="other"').replace('id="save"', 'id="mom"')
+    action = {"action": "click", "element": "Save button", "dx": 0, "dy": 0}
+    assert snapped(html, action) == "a mom"
+
+
+def test_role_words_name_a_kind() -> None:
+    assert executor.name_kind("Call mom checkbox") == executor.KINDS["checkbox"]
+    assert executor.name_kind("Pricing link") == executor.KINDS["link"]
+    assert executor.name_kind("Call mom") == ""
+    assert executor.name_words("Dark mode radio") == ["dark", "mode"]
