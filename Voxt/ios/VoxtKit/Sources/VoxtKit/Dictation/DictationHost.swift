@@ -552,7 +552,7 @@ public final class DictationHost: ObservableObject {
             if !state.result.isEmpty && loggedPublish != state.resultID {
                 loggedPublish = state.resultID
                 // MEAS-05: the source of this answer; "unknown" off the local path
-                eventStream?.append("published", id: state.resultID, ["chars": state.result.count, "sha": EventStream.sha(state.result), "command": state.command,
+                eventStream?.append("published", id: state.resultID, ["chars": state.result.count, "command": state.command,
                                                                       "source": resultLocal?.source ?? "unknown", "skip": resultLocal?.skip?.logKey ?? NSNull(),
                                                                       "for": state.resultFor ?? NSNull()])
             }

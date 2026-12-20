@@ -527,8 +527,8 @@ import Testing
         #expect(kinds.filter { $0 == "published/1" }.count == 1, "one publish line per answer, not one per beat: \(kinds)")
         #expect(kinds.contains("cleared/1") && lines.first { $0["e"] as? String == "cleared" }?["reason"] as? String == "acknowledged", "\(kinds)")
         #expect(lines.allSatisfy { $0["t"] is Double })
-        // D7: the hash of the published answer is what the test host must see inserted (SHA-256 of "done", 16 hex).
-        #expect(lines.first { $0["e"] as? String == "published" }?["sha"] as? String == "a4c3ed04a95a3da1", "\(lines)")
+        // no text and no hash of it: a short answer's hash is as good as its text
+        #expect(lines.allSatisfy { $0["sha"] == nil }, "\(lines)")
         // D7: each start command logs when the app took it and in which state; the answer names its command.
         let started = lines.filter { $0["e"] as? String == "work_started" }
         #expect(started.contains { $0["id"] as? Int == 1 && $0["app_state"] as? String == "background" }, "\(lines)")

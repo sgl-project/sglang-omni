@@ -1,19 +1,13 @@
-import CryptoKit
 import Foundation
 
 /// E2: one process's timeline, one JSON object per line, appended and never rewritten, so the app and the keyboard
-/// each keep their own file and a script merges them by result id afterwards. Ids, kinds, lengths and times only.
+/// each keep their own file and a script merges them by request id afterwards. Ids, kinds, counts and times only:
+/// never text, audio, a field's contents or an app's name, nor a hash of any of them.
 public struct EventStream: Sendable {
     public let url: URL
     /// Names this stream's process run, so a merge can tell two launches apart under one result id.
     public let session: String
     public init(url: URL, session: String = String(UUID().uuidString.prefix(8))) { self.url = url; self.session = session }
-
-    /// SHA-256 prefix of a text, as the test host logs it (App/Host/HostDiff.swift), so D7 can match the answer the app
-    /// published with the text the host received without either file holding the text.
-    public static func sha(_ text: String) -> String {
-        String(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))
-    }
 
     public func append(_ kind: String, id: Int, _ fields: [String: Any] = [:], at: Date = Date()) {
         var o = fields
