@@ -14,7 +14,20 @@ import yaml
 WorkflowMapping = Mapping[str, object]
 
 WORKFLOWS_DIRECTORY = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+WORKFLOW_POLICY_PATH = (
+    Path(__file__).resolve().parents[3] / ".github" / "workflow-policy.yaml"
+)
 NON_PR_EVENTS = frozenset({"workflow_dispatch", "schedule"})
+UNRESTRICTED_WORKFLOW_EVENTS = frozenset(
+    {
+        "issue_comment",
+        "push",
+        "release",
+        "schedule",
+        "workflow_call",
+        "workflow_dispatch",
+    }
+)
 REQUIRED_PULL_REQUEST_TYPES = frozenset({"opened", "synchronize", "reopened"})
 VALID_CONCURRENCY_QUEUES = frozenset({"single", "max"})
 LOCAL_WORKFLOW_PREFIX = "./.github/workflows/"
@@ -654,6 +667,111 @@ def find_concurrency_queue_regressions(
         else:
             pass
     return regressions
+
+
+def read_workflow_policy(path: Path = WORKFLOW_POLICY_PATH) -> Mapping[str, object]:
+    loaded = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    if isinstance(loaded, Mapping):
+        return loaded
+    else:
+        raise TypeError(f"Unsupported workflow policy definition: {loaded!r}")
+
+
+def find_workflow_policy_regressions(
+    workflows: Mapping[str, WorkflowMapping],
+    policy: Mapping[str, object],
+) -> list[str]:
+    """Compare policy-restricted workflow triggers against workflow-policy.yaml."""
+    actual_restricted: dict[str, set[str]] = {}
+    for filename, workflow in workflows.items():
+        restricted = read_workflow_events(workflow) - UNRESTRICTED_WORKFLOW_EVENTS
+        if restricted:
+            actual_restricted[filename] = restricted
+        else:
+            pass
+
+    issues: list[str] = []
+    listed_workflows = set(policy)
+    stale_workflows = sorted(listed_workflows - set(actual_restricted))
+    for filename in stale_workflows:
+        issues.append(
+            f"{filename} has no restricted events and must be removed from workflow-policy.yaml"
+        )
+
+    missing_workflows = sorted(set(actual_restricted) - listed_workflows)
+    for filename in missing_workflows:
+        events = sorted(actual_restricted[filename])
+        issues.append(
+            f"{filename} declares restricted events {events} missing from workflow-policy.yaml"
+        )
+
+    for filename in sorted(set(actual_restricted) & listed_workflows):
+        raw_events = policy[filename]
+        if not isinstance(raw_events, list) or not raw_events:
+            issues.append(
+                f"{filename} policy entry must be a non-empty list, got {raw_events!r}"
+            )
+            continue
+        else:
+            pass
+        listed_events = {str(event) for event in raw_events}
+        unlisted = sorted(actual_restricted[filename] - listed_events)
+        stale_events = sorted(listed_events - actual_restricted[filename])
+        if unlisted:
+            issues.append(f"{filename} declares unlisted restricted events: {unlisted}")
+        else:
+            pass
+        if stale_events:
+            issues.append(
+                f"{filename} has stale or unrestricted events in workflow-policy.yaml: {stale_events}"
+            )
+        else:
+            pass
+
+    return sorted(issues)
+
+
+def test_workflow_policy_matches_restricted_workflow_triggers() -> None:
+    issues = find_workflow_policy_regressions(WORKFLOWS, read_workflow_policy())
+    assert not issues, f"Workflow policy regressions: {issues}"
+
+
+def test_workflow_policy_guard_is_bidirectional_and_ignores_unrestricted_workflows() -> (
+    None
+):
+    synthetic_workflows: dict[str, WorkflowMapping] = {
+        "harmless-unlisted.yaml": {
+            "on": [
+                "issue_comment",
+                "push",
+                "release",
+                "schedule",
+                "workflow_call",
+                "workflow_dispatch",
+            ]
+        },
+        "harmless-listed.yaml": {"on": ["workflow_dispatch"]},
+        "pr-ok.yaml": {"on": {"pull_request": {}, "workflow_dispatch": {}}},
+        "pr-new.yaml": {"on": ["pull_request_target", "pull_request_review"]},
+        "pr-drift.yaml": {"on": ["pull_request", "workflow_run"]},
+        "pr-null.yaml": {"on": ["pull_request"]},
+    }
+    synthetic_policy: dict[str, object] = {
+        "pr-ok.yaml": ["pull_request"],
+        "pr-drift.yaml": ["pull_request", "merge_group"],
+        "pr-null.yaml": None,
+        "deleted.yaml": ["pull_request_target"],
+        "harmless-listed.yaml": [],
+    }
+
+    assert find_workflow_policy_regressions(synthetic_workflows, synthetic_policy) == [
+        "deleted.yaml has no restricted events and must be removed from workflow-policy.yaml",
+        "harmless-listed.yaml has no restricted events and must be removed from workflow-policy.yaml",
+        "pr-drift.yaml declares unlisted restricted events: ['workflow_run']",
+        "pr-drift.yaml has stale or unrestricted events in workflow-policy.yaml: ['merge_group']",
+        "pr-new.yaml declares restricted events ['pull_request_review', 'pull_request_target'] missing from workflow-policy.yaml",
+        "pr-null.yaml policy entry must be a non-empty list, got None",
+    ]
 
 
 def test_lint_runs_on_all_pull_requests() -> None:
