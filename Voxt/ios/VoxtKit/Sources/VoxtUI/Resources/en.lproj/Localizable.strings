@@ -181,3 +181,5 @@
 "Check the models again" = "Check the models again";
 "Prepare now" = "Prepare now";
 "New model files were not used: %@ Voxt keeps the models it has." = "New model files were not used: %@ Voxt keeps the models it has.";
+"Restoring the cleanup" = "Restoring the cleanup";
+"Recognition only: the cleanup was still coming back." = "Recognition only: the cleanup was still coming back.";

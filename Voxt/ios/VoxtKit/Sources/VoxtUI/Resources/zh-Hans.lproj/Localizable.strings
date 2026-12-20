@@ -181,3 +181,5 @@
 "Check the models again" = "重新检查模型";
 "Prepare now" = "立即准备";
 "New model files were not used: %@ Voxt keeps the models it has." = "新的模型文件没有启用：%@ Voxt 继续使用现有模型。";
+"Restoring the cleanup" = "正在恢复润色";
+"Recognition only: the cleanup was still coming back." = "仅识别结果：润色还在恢复。";

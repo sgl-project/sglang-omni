@@ -104,6 +104,7 @@ extension CleanupSkip {
         case .notLoaded: L("Recognition only: the cleanup model was not loaded.")
         case .held(.lowPower): L("Recognition only: cleanup waits while Low Power Mode is on.")
         case .held(.hot): L("Recognition only: cleanup waits while the iPhone is hot.")
+        case .restoring: L("Recognition only: the cleanup was still coming back.")
         case .cut: L("Kept your wording: the cleanup took too long.")
         case .failed: L("Kept your wording: the cleanup failed.")
         case .refused(.number): L("Kept your wording: a number changed.")

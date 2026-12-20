@@ -144,6 +144,8 @@ public enum CleanupSkip: Codable, Equatable, Sendable {
     case held(LocalEngines.Strain)
     /// A release rule refused the clean-up; the recognised wording was kept.
     case refused(Guard)
+    /// P0 LOAD: the 4B was coming back after a release and was not ready within the take's wait: recognition only.
+    case restoring
     /// The clean-up stopped at its limit before it finished.
     case cut
     /// The clean-up failed or gave nothing usable.
@@ -159,6 +161,7 @@ extension CleanupSkip {
         switch self {
         case .notLoaded: "notLoaded"
         case .held(let s): "held:\(s.rawValue)"
+        case .restoring: "restoring"
         case .refused(let g): "refused:\(g.rawValue)"
         case .cut: "cut"
         case .failed: "failed"

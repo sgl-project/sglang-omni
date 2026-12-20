@@ -259,7 +259,7 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
         defer { LocalEngines.factory = nil }
         for state in [LocalReadiness.Model.loading, .released(.memory), .failed("x", retryAt: nil)] {
-            LocalEngines.update { $0.cleanup = state }
+            LocalEngines.update { $0.cleanup = state; $0.cleanupWasReady = false }
             let out = try await LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) }).process(try request())
             #expect(model.count.value == 0 && out.local?.source == "not_attached" && out.local?.skip == .notLoaded, "\(state)")
         }
@@ -387,7 +387,7 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
     /// P0-D: cleanup chosen while the 4B is still loading types what was recognised and says so, not "cleanup off".
     @Test func cleanupChosenWhileThe4BLoadsSaysItIsStillLoading() async throws {
         LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
-        LocalEngines.update { $0.cleanup = .loading }
+        LocalEngines.update { $0.cleanup = .loading; $0.cleanupWasReady = false }
         defer { LocalEngines.factory = nil; LocalEngines.update { $0.cleanup = .released(.idle) } }
         let core = RoutingCore()
         _ = try await LocalSwitchCore(base: core, settings: { self.settings(.local) }).process(try request())
@@ -844,6 +844,31 @@ struct NegatedChangeTests {
         #expect(LocalEngines.readiness.asr == .released(.memory) && LocalEngines.readiness.cleanup == .released(.memory))
     }
 
+    /// P0 LOAD on real models: after a memory release (and its backoff) the next load brings the 4B back warm while
+    /// readiness says it is restoring. Prints each release-to-ready time and their median.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func the4BComesBackWarmAfterARelease() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let cache = LocalInstall.Cache()
+        let models = try cache.models(folder: folder, cleanup: true)
+        for _ in 0..<2400 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.cleanup == .ready)
+        var seconds: [Double] = []
+        for _ in 0..<5 {
+            cache.shed()
+            #expect(try cache.models(folder: folder, cleanup: true) === models)
+            #expect(LocalEngines.readiness.cleanup == .released(.memory), "the backoff holds")
+            cache.forgetFailures()  // past the backoff
+            let t0 = Date()
+            #expect(try cache.models(folder: folder, cleanup: true) === models)
+            #expect(LocalEngines.readiness.restoringCleanup)
+            for _ in 0..<6000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 10_000_000) }
+            seconds.append(Date().timeIntervalSince(t0))
+            #expect(LocalEngines.readiness.cleanup == .ready && models.clean != nil)
+        }
+        print("STAGED restore_s", seconds.map { String(format: "%.2f", $0) }, "median", String(format: "%.2f", seconds.sorted()[2]))
+    }
+
 }
 
 #endif
@@ -943,5 +968,92 @@ extension LocalEnginesTests {
         UILanguage.current = "zh-Hans"
         #expect(SessionProblem.cleanupSkipped(.notLoaded).message == "仅识别结果：整理模型未加载。")
         #expect(SessionProblem.cleanupSkipped(.cut).message == "保留了原话：整理超时。")
+    }
+}
+
+extension LocalEnginesTests {
+    /// The readiness a memory warning and the next press leave: the 4B was ready, was let go, and loads back.
+    func restoring() {
+        LocalEngines.update { $0.cleanup = .ready }
+        LocalEngines.update { $0.cleanup = .released(.memory) }
+        LocalEngines.update { $0.cleanup = .loading }
+    }
+
+    func resetCleanup() { LocalEngines.update { $0.cleanup = .released(.idle); $0.cleanupWasReady = false } }
+
+    /// P0 LOAD: the readiness says when the 4B comes back after a release, and the settings stage names it; a first
+    /// load and a load of newly installed files are not a restore.
+    @Test func theReadinessSaysWhenThe4BComesBack() {
+        let previous = UILanguage.current
+        defer { resetCleanup(); UILanguage.current = previous }
+        resetCleanup()
+        LocalEngines.update { $0.cleanup = .loading }
+        #expect(!LocalEngines.readiness.restoringCleanup, "a first load")
+        restoring()
+        #expect(LocalEngines.readiness.restoringCleanup)
+        var r = LocalEngines.readiness
+        r.asr = .ready
+        UILanguage.current = "zh-Hans"
+        #expect(SpeechSettings.stage(r) == .init(step: 3, text: "正在恢复润色", fraction: nil))
+        #expect(SessionProblem.cleanupSkipped(.restoring).message == "仅识别结果：润色还在恢复。")
+        LocalEngines.update { $0.cleanup = .installing(0.5) }
+        LocalEngines.update { $0.cleanup = .loading }
+        #expect(!LocalEngines.readiness.restoringCleanup, "new files")
+    }
+
+    /// P0 LOAD: a take that chose the 4B while it comes back waits for it at its clean-up and goes on as soon as it is
+    /// ready, well before the wait's limit.
+    @Test func aTakeWaitsForThe4BComingBack() async throws {
+        let model = CountingModel(), wait = LocalEngines.restoreWait
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
+        LocalEngines.restoreWait = .seconds(30)
+        defer { LocalEngines.factory = nil; LocalEngines.restoreWait = wait; resetCleanup() }
+        restoring()
+        let core = RoutingCore(), request = try request()
+        let take = Task { try await LocalSwitchCore(base: core, settings: { self.settings(.local) }).process(request) }
+        for _ in 0..<100 where core.calls.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(model.count.value == 0 && core.calls == ["prepare"], "the clean-up waits for the 4B")
+        let t0 = ContinuousClock.now
+        LocalEngines.update { $0.cleanup = .ready }
+        let out = try await take.value
+        #expect(ContinuousClock.now - t0 < .seconds(5), "no fixed wait")
+        #expect(model.count.value == 1 && out.local?.source == "adopted" && out.local?.skip == nil)
+        #expect(core.calls == ["prepare", "finalize"])
+    }
+
+    /// P0 LOAD: a 4B not back within the wait: the take keeps the whole transcript, says why, sends nothing to a server,
+    /// and the 4B arriving afterwards cleans or types nothing more.
+    @Test func aTakeWhose4BIsNotBackInTimeIsTypedAsRecognised() async throws {
+        let model = CountingModel(), wait = LocalEngines.restoreWait
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
+        LocalEngines.restoreWait = .milliseconds(200)
+        defer { LocalEngines.factory = nil; LocalEngines.restoreWait = wait; resetCleanup() }
+        restoring()
+        let core = RoutingCore(), t0 = ContinuousClock.now
+        let out = try await LocalSwitchCore(base: core, settings: { self.settings(.local) }).process(try request())
+        #expect(ContinuousClock.now - t0 >= .milliseconds(200))
+        #expect(out.local?.source == "not_attached" && out.local?.skip == .restoring && model.count.value == 0)
+        #expect(core.calls == ["prepare", "finalize"] && core.answers.first?.first?.error == "4B still restoring")
+        LocalEngines.update { $0.cleanup = .ready }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(model.count.value == 0 && core.calls.count == 2, "nothing later")
+    }
+
+    /// P0 LOAD: only a restore is waited for. A first load, recognition only chosen at the press, and a 4B the memory
+    /// backoff keeps out (let go, no load) go on at once.
+    @Test func onlyARestoreIsWaitedFor() async throws {
+        let wait = LocalEngines.restoreWait
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: CountingModel()) }
+        LocalEngines.restoreWait = .seconds(30)
+        defer { LocalEngines.factory = nil; LocalEngines.restoreWait = wait; resetCleanup() }
+        let cases: [(LocalReadiness.Model, Bool, Bool)] = [(.loading, false, true), (.loading, true, false), (.released(.memory), true, true)]
+        for (state, wasReady, chosen) in cases {
+            LocalEngines.update { $0.cleanup = state; $0.cleanupWasReady = wasReady }
+            let t0 = ContinuousClock.now
+            let out = try await LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local, cleanup: chosen) }).process(try request())
+            #expect(ContinuousClock.now - t0 < .seconds(5), "\(state) \(wasReady) \(chosen)")
+            #expect(out.local?.skip == (chosen ? .notLoaded : nil))
+        }
     }
 }

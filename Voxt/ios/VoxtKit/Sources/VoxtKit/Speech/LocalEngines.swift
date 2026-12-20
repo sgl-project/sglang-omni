@@ -42,15 +42,45 @@ public enum LocalEngines {
     public static func update(_ change: (inout LocalReadiness) -> Void) { update(load: nil, change) }
 
     private static func update(load: Int?, _ change: (inout LocalReadiness) -> Void) {
-        let changed = stateLock.withLock { () -> LocalReadiness? in
-            if let load, load != started { return nil }
+        let (changed, woken) = stateLock.withLock { () -> (LocalReadiness?, [CheckedContinuation<Void, Never>]) in
+            if let load, load != started { return (nil, []) }
             var next = current
             change(&next)
-            guard next != current else { return nil }
+            if next.cleanup == .ready { next.cleanupWasReady = true }
+            if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
+            guard next != current else { return (nil, []) }
             current = next
-            return next
+            guard next.cleanup != .loading else { return (next, []) }
+            defer { cleanupWaiters = [:] }
+            return (next, Array(cleanupWaiters.values))
         }
+        woken.forEach { $0.resume() }
         if let changed { readinessChanged?(changed) }
+    }
+
+    /// P0 LOAD: how long a take that chose the 4B waits, at its first clean-up, for a 4B coming back after a release.
+    nonisolated(unsafe) public static var restoreWait: Duration = .seconds(1)
+    nonisolated(unsafe) private static var cleanupWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    nonisolated(unsafe) private static var waiterIDs = 0
+
+    /// P0 LOAD: waits for the 4B load in flight to end, at most `restoreWait`, only while the 4B is coming back
+    /// (`restoringCleanup`). Starts no load, so the memory backoff holds. True when the 4B is ready.
+    static func cleanupRestored() async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let id = stateLock.withLock { () -> Int? in
+                guard current.restoringCleanup else { return nil }
+                waiterIDs += 1
+                cleanupWaiters[waiterIDs] = c
+                return waiterIDs
+            }
+            guard let id else { return c.resume() }
+            let limit = restoreWait
+            Task {
+                try? await Task.sleep(for: limit)
+                stateLock.withLock { cleanupWaiters.removeValue(forKey: id) }?.resume()
+            }
+        }
+        return readiness.cleanup == .ready
     }
 
     /// Set by the loader (M2): lets go of the 4B, or with no 4B attached or loading, of every model.
@@ -199,6 +229,11 @@ public struct LocalReadiness: Equatable, Sendable {
     public var cleanupWanted: Bool
     /// Why newer model files on disk were refused while the models in use keep working (a bad or half-copied swap).
     public var refusedUpdate: String?
+    /// The 4B was ready before with these files (set by `LocalEngines.update`), so loading it again is a warm reload.
+    public var cleanupWasReady = false
+    /// P0 LOAD: the 4B is loading back after a release. A take that chose it waits up to `LocalEngines.restoreWait`
+    /// at its first clean-up, and the keyboard says "Restoring the cleanup" (the settings stage's text) meanwhile.
+    public var restoringCleanup: Bool { cleanup == .loading && cleanupWasReady }
 
     public init(asr: Model = .released(.idle), cleanup: Model = .released(.idle), cleanupWanted: Bool = true) {
         self.asr = asr
@@ -269,6 +304,23 @@ struct RecognitionOnly: LocalLanguageModel {
     func answer(_ messages: [CoreMessage]) async throws -> LocalAnswer { .failed(why) }
 }
 
+/// P0 LOAD: the clean-up of a take that chose the 4B while it was coming back after a release. The take's first
+/// clean-up waits for that load (`cleanupRestored`); then every part goes to the 4B, or, if it is not back in time,
+/// every part is kept as recognised: the take is typed once, never cleaned later and never sent to a server.
+struct RestoringCleanup: LocalLanguageModel {
+    let model: Task<LocalLanguageModel?, Never>
+
+    init(speech: AppSettings.Speech) {
+        // the loader hands over the 4B attached since this take's load
+        model = Task { await LocalEngines.cleanupRestored() ? try? await LocalEngines.shared(speech).value.cleanup : nil }
+    }
+
+    func answer(_ messages: [CoreMessage]) async throws -> LocalAnswer {
+        guard let model = await model.value else { return .failed("4B still restoring") }
+        return try await model.answer(messages)
+    }
+}
+
 /// The core for an app that may run the local models: while the settings choose engine .local, Dictation's model
 /// call is answered on the device (LocalProcessCore) and nothing goes to a remote language model; otherwise, and for
 /// every other call, base answers as before.
@@ -296,8 +348,13 @@ public struct LocalSwitchCore: CoreService {
         let loaded = try await LocalEngines.shared(s).value
         // the 4B only when the loader says it is ready: an attached model it is letting go or replacing is not used
         let cleanup = LocalEngines.readiness.cleanup
-        let model: LocalLanguageModel = s.localCleanup ? (cleanup == .ready ? loaded.cleanup : nil) ?? RecognitionOnly(why: Self.noCleanup(cleanup)) : RecognitionOnly()
+        let restoring = s.localCleanup && LocalEngines.readiness.restoringCleanup ? RestoringCleanup(speech: s) : nil
+        let model: LocalLanguageModel = s.localCleanup ? restoring ?? (cleanup == .ready ? loaded.cleanup : nil) ?? RecognitionOnly(why: Self.noCleanup(cleanup)) : RecognitionOnly()
         var result = try await LocalProcessCore(base: base, model: model).process(request)
+        if let restoring, result.local?.source != "not_called", await restoring.model.value == nil {
+            result.local?.source = "not_attached"
+            result.local?.skip = .restoring
+        }
         if model is RecognitionOnly {
             let called = result.local?.source != "not_called"  // the core needed no model: nothing was lost
             result.local?.source = s.localCleanup ? "not_attached" : "raw_only"

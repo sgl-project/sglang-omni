@@ -491,7 +491,7 @@ extension SpeechSettings {
         }
         return switch readiness.cleanup {
         case .installing(let fraction): Stage(step: 3, text: L("Preparing the 4B cleanup"), fraction: fraction)
-        case .loading: Stage(step: 3, text: L("Preparing the 4B cleanup"))
+        case .loading: Stage(step: 3, text: readiness.restoringCleanup ? L("Restoring the cleanup") : L("Preparing the 4B cleanup"))
         case .ready: Stage(step: 4, text: L("Ready to use"))
         default: nil
         }
