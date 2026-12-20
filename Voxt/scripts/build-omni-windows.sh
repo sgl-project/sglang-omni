@@ -2,8 +2,9 @@
 # Builds the Omni native runtime for Windows x64 (sglang_omni_mlx/native on MLX's
 # CUDA backend) and stages what Voxt runs of it where mygo ships it:
 # resources/windows-amd64/omni/ becomes <install dir>/omni/ (internal/omni Locate):
-# qwen3_asr_server.exe, its copy silero_vad_server.exe, MLX and the CUDA libraries,
-# headers and MSVC runtime it loads. It needs an NVIDIA GPU and driver to run.
+# the speech recognition servers (qwen3_asr_server.exe, its copy
+# silero_vad_server.exe, whisper, parakeet, sensevoice, cohere, nemotron and moss),
+# MLX and the CUDA libraries, headers and MSVC runtime they load. It needs an NVIDIA GPU and driver to run.
 #
 #   scripts/build-omni-windows.sh            # build and stage it for the installer
 #   scripts/build-omni-windows.sh --out DIR  # stage it in DIR (for VOXTNEW_OMNI_RUNTIME)
@@ -34,13 +35,18 @@ args=(-Output "$(cygpath -w "$WORK/runtime")" -Work "$(cygpath -w "$WORK/work")"
 [[ -n "${CUDNN_DIR:-}" ]] && args+=(-CudnnDir "$(cygpath -w "$CUDNN_DIR")")
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$NATIVE/scripts/build_runtime_windows.ps1")" "${args[@]}"
 
-# Only what Voxt runs: the speech server, its Silero copy (so that Task Manager
-# tells the voice detector from the speech model), and what they load.
+# Only what Voxt runs: the speech servers, Qwen3-ASR's Silero copy (so that Task
+# Manager tells the voice detector from the speech model), and what they load.
 RT="$WORK/runtime"
 rm -rf "$OUT"
 mkdir -p "$OUT/bin"
 cp -f "$RT/bin/qwen3_asr_server.exe" "$OUT/bin/"
 cp -f "$RT/bin/qwen3_asr_server.exe" "$OUT/bin/silero_vad_server.exe"
+servers=(whisper_server parakeet_server sensevoice_server cohere_transcribe_server
+  nemotron_asr_server moss_transcribe_diarize_server)
+for server in "${servers[@]}"; do
+  cp -f "$RT/bin/$server.exe" "$OUT/bin/"
+done
 cp -f "$RT/bin/"*.dll "$OUT/bin/"
 cp -rf "$RT/bin/include" "$OUT/bin/"
 cp -rf "$RT/nvidia" "$OUT/"
@@ -49,5 +55,12 @@ if [[ "$probe" != *"--model-kind must be"* ]]; then
   echo "the staged qwen3_asr_server does not start: $probe" >&2
   exit 1
 fi
+for server in "${servers[@]}"; do
+  probe="$("$OUT/bin/$server.exe" --model-kind none 2>&1 || true)"
+  if [[ "$probe" != *"only --model-kind"* ]]; then
+    echo "the staged $server does not start: $probe" >&2
+    exit 1
+  fi
+done
 du -sh "$OUT" | sed "s|^|staged |"
 echo "VOXTNEW_OMNI_RUNTIME=$OUT"

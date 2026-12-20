@@ -145,11 +145,14 @@ func sameFile(t *testing.T, a, b string) bool {
 	return err == nil && os.SameFile(fa, fb)
 }
 
-// TestRunsOnWindows: Windows offers only what qwen3_asr_server serves.
+// TestRunsOnWindows: Windows offers the speech recognition servers it
+// builds, but for the Whisper checkpoints that need a language hint there.
 func TestRunsOnWindows(t *testing.T) {
 	for id, want := range map[string]bool{
 		models.ASRAccurate: true, models.ASRFast: true, models.VADSilero: true,
-		models.ASRWhisperTurbo: false, models.ASRParakeet: false, models.ASRMoss: false,
+		models.ASRParakeet: true, models.ASRSenseVoice: true, models.ASRCohere: true,
+		models.ASRNemotron: true, models.ASRMoss: true, models.ASRWhisperTurbo: true,
+		models.ASRWhisperLarge: false, models.ASRWhisperSmall: false,
 		"llm.fast": true, // not omni's to say
 	} {
 		if got := Runs(id); got != want {
