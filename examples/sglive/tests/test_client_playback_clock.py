@@ -211,8 +211,19 @@ sandbox.AudioContext = class {
 sendAudio(0.3);
 sendAudio(0.2);
 
+// A spoken stop must silence queued audio without sending a stop back.
+const closedBeforeStop = nextCtx.closed;
+sandbox.AudioContext = FakeAudioContext;
+const stopped = JSON.stringify({ type: "stopped", reason: "voice", gateway_ms: 1, summary: {} });
+activeWs.onmessage({ data: stopped });
+activeWs.onmessage({ data: stopped });
+const closedOnStop = nextCtx.closed;
+sendAudio(0.25);
+
 console.log(JSON.stringify({
   sent,
+  closedBeforeStop,
+  closedOnStop,
   sentAfterNonEsc,
   samples: Array.from(firstBuffer.slice(0, 5)),
   ctx1ClosedAfterNonEsc,
@@ -245,7 +256,9 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertEqual(
             result["samples"], [-1, -1 / 32768, 0, 1 / 32768, 32767 / 32768]
         )
-        self.assertEqual(len(contexts), 4)
+        self.assertEqual(result["closedBeforeStop"], 0)
+        self.assertEqual(result["closedOnStop"], 1)
+        self.assertEqual(len(contexts), 5)
         self.assertEqual(
             result["sent"],
             [{"type": "stop"}, {"type": "stop"}, {"type": "stop"}, {"type": "stop"}],
@@ -266,9 +279,12 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertEqual(contexts[2]["starts"], [0, 0.4, 12.0])
 
         # Cycle 4: after Escape with high stale playAt (13.0), new context starting at 0.03 plays immediately.
-        self.assertEqual(contexts[3]["closed"], 0)
+        self.assertEqual(contexts[3]["closed"], 1)
         self.assertAlmostEqual(contexts[3]["starts"][0], 0.03, places=6)
         self.assertAlmostEqual(contexts[3]["starts"][1], 0.33, places=6)
+
+        self.assertEqual(contexts[4]["starts"], [0])
+        self.assertEqual(contexts[4]["closed"], 0)
 
 
 if __name__ == "__main__":
