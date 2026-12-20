@@ -12,6 +12,8 @@ public struct EventStream: Sendable {
     let marker: URL?
     /// Past this size the file moves to <name>.1 (replacing the older one) and starts again: at most twice this on disk.
     var limit = 2_000_000
+    /// Tests only: runs inside append after the marker check and the rotation, before the file opens.
+    var beforeOpen: (@Sendable () -> Void)?
 
     public init(url: URL, session: String = String(UUID().uuidString.prefix(8)), marker: URL? = nil) {
         self.url = url
@@ -31,14 +33,17 @@ public struct EventStream: Sendable {
         let files = FileManager.default
         if let marker, !files.fileExists(atPath: marker.path) { return }
         if let size = (try? files.attributesOfItem(atPath: url.path))?[.size] as? Int, size + line.count > limit {
-            try? files.removeItem(at: rotated)
-            try? files.moveItem(at: url, to: rotated)
+            rename(url.path, rotated.path)  // one step replaces the older file, so two writers rotating at once lose nothing more
         }
-        if let h = try? FileHandle(forWritingTo: url) {
-            defer { try? h.close() }
-            _ = try? h.seekToEnd(); try? h.write(contentsOf: line)
-        } else {
-            try? line.write(to: url)
+        beforeOpen?()
+        let file = open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)  // O_APPEND: each line lands at the end, never over another writer's
+        guard file >= 0 else { return }
+        _ = line.withUnsafeBytes { write(file, $0.baseAddress, $0.count) }
+        close(file)
+        // The switch went off after the check above: its delete may have run before this line or the rotation, so finish it.
+        if let marker, !files.fileExists(atPath: marker.path) {
+            try? files.removeItem(at: url)
+            try? files.removeItem(at: rotated)
         }
     }
 }

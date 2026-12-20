@@ -109,6 +109,21 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() == ["events-app.jsonl", "events-app.jsonl.1"])
     }
 
+    /// Diagnostics go off while a writer is past the marker check and has rotated its file but not yet opened it: once
+    /// both finish, neither the file nor the rotated one is left.
+    @Test func turningDiagnosticsOffMidAppendLeavesNoFile() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let channel = DictationChannel(directory: dir, name: "voxt.tests.\(UUID().uuidString)")
+        channel.diagnostics = true
+        var stream = try #require(channel.events("app"))
+        stream.limit = 1
+        stream.append("published", id: 1)
+        stream.beforeOpen = { channel.diagnostics = false }
+        stream.append("published", id: 2)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+
     /// A cancelled take is logged on both sides under its request, is never published, and the next take is whole.
     @Test func aCancelAndTheNextTake() async throws {
         let k = await diagnosed()

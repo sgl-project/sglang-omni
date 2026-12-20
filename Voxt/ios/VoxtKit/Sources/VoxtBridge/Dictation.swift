@@ -325,7 +325,8 @@ public final class DictationChannel: @unchecked Sendable {
             if newValue {
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 FileManager.default.createFile(atPath: diagnosticsURL.path, contents: nil)
-            } else {  // off also deletes what was kept: the marker and both processes' files
+            } else {  // off also deletes what was kept: the marker first, so a writer past its check sees it gone afterwards
+                try? FileManager.default.removeItem(at: diagnosticsURL)
                 let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
                 names.filter { $0.hasPrefix("events-") }.forEach { try? FileManager.default.removeItem(at: directory.appendingPathComponent($0)) }
             }
