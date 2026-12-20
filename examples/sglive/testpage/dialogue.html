@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Repeated click test</title>
+<style>
+  body { margin: 0; font: 18px/22px system-ui; }
+  #motion { width: 160px; height: 80px; background: #123; }
+  #panel { position: fixed; inset: 50% auto auto 50%; transform: translate(-50%, -50%);
+           width: 360px; padding: 24px; border: 1px solid #456; text-align: center; }
+</style>
+<div id="motion"></div>
+<div id="panel" role="dialog" aria-label="Directions"></div>
+<script>
+  const scenario = new URLSearchParams(location.search).get("scenario");
+  const lines = ["Leave the station", "Take the footpath", "Pass the fountain", "Cross the bridge", "Enter the garden"];
+  const panel = document.querySelector("#panel");
+  const motion = document.querySelector("#motion");
+  if (new URLSearchParams(location.search).has("shift")) {
+    Object.assign(panel.style, { left: "30%", top: "70%", width: "280px",
+                                padding: "42px 22px", border: "3px solid #888" });
+  }
+  const state = window.state = { advances: 0, misses: 0, hits: [] };
+  panel.textContent = lines[0];
+  document.addEventListener("click", event => {
+    state.hits.push([event.clientX, event.clientY, event.target.id]);
+    if (scenario !== "advance") motion.style.background = motion.style.background === "white" ? "#123" : "white";
+    if (!panel.contains(event.target)) {
+      state.misses++;
+    } else if (scenario !== "frozen") {
+      state.advances++;
+      panel.textContent = lines[state.advances % lines.length];
+      if (scenario === "remove" && state.advances === 4) panel.remove();
+    }
+  });
+</script>
