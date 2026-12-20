@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
@@ -63,6 +63,7 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         attn_backend=backend,
         eager_runner=SimpleNamespace(load_batch=Mock()),
         decode_cuda_graph_runner=graph,
+        init_decode_cuda_graph=Mock(),
     )
     backend.indices_updater_decode = FlashInferIndicesUpdaterDecode(
         model_runner, backend
@@ -111,12 +112,14 @@ def test_host_lengths_preserve_custom_cross_attention_planning(
     updater = SharedUpdater(runner, backend)
     backend.indices_updater_decode = updater
     graph_gate = runner.decode_cuda_graph_runner.can_run_graph
+    capture = runner.init_decode_cuda_graph
     load_batch = runner.eager_runner.load_batch
 
     install_decode_host_lengths(runner, reuse_cross_attention_plan=False)
 
     assert backend.indices_updater_decode is updater
     assert runner.decode_cuda_graph_runner.can_run_graph is graph_gate
+    assert runner.init_decode_cuda_graph is capture
     assert runner.eager_runner.load_batch is load_batch
     assert not hasattr(runner.model, "decode_attention_metadata")
 
@@ -140,6 +143,49 @@ def test_beam_replans_changed_rows_and_tracks_padding(runner: SimpleNamespace) -
     replay(runner, [7, 7], [6, 9])
     assert plan.call_args.kwargs["seq_lens_cpu"].tolist() == [7, 7, 11]
     assert plan.call_args.args[2] == 25
+
+
+def test_recapture_uses_new_graph_for_eligibility_and_replay(
+    runner: SimpleNamespace,
+) -> None:
+    """Reloading weights replaced the runner and left host lengths bound to the old graph."""
+
+    def capture() -> None:
+        graph = Mock(
+            spec=DecodeCudaGraphRunner,
+            is_encoder_decoder=True,
+            attn_backend=runner.attn_backend,
+            buffers=SimpleNamespace(
+                encoder_lens=torch.tensor([3, 6, 7], dtype=torch.int32)
+            ),
+        )
+        graph.can_run_graph.side_effect = lambda batch: not graph.is_encoder_decoder
+        runner.decode_cuda_graph_runner = graph
+
+    runner.init_decode_cuda_graph.side_effect = capture
+    install_decode_host_lengths(runner, reuse_cross_attention_plan=False)
+    plan = runner.attn_backend.indices_updater_decode.call_begin_forward = Mock()
+    replay(runner, [3], [1])
+    batch = SimpleNamespace(batch_size=1, encoder_lens_cpu=[3])
+    for _ in range(2):
+        runner.init_decode_cuda_graph()
+        graph = runner.decode_cuda_graph_runner
+        assert graph.can_run_graph(batch)
+        assert graph.is_encoder_decoder
+        assert not graph.can_run_graph(
+            SimpleNamespace(batch_size=1, encoder_lens_cpu=[0])
+        )
+        for _ in range(VERIFIED_CROSS_PLAN_COUNT):
+            replay(runner, [3], [1])
+        with patch.object(
+            graph.buffers.encoder_lens, "tolist", side_effect=AssertionError
+        ):
+            replay(runner, [3], [1])
+        assert plan.call_args.kwargs["seq_lens_cpu"].tolist() == [3, 6, 7]
+        runner.eager_runner.load_batch(Mock())
+        graph.buffers.encoder_lens[2] = 11
+        replay(runner, [3], [1])
+        assert plan.call_args.kwargs["seq_lens_cpu"].tolist() == [3, 6, 11]
 
 
 def test_warm_replay_does_not_read_back_encoder_lengths(
@@ -170,6 +216,30 @@ def test_stable_requests_can_still_reuse_cross_attention(
     replay(runner, [3], [1])
     assert plan.call_count == 3
     assert plan.call_args.kwargs["seq_lens_cpu"].tolist() == [2, 2, 1]
+
+
+def test_recapture_invalidates_plan_even_when_reusing_buffers(
+    runner: SimpleNamespace,
+) -> None:
+    """The replacement graph needs its own plan even if requests and lengths match."""
+    previous = runner.decode_cuda_graph_runner
+
+    def capture() -> None:
+        runner.decode_cuda_graph_runner = Mock(
+            spec=DecodeCudaGraphRunner,
+            is_encoder_decoder=True,
+            attn_backend=runner.attn_backend,
+            buffers=previous.buffers,
+        )
+
+    runner.init_decode_cuda_graph.side_effect = capture
+    install_decode_host_lengths(runner, reuse_cross_attention_plan=True)
+    plan = runner.attn_backend.indices_updater_decode.call_begin_forward = Mock()
+    replay(runner, [3], [1])
+    runner.init_decode_cuda_graph()
+    replay(runner, [3], [1])
+    assert plan.call_count == 4
+    assert plan.call_args.kwargs["seq_lens_cpu"].tolist() == [3, 4, 5]
 
 
 @pytest.mark.parametrize(

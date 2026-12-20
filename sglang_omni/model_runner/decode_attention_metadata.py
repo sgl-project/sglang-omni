@@ -63,6 +63,10 @@ class DecodeAttentionMetadata:
         self, graph_runner: DecodeCudaGraphRunner, *, reuse_cross_attention_plan: bool
     ) -> None:
         self.reuse_cross_attention_plan = reuse_cross_attention_plan
+        self.bind_graph(graph_runner)
+
+    def bind_graph(self, graph_runner: DecodeCudaGraphRunner) -> None:
+        """Bind the eligibility check and start with fresh plans for this capture."""
         self.graph_runner = graph_runner
         self.upstream_can_run_graph: GraphEligibilityCheck = graph_runner.can_run_graph
         self.graph_encoder_lengths: torch.Tensor = graph_runner.buffers.encoder_lens
@@ -73,6 +77,7 @@ class DecodeAttentionMetadata:
         self.pending: DecodeHostLengths | None = None
         self.cross_plan_key: CrossAttentionPlanKey | None = None
         self.verified_cross_plans = 0
+        graph_runner.can_run_graph = self.can_run_graph
 
     def forget_graph_encoder_lengths(self) -> None:
         """After a write outside graph replays, such as an eager batch load, the next replay reads the buffer back."""
@@ -309,10 +314,31 @@ def install_decode_host_lengths(
         metadata = DecodeAttentionMetadata(
             graph_runner, reuse_cross_attention_plan=reuse_cross_attention_plan
         )
-        attn_backend.indices_updater_decode = DecodeIndicesUpdater(
+        updater = DecodeIndicesUpdater(
             sglang_runner, attn_backend, metadata, graph_indices
         )
-        graph_runner.can_run_graph = metadata.can_run_graph
+        attn_backend.indices_updater_decode = updater
+        capture_decode_graph = sglang_runner.init_decode_cuda_graph
+
+        # note (zhumengzhiren): A weight reload replaces the runner and replay buffers but keeps the FlashInfer updater.
+        def recapture_decode_graph() -> None:
+            metadata.pending = None
+            metadata.cross_plan_key = None
+            metadata.forget_graph_encoder_lengths()
+            capture_decode_graph()
+            captured = sglang_runner.decode_cuda_graph_runner
+            if (
+                isinstance(captured, DecodeCudaGraphRunner)
+                and captured is not metadata.graph_runner
+                and captured.attn_backend is attn_backend
+                and captured.is_encoder_decoder
+                and attn_backend.indices_updater_decode is updater
+            ):
+                metadata.bind_graph(captured)
+            else:
+                pass
+
+        sglang_runner.init_decode_cuda_graph = recapture_decode_graph
         eager_runner = sglang_runner.eager_runner
         eager_load_batch = eager_runner.load_batch
 
