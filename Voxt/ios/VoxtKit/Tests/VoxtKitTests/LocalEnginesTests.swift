@@ -56,6 +56,14 @@ struct NamedSpeech: SpeechEngine {
     func transcribe(_ input: SpeechInput) async throws -> String { name }
 }
 
+/// A factory that acts as the loader: it gives these models and, as LocalInstall's does, says whether the 4B is ready.
+func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: LocalLanguageModel?) -> @Sendable (AppSettings.Speech) throws -> LocalEngines.Loaded {
+    { _ in
+        LocalEngines.update { $0.cleanup = cleanup == nil ? .released(.idle) : .ready }
+        return LocalEngines.Loaded(speech: speech, cleanup: cleanup)
+    }
+}
+
 @Suite(.serialized) struct LocalEnginesTests {
     func settings(_ engine: SpeechEngineKind, cleanup: Bool = true) -> AppSettings {
         var s = AppSettings()
@@ -215,24 +223,81 @@ struct NamedSpeech: SpeechEngine {
         #expect(count.lock.withLock { count.n } == before + 1)
     }
 
-    /// The settings screen shows the load: loading while the factory runs, then ready, or the error.
-    @Test func loadStateFollowsTheLoad() async throws {
-        let gate = DispatchSemaphore(value: 0)
+    /// The settings screen shows the load: the ASR loading while the factory runs, then ready, or what the failure
+    /// leaves (files missing: not installed; a failed load: failed). A load that finds the models ready does not
+    /// blink to loading.
+    @Test func readinessFollowsTheLoad() async throws {
+        let gate = DispatchSemaphore(value: 0), seen = Counter()
+        LocalEngines.update { $0.asr = .released(.idle) }
         LocalEngines.factory = { _ in
             gate.wait()
             return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil)
         }
-        defer { LocalEngines.factory = nil }
+        defer { LocalEngines.factory = nil; LocalEngines.readinessChanged = nil }
         let engine = LocalEngines.speech(settings(.local).speech)
-        for _ in 0..<100 where LocalEngines.loadState != .loading { try await Task.sleep(nanoseconds: 10_000_000) }
-        #expect(LocalEngines.loadState == .loading)
+        for _ in 0..<100 where LocalEngines.readiness.asr != .loading { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(LocalEngines.readiness.asr == .loading)
         gate.signal()
         _ = try await engine.transcribe(SpeechInput(recording: Recording(samples: [0]), language: nil, terms: []))
-        #expect(LocalEngines.loadState == .ready(cleanup: false))  // section 6: no cleanup came with the models
-        LocalEngines.factory = { _ in throw LocalEngineError.unavailable("missing q4b.gguf") }
-        _ = LocalEngines.speech(settings(.local).speech)
-        for _ in 0..<100 where [.ready(cleanup: false), .loading].contains(LocalEngines.loadState) { try await Task.sleep(nanoseconds: 10_000_000) }  // wait past the load, not only its start
-        #expect(LocalEngines.loadState == .failed(LocalEngineError.unavailable("missing q4b.gguf").localizedDescription))
+        #expect(LocalEngines.readiness.asr == .ready)
+        LocalEngines.readinessChanged = { _ in seen.add() }
+        gate.signal()
+        _ = try await LocalEngines.shared(settings(.local).speech).value
+        #expect(seen.value == 0, "a ready ASR stays ready through a load that finds it")
+        for (error, state) in [(LocalEngineError.unavailable("missing q4b.gguf"), LocalReadiness.Model.notInstalled),
+                               (.unavailable("load failed: boom"), .failed(LocalEngineError.unavailable("load failed: boom").localizedDescription, retryAt: nil))] {
+            LocalEngines.factory = { _ in throw error }
+            await #expect(throws: LocalEngineError.self) { try await LocalEngines.shared(settings(.local).speech).value }
+            #expect(LocalEngines.readiness.asr == state)
+        }
+    }
+
+    /// P0 LOAD: a request uses the 4B only when the loader says it is ready. A model the loader is letting go, has
+    /// let go or failed to load is not called, even if the load handed one over, and the result says why.
+    @Test func onlyAReady4BCleansUp() async throws {
+        let model = CountingModel()
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
+        defer { LocalEngines.factory = nil }
+        for state in [LocalReadiness.Model.loading, .released(.memory), .failed("x", retryAt: nil)] {
+            LocalEngines.update { $0.cleanup = state }
+            let out = try await LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) }).process(try request())
+            #expect(model.count.value == 0 && out.local?.source == "not_attached" && out.local?.skip == .notLoaded, "\(state)")
+        }
+        LocalEngines.update { $0.cleanup = .ready }
+        let out = try await LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) }).process(try request())
+        #expect(model.count.value == 1 && out.local?.source == "adopted")
+    }
+
+    /// P0 LOAD: the settings page's prepare entry loads the 4B too while "Recognition only" is chosen, without
+    /// changing the choice; a preload loads it only when chosen.
+    @Test func prepareLoadsThe4BWithoutChangingTheChoice() async throws {
+        final class Asked: @unchecked Sendable { let lock = NSLock(); var cleanup: [Bool] = [] }
+        let asked = Asked()
+        LocalEngines.factory = { s in
+            asked.lock.withLock { asked.cleanup.append(s.localCleanup) }
+            return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil)
+        }
+        defer { LocalEngines.factory = nil }
+        let s = settings(.local, cleanup: false).speech
+        LocalEngines.preload(s)
+        for _ in 0..<100 where asked.lock.withLock({ asked.cleanup.count }) < 1 || LocalEngines.loading { try await Task.sleep(nanoseconds: 10_000_000) }
+        LocalEngines.retry(s)
+        for _ in 0..<100 where asked.lock.withLock({ asked.cleanup.count }) < 2 || LocalEngines.loading { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(asked.lock.withLock { asked.cleanup } == [false, true])
+        #expect(!LocalEngines.readiness.cleanupWanted)
+    }
+
+    /// P0 UI: the app's model follows the loader, so the settings page needs no timer.
+    @MainActor @Test func theAppFollowsTheReadiness() async throws {
+        let m = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
+                         saveDelay: .zero, channel: nil, microphoneAllowed: { true })
+        defer { LocalEngines.readinessChanged = nil }
+        LocalEngines.update { $0.cleanup = .installing(0.25) }
+        for _ in 0..<100 where m.localReadiness.cleanup != .installing(0.25) { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(m.localReadiness.cleanup == .installing(0.25))
+        LocalEngines.update { $0.cleanup = .released(.idle) }
+        for _ in 0..<100 where m.localReadiness.cleanup != .released(.idle) { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(m.localReadiness == LocalEngines.readiness)
     }
 
     /// M2 item 3: two loads interleave (a settings change while the first runs). The older one ends last and fails; the
@@ -253,10 +318,10 @@ struct NamedSpeech: SpeechEngine {
         #expect(entered.value == 2)
         newer.signal()
         _ = try await second.value
-        #expect(LocalEngines.loadState == .loading, "the older load still runs")
+        #expect(LocalEngines.readiness.asr == .ready, "the newer load ended")
         older.signal()
         await #expect(throws: LocalEngineError.self) { try await first.value }
-        #expect(LocalEngines.loadState == .ready(cleanup: false), "the newer load's state stays")
+        #expect(LocalEngines.readiness.asr == .ready, "the newer load's state stays")
     }
 
     /// M2: a memory warning lets go of the models at once when no take runs; during a take it waits for the take's
@@ -264,7 +329,7 @@ struct NamedSpeech: SpeechEngine {
     @Test func aMemoryWarningNeverReleasesUnderATake() async throws {
         let relieved = Counter()
         LocalEngines.relieveMemory = { relieved.add() }
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: CountingModel()) }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: CountingModel())
         defer { LocalEngines.relieveMemory = nil; LocalEngines.factory = nil }
         let core = LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) })
         LocalEngines.memoryWarning(busy: true)
@@ -300,7 +365,7 @@ struct NamedSpeech: SpeechEngine {
     }
 
     @Test func otherEnginesKeepTheRemoteModelCall() async throws {
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: CountingModel()) }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: CountingModel())
         defer { LocalEngines.factory = nil }
         let core = RoutingCore()
         _ = try await LocalSwitchCore(base: core, settings: { self.settings(.onDevice) }).process(try request())
@@ -309,7 +374,7 @@ struct NamedSpeech: SpeechEngine {
 
     @Test func theLocalChoiceCleansUpOnTheDevice() async throws {
         let model = CountingModel()
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: model)
         defer { LocalEngines.factory = nil }
         let core = RoutingCore()
         let out = try await LocalSwitchCore(base: core, settings: { self.settings(.local) }).process(try request())
@@ -322,17 +387,18 @@ struct NamedSpeech: SpeechEngine {
     /// P0-D: cleanup chosen while the 4B is still loading types what was recognised and says so, not "cleanup off".
     @Test func cleanupChosenWhileThe4BLoadsSaysItIsStillLoading() async throws {
         LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
-        LocalEngines.report(.preparing)
-        defer { LocalEngines.factory = nil; LocalEngines.report(.none) }
+        LocalEngines.update { $0.cleanup = .loading }
+        defer { LocalEngines.factory = nil; LocalEngines.update { $0.cleanup = .released(.idle) } }
         let core = RoutingCore()
         _ = try await LocalSwitchCore(base: core, settings: { self.settings(.local) }).process(try request())
         #expect(core.answers.first?.first?.error == "4B still loading", "\(core.answers)")
-        #expect(LocalSwitchCore.noCleanup(.none) == "4B missing" && LocalSwitchCore.noCleanup(.failed("x")).hasPrefix("4B failed"))
+        #expect(LocalSwitchCore.noCleanup(.notInstalled) == "4B missing" && LocalSwitchCore.noCleanup(.failed("x", retryAt: nil)).hasPrefix("4B failed"))
+        #expect(LocalSwitchCore.noCleanup(.released(.memory)) == "4B released: memory")
     }
 
     @Test func cleanupOffRunsNoModelAndKeepsWhatWasRecognised() async throws {
         let model = CountingModel()
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: model)
         defer { LocalEngines.factory = nil }
         let core = RoutingCore()
         _ = try await LocalSwitchCore(base: core, settings: { self.settings(.local, cleanup: false) }).process(try request())
@@ -348,7 +414,7 @@ struct NamedSpeech: SpeechEngine {
             func answer(_ messages: [CoreMessage]) async throws -> LocalAnswer { a }
         }
         func source(_ model: LocalLanguageModel?, cleanup: Bool = true, degraded: Bool = false, noModel: Bool = false) async throws -> LocalOutcome? {
-            LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: model) }
+            LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: model)
             let core = RoutingCore()
             core.degraded = degraded
             core.noModel = noModel
@@ -370,7 +436,7 @@ struct NamedSpeech: SpeechEngine {
 
     /// MEAS-05: the session keeps the last answer's outcome for the host to log, and forgets it with the answer.
     @MainActor @Test func theSessionKeepsTheAnswersOutcome() async throws {
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: CountingModel()) }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: CountingModel())
         defer { LocalEngines.factory = nil }
         let h = Harness()
         var env = SessionEnvironment(core: LocalSwitchCore(base: RoutingCore(), settings: { self.settings(.local) }), recorder: h.recorder, keys: h.keys,
@@ -394,31 +460,39 @@ struct NamedSpeech: SpeechEngine {
     }
 }
 
-/// APP-02: with cleanup chosen, the settings page tells recognition-only-for-now from missing and from both ready.
-@Test func settingsSayWhileCleanupLoadsAfterRecognition() {
-    let ready = LocalEngines.LoadState.ready(cleanup: false)
-    #expect(SpeechSettings.text(ready, cleanup: true, phase: .preparing).hasPrefix("Recognition ready; preparing cleanup"))
-    #expect(SpeechSettings.text(ready, cleanup: true, phase: .ready) == "Recognition and cleanup ready")
-    #expect(SpeechSettings.text(ready, cleanup: true, phase: .none).hasPrefix("Recognition only: the cleanup model is missing"))
-    #expect(SpeechSettings.text(ready, cleanup: false, phase: .preparing) == "Recognition ready")
-}
-
-/// Item 3: a failed load, or a wanted cleanup model that failed, offers Try again; nothing else does.
-@Test func aFailedLoadOffersTryAgain() {
-    #expect(SpeechSettings.canRetry(.failed("x"), cleanup: false, phase: .none))
-    #expect(SpeechSettings.canRetry(.ready(cleanup: false), cleanup: true, phase: .failed("x")))
-    #expect(!SpeechSettings.canRetry(.ready(cleanup: false), cleanup: false, phase: .failed("x")))
-    #expect(!SpeechSettings.canRetry(.loading, cleanup: true, phase: .preparing))
-    #expect(!SpeechSettings.canRetry(.ready(cleanup: true), cleanup: true, phase: .ready))
-}
-
-/// M2: a 4B let go for low memory reads as such on the settings page and in the trace, not as missing or idle.
-@Test func settingsSayTheCleanupModelWentForLowMemory() {
-    for state in [LocalEngines.LoadState.ready(cleanup: false), .ready(cleanup: true)] {
-        #expect(SpeechSettings.text(state, cleanup: true, phase: .lowMemory).hasPrefix("Recognition only: the cleanup model was let go because the phone was low on memory"))
+extension LocalEnginesTests {
+    /// P0 UI: the stage follows the loader: check the files (a bar only when the share is known), prepare recognition,
+    /// prepare the 4B, ready. Nothing under way shows no stage; the models' rows say why.
+    @Test func theSettingsStageFollowsTheReadiness() {
+        typealias R = LocalReadiness
+        let stage = SpeechSettings.stage
+        #expect(stage(R(asr: .installing(0.42), cleanup: .installing(0.42))) == .init(step: 1, text: L("Checking the model files"), fraction: 0.42))
+        #expect(stage(R(asr: .installing(nil), cleanup: .notInstalled)) == .init(step: 1, text: L("Checking the model files"), fraction: nil))
+        #expect(stage(R(asr: .loading, cleanup: .released(.idle)))?.step == 2)
+        #expect(stage(R(asr: .ready, cleanup: .installing(0.5))) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.5))
+        #expect(stage(R(asr: .ready, cleanup: .loading)) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: nil))
+        #expect(stage(R(asr: .ready, cleanup: .ready)) == .init(step: 4, text: L("Ready to use"), fraction: nil))
+        #expect(stage(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == nil)
+        #expect(stage(R(asr: .failed("x", retryAt: nil), cleanup: .loading)) == nil, "the 4B cannot be next while recognition failed")
     }
-    #expect(SpeechSettings.text(.notLoaded, cleanup: true, phase: .lowMemory).hasPrefix("Not loaded: the phone was low on memory"))
-    #expect(LocalSwitchCore.noCleanup(.lowMemory) == "4B released: low memory")
+
+    /// P0 UI: a 4B that is not ready says why it cannot be chosen; the prepare, repair or try-again entry fits the worst
+    /// state and is not offered while something installs or loads, nor when only copying files can help.
+    @Test func theSettingsOfferOneEntryForTheModels() {
+        typealias R = LocalReadiness
+        #expect(SpeechSettings.cleanupDetail(.loading) == L("Not ready: %@", L("Preparing…")))
+        #expect(SpeechSettings.cleanupDetail(.released(.memory)) == L("Not ready: %@", L("Let go: low memory")))
+        #expect(SpeechSettings.cleanupDetail(.ready) == L("Qwen3-4B removes fillers and fixes punctuation, keeping what you said."))
+        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == L("Try again"))
+        #expect(SpeechSettings.action(R(asr: .damaged("incomplete qasr06am"), cleanup: .released(.idle))) == L("Check the models again"))
+        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .released(.idle))) == L("Prepare now"), "recognition only chosen: the 4B can be prepared")
+        #expect(SpeechSettings.action(R(asr: .loading, cleanup: .released(.idle))) == nil)
+        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .installing(nil))) == nil)
+        #expect(SpeechSettings.action(R(asr: .notInstalled, cleanup: .notInstalled)) == nil)
+        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .ready)) == nil)
+        #expect(SpeechSettings.advice(R(asr: .ready, cleanup: .released(.memory))) == L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now."))
+        #expect(SpeechSettings.advice(R(asr: .ready, cleanup: .ready)) == nil)
+    }
 }
 
 /// Item 1: a local model failure reaches the keyboard and the settings page as what to do, in the app's words; the raw
@@ -428,12 +502,13 @@ struct NamedSpeech: SpeechEngine {
     let e = LocalEngineError.unavailable(raw)
     #expect(VoiceSession.problem(speech: e) == .localModels(.incomplete))
     #expect(VoiceSession.problem(core: e) == .localModels(.incomplete))
-    let shown = [SessionProblem.localModels(.incomplete).message, SpeechSettings.text(.failed(e.localizedDescription), cleanup: true),
-                 SpeechSettings.text(.ready(cleanup: false), cleanup: true, phase: .failed("\(e)")),
-                 SpeechSettings.row("qasr06am", raw), SpeechSettings.row("in use", "previous models; the changed package failed: \(e)")]
+    let shown = [SessionProblem.localModels(.incomplete).message,
+                 SpeechSettings.advice(LocalReadiness(asr: .init(problem: e.localizedDescription), cleanup: .released(.idle))) ?? "",
+                 SpeechSettings.advice(LocalReadiness(asr: .ready, cleanup: .init(problem: "\(e)"))) ?? "",
+                 SpeechSettings.describe(.init(problem: raw))]
     for text in shown { #expect(!text.contains("weight.bin") && !text.contains("bytes"), "\(text)") }
     #expect(shown[1].hasPrefix("The models were not copied completely"))
-    #expect(SpeechSettings.row("qasr06am", "ready") == "ready")
+    #expect(LocalReadiness.Model(problem: raw) == .damaged(raw) && LocalReadiness.Model(problem: "missing qasr06am") == .notInstalled)
     let kinds: [PackageProblem] = [.manifestCorrupt, .missing, .incomplete, .versionMismatch, .loadFailed]
     #expect(Set(kinds.map(\.message)).count == kinds.count && Set(kinds.map(\.label)).count == kinds.count, "each kind says something else")
     #expect(PackageProblem("missing coreml-4b-am, q4b.gguf") == .missing)
@@ -469,57 +544,42 @@ func makeCleanupPackage(_ folder: URL) throws {
 
 // In LocalEnginesTests' serialized suite: LocalEngines.factory is global.
 extension LocalEnginesTests {
-    /// D6: with cleanup off a load needs only the chosen ASR, so a folder without the 4B still loads.
-    @Test func recognitionOnlyDoesNotNeedThe4B() throws {
+    /// The parts an install takes: every part that is not ready, the 4B too while recognition only is chosen.
+    @Test func anInstallTakesEveryPartNotReady() throws {
         let dir = scratchDirectory()
         try makeASRPackage(dir.appendingPathComponent("qasr06am"))
-        #expect(LocalInstall.missing(dir, cleanup: false).isEmpty)
-        #expect(LocalInstall.missing(dir, cleanup: true) == ["coreml-4b-am", "q4b.gguf"])
-        #expect(LocalInstall.missing(scratchDirectory(), cleanup: false) == ["qasr06am"])
+        #expect(LocalInstall.missing(dir) == ["coreml-4b-am", "q4b.gguf"])
+        #expect(LocalInstall.missing(scratchDirectory()) == ["qasr06am", "coreml-4b-am", "q4b.gguf"])
     }
 
-    /// M5: the zero-config switch loads recognition only when the 4B is missing; a missing ASR stays an error.
-    @Test func recognitionOnlyWhenTheCleanupModelIsMissing() throws {
+    /// The ASR and the 4B are checked apart: a missing 4B never stops recognition, and says so on its own.
+    @Test func theASRAndThe4BAreCheckedApart() throws {
         let dir = scratchDirectory()
         try makeASRPackage(dir.appendingPathComponent("qasr06am"))
-        #expect(throws: LocalEngineError.unavailable("missing coreml-4b-am, q4b.gguf")) {
-            try LocalInstall.plan(dir, cleanup: true, recognizeOnly: false)
-        }
-        #expect(try LocalInstall.plan(dir, cleanup: true, recognizeOnly: true) == false)
-        #expect(try LocalInstall.plan(dir, cleanup: false, recognizeOnly: true) == false)
-        #expect(throws: LocalEngineError.unavailable("missing qasr06am, coreml-4b-am, q4b.gguf")) {
-            try LocalInstall.plan(scratchDirectory(), cleanup: true, recognizeOnly: true)
-        }
+        #expect(LocalInstall.problem(dir, [LocalInstall.asr]) == nil)
+        #expect(LocalInstall.problem(dir, LocalInstall.cleanParts) == "missing coreml-4b-am, q4b.gguf")
+        #expect(LocalInstall.problem(scratchDirectory(), [LocalInstall.asr]) == "missing qasr06am")
         try makeCleanupPackage(dir)
-        #expect(try LocalInstall.plan(dir, cleanup: true, recognizeOnly: true) == true)
+        #expect(LocalInstall.problem(dir, LocalInstall.cleanParts) == nil)
     }
 
-    /// M5: a failed load leaves the failed state with its reason.
-    @Test func aFailedLoadReportsWhy() async throws {
-        let dir = scratchDirectory()
-        LocalInstall.register(models: dir)
-        defer { LocalEngines.factory = nil; LocalEngines.status = nil }
+    /// P0 LOAD: before anything loads, the files say what each model can be; a missing ASR is an error, never a
+    /// fallback, and a missing 4B leaves the ASR as it was.
+    @Test func registeringSaysWhatTheFilesAllow() async throws {
+        defer { LocalEngines.factory = nil; LocalEngines.prepare = nil }
         var s = AppSettings().speech
         s.engine = .local
         let input = SpeechInput(recording: Recording(samples: [0]), language: nil, terms: [])
-        _ = try? await LocalEngines.speech(s).transcribe(input)
-        #expect(LocalInstall.state == .failed("unavailable(\"missing qasr06am, coreml-4b-am, q4b.gguf\")"))
-    }
-
-    @Test func aMissingPackageIsAnErrorNotAFallback() async throws {
-        let dir = scratchDirectory()
-        try makeASRPackage(dir.appendingPathComponent("qasr06am"))
-        LocalInstall.register(models: dir)
-        defer { LocalEngines.factory = nil; LocalEngines.status = nil }
-        #expect(LocalEngines.status?().first { $0.0 == "coreml-4b-am" }?.1 == "missing")
-        var s = AppSettings().speech
-        s.engine = .local
-        let input = SpeechInput(recording: Recording(samples: [0]), language: nil, terms: [])
-        LocalInstall.recognizeWhenCleanupMissing = false  // the strict mode; the default falls back to recognition
-        defer { LocalInstall.recognizeWhenCleanupMissing = true }
-        await #expect(throws: LocalEngineError.unavailable("missing coreml-4b-am, q4b.gguf")) {
-            try await LocalEngines.speech(s).transcribe(input)
-        }
+        let asrOnly = scratchDirectory()
+        try makeASRPackage(asrOnly.appendingPathComponent("qasr06am"))
+        LocalInstall.register(models: asrOnly)
+        #expect(LocalEngines.readiness.asr == .released(.idle) && LocalEngines.readiness.cleanup == .notInstalled)
+        let cleanupOnly = scratchDirectory()
+        try makeCleanupPackage(cleanupOnly)
+        LocalInstall.register(models: cleanupOnly)
+        #expect(LocalEngines.readiness.asr == .notInstalled && LocalEngines.readiness.cleanup == .released(.idle))
+        await #expect(throws: LocalEngineError.unavailable("missing qasr06am")) { try await LocalEngines.speech(s).transcribe(input) }
+        #expect(LocalEngines.readiness.asr == .notInstalled)
     }
 }
 #endif
@@ -649,10 +709,10 @@ struct NegatedChangeTests {
         let t0 = Date()
         let first = try cache.models(folder: folder, cleanup: true)
         print("STAGED recognition_ready_s", Date().timeIntervalSince(t0))
-        #expect(first.clean == nil && LocalEngines.cleanupPhase == .preparing)
-        for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 100_000_000) }
+        #expect(first.clean == nil && LocalEngines.readiness.cleanup == .loading)
+        for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 100_000_000) }
         print("STAGED cleanup_ready_s", Date().timeIntervalSince(t0))
-        #expect(LocalEngines.cleanupPhase == .ready)
+        #expect(LocalEngines.readiness.cleanup == .ready)
         let again = try cache.models(folder: folder, cleanup: true)
         #expect(again === first && again.clean != nil)
     }
@@ -726,7 +786,7 @@ struct NegatedChangeTests {
         for name in ["qasr06am", "coreml-4b-am", "q4b.gguf"] { try link(name, to: src.appendingPathComponent(name).resolvingSymlinksInPath()) }
         let cache = LocalInstall.Cache()
         let first = try cache.models(folder: folder, cleanup: true)
-        for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(first.clean != nil)
         final class Lines: @unchecked Sendable { let lock = NSLock(); var all: [String] = [] }
         let lines = Lines()
@@ -738,13 +798,12 @@ struct NegatedChangeTests {
                 let now = try cache.models(folder: folder, cleanup: true)
                 #expect(now === first && now.clean != nil, "swap to a bad \(name) dropped the models in use")
             }
-            #expect(cache.notice.first?.1.contains(name) == true, "\(cache.notice)")
+            #expect(LocalEngines.readiness.cleanup == .ready)
         }
         #expect(lines.lock.withLock { lines.all }.filter { $0.hasPrefix("package rejected") }.count == 2, "each bad set is checked once")
         for name in ["qasr06am", "coreml-4b-am"] { try link(name, to: src.appendingPathComponent(name).resolvingSymlinksInPath()) }
         let back = try cache.models(folder: folder, cleanup: true)  // a good package again: taken
-        #expect(cache.notice.isEmpty)
-        for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(back.clean != nil)
     }
 
@@ -761,36 +820,27 @@ struct NegatedChangeTests {
         defer { CoreMLDecoder.trace = nil }
         func count(_ prefix: String) -> Int { lines.lock.withLock { lines.all.filter { $0.hasPrefix(prefix) }.count } }
         let models = try cache.models(folder: folder, cleanup: true)
-        #expect(LocalEngines.cleanupPhase == .preparing)
-        cache.shed(.lowMemory)  // the first 4B load is in flight
-        #expect(LocalEngines.cleanupPhase == .lowMemory && models.clean == nil)
+        #expect(LocalEngines.readiness.cleanup == .loading)
+        cache.shed()  // the first 4B load is in flight
+        #expect(LocalEngines.readiness.cleanup == .released(.memory) && models.clean == nil)
         #expect(try cache.models(folder: folder, cleanup: true) === models)
-        #expect(LocalEngines.cleanupPhase == .lowMemory, "inside the backoff the 4B stays out")
+        #expect(LocalEngines.readiness.cleanup == .released(.memory), "inside the backoff the 4B stays out")
         cache.forgetFailures()  // Try again
         #expect(try cache.models(folder: folder, cleanup: true) === models)
-        #expect(LocalEngines.cleanupPhase == .preparing)
-        for _ in 0..<2400 where count("4B load dropped") < 1 || LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.cleanup == .loading)
+        for _ in 0..<2400 where count("4B load dropped") < 1 || LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
         #expect(count("4B load dropped") == 1, "the first load ends after a newer state")
-        #expect(LocalEngines.cleanupPhase == .ready && models.clean != nil)
-        cache.shed(.lowMemory)
-        #expect(models.clean == nil && LocalEngines.cleanupPhase == .lowMemory)
-        cache.shed(.lowMemory)  // no 4B left: every model goes
-        #expect(LocalEngines.loadState == .notLoaded && LocalEngines.cleanupPhase == .lowMemory)
+        #expect(LocalEngines.readiness.cleanup == .ready && models.clean != nil)
+        #expect(try cache.models(folder: folder, cleanup: false) === models && models.clean != nil, "recognition only chosen: the 4B stays")
+        cache.shed()
+        #expect(models.clean == nil && LocalEngines.readiness.cleanup == .released(.memory))
+        cache.shed()  // no 4B left: every model goes
+        #expect(LocalEngines.readiness.asr == .released(.memory) && LocalEngines.readiness.cleanup == .released(.memory))
     }
 
 }
 
-@Test func aMissingCleanupModelFallsBackToRecognitionByDefault() {
-    #expect(LocalInstall.recognizeWhenCleanupMissing)
-}
 #endif
-
-/// H3: while the model files install from Import the settings page shows how far; a ready recognition still says so.
-@Test func settingsShowTheInstallProgress() {
-    #expect(SpeechSettings.text(.notLoaded, cleanup: true, installing: 0.42) == "Installing the model files… 42%")
-    #expect(SpeechSettings.text(.ready(cleanup: false), cleanup: false, installing: 0.5) == "Recognition ready. Installing the model files… 50%")
-    #expect(SpeechSettings.text(.ready(cleanup: false), cleanup: false) == "Recognition ready")
-}
 
 extension LocalEnginesTests {
     /// H3: a preload whose ASR is still being installed loads nothing (the install loads it when done); one whose ASR
@@ -827,7 +877,7 @@ extension LocalEnginesTests {
     @Test func aLocalResultSaysWhyItIsNotTheFullCleanup() async throws {
         defer { LocalEngines.factory = nil; LocalEngines.installHeld = nil }
         func skip(_ cleanup: LocalLanguageModel?, cleanupOn: Bool = true, degraded: Bool = false, noModel: Bool = false) async throws -> CleanupSkip? {
-            LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: cleanup) }
+            LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: cleanup)
             let core = RoutingCore()
             core.degraded = degraded
             core.noModel = noModel

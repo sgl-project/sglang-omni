@@ -91,7 +91,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
-        /// Engine .local: the local 4B cleans up the text; off types what was recognised.
+        /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
         public var localCleanup = true
     }
 

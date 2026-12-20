@@ -205,24 +205,33 @@ struct SpeechSettings: View {
             }
             switch model.settings.speech.engine {
             case .local:
+                let readiness = model.localReadiness, wanted = model.settings.speech.localCleanup
                 Section {
-                    Toggle(L("Clean up with the 4B model"), isOn: speech.localCleanup)
-                        .accessibilityIdentifier("speech.localCleanup")
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in  // the load runs in the background
-                        LabeledContent(L("Models"), value: Self.text(LocalEngines.loadState, cleanup: model.settings.speech.localCleanup, phase: LocalEngines.cleanupPhase,
-                                                                     installing: LocalEngines.preparing?()))
-                            .accessibilityIdentifier("speech.localState")
-                        if Self.canRetry(LocalEngines.loadState, cleanup: model.settings.speech.localCleanup, phase: LocalEngines.cleanupPhase) {
-                            Button(L("Try loading again")) { model.retryLocalModels() }
-                                .accessibilityIdentifier("speech.localRetry")
-                        }
+                    choice(L("Recognition only"), detail: L("Qwen3-ASR 0.6B types what it heard."), chosen: !wanted,
+                           enabled: readiness.asr == .ready, identifier: "speech.localRecognitionOnly") { model.settings.speech.localCleanup = false }
+                    choice(L("Recognition and 4B cleanup"), detail: Self.cleanupDetail(readiness.cleanup), chosen: wanted,
+                           enabled: readiness.cleanup == .ready, identifier: "speech.localCleanup") { model.settings.speech.localCleanup = true }
+                } footer: {
+                    if wanted && readiness.asr == .ready && readiness.cleanup != .ready {
+                        Text(Self.stage(readiness) != nil
+                             ? L("You can dictate; the cleanup is still getting ready. Until then recordings are typed as recognised.")
+                             : L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
                     }
-                    ForEach(LocalEngines.status?() ?? [], id: \.0) { name, state in
-                        LabeledContent(name, value: Self.row(name, state))
+                }
+                Section {
+                    LocalStageRow(readiness: readiness)
+                    LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: Self.describe(readiness.asr))
+                        .accessibilityIdentifier("speech.localASR")
+                    LabeledContent(L("Cleanup: Qwen3-4B"), value: Self.describe(readiness.cleanup))
+                        .accessibilityIdentifier("speech.local4B")
+                    if let action = Self.action(readiness) {
+                        Button(action) { model.retryLocalModels() }
+                            .accessibilityIdentifier("speech.localRetry")
                     }
                 } footer: {
                     Text(LocalEngines.available
-                         ? L("Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.")
+                         ? [Self.advice(readiness), L("Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.")]
+                            .compactMap { $0 }.joined(separator: "\n\n")
                          : L("This build of Voxt has no local models. Choose another speech model."))
                 }
             case .onDevice:
@@ -292,6 +301,27 @@ struct SpeechSettings: View {
         .onDisappear {
             resetTest(clearResult: false)
         }
+    }
+
+    /// One choice of the local models: a row to tap, checked when chosen, greyed with its reason when not ready.
+    private func choice(_ title: String, detail: String, chosen: Bool, enabled: Bool, identifier: String,
+                        choose: @escaping () -> Void) -> some View {
+        Button(action: choose) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(enabled ? .primary : .secondary)
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if chosen {
+                    Image(systemName: "checkmark").foregroundStyle(enabled ? Color.accentColor : .secondary)
+                }
+            }
+        }
+        .disabled(!enabled)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
     }
 
     private func resetTest(clearResult: Bool = true) {
@@ -416,46 +446,101 @@ struct OtherLanguages: View {
     }
 }
 
-extension SpeechSettings {
-    /// Item 3: a failed load, or a failed cleanup model that is wanted, offers Try again.
-    static func canRetry(_ state: LocalEngines.LoadState, cleanup wanted: Bool, phase: LocalEngines.CleanupPhase) -> Bool {
-        if case .failed = state { return true }
-        if wanted, case .failed = phase, case .ready = state { return true }
-        return false
-    }
+/// Where the local models are on their way to the first recording: a bar when the share done is known, the system's
+/// activity indicator otherwise (an hourglass with Reduce Motion), and the stage in words for VoiceOver.
+struct LocalStageRow: View {
+    let readiness: LocalReadiness
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Section 6: preparing, recognition only (cleanup off or its model missing), or recognition and cleanup.
-    static func text(_ state: LocalEngines.LoadState, cleanup wanted: Bool, phase: LocalEngines.CleanupPhase = .none, installing: Double? = nil) -> String {
-        // H3: an install from the Import folder runs; a ready recognition still says so (dictation does not wait)
-        if let installing {
-            let line = L("Installing the model files… %@", "\(Int(installing * 100))%")
-            if case .ready = state { return text(state, cleanup: wanted, phase: phase) + ". " + line }
-            return line
-        }
-        return switch state {
-        case .notLoaded where phase == .lowMemory: L("Not loaded: the phone was low on memory; the models load at the next recording")
-        case .notLoaded: L("Not loaded yet")
-        case .loading: wanted ? L("Preparing recognition and cleanup… the first time after an install takes a few minutes")
-                              : L("Preparing recognition… the first time after an install takes a few minutes")
-        case .ready where wanted && phase == .lowMemory:
-            L("Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later")
-        case .ready(cleanup: true): L("Recognition and cleanup ready")
-        case .ready(cleanup: false) where wanted:
-            switch phase {
-            case .preparing: L("Recognition ready; preparing cleanup… the first time after an install takes a few minutes")
-            case .ready, .lowMemory: L("Recognition and cleanup ready")
-            case .failed(let why): L("Recognition only: the cleanup model failed to load") + ". " + PackageProblem(why).message
-            case .none: L("Recognition only: the cleanup model is missing or incomplete")
+    var body: some View {
+        if let stage = SpeechSettings.stage(readiness) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    if stage.step == 4 {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else if stage.fraction == nil {
+                        if reduceMotion { Image(systemName: "hourglass") } else { ProgressView() }
+                    }
+                    Text(L("Step %d of 4: %@", stage.step, stage.text))
+                }
+                if let fraction = stage.fraction {
+                    ProgressView(value: fraction)
+                }
             }
-        case .ready(cleanup: false): L("Recognition ready")
-        case .failed(let why): PackageProblem(why).message
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("speech.localStage")
+        }
+    }
+}
+
+extension SpeechSettings {
+    struct Stage: Equatable {
+        var step: Int
+        var text: String
+        var fraction: Double?
+    }
+
+    /// Check the model files, prepare recognition, prepare the 4B cleanup, ready: the stage under way, or nil when
+    /// nothing is under way and the models' rows say why.
+    static func stage(_ readiness: LocalReadiness) -> Stage? {
+        switch readiness.asr {
+        case .installing(let fraction): return Stage(step: 1, text: L("Checking the model files"), fraction: fraction)
+        case .loading: return Stage(step: 2, text: L("Preparing recognition"))
+        case .ready: break
+        default: return nil
+        }
+        return switch readiness.cleanup {
+        case .installing(let fraction): Stage(step: 3, text: L("Preparing the 4B cleanup"), fraction: fraction)
+        case .loading: Stage(step: 3, text: L("Preparing the 4B cleanup"))
+        case .ready: Stage(step: 4, text: L("Ready to use"))
+        default: nil
         }
     }
 
-    /// A row of LocalEngines.status: a model's problem says what kind it is; the raw reason is in the trace.
-    static func row(_ name: String, _ state: String) -> String {
-        if state == "ready" { return state }
-        if name == "in use" { return L("previous models; the new copy: %@", PackageProblem(state).label) }
-        return PackageProblem(state).label
+    /// One model's state in a few words.
+    static func describe(_ model: LocalReadiness.Model) -> String {
+        switch model {
+        case .notInstalled: L("Not installed")
+        case .installing(let fraction): fraction.map { L("Installing… %@", "\(Int($0 * 100))%") } ?? L("Installing…")
+        case .damaged(let why): PackageProblem(why).label
+        case .unsupported: L("Not supported on this iPhone")
+        case .loading: L("Preparing…")
+        case .ready: L("Ready")
+        case .released(.memory): L("Let go: low memory")
+        case .released(.energy): L("Paused to save energy")
+        case .released(.idle): L("Not loaded")
+        case .failed: L("Failed to load")
+        }
+    }
+
+    /// Under the 4B choice: what it does when ready, or why it cannot be chosen now.
+    static func cleanupDetail(_ cleanup: LocalReadiness.Model) -> String {
+        cleanup == .ready ? L("Qwen3-4B removes fillers and fixes punctuation, keeping what you said.")
+                          : L("Not ready: %@", describe(cleanup))
+    }
+
+    /// What to do about the first model that is not ready, nil when there is nothing to do but wait.
+    static func advice(_ readiness: LocalReadiness) -> String? {
+        for model in [readiness.asr, readiness.cleanup] {
+            switch model {
+            case .notInstalled: return PackageProblem.missing.message
+            case .damaged(let why), .failed(let why, _): return PackageProblem(why).message
+            case .unsupported(let why): return why
+            case .released(.memory): return L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now.")
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    /// The prepare, repair or try-again entry, apart from the choice: it loads the 4B too while recognition only is
+    /// chosen. nil while a model installs or loads, or when nothing in Voxt can help (files to copy).
+    static func action(_ readiness: LocalReadiness) -> String? {
+        let models = [readiness.asr, readiness.cleanup]
+        if models.contains(where: { if case .installing = $0 { true } else { $0 == .loading } }) { return nil }
+        if models.contains(where: { if case .failed = $0 { true } else { false } }) { return L("Try again") }
+        if models.contains(where: { if case .damaged = $0 { true } else { false } }) { return L("Check the models again") }
+        if models.contains(where: { if case .released = $0 { true } else { false } }) { return L("Prepare now") }
+        return nil
     }
 }

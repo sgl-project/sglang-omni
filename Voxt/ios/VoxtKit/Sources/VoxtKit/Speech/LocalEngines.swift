@@ -27,25 +27,31 @@ public enum LocalEngines {
     /// moment, so an early clean-up while recording works on the same request. Set by LocalSwitchCore; nil: no early pass.
     nonisolated(unsafe) public static var earlyParts: (@Sendable (String) async -> [[CoreMessage]]?)?
 
-    /// Where the models are, for the settings screen: the first load after an install takes minutes on a phone.
-    /// ready(cleanup: false) with cleanup chosen means the cleanup model is missing and recordings are recognised only.
-    public enum LoadState: Equatable, Sendable { case notLoaded, loading, ready(cleanup: Bool), failed(String) }
+    /// What the local models can do now. The loader (`load` here and the factory a VoxtLocal build registers) is its
+    /// only writer; the settings page and the request path read it. A request uses the 4B only when `cleanup` is ready.
+    public static var readiness: LocalReadiness { stateLock.withLock { current } }
+    /// Set by the app: called on the loader's thread after each change of `readiness`.
+    nonisolated(unsafe) public static var readinessChanged: (@Sendable (LocalReadiness) -> Void)?
     private static let stateLock = NSLock()
-    nonisolated(unsafe) private static var loads = 0
-    nonisolated(unsafe) private static var last: LoadState = .notLoaded
-    /// M2 item 3: loads started so far. Only the newest load's end sets `last`: an older one that ends later is late.
+    nonisolated(unsafe) private static var current = LocalReadiness()
+    /// M2 item 3: loads started so far. A load's own writes land only while it is the newest: an older one that ends
+    /// later is late.
     nonisolated(unsafe) private static var started = 0
-    public static var loadState: LoadState { stateLock.withLock { loads > 0 ? .loading : last } }
 
-    /// APP-02: a build whose loader brings the clean-up model after recognition reports it here, so the settings
-    /// page can say "recognition ready, preparing cleanup" and then "both ready" without another recording.
-    /// lowMemory: let go because the system warned of low memory (M2); it loads again at a later recording.
-    public enum CleanupPhase: Equatable, Sendable { case none, preparing, ready, lowMemory, failed(String) }
-    nonisolated(unsafe) private static var cleanup = CleanupPhase.none
-    public static var cleanupPhase: CleanupPhase { stateLock.withLock { cleanup } }
-    public static func report(_ phase: CleanupPhase) { stateLock.withLock { cleanup = phase } }
-    /// M2: every model was let go; they are installed and load at the next recording.
-    public static func released(_ phase: CleanupPhase) { stateLock.withLock { last = .notLoaded; cleanup = phase } }
+    /// For the loader only. The factory's writes pass `load` nil: its own lock and generation keep them in order.
+    public static func update(_ change: (inout LocalReadiness) -> Void) { update(load: nil, change) }
+
+    private static func update(load: Int?, _ change: (inout LocalReadiness) -> Void) {
+        let changed = stateLock.withLock { () -> LocalReadiness? in
+            if let load, load != started { return nil }
+            var next = current
+            change(&next)
+            guard next != current else { return nil }
+            current = next
+            return next
+        }
+        if let changed { readinessChanged?(changed) }
+    }
 
     /// Set by the loader (M2): lets go of the 4B, or with no 4B attached or loading, of every model.
     nonisolated(unsafe) public static var relieveMemory: (@Sendable () -> Void)?
@@ -62,13 +68,16 @@ public enum LocalEngines {
 
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
         guard let factory else { throw LocalEngineError.notInThisBuild }
-        let id = stateLock.withLock { loads += 1; started += 1; return started }
+        let id = stateLock.withLock { started += 1; return started }
+        // a load that finds the models in memory returns at once: a ready ASR does not blink to loading
+        update(load: id) { if $0.asr != .ready { $0.asr = .loading } }
         do {
             let loaded = try factory(s)
-            stateLock.withLock { loads -= 1; if id == started { last = .ready(cleanup: loaded.cleanup != nil) } }
+            update(load: id) { $0.asr = .ready }
             return loaded
         } catch {
-            stateLock.withLock { loads -= 1; if id == started { last = .failed(error.localizedDescription) } }
+            // the factory may have said more (damaged, when to retry): keep that
+            update(load: id) { if [.loading, .ready].contains($0.asr) { $0.asr = LocalReadiness.Model(problem: error.localizedDescription) } }
             throw error
         }
     }
@@ -96,20 +105,25 @@ public enum LocalEngines {
     /// first recording does not wait minutes for the load (the build's loader keeps what it loaded). Errors are left
     /// to the recording, which reports them. Never while a load runs: the recording that needs other models loads them.
     /// `busy`: a dictation is in progress; it has its models, and a reload under it would hold two sets in memory.
-    public static func preload(_ s: AppSettings.Speech, busy: Bool = false) {
-        guard available, s.engine == .local, !busy, !loading else { return }
+    public static func preload(_ s: AppSettings.Speech, busy: Bool = false) { start(s, busy: busy, cleanup: s.localCleanup) }
+
+    /// `cleanup`: the loader brings the 4B too. The user's choice goes to `readiness` as it is.
+    private static func start(_ s: AppSettings.Speech, busy: Bool, cleanup: Bool) {
+        guard available, s.engine == .local else { return }
+        update { $0.cleanupWanted = s.localCleanup }
+        guard !busy, !loading else { return }
         if prepare?(s) == true { return }  // H3: the chosen ASR is still being installed; the install loads it when done
-        _ = shared(s)
+        var load = s
+        load.localCleanup = cleanup
+        _ = shared(load)
     }
 
     /// H3, set by the loader: when the models these settings need are not ready and a package set waits to be
     /// installed, starts installing it in the background (then loads). True while the chosen ASR is not there yet.
     nonisolated(unsafe) public static var prepare: (@Sendable (AppSettings.Speech) -> Bool)?
-    /// H3: the install's progress (0...1) while one runs, for the settings page.
-    nonisolated(unsafe) public static var preparing: (@Sendable () -> Double?)?
     /// Set by the app: a dictation is in progress, so a load that an install ends with must wait (see `preload`).
     nonisolated(unsafe) public static var dictating: (@MainActor () -> Bool)?
-    static var loading: Bool { stateLock.withLock { inflight != nil || loads > 0 } }
+    static var loading: Bool { stateLock.withLock { inflight != nil } }
 
     /// H4: why the phone asks apps to save energy now: Low Power Mode, or a serious or critical thermal state.
     public enum Strain: String, Codable, Equatable, Sendable { case lowPower, hot }
@@ -132,10 +146,11 @@ public enum LocalEngines {
 
     /// Set by the loader: forgets past load failures, so the next load tries at once instead of waiting out its backoff.
     nonisolated(unsafe) public static var forgetFailures: (@Sendable () -> Void)?
-    /// Try again after a failed load (the settings page): forget the failures and load now.
+    /// The settings page's prepare, repair and try-again entry: forget the failures and load now, the 4B included
+    /// while "Recognition only" is chosen, so it can be chosen once it is ready. The choice itself stays.
     public static func retry(_ s: AppSettings.Speech, busy: Bool = false) {
         forgetFailures?()
-        preload(s, busy: busy)
+        start(s, busy: busy, cleanup: true)
     }
 
     /// The speech engine for these settings, or one that fails every call with the reason. Returns at once: the
@@ -144,6 +159,49 @@ public enum LocalEngines {
     public static func speech(_ s: AppSettings.Speech) -> SpeechEngine {
         guard available else { return FailingSpeechEngine(error: LocalEngineError.notInThisBuild) }
         return LoadingSpeechEngine(loaded: shared(s))
+    }
+}
+
+/// What each local model can do now, apart from what the user chose. Written only by the loader (`LocalEngines.update`).
+public struct LocalReadiness: Equatable, Sendable {
+    public enum Model: Equatable, Sendable {
+        /// Not in Models, and no set to install waits in Import.
+        case notInstalled
+        /// Moving in from Import, each file checked; the share done when the size is known.
+        case installing(Double?)
+        /// The files fail their check against manifest.json or their shape; the reason is the loader's.
+        case damaged(String)
+        /// The device cannot run it: memory or system version.
+        case unsupported(String)
+        /// Installed; loading into memory (compiling on a first launch).
+        case loading
+        /// In memory: the next press can use it.
+        case ready
+        /// Installed and not in memory: let go, or not loaded yet. The next press, or Prepare, loads it.
+        case released(Reason)
+        /// The load failed; `retryAt`: a request before then gets the failure without a new load.
+        case failed(String, retryAt: Date?)
+
+        /// The model a load failure or a package problem leaves (PackageProblem reads the loader's reason).
+        public init(problem why: String, retryAt: Date? = nil) {
+            self = switch PackageProblem(why) {
+            case .missing: .notInstalled
+            case .loadFailed: .failed(why, retryAt: retryAt)
+            case .manifestCorrupt, .incomplete, .versionMismatch: .damaged(why)
+            }
+        }
+    }
+    public enum Reason: String, Sendable { case memory, energy, idle }
+
+    public var asr: Model
+    public var cleanup: Model
+    /// The user's choice of the 4B, apart from whether it can run.
+    public var cleanupWanted: Bool
+
+    public init(asr: Model = .released(.idle), cleanup: Model = .released(.idle), cleanupWanted: Bool = true) {
+        self.asr = asr
+        self.cleanup = cleanup
+        self.cleanupWanted = cleanupWanted
     }
 }
 
@@ -234,7 +292,9 @@ public struct LocalSwitchCore: CoreService {
         guard request.task == "transcribe", s.engine == .local else { return try await base.process(request) }
         defer { LocalEngines.takeEnded() }  // M2: a memory warning during the take lets go of the models now
         let loaded = try await LocalEngines.shared(s).value
-        let model: LocalLanguageModel = s.localCleanup ? (loaded.cleanup ?? RecognitionOnly(why: Self.noCleanup(LocalEngines.cleanupPhase))) : RecognitionOnly()
+        // the 4B only when the loader says it is ready: an attached model it is letting go or replacing is not used
+        let cleanup = LocalEngines.readiness.cleanup
+        let model: LocalLanguageModel = s.localCleanup ? (cleanup == .ready ? loaded.cleanup : nil) ?? RecognitionOnly(why: Self.noCleanup(cleanup)) : RecognitionOnly()
         var result = try await LocalProcessCore(base: base, model: model).process(request)
         if model is RecognitionOnly {
             let called = result.local?.source != "not_called"  // the core needed no model: nothing was lost
@@ -245,12 +305,14 @@ public struct LocalSwitchCore: CoreService {
     }
 
     /// D7/MEAS-01: why cleanup was chosen and still not run, so a run can tell a 4B still loading from one missing.
-    static func noCleanup(_ phase: LocalEngines.CleanupPhase) -> String {
-        switch phase {
-        case .preparing, .ready: "4B still loading"  // ready: attached after this request's load
-        case .failed(let why): "4B failed to load: \(why)"
-        case .lowMemory: "4B released: low memory"
-        case .none: "4B missing"
+    static func noCleanup(_ cleanup: LocalReadiness.Model) -> String {
+        switch cleanup {
+        case .loading, .ready: "4B still loading"  // ready: attached after this request's load
+        case .installing: "4B installing"
+        case .failed(let why, _): "4B failed to load: \(why)"
+        case .released(let reason): "4B released: \(reason.rawValue)"
+        case .damaged(let why), .unsupported(let why): "4B unusable: \(why)"
+        case .notInstalled: "4B missing"
         }
     }
 

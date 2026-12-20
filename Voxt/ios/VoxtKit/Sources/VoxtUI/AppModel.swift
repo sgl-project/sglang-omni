@@ -33,6 +33,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var unsent: [Take] = []
     /// The take being retried, if any.
     @Published public private(set) var retryingID: UUID?
+    /// What the local models can do now, as their loader last said (LocalEngines.readiness).
+    @Published public private(set) var localReadiness = LocalEngines.readiness
 
     public let session: VoiceSession
     /// The keyboard's session, when the app has its App Group.
@@ -94,6 +96,8 @@ public final class AppModel: ObservableObject {
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
+        // the latest state, read on the main actor: hops from several loader threads may arrive out of order
+        LocalEngines.readinessChanged = { [weak self] _ in Task { @MainActor in self?.localReadiness = LocalEngines.readiness } }
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone
@@ -137,8 +141,8 @@ public final class AppModel: ObservableObject {
         await dictation?.activate()
     }
 
-    /// Try again after the local models failed to load.
-    func retryLocalModels() { LocalEngines.retry(settings.speech) }
+    /// The settings page's prepare, repair and try-again entry for the local models.
+    func retryLocalModels() { LocalEngines.retry(settings.speech, busy: dictating) }
 
     /// Turns the keyboard's session off and disables auto-ready on future
     /// foreground launches until the user enables it again.

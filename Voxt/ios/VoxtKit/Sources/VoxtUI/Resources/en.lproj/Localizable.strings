@@ -121,20 +121,8 @@
 "Ready when Voxt opens" = "Ready when Voxt opens";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt.";
 "Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";
-"Clean up with the 4B model" = "Clean up with the 4B model";
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.";
 "This build of Voxt has no local models. Choose another speech model." = "This build of Voxt has no local models. Choose another speech model.";
-"Not loaded yet" = "Not loaded yet";
-"Not loaded: the phone was low on memory; the models load at the next recording" = "Not loaded: the phone was low on memory; the models load at the next recording";
-"Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later" = "Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later";
-"Preparing recognition and cleanup… the first time after an install takes a few minutes" = "Preparing recognition and cleanup… the first time after an install takes a few minutes";
-"Preparing recognition… the first time after an install takes a few minutes" = "Preparing recognition… the first time after an install takes a few minutes";
-"Recognition and cleanup ready" = "Recognition and cleanup ready";
-"Recognition only: the cleanup model is missing or incomplete" = "Recognition only: the cleanup model is missing or incomplete";
-"Recognition ready" = "Recognition ready";
-"Recognition ready; preparing cleanup… the first time after an install takes a few minutes" = "Recognition ready; preparing cleanup… the first time after an install takes a few minutes";
-"Recognition only: the cleanup model failed to load" = "Recognition only: the cleanup model failed to load";
-"Try loading again" = "Try loading again";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Another app is using the microphone, such as a call. Try again when it ends.";
 "The microphone could not start for now. Tap to try again." = "The microphone could not start for now. Tap to try again.";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "The microphone can only restart with Voxt open. Tap to open Voxt.";
@@ -146,10 +134,8 @@
 "manifest.json damaged" = "manifest.json damaged";
 "missing" = "missing";
 "copy incomplete" = "copy incomplete";
-"Installing the model files… %@" = "Installing the model files… %@";
 "another version" = "another version";
 "failed to load" = "failed to load";
-"previous models; the new copy: %@" = "previous models; the new copy: %@";
 
 /* H4: why a local result is not the full cleanup */
 "Recognition only: the cleanup model was not loaded." = "Recognition only: the cleanup model was not loaded.";
@@ -164,3 +150,33 @@
 "Kept your wording: the meaning changed." = "Kept your wording: the meaning changed.";
 "Kept your wording: a correction was undone." = "Kept your wording: a correction was undone.";
 "Kept your wording: words were left out." = "Kept your wording: words were left out.";
+
+/* The local models' readiness on the speech settings page */
+"Recognition only" = "Recognition only";
+"Qwen3-ASR 0.6B types what it heard." = "Qwen3-ASR 0.6B types what it heard.";
+"Recognition and 4B cleanup" = "Recognition and 4B cleanup";
+"Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B removes fillers and fixes punctuation, keeping what you said.";
+"Not ready: %@" = "Not ready: %@";
+"You can dictate; the cleanup is still getting ready. Until then recordings are typed as recognised." = "You can dictate; the cleanup is still getting ready. Until then recordings are typed as recognised.";
+"You can dictate; recordings are typed as recognised until the 4B cleanup is ready." = "You can dictate; recordings are typed as recognised until the 4B cleanup is ready.";
+"Recognition: Qwen3-ASR 0.6B" = "Recognition: Qwen3-ASR 0.6B";
+"Cleanup: Qwen3-4B" = "Cleanup: Qwen3-4B";
+"Step %d of 4: %@" = "Step %d of 4: %@";
+"Checking the model files" = "Checking the model files";
+"Preparing recognition" = "Preparing recognition";
+"Preparing the 4B cleanup" = "Preparing the 4B cleanup";
+"Ready to use" = "Ready to use";
+"Not installed" = "Not installed";
+"Installing… %@" = "Installing… %@";
+"Installing…" = "Installing…";
+"Not supported on this iPhone" = "Not supported on this iPhone";
+"Preparing…" = "Preparing…";
+"Ready" = "Ready";
+"Let go: low memory" = "Let go: low memory";
+"Paused to save energy" = "Paused to save energy";
+"Not loaded" = "Not loaded";
+"Failed to load" = "Failed to load";
+"The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now." = "The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now.";
+"Try again" = "Try again";
+"Check the models again" = "Check the models again";
+"Prepare now" = "Prepare now";

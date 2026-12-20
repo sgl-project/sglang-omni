@@ -286,7 +286,7 @@ extension LocalEnginesTests {
     /// Offline: with the local engine chosen, a keyboard dictation through the app's host makes no call that could
     /// reach the network, only the two local core steps, and types the local model's answer.
     @MainActor @Test func theLocalEngineDictatesWithoutTheNetwork() async {
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "heard"), cleanup: CountingModel()) }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "heard"), cleanup: CountingModel())
         defer { LocalEngines.factory = nil }
         let base = NetworkLogCore()
         let local = settings(.local)
@@ -301,7 +301,7 @@ extension LocalEnginesTests {
 
     /// APP-05: switching the engine between two dictations moves the next one only; each answer is typed once.
     @MainActor @Test func aSettingsSwitchBetweenDictationsTakesTheNextOne() async {
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "heard"), cleanup: CountingModel()) }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "heard"), cleanup: CountingModel())
         defer { LocalEngines.factory = nil }
         let base = NetworkLogCore()
         let snapshot = SettingsSnapshot(settings(.local))

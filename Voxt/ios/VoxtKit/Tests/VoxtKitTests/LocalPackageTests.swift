@@ -35,10 +35,7 @@ extension LocalEnginesTests {
         defer { try? fm.removeItem(at: dir) }
         try makeSplitPackage(dir)
         func state() -> String { LocalInstall.status(dir).first { $0.0 == "qasr06am" }!.1 }
-        func planError() -> String? {
-            do { _ = try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false); return nil }
-            catch { return (error as? LocalEngineError).flatMap { if case .unavailable(let w) = $0 { w } else { nil } } ?? "\(error)" }
-        }
+        func planError() -> String? { LocalInstall.problem(dir, [LocalInstall.asr]) }
         #expect(state() == "ready")
         #expect(planError() == nil)
         #expect(fm.fileExists(atPath: dir.appendingPathComponent(".qasr06am.verified").path), "a pass is stamped")
@@ -65,22 +62,24 @@ extension LocalEnginesTests {
         #expect(planError() == "qasr06am: not in Models (moved, renamed or not copied)")
     }
 
-    /// MEM-04: a bad package fails the recording with the manifest's reason, and the settings rows show it; no model load
-    /// is tried (that would fail on the stand-in files with a Core ML error instead).
+    /// MEM-04: a bad package fails the recording with the manifest's reason, and the ASR reads damaged before and after;
+    /// no model load is tried (that would fail on the stand-in files with a Core ML error instead).
     @Test func aBadPackageFailsWithItsReasonBeforeAnyLoad() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), asr = dir.appendingPathComponent("qasr06am")
         defer { try? fm.removeItem(at: dir) }
         try makeSplitPackage(dir)
         try fm.copyItem(at: asr.appendingPathComponent("dec_14-21.mlmodelc"), to: asr.appendingPathComponent("dec_14-28.mlmodelc"))
         LocalInstall.register(models: dir)
-        defer { LocalEngines.factory = nil; LocalEngines.status = nil }
+        defer { LocalEngines.factory = nil; LocalEngines.prepare = nil }
+        func damaged() -> PackageProblem? { if case .damaged(let why) = LocalEngines.readiness.asr { PackageProblem(why) } else { nil } }
+        #expect(damaged() == .versionMismatch)
         var s = AppSettings().speech
         s.engine = .local
         s.localCleanup = false
         let input = SpeechInput(recording: Recording(samples: [0]), language: nil, terms: [])
         let why = "qasr06am: dec_14-28.mlmodelc not in manifest.json (left from another version?)"
         await #expect(throws: LocalEngineError.unavailable(why)) { try await LocalEngines.speech(s).transcribe(input) }
-        #expect(LocalEngines.status?().first { $0.0 == "qasr06am" }?.1 == "dec_14-28.mlmodelc not in manifest.json (left from another version?)")
+        #expect(damaged() == .versionMismatch)
     }
 }
 
@@ -91,10 +90,7 @@ extension LocalEnginesTests {
         let fm = FileManager.default, dir = scratchDirectory(), asr = dir.appendingPathComponent("qasr06am")
         defer { try? fm.removeItem(at: dir) }
         try makeSplitPackage(dir)
-        func kind() -> PackageProblem? {
-            do { _ = try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false); return nil }
-            catch { return (error as? LocalEngineError).flatMap { if case .unavailable(let w) = $0 { PackageProblem(w) } else { nil } } }
-        }
+        func kind() -> PackageProblem? { LocalInstall.problem(dir, [LocalInstall.asr]).map(PackageProblem.init) }
         #expect(kind() == nil)
         let weight = asr.appendingPathComponent("dec_14-21.mlmodelc/weights/weight.bin")
         try Data("a".utf8).write(to: weight)
@@ -141,25 +137,26 @@ extension StagedModels {
         try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("qasr06am"), withDestinationURL: src.appendingPathComponent("qasr06am").resolvingSymlinksInPath())
         try makeCleanupPackage(folder)  // passes the shape check, fails in Core ML
         let cache = LocalInstall.Cache()
+        func failed() -> Bool { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }
         func waitFailed() async throws {
-            for _ in 0..<200 where !{ if case .failed = LocalEngines.cleanupPhase { true } else { false } }() { try await Task.sleep(nanoseconds: 25_000_000) }
+            for _ in 0..<200 where !failed() { try await Task.sleep(nanoseconds: 25_000_000) }
         }
         let first = try cache.models(folder: folder, cleanup: true)
         try await waitFailed()
-        guard case .failed = LocalEngines.cleanupPhase else { Issue.record("4B did not fail"); return }
-        LocalEngines.report(.none)  // mark it, to see whether the next recording tries again
+        guard failed() else { Issue.record("4B did not fail"); return }
+        LocalEngines.update { $0.cleanup = .released(.idle) }  // mark it, to see whether the next recording tries again
         #expect(try cache.models(folder: folder, cleanup: true) === first, "recognition kept")
         try await waitFailed()
-        guard case .failed = LocalEngines.cleanupPhase else { Issue.record("the next recording did not try the 4B again"); return }
+        guard failed() else { Issue.record("the next recording did not try the 4B again"); return }
         // item 3: failed twice in a row, the next recordings wait out the backoff (recognition only), until Try again
-        LocalEngines.report(.none)
+        LocalEngines.update { $0.cleanup = .released(.idle) }
         #expect(try cache.models(folder: folder, cleanup: true) === first)
         try await Task.sleep(nanoseconds: 500_000_000)
-        #expect(LocalEngines.cleanupPhase == .none, "no 4B load inside the backoff")
+        #expect(LocalEngines.readiness.cleanup == .released(.idle), "no 4B load inside the backoff")
         cache.forgetFailures()
         _ = try cache.models(folder: folder, cleanup: true)
         try await waitFailed()
-        guard case .failed = LocalEngines.cleanupPhase else { Issue.record("Try again did not load the 4B"); return }
+        guard failed() else { Issue.record("Try again did not load the 4B"); return }
     }
 }
 
@@ -231,7 +228,7 @@ extension LocalEnginesTests {
         #expect(try LocalInstall.prepare(from: src, to: models) { seen.append($0) } == [])
         #expect(seen.last == 1)
         #expect(!fm.fileExists(atPath: src.path), "nothing left: Import goes")
-        #expect(try LocalInstall.plan(models, cleanup: false, recognizeOnly: false) == false)
+        #expect(LocalInstall.problem(models, [LocalInstall.asr]) == nil)
         #expect(try Data(contentsOf: models.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights/weight.bin")) == Data("abc".utf8))
     }
 
@@ -256,12 +253,12 @@ extension LocalEnginesTests {
         let weight = dir.appendingPathComponent("qasr06am/dec_14-21.mlmodelc/weights/weight.bin")
         let time = Date(timeIntervalSince1970: 1_700_000_000)  // whole seconds: setting a Date back can lose precision
         try fm.setAttributes([.modificationDate: time], ofItemAtPath: weight.path)
-        #expect(try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false) == false)
+        #expect(LocalInstall.problem(dir, [LocalInstall.asr]) == nil)
         try Data("abd".utf8).write(to: weight)
         try fm.setAttributes([.modificationDate: time], ofItemAtPath: weight.path)
-        #expect(try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false) == false, "the stamp answered")
+        #expect(LocalInstall.problem(dir, [LocalInstall.asr]) == nil, "the stamp answered")
         try fm.setAttributes([.modificationDate: time.addingTimeInterval(1)], ofItemAtPath: weight.path)
-        #expect(throws: LocalEngineError.self) { try LocalInstall.plan(dir, cleanup: false, recognizeOnly: false) }
+        #expect(LocalInstall.problem(dir, [LocalInstall.asr]) != nil)
     }
 }
 extension LocalEnginesTests {
@@ -276,27 +273,64 @@ extension LocalEnginesTests {
         try Data("{}".utf8).write(to: src.appendingPathComponent("manifest.json"))
         let real = LocalEngines.deviceStrain
         LocalInstall.register(models: models, incoming: src)
-        defer { LocalEngines.deviceStrain = real; LocalEngines.factory = nil; LocalEngines.status = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
+        defer { LocalEngines.deviceStrain = real; LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
+        func installing() -> Bool { if case .installing = LocalEngines.readiness.cleanup { true } else { false } }
         var s = AppSettings().speech
         s.engine = .local
         s.localCleanup = true
 
         LocalEngines.deviceStrain = { .lowPower }
         #expect(LocalEngines.prepare?(s) == false)
-        #expect(LocalEngines.preparing?() == nil, "no install started")
+        #expect(!installing(), "no install started")
         #expect(LocalEngines.installHeld == .lowPower)
 
         LocalEngines.deviceStrain = { nil }
         #expect(LocalEngines.prepare?(s) == false)
-        #expect(LocalEngines.installHeld == nil && LocalEngines.preparing?() != nil, "the strain passed: the install starts")
-        for _ in 0..<200 where LocalEngines.preparing?() != nil { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(LocalEngines.installHeld == nil, "the strain passed: the install starts")
+        for _ in 0..<200 where fm.fileExists(atPath: src.path) { Thread.sleep(forTimeInterval: 0.01) }  // done: nothing left in Import
 
-        try fm.createDirectory(at: src, withIntermediateDirectories: true)  // the finished install may have removed it
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: src.appendingPathComponent("manifest.json"))
         try fm.removeItem(at: models.appendingPathComponent("qasr06am"))
         LocalEngines.deviceStrain = { .lowPower }  // the ASR missing: its install is never held
         #expect(LocalEngines.prepare?(s) == true)
-        #expect(LocalEngines.installHeld == nil && LocalEngines.preparing?() != nil)
+        #expect(LocalEngines.installHeld == nil)
+    }
+
+    /// P0 UI: an install from Import says how far it is while it runs, then what it left: the ASR installed and not
+    /// loaded, the 4B (not in this set) not installed.
+    @Test func anImportSaysHowFarItIsThenWhatItInstalled() throws {
+        let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Import")
+        defer { try? fm.removeItem(at: root) }
+        try makeSplitPackage(src)
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var asr: [LocalReadiness.Model] = [] }
+        let seen = Seen()
+        LocalEngines.readinessChanged = { r in seen.lock.withLock { seen.asr.append(r.asr) } }
+        LocalInstall.register(models: models, incoming: src)
+        defer { LocalEngines.readinessChanged = nil; LocalEngines.factory = nil; LocalEngines.prepare = nil }
+        #expect(LocalEngines.readiness.asr == .notInstalled)
+        #expect(LocalEngines.prepare?(AppSettings().speech) == true)  // engine not local: the install's end loads nothing
+        for _ in 0..<200 where LocalEngines.readiness.asr != .released(.idle) { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(LocalEngines.readiness.asr == .released(.idle) && LocalEngines.readiness.cleanup == .notInstalled)
+        let shares = seen.lock.withLock { seen.asr }.compactMap { if case .installing(let share) = $0 { share } else { nil } }
+        #expect(!shares.isEmpty && shares == shares.sorted() && shares.last == 1, "\(shares)")
+    }
+
+    /// P0 LOAD: a load that fails says when a request may load again: at once after the first failure, after the
+    /// backoff from the second on; a request inside the wait keeps that time.
+    @Test func aFailedLoadSaysWhenItLoadsAgain() throws {
+        let dir = scratchDirectory(), t = Date(timeIntervalSince1970: 1_700_000_000)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try makeASRPackage(dir.appendingPathComponent("qasr06am"))  // passes the shape check, fails in Core ML
+        let cache = LocalInstall.Cache()
+        cache.now = { t }
+        func retryAt() -> Date?? { if case .failed(_, let at) = LocalEngines.readiness.asr { at } else { nil } }
+        #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
+        #expect(retryAt() == .some(nil))
+        #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
+        #expect(retryAt() == t + 15)
+        #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
+        #expect(retryAt() == t + 15, "inside the wait")
     }
 }
 

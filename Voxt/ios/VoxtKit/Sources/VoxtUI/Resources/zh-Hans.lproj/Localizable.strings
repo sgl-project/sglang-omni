@@ -121,20 +121,8 @@
 "Ready when Voxt opens" = "打开 Voxt 时就绪";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "关闭后：第一次点键盘上的麦克风时，会打开 Voxt 来开启麦克风。";
 "Voxt's models on this iPhone (experimental)" = "本机运行 Voxt 模型（实验）";
-"Clean up with the 4B model" = "用 4B 模型润色";
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "转录在这台 iPhone 上运行，识别和润色都不发往服务器。翻译和改写仍使用设置里的语言模型。换模型后从下一次录音起生效。";
 "This build of Voxt has no local models. Choose another speech model." = "这个版本的 Voxt 不含本地模型，请选择其他语音识别模型。";
-"Not loaded yet" = "尚未加载";
-"Not loaded: the phone was low on memory; the models load at the next recording" = "未加载：手机内存不足；下次录音时加载模型";
-"Recognition only: the cleanup model was let go because the phone was low on memory; it loads again later" = "仅识别：手机内存不足，已释放润色模型；稍后再加载";
-"Preparing recognition and cleanup… the first time after an install takes a few minutes" = "正在准备识别和润色…安装后第一次需要几分钟";
-"Preparing recognition… the first time after an install takes a few minutes" = "正在准备识别…安装后第一次需要几分钟";
-"Recognition and cleanup ready" = "识别和润色都可用";
-"Recognition only: the cleanup model is missing or incomplete" = "仅识别可用：润色模型缺失或不完整";
-"Recognition ready" = "识别可用";
-"Recognition ready; preparing cleanup… the first time after an install takes a few minutes" = "识别可用，正在准备润色…安装后第一次需要几分钟";
-"Recognition only: the cleanup model failed to load" = "仅识别可用：润色模型加载失败";
-"Try loading again" = "重新加载";
 "Another app is using the microphone, such as a call. Try again when it ends." = "另一个 App 正在使用麦克风（例如通话），结束后再试。";
 "The microphone could not start for now. Tap to try again." = "麦克风暂时无法启动，请点按重试";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "需要打开 Voxt 才能重新启动麦克风，请点按打开 Voxt";
@@ -146,10 +134,8 @@
 "manifest.json damaged" = "manifest.json 已损坏";
 "missing" = "缺失";
 "copy incomplete" = "拷贝不完整";
-"Installing the model files… %@" = "正在安装模型文件…%@";
 "another version" = "版本不符";
 "failed to load" = "加载失败";
-"previous models; the new copy: %@" = "仍在使用之前的模型；新拷贝：%@";
 
 /* H4: why a local result is not the full cleanup */
 "Recognition only: the cleanup model was not loaded." = "仅识别结果：整理模型未加载。";
@@ -164,3 +150,33 @@
 "Kept your wording: the meaning changed." = "保留了原话：整理改变了意思。";
 "Kept your wording: a correction was undone." = "保留了原话：整理弄反了你的改口。";
 "Kept your wording: words were left out." = "保留了原话：整理漏掉了内容。";
+
+/* The local models' readiness on the speech settings page */
+"Recognition only" = "仅识别";
+"Qwen3-ASR 0.6B types what it heard." = "Qwen3-ASR 0.6B 按听到的原样输入。";
+"Recognition and 4B cleanup" = "识别并用 4B 润色";
+"Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B 去掉口头语、修正标点，不改你说的意思。";
+"Not ready: %@" = "尚不可用：%@";
+"You can dictate; the cleanup is still getting ready. Until then recordings are typed as recognised." = "现在可以听写，润色还在准备。准备好之前，录音按识别原文输入。";
+"You can dictate; recordings are typed as recognised until the 4B cleanup is ready." = "现在可以听写；4B 润色可用之前，录音按识别原文输入。";
+"Recognition: Qwen3-ASR 0.6B" = "识别：Qwen3-ASR 0.6B";
+"Cleanup: Qwen3-4B" = "润色：Qwen3-4B";
+"Step %d of 4: %@" = "第 %d 步，共 4 步：%@";
+"Checking the model files" = "校验模型";
+"Preparing recognition" = "准备识别";
+"Preparing the 4B cleanup" = "准备 4B 润色";
+"Ready to use" = "可以使用";
+"Not installed" = "未安装";
+"Installing… %@" = "正在安装…%@";
+"Installing…" = "正在安装…";
+"Not supported on this iPhone" = "这台 iPhone 不支持";
+"Preparing…" = "正在准备…";
+"Ready" = "可用";
+"Let go: low memory" = "内存不足，已释放";
+"Paused to save energy" = "为省电已暂停";
+"Not loaded" = "未加载";
+"Failed to load" = "加载失败";
+"The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now." = "iPhone 内存不足。下次录音时会重新加载，也可以点“立即准备”。";
+"Try again" = "重试";
+"Check the models again" = "重新检查模型";
+"Prepare now" = "立即准备";
