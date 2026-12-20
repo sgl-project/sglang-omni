@@ -41,8 +41,29 @@ func (traditionalFile) Transcribe(context.Context, asr.FileRequest) (asr.Result,
 }
 
 func TestScriptedFile(t *testing.T) {
-	res, err := scriptedFile{traditionalFile{}, "zh-Hans"}.Transcribe(context.Background(), asr.FileRequest{})
+	res, err := scriptedFile{traditionalFile{}, "zh-Hans", nil}.Transcribe(context.Background(), asr.FileRequest{})
 	if err != nil || res.Text != "会议结束了" || res.Segments[0].Text != "为什么" {
 		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+// A dictionary alias the recognizer wrote ("S G lang") stayed in a meeting's
+// lines while dictation replaced it: every path a line comes by applies
+// TrackASR.Spoken, after the script.
+func TestMeetingLinesTakeTheDictionarysTerms(t *testing.T) {
+	spoken := func(s string) string { return strings.ReplaceAll(s, "为什么", "SGLang") }
+	res, err := scriptedFile{traditionalFile{}, "zh-Hans", spoken}.Transcribe(context.Background(), asr.FileRequest{})
+	if err != nil || res.Text != "会议结束了" || res.Segments[0].Text != "SGLang" {
+		t.Fatalf("file: got %+v, %v", res, err)
+	}
+	if got := resultInScript(asr.Result{Text: "為什麼"}, "zh-Hans", spoken).Text; got != "SGLang" {
+		t.Fatalf("diarizer: got %q", got)
+	}
+	tr := &trackTranscriber{script: "zh-Hans", spoken: spoken}
+	if got := tr.place(Segment{Text: "為什麼"}).Text; got != "SGLang" {
+		t.Fatalf("stream: got %q", got)
+	}
+	if got := (&trackTranscriber{}).place(Segment{Text: "為什麼"}).Text; got != "為什麼" {
+		t.Fatalf("without a dictionary: got %q", got)
 	}
 }
