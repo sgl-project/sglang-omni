@@ -95,7 +95,7 @@ DICTATE = re.compile(
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
 ENGLISH_OPEN = re.compile(
-    r"^(?:please\s+)?open\s+([a-zA-Z ]{1,16})$", re.IGNORECASE | re.ASCII
+    r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
 MACOS_APPS: dict[str, str] = {
     "文本编辑": "TextEdit",
@@ -136,14 +136,31 @@ ENGLISH_WINDOWS_APPS: dict[str, str] = {
     "explorer": "explorer",
     "file explorer": "explorer",
 }
+
+
+def shortcut_key(letter: str) -> str:
+    if MACOS:
+        return f"Command+{letter}"
+    elif not DESKTOP:
+        return f"ControlOrMeta+{letter}"
+    else:
+        return f"Control+{letter}"
+
+
+UNDO_KEY = shortcut_key("z")
+SELECT_ALL_KEY = shortcut_key("a")
 KEYS: dict[str, str] = {
     "换行": "Enter",
     "回车": "Enter",
     "另起一行": "Enter",
-    "撤销": "Command+z" if MACOS else "Control+z",
-    "撤销一下": "Command+z" if MACOS else "Control+z",
-    "全选": "Command+a" if MACOS else "Control+a",
+    "撤销": UNDO_KEY,
+    "撤销一下": UNDO_KEY,
+    "全选": SELECT_ALL_KEY,
 }
+ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
+ENGLISH_SELECT_ALL = re.compile(
+    r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
+)
 ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
 ENGLISH_ARROW = re.compile(
     r"^(?:please\s+)?arrow\s+(up|down|left|right)$", re.IGNORECASE | re.ASCII
@@ -182,21 +199,14 @@ TAB_NUMBERS: dict[str, int] = {
 
 def instant(text: str) -> dict[str, str | int] | None:
     phrase = text.strip().rstrip("。.!！ ")
-    lowered = phrase.lower()
     chinese_apps = MACOS_APPS if MACOS else WINDOWS_APPS
     english_apps = ENGLISH_MACOS_APPS if MACOS else ENGLISH_WINDOWS_APPS
-    if phrase in KEYS:
+    if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
+        return {"action": "press_key", "key": shortcut_key("z")}
+    elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
+        return {"action": "press_key", "key": shortcut_key("a")}
+    elif phrase in KEYS:
         return {"action": "press_key", "key": KEYS[phrase]}
-    elif lowered == "undo":
-        shortcut = (
-            "Command+z" if MACOS else "ControlOrMeta+z" if not DESKTOP else "Control+z"
-        )
-        return {"action": "press_key", "key": shortcut}
-    elif lowered == "select all":
-        shortcut = (
-            "Command+a" if MACOS else "ControlOrMeta+a" if not DESKTOP else "Control+a"
-        )
-        return {"action": "press_key", "key": shortcut}
     elif match := ARROW.match(phrase):
         return {"action": "press_key", "key": ARROWS[match.group(1)]}
     elif match := ENGLISH_ARROW.match(phrase):
@@ -210,11 +220,11 @@ def instant(text: str) -> dict[str, str | int] | None:
     elif (
         DESKTOP
         and (match := ENGLISH_OPEN.match(phrase))
-        and match.group(1).strip().lower() in english_apps
+        and (app_name := " ".join(match.group(1).split()).lower()) in english_apps
     ):
         return {
             "action": "open_app",
-            "name": english_apps[match.group(1).strip().lower()],
+            "name": english_apps[app_name],
         }
     elif not DESKTOP and (match := SWITCH.match(phrase)):
         return {"action": "switch_tab", "index": TAB_NUMBERS[match.group(1)]}

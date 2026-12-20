@@ -397,8 +397,17 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ):
                 for utterance, expected_route in (
                     ("Switch to tab 2", {"action": "switch_tab", "index": 2}),
+                    ("Switch  to  tab  2", {"action": "switch_tab", "index": 2}),
                     ("Please go to tab three.", {"action": "switch_tab", "index": 3}),
                     ("Undo", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("Please undo.", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("撤销", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("撤销一下", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    (
+                        "please select all!",
+                        {"action": "press_key", "key": "ControlOrMeta+a"},
+                    ),
+                    ("全选", {"action": "press_key", "key": "ControlOrMeta+a"}),
                     ("Arrow left", {"action": "press_key", "key": "ArrowLeft"}),
                 ):
                     with self.subTest(utterance=utterance):
@@ -414,27 +423,40 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(actual_route, expected_route)
                 self.assertEqual(http_requests, [])
 
-                compound_tab_route = await route_request(
-                    client,
-                    "https://example.org/v1",
-                    "test",
+                for fallback_utterance in (
                     "Switch to tab 2 and click submit",
-                    [],
-                    "",
-                    "",
-                )
-                self.assertEqual(compound_tab_route, {"action": "look"})
-                self.assertEqual(len(http_requests), 1)
+                    "undo that",
+                    "do not undo",
+                    "select all items",
+                ):
+                    with self.subTest(fallback_utterance=fallback_utterance):
+                        fallback_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            fallback_utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(fallback_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 4)
 
             http_requests.clear()
             with (
                 patch.object(router, "DESKTOP", True),
                 patch.object(router, "MACOS", True),
             ):
-                for utterance, expected_name in (
-                    ("Open Safari", "Safari"),
-                    ("打开 Safari", "Safari"),
-                    ("Please open Calculator.", "Calculator"),
+                for utterance, expected_route in (
+                    ("Open Safari", {"action": "open_app", "name": "Safari"}),
+                    ("打开 Safari", {"action": "open_app", "name": "Safari"}),
+                    (
+                        "Please open Calculator.",
+                        {"action": "open_app", "name": "Calculator"},
+                    ),
+                    ("Open   Text   Edit", {"action": "open_app", "name": "TextEdit"}),
+                    ("Please undo.", {"action": "press_key", "key": "Command+z"}),
+                    ("全选", {"action": "press_key", "key": "Command+a"}),
                 ):
                     with self.subTest(utterance=utterance):
                         actual_route = await route_request(
@@ -446,10 +468,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                             "",
                             "",
                         )
-                        self.assertEqual(
-                            actual_route,
-                            {"action": "open_app", "name": expected_name},
-                        )
+                        self.assertEqual(actual_route, expected_route)
                 self.assertEqual(http_requests, [])
 
                 compound_open_route = await route_request(
@@ -469,16 +488,27 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(router, "DESKTOP", True),
                 patch.object(router, "MACOS", False),
             ):
-                windows_route = await route_request(
-                    client,
-                    "https://example.org/v1",
-                    "test",
-                    "Open Notepad",
-                    [],
-                    "",
-                    "",
-                )
-                self.assertEqual(
-                    windows_route, {"action": "open_app", "name": "notepad"}
-                )
+                for utterance, expected_route in (
+                    ("Open Notepad", {"action": "open_app", "name": "notepad"}),
+                    (
+                        "Open   File   Explorer",
+                        {"action": "open_app", "name": "explorer"},
+                    ),
+                    (
+                        "Please select all!",
+                        {"action": "press_key", "key": "Control+a"},
+                    ),
+                    ("撤销", {"action": "press_key", "key": "Control+z"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
                 self.assertEqual(http_requests, [])
