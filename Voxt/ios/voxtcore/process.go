@@ -217,7 +217,24 @@ func rawCase(text string, list []Term, chinese bool) string {
 	if chinese {
 		words = append(words, caseWords...)
 	}
-	return dict.FixCase(text, words)
+	return fixCase(text, words)
+}
+
+// getTo is colloquial "get到" (got it), never the HTTP verb: a request is
+// "用GET请求" or "改成GET", and nobody sends a GET "到" somewhere in speech.
+var getTo = regexp.MustCompile(`(?i)\bget\s*到`)
+
+// fixCase is dict.FixCase leaving "get到" as written.
+func fixCase(text string, words []string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range getTo.FindAllStringIndex(text, -1) {
+		b.WriteString(dict.FixCase(text[last:m[0]], words))
+		b.WriteString(text[m[0]:m[1]])
+		last = m[1]
+	}
+	b.WriteString(dict.FixCase(text[last:], words))
+	return b.String()
 }
 
 // takenBack is a correction cue: a term the speaker takes back may go.
@@ -242,7 +259,7 @@ func keptTerms(part, answer string, list []Term) (string, error) {
 	if isPredominantlyChinese(part) {
 		words = append(words, caseWords...)
 	}
-	return dict.FixCase(answer, words), nil
+	return fixCase(answer, words), nil
 }
 
 // commonWord reports an all-capitals term that English speech says only in

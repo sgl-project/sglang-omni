@@ -181,6 +181,25 @@ func TestLocalCleanedPartKeepsTerms(t *testing.T) {
 	}
 }
 
+// Colloquial "get到" (got it) keeps its case in a part kept as recognised
+// and in a cleaned one; the HTTP verb next to it still gets capitals.
+func TestLocalGetToIsNotTheHTTPVerb(t *testing.T) {
+	for _, text := range []string{"我get到了，改成get请求。", "没get 到点，用get。"} {
+		want := strings.NewReplacer("get请求", "GET请求", "用get。", "用GET。").Replace(text)
+		req := ProcessRequest{Task: "transcribe", Text: text, MainLanguage: "zh", Feature: Feature{Cleanup: true}}
+		prep, err := Prepare(context.Background(), req)
+		if err != nil || len(prep.Parts) != 1 {
+			t.Fatalf("prepare: %+v %v", prep, err)
+		}
+		for _, a := range []LocalAnswer{{Error: "refused: question dropped"}, {Text: "<output>" + text + "</output>", FinishReason: llm.FinishStop}} {
+			res, err := Finalize(context.Background(), FinalizeRequest{Request: req, Digest: prep.Digest, Answers: []LocalAnswer{a}})
+			if err != nil || res.Text != want {
+				t.Errorf("%q (%+v): got %q %v, want %q", text, a, res.Text, err, want)
+			}
+		}
+	}
+}
+
 // f2v: an all-capitals term English speech says only in lower case is the
 // common word, so a part kept as recognised does not get its case; mixed-case
 // terms and Chinese speech keep the dictionary's case.
