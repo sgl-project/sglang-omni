@@ -24,7 +24,15 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
-from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.executor import (
+    DESKTOP,
+    IGNORED,
+    MACOS,
+    VIEWPORT,
+    Executor,
+    InterruptedWrite,
+    Tabs,
+)
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, route_request
 from playwright.async_api import async_playwright
@@ -249,6 +257,9 @@ class Gateway:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
             await self.front_send({"type": "response.cancel"})
+        await self.report_stopped(reason, started)
+
+    async def report_stopped(self, reason: str, started: float) -> None:
         await self.broadcast(
             {
                 "type": "stopped",
@@ -268,7 +279,7 @@ class Gateway:
                 self.tabs.page.focus(self.input_target) if MACOS else None
             )
         if self.executor:
-            self.executor.may_act.clear()
+            self.executor.hold()
 
     def release(self) -> None:
         if self.executor and not self.speech and not self.pending:
@@ -314,6 +325,15 @@ class Gateway:
             )
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(text, since, final)
+        except InterruptedWrite:
+            started = time.perf_counter()
+            if self.task is asyncio.current_task():
+                self.task = self.task_text = None
+                self.last_action_t = None
+                self.memory.record(EventKind.INTERRUPTION, "interrupted_write")
+                await self.report_stopped("interrupted_write", started)
+            else:
+                return
         except asyncio.CancelledError:
             raise
         except Exception as exc:

@@ -371,6 +371,10 @@ class StepMetric:
     action: dict
 
 
+class InterruptedWrite(Exception):
+    """A hold invalidated the pending part of a browser operation."""
+
+
 @dataclass
 class Executor:
     base_url: str
@@ -389,6 +393,7 @@ class Executor:
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
     )
     claude: anthropic.AsyncAnthropic | None = None
+    hold_generation: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -669,6 +674,22 @@ class Executor:
         else:
             return False
 
+    def hold(self) -> None:
+        """Remember interruptions even if permission returns before a write resumes."""
+        self.hold_generation += 1
+        self.may_act.clear()
+
+    def check_write(self, generation: int, page: Page) -> None:
+        if DESKTOP or (
+            self.hold_generation == generation
+            and self.may_act.is_set()
+            and not self.stopped.is_set()
+            and self.page is page
+        ):
+            return
+        else:
+            raise InterruptedWrite
+
     async def allowed(self, action: dict, target, focus=None) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         await self.may_act.wait()
@@ -716,23 +737,31 @@ class Executor:
             await self.page.mouse.click(*self.pixel(action))
         elif kind == "double_click":
             await self.page.mouse.dblclick(*self.pixel(action))
-        elif kind == "type":
-            if not DESKTOP:
-                await self.page.keyboard.press("Control+a")
-            await self.page.keyboard.type(action["text"])
-        elif kind == "append":
-            await self.page.keyboard.press("Control+End")
-            await self.page.keyboard.type(action["text"])
+        elif kind in ("type", "append"):
+            page = self.page
+            if DESKTOP and kind == "type":
+                await page.keyboard.type(action["text"])
+            else:
+                generation = self.hold_generation
+                await page.keyboard.press(
+                    "Control+End" if kind == "append" else "Control+a"
+                )
+                self.check_write(generation, page)
+                await page.keyboard.type(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select":
             # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
-            handle = await self.page.evaluate_handle(
+            generation = self.hold_generation
+            page = self.page
+            handle = await page.evaluate_handle(
                 "([x,y])=>document.elementFromPoint(x,y).closest('select')", [x, y]
             )
+            self.check_write(generation, page)
             select = handle.as_element()
             labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
+            self.check_write(generation, page)
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:
