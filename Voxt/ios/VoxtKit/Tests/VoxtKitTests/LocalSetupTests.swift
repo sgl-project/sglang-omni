@@ -666,6 +666,57 @@ extension LocalEnginesTests {
         #expect(fixture.site.requests.count == requests, "no download again")
     }
 }
+extension LocalEnginesTests {
+    /// P1 on the real beta pack (env VOXT_PACK=<catalog.json and chunks/>, env VOXT_PACK_WORK=<a folder on a roomy
+    /// volume>): a first launch downloads, installs and loads the ASR and the 4B; a second launch (a new loader over the
+    /// same folders, as a relaunch has) loads both again.
+    @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_PACK"] != nil))
+    func aDownloadedPackLoadsThe4BAfterARelaunch() async throws {
+        let env = ProcessInfo.processInfo.environment, fm = FileManager.default
+        let pack = URL(fileURLWithPath: env["VOXT_PACK"]!)
+        let dir = URL(fileURLWithPath: env["VOXT_PACK_WORK"] ?? fm.temporaryDirectory.path).appendingPathComponent("relaunch-\(UUID())")
+        let models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("ModelDownload")
+        let strain = LocalEngines.deviceStrain
+        final class Lines: @unchecked Sendable { let lock = NSLock(); var all: [String] = [] }
+        let lines = Lines(), t0 = Date()
+        CoreMLDecoder.trace = { line in lines.lock.withLock { lines.all.append(String(format: "%.1f ", Date().timeIntervalSince(t0)) + line) } }
+        defer {
+            try? fm.removeItem(at: dir); LocalEngines.deviceStrain = strain; CoreMLDecoder.trace = nil
+            LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
+            print(lines.lock.withLock { lines.all }.map { "PACK trace " + $0 }.joined(separator: "\n"))
+        }
+        LocalEngines.deviceStrain = { nil }
+        let catalog = try ModelCatalog(data: Data(contentsOf: pack.appendingPathComponent("catalog.json")))
+        let (base, _) = ChunkServer.open(pack.appendingPathComponent("chunks"))
+        func launch() -> (ModelDownloader, AppModel) {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ChunkServer.self]
+            let downloader = ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration, reuseFolders: [models])
+            LocalInstall.register(models: models, downloaded: downloader.readyFolder)
+            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir.appendingPathComponent("settings"),
+                               saveDelay: .zero, microphoneAllowed: { true })
+            app.attach(downloader, models: models)
+            return (downloader, app)
+        }
+        let (first, app) = launch()
+        app.perform(.prepare)
+        await waitUntil(seconds: 1800) { LocalEngines.readiness.cleanup == .ready || { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }() }
+        print("PACK first_launch_4b_s", Date().timeIntervalSince(t0), LocalEngines.readiness.cleanup)
+        #expect(LocalEngines.readiness.cleanup == .ready)
+        first.invalidate()
+        await app.waitForSave()
+        LocalEngines.relieveMemory?(); LocalEngines.relieveMemory?()  // the first launch's models go with its process
+
+        let t1 = Date(), (second, again) = launch()
+        defer { second.invalidate() }
+        #expect(again.settings.speech.engine == .local)
+        LocalEngines.preload(again.settings.speech)
+        await waitUntil(seconds: 1800) { LocalEngines.readiness.cleanup == .ready || { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }() }
+        print("PACK relaunch_4b_s", Date().timeIntervalSince(t1), LocalEngines.readiness.cleanup)
+        #expect(LocalEngines.readiness.cleanup == .ready)
+    }
+}
+
 /// Writes `parts` of `files` into `dir` with a manifest.json listing them, as a Files import or the download has them.
 func writeSet(_ dir: URL, _ files: [String: Data], _ parts: [String]) throws {
     let listed = files.filter { f in parts.contains { f.key == $0 || f.key.hasPrefix($0 + "/") } }
