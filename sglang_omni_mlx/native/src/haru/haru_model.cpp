@@ -29,6 +29,78 @@ mx::array PreciseSwiglu(const mx::array &hidden, const mx::array &gate,
   return compiled({hidden, gate, normed})[0];
 }
 
+// The gated delta rule, as one Metal kernel: one thread per state row, the
+// row's keys spread over a SIMD group. Kept identical to the reference
+// implementation so both paths round the same way.
+const char kGatedDeltaSource[] = R"MSL(
+    auto n = thread_position_in_grid.z;
+    auto b_idx = n / Hv;
+    auto hv_idx = n % Hv;
+    auto hk_idx = hv_idx / (Hv / Hk);
+    constexpr int n_per_t = Dk / 32;
+
+    auto q_ = q + b_idx * T * Hk * Dk + hk_idx * Dk;
+    auto k_ = k + b_idx * T * Hk * Dk + hk_idx * Dk;
+
+    auto v_ = v + b_idx * T * Hv * Dv + hv_idx * Dv;
+    y += b_idx * T * Hv * Dv + hv_idx * Dv;
+
+    auto dk_idx = thread_position_in_threadgroup.x;
+    auto dv_idx = thread_position_in_grid.y;
+
+    auto i_state = state_in + (n * Dv + dv_idx) * Dk;
+    auto o_state = state_out + (n * Dv + dv_idx) * Dk;
+
+    float state[n_per_t];
+    for (int i = 0; i < n_per_t; ++i) {
+      auto s_idx = n_per_t * dk_idx + i;
+      state[i] = static_cast<float>(i_state[s_idx]);
+    }
+
+    auto g_ = g + b_idx * T * Hv;
+    auto beta_ = beta + b_idx * T * Hv;
+
+    for (int t = 0; t < T; ++t) {
+      float kv_mem = 0.0f;
+      for (int i = 0; i < n_per_t; ++i) {
+        auto s_idx = n_per_t * dk_idx + i;
+        state[i] = state[i] * g_[hv_idx];
+        kv_mem += state[i] * k_[s_idx];
+      }
+      kv_mem = simd_sum(kv_mem);
+
+      auto delta = (v_[dv_idx] - kv_mem) * beta_[hv_idx];
+
+      float out = 0.0f;
+      for (int i = 0; i < n_per_t; ++i) {
+        auto s_idx = n_per_t * dk_idx + i;
+        state[i] = state[i] + k_[s_idx] * delta;
+        out += state[i] * q_[s_idx];
+      }
+      out = simd_sum(out);
+      if (thread_index_in_simdgroup == 0) {
+        y[dv_idx] = static_cast<InT>(out);
+      }
+      q_ += Hk * Dk;
+      k_ += Hk * Dk;
+      v_ += Hv * Dv;
+      y += Hv * Dv;
+      g_ += Hv;
+      beta_ += Hv;
+    }
+    for (int i = 0; i < n_per_t; ++i) {
+      auto s_idx = n_per_t * dk_idx + i;
+      o_state[s_idx] = static_cast<StT>(state[i]);
+    }
+)MSL";
+
+mx::fast::CustomKernelFunction GatedDeltaKernel() {
+  static const auto kernel = mx::fast::metal_kernel(
+      "haru_gated_delta_rule", {"q", "k", "v", "g", "beta", "state_in"},
+      {"y", "state_out"}, kGatedDeltaSource);
+  return kernel;
+}
+
 std::vector<mx::array> DecayGraph(const std::vector<mx::array> &inputs) {
   const mx::array &a_log = inputs[0];
   // The sum is computed in float32: softplus(a.astype(fp32) + dt_bias).
@@ -68,6 +140,50 @@ constexpr int kQuantizationGroupSize = 64;
 constexpr int kQuantizationBits = 8;
 constexpr int kSilenceFrames = 16;
 
+// The checkpoint stores the projections one by one; a single wide matrix per
+// layer is what the matmul is fed, so the split rows stay contiguous.
+void FuseProjections(omni_common::WeightMap &weights) {
+  std::vector<std::string> prefixes;
+  const std::string suffix = ".mlp.gate_proj.weight";
+  for (const auto &[name, weight] : weights) {
+    if (name.size() > suffix.size() &&
+        name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+      prefixes.push_back(name.substr(0, name.size() - suffix.size()));
+    } else {
+    }
+  }
+  const auto fuse = [&](const std::string &target,
+                        const std::vector<std::string> &parts) {
+    std::vector<mx::array> pieces;
+    for (const std::string &part : parts) {
+      if (weights.find(part) == weights.end()) {
+        return;
+      } else {
+        pieces.push_back(weights.at(part));
+      }
+    }
+    mx::array fused = mx::concatenate(pieces, 0);
+    mx::eval(fused);
+    for (const std::string &part : parts) {
+      weights.erase(part);
+    }
+    weights.insert_or_assign(target, fused);
+  };
+  for (const std::string &prefix : prefixes) {
+    fuse(prefix + ".linear_attn.in_proj.weight",
+         {prefix + ".linear_attn.in_proj_qkv.weight",
+          prefix + ".linear_attn.in_proj_z.weight",
+          prefix + ".linear_attn.in_proj_b.weight",
+          prefix + ".linear_attn.in_proj_a.weight"});
+    fuse(prefix + ".self_attn.qkv.weight",
+         {prefix + ".self_attn.q_proj.weight",
+          prefix + ".self_attn.k_proj.weight",
+          prefix + ".self_attn.v_proj.weight"});
+    fuse(prefix + ".mlp.gate_up.weight",
+         {prefix + ".mlp.gate_proj.weight", prefix + ".mlp.up_proj.weight"});
+  }
+}
+
 omni_common::WeightMap
 LoadWeights(const std::filesystem::path &model_directory) {
   omni_common::WeightMap weights =
@@ -85,6 +201,7 @@ LoadWeights(const std::filesystem::path &model_directory) {
     }
   }
   mx::eval(prepared);
+  FuseProjections(weights);
   return weights;
 }
 
@@ -221,11 +338,17 @@ mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
   const int key_head_dim = config_.lm.linear_key_head_dim;
   const int kernel = config_.lm.linear_conv_kernel_dim;
 
-  const mx::array qkv = checkpoint_.Linear(x, prefix + ".in_proj_qkv");
-  const mx::array z = mx::reshape(checkpoint_.Linear(x, prefix + ".in_proj_z"),
-                                  {batch, time, value_heads, value_head_dim});
-  const mx::array b = checkpoint_.Linear(x, prefix + ".in_proj_b");
-  const mx::array a = checkpoint_.Linear(x, prefix + ".in_proj_a");
+  const int value_dim = config_.lm.value_dim();
+  const mx::array projections = checkpoint_.Linear(x, prefix + ".in_proj");
+  const mx::array qkv = SliceLast(projections, 0, convolution_dim);
+  const mx::array z = mx::reshape(
+      SliceLast(projections, convolution_dim, convolution_dim + value_dim),
+      {batch, time, value_heads, value_head_dim});
+  const mx::array b = SliceLast(projections, convolution_dim + value_dim,
+                                convolution_dim + value_dim + value_heads);
+  const mx::array a =
+      SliceLast(projections, convolution_dim + value_dim + value_heads,
+                convolution_dim + value_dim + 2 * value_heads);
 
   const mx::array convolution_state =
       cache.convolution_state.has_value()
@@ -265,8 +388,25 @@ mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
           ? *cache.recurrent_state
           : mx::zeros({batch, value_heads, value_head_dim, key_head_dim},
                       mx::float32);
-  const std::vector<mx::array> updated =
-      mx::fast::gated_delta_update(q, k, v, decay, beta, state);
+  std::vector<mx::array> updated;
+  if (mx::is_available(mx::Device(mx::Device::gpu))) {
+    updated = GatedDeltaKernel()(
+        {q, k, v, decay, beta, state},
+        {mx::Shape{batch, time, value_heads, value_head_dim}, state.shape()},
+        {q.dtype(), state.dtype()},
+        std::make_tuple(32, value_head_dim, batch * value_heads),
+        std::make_tuple(32, 4, 1),
+        {{"InT", q.dtype()},
+         {"StT", state.dtype()},
+         {"Dk", key_head_dim},
+         {"Dv", value_head_dim},
+         {"Hk", config_.lm.linear_num_key_heads},
+         {"Hv", value_heads},
+         {"T", time}},
+        std::nullopt, false, mx::default_stream(mx::default_device()));
+  } else {
+    updated = mx::fast::gated_delta_update(q, k, v, decay, beta, state);
+  }
   cache.recurrent_state = updated[1];
 
   const mx::array normed = mx::fast::rms_norm(
@@ -285,8 +425,11 @@ mx::array HaruModel::AttentionLayer(const mx::array &x,
   const int heads = config_.lm.num_attention_heads;
   const int kv_heads = config_.lm.num_key_value_heads;
   const int head_dim = config_.lm.head_dim;
+  const int query_width = heads * head_dim;
+  const int key_value_width = kv_heads * head_dim;
+  const mx::array stacked = checkpoint_.Linear(x, prefix + ".qkv");
   const mx::array projected =
-      mx::reshape(checkpoint_.Linear(x, prefix + ".q_proj"),
+      mx::reshape(SliceLast(stacked, 0, 2 * query_width),
                   {batch, time, heads, 2 * head_dim});
   mx::array queries = SliceLast(projected, 0, head_dim);
   const mx::array gate = mx::reshape(
@@ -295,14 +438,16 @@ mx::array HaruModel::AttentionLayer(const mx::array &x,
       Fp32Norm(queries, prefix + ".q_norm", config_.lm.rms_norm_eps),
       {0, 2, 1, 3});
   mx::array keys = mx::transpose(
-      Fp32Norm(mx::reshape(checkpoint_.Linear(x, prefix + ".k_proj"),
+      Fp32Norm(mx::reshape(SliceLast(stacked, 2 * query_width,
+                                     2 * query_width + key_value_width),
                            {batch, time, kv_heads, head_dim}),
                prefix + ".k_norm", config_.lm.rms_norm_eps),
       {0, 2, 1, 3});
-  const mx::array values =
-      mx::transpose(mx::reshape(checkpoint_.Linear(x, prefix + ".v_proj"),
-                                {batch, time, kv_heads, head_dim}),
-                    {0, 2, 1, 3});
+  const mx::array values = mx::transpose(
+      mx::reshape(SliceLast(stacked, 2 * query_width + key_value_width,
+                            2 * query_width + 2 * key_value_width),
+                  {batch, time, kv_heads, head_dim}),
+      {0, 2, 1, 3});
   queries = mx::fast::rope(queries, rotary_dims_, false, config_.lm.rope_theta,
                            1.0f, cache.offset());
   keys = mx::fast::rope(keys, rotary_dims_, false, config_.lm.rope_theta, 1.0f,
@@ -319,8 +464,10 @@ mx::array HaruModel::AttentionLayer(const mx::array &x,
 }
 
 mx::array HaruModel::MLP(const mx::array &x, const std::string &prefix) const {
-  const mx::array gate = checkpoint_.Linear(x, prefix + ".gate_proj");
-  const mx::array up = checkpoint_.Linear(x, prefix + ".up_proj");
+  const int intermediate = config_.lm.intermediate_size;
+  const mx::array gate_up = checkpoint_.Linear(x, prefix + ".gate_up");
+  const mx::array gate = SliceLast(gate_up, 0, intermediate);
+  const mx::array up = SliceLast(gate_up, intermediate, 2 * intermediate);
   return checkpoint_.Linear(mx::multiply(omni_common::Silu(gate), up),
                             prefix + ".down_proj");
 }

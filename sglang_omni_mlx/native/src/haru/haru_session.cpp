@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <utility>
 
 namespace haru {
@@ -201,7 +202,15 @@ Frame DuplexSession::Start(const std::string &system_prompt,
   }
 
   caches_ = model_.NewCaches();
-  encoder_state_ = codec_.InitEncoderState();
+  const VibeVoiceCodec::State encoder_state = codec_.InitEncoderState();
+  const int encoder_front_layers = codec_.EncoderFrontLayerCount();
+  encoder_front_state_.assign(encoder_state.begin(),
+                              encoder_state.begin() + encoder_front_layers);
+  encoder_back_state_.assign(encoder_state.begin() + encoder_front_layers,
+                             encoder_state.end());
+  encoder_pending_samples_.clear();
+  encoder_front_outputs_.clear();
+  encoder_front_rows_ = 0;
   decoder_state_ = codec_.InitDecoderState();
   index_ = 0;
   force_text_ = config_.speak_first ? 1 : 0;
@@ -220,11 +229,61 @@ Frame DuplexSession::Start(const std::string &system_prompt,
   return Emit(model_.Backbone(embeddings, caches_));
 }
 
-Frame DuplexSession::Step(const std::vector<float> &user_frame) {
+void DuplexSession::Feed(const std::vector<float> &user_audio) {
+  const int front_hop_samples = codec_.EncoderFrontHopSamples();
+  const int steps_per_frame = model_.config().frame_samples / front_hop_samples;
+  std::vector<float> audio = encoder_pending_samples_;
+  audio.insert(audio.end(), user_audio.begin(), user_audio.end());
+  int hops = static_cast<int>(audio.size()) / front_hop_samples;
+  int start = 0;
+  int size = steps_per_frame;
+  while (hops > 0) {
+    while (size > hops) {
+      size /= 2;
+    }
+    const int end = start + size * front_hop_samples;
+    const mx::array chunk = mx::array(audio.data() + start,
+                                      {size * front_hop_samples}, mx::float32);
+    mx::array front = codec_.EncodeFront(chunk, encoder_front_state_);
+    encoder_front_rows_ += front.shape(0);
+    encoder_front_outputs_.push_back(std::move(front));
+    start = end;
+    hops -= size;
+  }
+  encoder_pending_samples_.assign(audio.begin() + start, audio.end());
+  // CodecStream.feed() evaluates its state after every incoming chunk, so
+  // the front work is already on the device when a frame is stepped.
+  std::vector<mx::array> to_eval = encoder_front_state_;
+  to_eval.insert(to_eval.end(), encoder_back_state_.begin(),
+                 encoder_back_state_.end());
+  to_eval.insert(to_eval.end(), decoder_state_.begin(), decoder_state_.end());
+  to_eval.insert(to_eval.end(), encoder_front_outputs_.begin(),
+                 encoder_front_outputs_.end());
+  mx::eval(to_eval);
+}
+
+Frame DuplexSession::Step() {
   const HaruConfig &config = model_.config();
-  const mx::array user_audio = mx::array(
-      user_frame.data(), {static_cast<int>(user_frame.size())}, mx::float32);
-  const mx::array user_mean = codec_.Encode(user_audio, encoder_state_);
+  const int steps = config.frame_samples / codec_.EncoderFrontHopSamples();
+  if (encoder_front_rows_ < steps) {
+    throw std::logic_error("no complete frame has been fed");
+  } else {
+  }
+  const mx::array front = encoder_front_outputs_.size() > 1
+                              ? mx::concatenate(encoder_front_outputs_, 0)
+                              : encoder_front_outputs_.front();
+  const mx::array rest = mx::slice(front, mx::Shape{steps, 0},
+                                   mx::Shape{front.shape(0), front.shape(1)});
+  if (rest.shape(0) > 0) {
+    encoder_front_outputs_.assign({rest});
+  } else {
+    encoder_front_outputs_.clear();
+  }
+  encoder_front_rows_ -= steps;
+  const mx::array frame_front =
+      mx::slice(front, mx::Shape{0, 0}, mx::Shape{steps, front.shape(1)});
+  const mx::array user_mean =
+      codec_.EncodeBack(frame_front, encoder_back_state_);
   const mx::array user_latent = codec_.Sample(
       mx::reshape(user_mean, {1, 1, config.latent_dim}), NextKey());
 
@@ -235,7 +294,13 @@ Frame DuplexSession::Step(const std::vector<float> &user_frame) {
                    mx::full(mx::Shape{1, 1}, 1.0f, mx::float32));
   mx::array hidden = model_.Backbone(embeddings, caches_);
   mx::eval(hidden);
-  return Emit(hidden);
+  Frame frame = Emit(hidden);
+  return frame;
+}
+
+Frame DuplexSession::Step(const std::vector<float> &user_frame) {
+  Feed(user_frame);
+  return Step();
 }
 
 mx::array DuplexSession::PreparedLogits(const mx::array &last_hidden) {
@@ -300,7 +365,11 @@ mx::array DuplexSession::SampleToken(const mx::array &logits) {
                                        mx::float32));
   } else {
   }
-  const mx::array choice = mx::random::categorical(scaled_logits, -1, key);
+  // Sample on a batch axis: the categorical draw depends on the logits rank.
+  const mx::array batch_logits =
+      mx::reshape(scaled_logits, {1, static_cast<int>(scaled_logits.size())});
+  const mx::array choice =
+      mx::reshape(mx::random::categorical(batch_logits, -1, key), {});
   if (indices.has_value()) {
     return mx::squeeze(
         mx::take_along_axis(*indices, mx::expand_dims(choice, -1), -1), -1);

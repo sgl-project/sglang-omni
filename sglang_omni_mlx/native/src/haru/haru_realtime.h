@@ -68,8 +68,7 @@ private:
   // Runs fn on the worker thread, the thread that loaded the model.
   void RunOnWorker(std::function<void()> fn);
   // Steps one 24 kHz frame and records the unit receipt it completes.
-  void StepFrame(const std::vector<float> &frame, bool is_padding,
-                 std::vector<Frame> &frames);
+  void StepFrame(bool is_padding, std::vector<Frame> &frames);
   void SendUnitDone(double duration_ms);
   void EmitPendingUnits();
   double AcceptedEndMs() const;

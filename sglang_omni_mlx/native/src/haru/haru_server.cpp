@@ -106,6 +106,16 @@ private:
                      std::sin(2.0 * M_PI * 220.0 * static_cast<double>(sample) /
                               config.sample_rate));
     }
+    // Live clients deliver 80 ms payloads at 24 kHz (1920 samples), which
+    // exercise the codec's 4-, 2- and 1-hop shapes instead of the 8-hop shape
+    // above. Warm those compilation paths before the first response.
+    const int divisors[] = {2, 4, 8, 8};
+    for (const int divisor : divisors) {
+      std::vector<float> chunk(frame.begin(),
+                               frame.begin() + frame.size() / divisor);
+      session.Feed(chunk);
+    }
+    (void)session.Step();
     for (int index = 0; index < frame_count; ++index) {
       (void)session.Step(frame);
     }
