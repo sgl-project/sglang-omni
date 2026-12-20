@@ -220,8 +220,7 @@ std::pair<mx::array, mx::array> CosyVoice3DSparkDraft::ProposeBlock(
       mx::array(-std::numeric_limits<float>::infinity());
   const mx::array zero = mx::array(0.0f);
   const mx::array penalty = mx::array(options.repetition_penalty);
-  const mx::array inv_temperature =
-      mx::array(greedy ? 1.0f : (1.0f / options.temperature));
+  const mx::array temperature(options.temperature);
 
   mx::array seen_mask = seen;
 
@@ -257,9 +256,7 @@ std::pair<mx::array, mx::array> CosyVoice3DSparkDraft::ProposeBlock(
     } else {
       const auto [carried, drawn] = mx::random::split(random_key);
       random_key = carried;
-      previous = mx::astype(mx::random::categorical(
-                                mx::multiply(row, inv_temperature), -1, drawn),
-                            mx::int32);
+      previous = SampleScaledLogits(mx::divide(row, temperature), drawn);
     }
     proposed_steps.push_back(mx::reshape(previous, {1}));
     if (step + 1 < proposal_count && options.repetition_penalty != 1.0f) {

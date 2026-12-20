@@ -171,6 +171,10 @@ GeneratedSpeech DecodeSpeechTokens(const omni_common::Qwen3Decoder &decoder,
                                    const std::atomic<bool> &cancel,
                                    const std::function<void(int)> &on_token);
 
+// Draw one token from a vector of temperature-scaled, masked logits.
+mlx::core::array SampleScaledLogits(const mlx::core::array &scaled_logits,
+                                    const mlx::core::array &random_key);
+
 // The distributions [k + 1, 6761] the sampler draws each token of a draft
 // block from, after target_logits [k + 1, 6761]: row j follows the anchor,
 // the committed_count-th token, and the proposals [k] before j, which join

@@ -25,6 +25,17 @@ namespace cosyvoice3 {
 
 namespace mx = mlx::core;
 
+mx::array SampleScaledLogits(const mx::array &scaled_logits,
+                             const mx::array &random_key) {
+  // A large common offset at low temperatures can round away Gumbel noise.
+  const mx::array maximum = mx::max(scaled_logits);
+  const mx::array offset =
+      mx::where(mx::isfinite(maximum), maximum, mx::array(0.0f));
+  return mx::astype(mx::random::categorical(mx::subtract(scaled_logits, offset),
+                                            -1, random_key),
+                    mx::int32);
+}
+
 namespace {
 
 const std::string kSpeakerWeightPrefix = "campplus.";
@@ -1063,9 +1074,9 @@ public:
     } else {
     }
     const mx::array token = mx::astype(
-        mx::take(order, mx::random::categorical(
-                            mx::where(keep, sorted, negative_infinity_), -1,
-                            NextKey())),
+        mx::take(order,
+                 SampleScaledLogits(mx::where(keep, sorted, negative_infinity_),
+                                    NextKey())),
         mx::int32);
     // Note (yexiaodong): a speech token among the last ten is drawn again
     // from the whole distribution without it, as the reference sampler does
@@ -1074,11 +1085,9 @@ public:
         mx::logical_and(mx::less(token, mx::array(kSpeechTokenSize)),
                         mx::any(mx::equal(recent, token)));
     return mx::where(is_repeated,
-                     mx::astype(mx::random::categorical(
-                                    mx::where(mx::equal(vocabulary_, token),
-                                              negative_infinity_, scaled),
-                                    -1, NextKey()),
-                                mx::int32),
+                     SampleScaledLogits(mx::where(mx::equal(vocabulary_, token),
+                                                  negative_infinity_, scaled),
+                                        NextKey()),
                      token);
   }
 
@@ -1268,11 +1277,10 @@ DecodeWithDraft(const CosyVoice3DSparkDraft &draft, PlainDecoding &plain,
       mx::eval({proposal->first, verified.accepted, verified.tokens});
       const int32_t *proposed = proposal->first.data<int32_t>();
       const bool *accepted = verified.accepted.data<bool>();
-      while (accepted_count < proposal_count && accepted[accepted_count]) {
+      while (!finished && accepted_count < proposal_count &&
+             accepted[accepted_count]) {
+        commit(proposed[accepted_count]);
         ++accepted_count;
-      }
-      for (int i = 0; i < accepted_count && !finished; ++i) {
-        commit(proposed[i]);
       }
       if (!finished) {
         anchor_id = verified.tokens.data<int32_t>()[accepted_count];

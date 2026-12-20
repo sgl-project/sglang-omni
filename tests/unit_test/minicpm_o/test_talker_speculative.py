@@ -565,6 +565,22 @@ def test_proposal_filter_keeps_sampling_and_verify_probabilities_aligned() -> No
     torch.testing.assert_close(probabilities, expected_probabilities)
 
 
+def test_low_temperature_respects_the_scaled_proposal_gap() -> None:
+    """The weaker codec won at 7:1 even though the verifier's odds of exp(2) lie between 7 and 8."""
+    state = make_state([[3], [3]], temperatures=torch.full((2,), 1e-6))
+    logits = torch.zeros(2, 1, VOCAB_SIZE)
+    logits[:, 0, :2] = torch.tensor([32.0 - 2**-19, 32.0])
+    noise = torch.ones_like(logits)
+    noise[:, 0, 0] = torch.tensor([1 / 7, 1 / 8])
+    markov = torch.zeros(VOCAB_SIZE, 1)
+
+    tokens, _ = sample_draft_block(
+        logits, torch.tensor([3, 3]), markov, markov, state, noise
+    )
+
+    assert tokens.tolist() == [[1], [0]]
+
+
 def test_speculative_step_reproduces_talker_sampling() -> None:
     torch.manual_seed(2)
     trials, history = 400_000, [3, 5, 3, 7]

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <numeric>
 #include <random>
@@ -72,18 +73,21 @@ omni_common::Qwen3DecoderConfig MakeTargetDecoderConfig() {
 }
 
 struct SyntheticTarget {
-  explicit SyntheticTarget(uint32_t seed, int forced_token = -1)
-      : checkpoint(MakeCheckpoint(seed, forced_token)),
+  explicit SyntheticTarget(uint32_t seed, int forced_token = -1,
+                           int tied_count = 1)
+      : checkpoint(MakeCheckpoint(seed, forced_token, tied_count)),
         decoder(checkpoint, "model", MakeTargetDecoderConfig()) {}
 
-  static omni_common::Checkpoint MakeCheckpoint(uint32_t seed,
-                                                int forced_token) {
+  static omni_common::Checkpoint MakeCheckpoint(uint32_t seed, int forced_token,
+                                                int tied_count) {
     std::mt19937 rng(seed);
     omni_common::WeightMap weights;
     weights.emplace("model.norm.weight", NormWeights(rng, kHiddenSize));
     omni_test::AddQwen3Layers(weights, rng, "model",
                               LayerShape(kTargetLayers, false), 0.2f);
     if (forced_token >= 0) {
+      Require(tied_count > 0 && forced_token <= kTotalVocabSize - tied_count,
+              "forced token range must fit the speech vocabulary");
       std::vector<float> embed_vals(
           static_cast<size_t>(kTotalVocabSize * kHiddenSize), 0.0f);
       std::uniform_real_distribution<float> dist(-0.1f, 0.1f);
@@ -105,6 +109,10 @@ struct SyntheticTarget {
         }
       }
       head_vals[static_cast<size_t>(forced_token * kHiddenSize + 0)] = 10.0f;
+      const auto first = head_vals.begin() + forced_token * kHiddenSize;
+      for (int i = 1; i < tied_count; ++i) {
+        std::copy_n(first, kHiddenSize, first + i * kHiddenSize);
+      }
       weights.emplace("llm_decoder.weight",
                       mx::array(head_vals.data(),
                                 {kTotalVocabSize, kHiddenSize}, mx::float32));
@@ -157,7 +165,8 @@ mx::array PromptEmbeddings(const SyntheticTarget &target,
 void WriteSyntheticDraftDir(const std::filesystem::path &dir,
                             const std::vector<int> &target_stage_ids,
                             uint32_t seed, int block_size = kBlockSize,
-                            nlohmann::json config_overrides = {}) {
+                            nlohmann::json config_overrides = {},
+                            const std::vector<float> &fixed_logits = {}) {
   const int draft_vocab_size = static_cast<int>(target_stage_ids.size());
   nlohmann::json config = {
       {"speculators_model_type", "dspark"},
@@ -215,6 +224,17 @@ void WriteSyntheticDraftDir(const std::filesystem::path &dir,
                   RandomMatrix(rng, {kUnifiedVocabSize, kMarkovRank}, 0.3f));
   weights.emplace("markov_head.markov_w2.weight",
                   RandomMatrix(rng, {draft_vocab_size, kMarkovRank}, 0.3f));
+  if (!fixed_logits.empty()) {
+    Require(fixed_logits.size() == target_stage_ids.size(),
+            "expected one fixed logit per reachable token");
+    weights.at("lm_head.weight") = mx::zeros({draft_vocab_size, kHiddenSize});
+    weights.at("markov_head.markov_w1.weight") =
+        mx::ones({kUnifiedVocabSize, kMarkovRank});
+    weights.at("markov_head.markov_w2.weight") = mx::pad(
+        mx::array(fixed_logits.data(), {draft_vocab_size, 1}, mx::float32),
+        {{0, 0}, {0, kMarkovRank - 1}});
+  } else {
+  }
   // Include unused confidence_head and t2d tensors as in the real checkpoint to
   // verify they are ignored cleanly at load time.
   weights.emplace("confidence_head.proj.weight",
@@ -386,6 +406,81 @@ ReferenceProbabilities(const float *logits, const std::vector<uint8_t> &seen,
 mx::array SeenMask(const std::vector<uint8_t> &seen) {
   return mx::astype(mx::array(seen.data(), {kTotalVocabSize}, mx::uint8),
                     mx::bool_);
+}
+
+// Temperature cannot change the probabilities of equal logits. With the
+// same keys, a large common score used to round away the sampling noise.
+void TestLowTemperatureTies() {
+  omni_test::TempDir dir("sglang_omni_cosyvoice3_dspark_test", "tied");
+  WriteSyntheticDraftDir(dir.path(), {2, 5}, 97, kBlockSize, {},
+                         {32.0f, 32.0f});
+  const auto draft = LoadDraft(dir.path());
+  const mx::array seen = mx::zeros({kTotalVocabSize}, mx::bool_);
+  const SyntheticTarget target(88, 0, 3);
+  const auto prompt = PromptEmbeddings(target, {1, 2});
+  const std::atomic<bool> cancel(false);
+
+  const auto draw = [&](float temperature) {
+    cosyvoice3::SamplingOptions options;
+    options.temperature = temperature;
+    options.repetition_penalty = 1.0f;
+    options.top_k = 3;
+    options.top_p = 1.0f;
+    mx::array random_key = mx::random::key(13);
+    std::vector<int> proposals;
+    for (int trial = 0; trial < 16; ++trial) {
+      auto caches = draft.NewCaches();
+      const auto block = draft.ProposeBlock(2, kBlockSize - 1, seen, 1, options,
+                                            0, random_key, caches);
+      mx::eval(block.first);
+      const int32_t *tokens = block.first.data<int32_t>();
+      proposals.insert(proposals.end(), tokens, tokens + kBlockSize - 1);
+    }
+    const auto plain = Decode(target, prompt, options, 16, 16, nullptr, cancel);
+    return std::pair{proposals, plain.speech_tokens};
+  };
+  const auto warm = draw(1e-3f);
+  const auto cold = draw(cosyvoice3::kGreedyTemperature);
+  Require(std::find(warm.first.begin(), warm.first.end(), 2) !=
+                  warm.first.end() &&
+              std::find(warm.first.begin(), warm.first.end(), 5) !=
+                  warm.first.end(),
+          "expected both reachable draft tokens");
+  Require(warm.second.size() == 16 &&
+              std::adjacent_find(warm.second.begin(), warm.second.end(),
+                                 std::not_equal_to<>()) != warm.second.end(),
+          "expected sampled speech tokens");
+  RequireTokensEqual(cold.first, warm.first, "tied draft logits");
+  RequireTokensEqual(cold.second, warm.second, "tied plain logits and redraws");
+}
+
+void TestDraftTemperatureMatchesVerifier() {
+  // Division and multiplication by the FP32 reciprocal can disagree on
+  // whether these adjacent logits tie. The verifier uses division.
+  omni_test::TempDir dir("sglang_omni_cosyvoice3_dspark_test", "temperature");
+  constexpr float lower = 18.46875f;
+  WriteSyntheticDraftDir(dir.path(), {2, 5}, 97, kBlockSize, {},
+                         {lower, std::nextafter(lower, 19.0f)});
+  const auto draft = LoadDraft(dir.path());
+  cosyvoice3::SamplingOptions options;
+  options.temperature = 1.1e-6f;
+  options.repetition_penalty = 1.0f;
+  const mx::array seen = mx::zeros({kTotalVocabSize}, mx::bool_);
+  mx::array random_key = mx::random::key(13);
+  for (int trial = 0; trial < 16; ++trial) {
+    auto caches = draft.NewCaches();
+    const auto draw_key = mx::random::split(random_key).second;
+    const auto [ids, logits] =
+        draft.ProposeBlock(2, 1, seen, 1, options, 0, random_key, caches);
+    const auto probabilities = mx::softmax(
+        mx::divide(mx::reshape(logits, {-1}), mx::array(options.temperature)),
+        -1, true);
+    const auto expected =
+        mx::random::categorical(mx::log(probabilities), -1, draw_key);
+    mx::eval({ids, expected});
+    Require(ids.item<int32_t>() == static_cast<int>(expected.item<uint32_t>()),
+            "the proposal must use the verifier's temperature scaling");
+  }
 }
 
 void TestBlockTargetProbabilities() {
@@ -711,6 +806,14 @@ void TestAdaptivePolicyAndStopOnAcceptedProposal() {
                        "stop mid-block");
     Require(drafted.finish_reason == omni_common::FinishReason::kStop,
             "stop mid-block finish_reason");
+    // Round one rejects token 0. Round two accepts the stop, then ends.
+    const auto &statistics = drafted.draft_statistics;
+    Require(statistics.verify_round_count == 2 &&
+                statistics.proposed_token_count == 2 * (kBlockSize - 1),
+            "stop mid-block must count both full blocks of proposals");
+    Require(statistics.accepted_token_count == 1,
+            "expected only the stop to be accepted, got " +
+                std::to_string(statistics.accepted_token_count));
   }
 }
 
@@ -776,6 +879,8 @@ void TestContextLimit() {
 int main() {
   TestValidationRejectsInvalidCheckpoints();
   TestVocabRemappingAndMaskIsolation();
+  TestLowTemperatureTies();
+  TestDraftTemperatureMatchesVerifier();
   TestBlockTargetProbabilities();
   TestRejectionSamplingLossless();
   TestGreedyExactParity();
