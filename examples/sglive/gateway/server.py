@@ -90,8 +90,8 @@ MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
 STATUS_BAR = os.environ.get("STATUS_BAR") != "0"
 HEADED = os.environ.get("HEADED") == "1"
-BAR_MODULES = {"darwin": "gateway.bar_macos", "win32": "gateway.bar_windows"}
-# What the bar's window is drawn with. Desktop mode requires these; browser mode runs without them, and then without the bar.
+BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_windows"
+# What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 
 
@@ -155,9 +155,7 @@ class Gateway:
     def start_bar(self) -> None:
         self.bar = BarProcess(
             subprocess.Popen(
-                [sys.executable, "-m", BAR_MODULES[sys.platform]],
-                stdin=subprocess.PIPE,
-                cwd=ROOT,
+                [sys.executable, "-m", BAR_MODULE], stdin=subprocess.PIPE, cwd=ROOT
             )
         )
 
@@ -714,7 +712,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if (
         HEADED
         and STATUS_BAR
-        and sys.platform in BAR_MODULES
+        and sys.platform in BAR_PACKAGES
         and all(
             importlib.util.find_spec(package) for package in BAR_PACKAGES[sys.platform]
         )

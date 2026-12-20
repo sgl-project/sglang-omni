@@ -432,23 +432,22 @@ def test_closing_lets_the_bar_leave_by_itself_and_ends_one_that_stays() -> None:
 
 
 @pytest.mark.parametrize(
-    "is_headed,is_enabled,modules,package,is_started",
+    "is_headed,is_enabled,packages,is_started",
     [
-        (True, True, {sys.platform: "gateway.bar_macos"}, "json", True),
-        (False, True, {sys.platform: "gateway.bar_macos"}, "json", False),
-        (True, False, {sys.platform: "gateway.bar_macos"}, "json", False),
+        (True, True, {sys.platform: ("json",)}, True),
+        (False, True, {sys.platform: ("json",)}, False),
+        (True, False, {sys.platform: ("json",)}, False),
         # A platform with no bar of its own, as Linux is.
-        (True, True, {}, "json", False),
+        (True, True, {}, False),
         # Browser mode does not require what the bar's window is drawn with.
-        (True, True, {sys.platform: "gateway.bar_macos"}, "no_such_package", False),
+        (True, True, {sys.platform: ("no_such_package",)}, False),
     ],
 )
 def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     monkeypatch: pytest.MonkeyPatch,
     is_headed: bool,
     is_enabled: bool,
-    modules: dict[str, str],
-    package: str,
+    packages: dict[str, tuple[str, ...]],
     is_started: bool,
 ) -> None:
     """The browser's window covers the page with the captions, and a bar left running stays on screen after the gateway."""
@@ -460,8 +459,7 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     monkeypatch.setattr(server, "DESKTOP", False)
     monkeypatch.setattr(server, "HEADED", is_headed)
     monkeypatch.setattr(server, "STATUS_BAR", is_enabled)
-    monkeypatch.setattr(server, "BAR_MODULES", modules)
-    monkeypatch.setattr(server, "BAR_PACKAGES", {sys.platform: (package,)})
+    monkeypatch.setattr(server, "BAR_PACKAGES", packages)
     browser = Mock(start=AsyncMock(return_value=AsyncMock()))
     monkeypatch.setattr(server, "async_playwright", Mock(return_value=browser))
     monkeypatch.setattr(server, "Tabs", Mock())
@@ -476,7 +474,7 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     assert gateway.bar is None
     if is_started:
         start_bar.assert_called_once_with(
-            [sys.executable, "-m", "gateway.bar_macos"],
+            [sys.executable, "-m", server.BAR_MODULE],
             stdin=subprocess.PIPE,
             cwd=server.ROOT,
         )
