@@ -270,6 +270,9 @@ class ScreenSample:
 
     data: bytes
 
+    def next_sample(self, data: bytes) -> ScreenSample:
+        return self if self.data == data else ScreenSample(data)
+
     @cached_property
     def thumbnail(self) -> Image.Image:
         return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
@@ -777,7 +780,7 @@ class Executor:
         last = ScreenSample(await self.screenshot())
         for _ in range(10):
             await asyncio.sleep(0.25)
-            shot = ScreenSample(await self.screenshot())
+            shot = last.next_sample(await self.screenshot())
             # Note (Jiaxin Deng): a fight's particles alone move 0.4-0.5 between two shots; an attack moves 2 or more.
             if looks_same(shot, last, 1.5):
                 return
@@ -809,7 +812,11 @@ class Executor:
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
-                sample = ScreenSample(shot)
+                sample = (
+                    previous_shot.next_sample(shot)
+                    if previous_shot is not None
+                    else ScreenSample(shot)
+                )
                 if (
                     previous_shot is not None
                     and previous_shot.data
