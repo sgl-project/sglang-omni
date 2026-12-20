@@ -20,6 +20,18 @@ VALID_CONCURRENCY_QUEUES = frozenset({"single", "max"})
 LOCAL_WORKFLOW_PREFIX = "./.github/workflows/"
 SECBOT_GATE_WORKFLOW = "./.github/workflows/_secbot-gate.yml"
 STATUS_FUNCTIONS = frozenset({"always", "success", "failure", "cancelled"})
+# note (0xtoward): Omni CI stages run in parallel after setup even when pr-test fails,
+# and cleanup reclaims the ephemeral run directory even when test stages fail.
+ALLOWED_FAILED_DEPENDENCIES: Mapping[tuple[str, str], frozenset[str]] = {
+    ("omni-ci.yaml", "asr-ci"): frozenset({"pr-test"}),
+    ("omni-ci.yaml", "tts-ci"): frozenset({"pr-test"}),
+    ("omni-ci.yaml", "mps-ci"): frozenset({"pr-test"}),
+    ("omni-ci.yaml", "qwen3-omni-ci"): frozenset({"pr-test"}),
+    ("omni-ci.yaml", "duplex-ci"): frozenset({"pr-test"}),
+    ("omni-ci.yaml", "cleanup"): frozenset(
+        {"pr-test", "asr-ci", "tts-ci", "mps-ci", "qwen3-omni-ci", "duplex-ci"}
+    ),
+}
 
 TOKEN_PATTERN = re.compile(
     r"""
@@ -332,12 +344,12 @@ class ConditionEvaluator:
 
 def evaluate_condition(
     condition: str, context: ConditionContext
-) -> tuple[bool | UnknownOutputSentinel, set[str]]:
+) -> bool | UnknownOutputSentinel:
     if not condition:
-        return context.success, set()
+        return context.success
     else:
         evaluator = ConditionEvaluator(tokenize_condition(condition), context)
-        return evaluator.evaluate(), evaluator.status_functions
+        return evaluator.evaluate()
 
 
 def read_workflow_events(workflow: WorkflowMapping) -> set[str]:
@@ -469,9 +481,8 @@ def find_secbot_non_pr_regressions(
             for dep in non_gate_deps:
                 base_results[dep] = "success"
 
-            status_functions: set[str] = set()
             for event in non_pr_events:
-                value, status_functions = evaluate_condition(
+                value = evaluate_condition(
                     condition,
                     ConditionContext(
                         event_name=event,
@@ -492,7 +503,7 @@ def find_secbot_non_pr_regressions(
                 pass
 
             for event in non_pr_events:
-                cancelled_value, _ = evaluate_condition(
+                cancelled_value = evaluate_condition(
                     condition,
                     ConditionContext(
                         event_name=event,
@@ -510,71 +521,51 @@ def find_secbot_non_pr_regressions(
             for gate in direct_gates:
                 gate_cancelled_results = dict(base_results)
                 gate_cancelled_results[gate] = "cancelled"
-                gate_value, _ = evaluate_condition(
-                    condition,
-                    ConditionContext(
-                        event_name=non_pr_events[0],
-                        needs_results=gate_cancelled_results,
-                        success=False,
-                        failure=False,
-                        cancelled=False,
-                    ),
-                )
-                if gate_value is not False:
-                    issues.append(f"{job_name} ignores cancelled {gate}")
-                else:
-                    pass
-
-            if non_gate_deps:
-                if "always" in status_functions:
-                    all_failed_results = dict(base_results)
-                    for dep in non_gate_deps:
-                        all_failed_results[dep] = "failure"
-                    failed_value, _ = evaluate_condition(
+                for event in non_pr_events:
+                    gate_value = evaluate_condition(
                         condition,
                         ConditionContext(
-                            event_name=non_pr_events[0],
-                            needs_results=all_failed_results,
+                            event_name=event,
+                            needs_results=gate_cancelled_results,
+                            success=False,
+                            failure=False,
+                            cancelled=False,
+                        ),
+                    )
+                    if gate_value is not False:
+                        issues.append(f"{job_name} ignores cancelled {gate} on {event}")
+                    else:
+                        pass
+
+            allowed_failed = ALLOWED_FAILED_DEPENDENCIES.get(
+                (filename, job_name), frozenset()
+            )
+            required_deps = [dep for dep in non_gate_deps if dep not in allowed_failed]
+            non_redundant_deps = [
+                dep
+                for dep in required_deps
+                if not any(
+                    dep in ancestors[other] for other in required_deps if other != dep
+                )
+            ]
+            for dep in non_redundant_deps:
+                single_failed_results = dict(base_results)
+                single_failed_results[dep] = "failure"
+                for event in non_pr_events:
+                    single_value = evaluate_condition(
+                        condition,
+                        ConditionContext(
+                            event_name=event,
+                            needs_results=single_failed_results,
                             success=False,
                             failure=True,
                             cancelled=False,
                         ),
                     )
-                    if failed_value is not False:
-                        issues.append(
-                            f"{job_name} runs when all upstream dependencies fail"
-                        )
+                    if single_value is not False:
+                        issues.append(f"{job_name} runs when {dep} fails on {event}")
                     else:
                         pass
-                else:
-                    non_redundant_deps = [
-                        dep
-                        for dep in non_gate_deps
-                        if not any(
-                            dep in ancestors[other]
-                            for other in non_gate_deps
-                            if other != dep
-                        )
-                    ]
-                    for dep in non_redundant_deps:
-                        single_failed_results = dict(base_results)
-                        single_failed_results[dep] = "failure"
-                        single_value, _ = evaluate_condition(
-                            condition,
-                            ConditionContext(
-                                event_name=non_pr_events[0],
-                                needs_results=single_failed_results,
-                                success=False,
-                                failure=True,
-                                cancelled=False,
-                            ),
-                        )
-                        if single_value is not False:
-                            issues.append(f"{job_name} runs when {dep} fails")
-                        else:
-                            pass
-            else:
-                pass
 
         if issues:
             regressions[filename] = sorted(issues)
@@ -586,6 +577,10 @@ def find_secbot_non_pr_regressions(
 def find_lint_trigger_regressions(workflow: WorkflowMapping) -> list[str]:
     issues: list[str] = []
     events = read_workflow_events(workflow)
+    if "merge_group" not in events:
+        issues.append("lint.yaml must run on merge_group")
+    else:
+        pass
     if "pull_request" not in events:
         issues.append("lint.yaml must run on pull_request")
         return issues
@@ -669,19 +664,26 @@ def test_lint_runs_on_all_pull_requests() -> None:
 def test_lint_trigger_guard_accepts_shorthand_and_rejects_filtered_pull_requests() -> (
     None
 ):
-    assert find_lint_trigger_regressions({"on": "pull_request"}) == []
-    assert find_lint_trigger_regressions({"on": ["pull_request", "push"]}) == []
+    assert find_lint_trigger_regressions({"on": ["pull_request", "merge_group"]}) == []
+    assert find_lint_trigger_regressions({"on": "pull_request"}) == [
+        "lint.yaml must run on merge_group"
+    ]
     assert (
         find_lint_trigger_regressions(
-            {"on": {"pull_request": {"types": ["opened", "synchronize", "reopened"]}}}
+            {
+                "on": {
+                    "pull_request": {"types": ["opened", "synchronize", "reopened"]},
+                    "merge_group": None,
+                }
+            }
         )
         == []
     )
     assert find_lint_trigger_regressions(
-        {"on": {"pull_request": {"types": ["closed"]}}}
+        {"on": {"pull_request": {"types": ["closed"]}, "merge_group": None}}
     ) == ["lint.yaml pull_request types must include opened, synchronize, and reopened"]
     assert find_lint_trigger_regressions(
-        {"on": {"pull_request": {"paths": ["sglang_omni/**"]}}}
+        {"on": {"pull_request": {"paths": ["sglang_omni/**"]}, "merge_group": None}}
     ) == ["lint.yaml must not filter pull_request paths"]
 
 
@@ -768,6 +770,14 @@ def test_secbot_guard_catches_boolean_and_dependency_counterexamples() -> None:
                     "needs": ["preflight", "prefetch"],
                     "if": "(success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) && needs.preflight.result == 'success'",
                 },
+                "always-missing-prefetch-check": {
+                    "needs": ["preflight", "prefetch"],
+                    "if": "always() && !cancelled() && needs.preflight.result == 'success'",
+                },
+                "dispatch-ignores-failed-preflight": {
+                    "needs": ["preflight"],
+                    "if": "(success() || ((github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.preflight.result == 'success')) && !cancelled()))",
+                },
                 "valid-non-pr-inequality": {
                     "needs": ["preflight"],
                     "if": "!cancelled() && github.event_name != 'pull_request_target' && needs.preflight.result == 'success'",
@@ -789,12 +799,17 @@ def test_secbot_guard_catches_boolean_and_dependency_counterexamples() -> None:
         "callee.yaml": [
             "always-and-success skips on schedule when gate is skipped",
             "always-and-success skips on workflow_dispatch when gate is skipped",
-            "bare-not-cancelled runs when preflight fails",
+            "always-missing-prefetch-check runs when prefetch fails on schedule",
+            "always-missing-prefetch-check runs when prefetch fails on workflow_dispatch",
+            "bare-not-cancelled runs when preflight fails on schedule",
+            "bare-not-cancelled runs when preflight fails on workflow_dispatch",
             "broken-summary skips on schedule when gate is skipped",
             "broken-summary skips on workflow_dispatch when gate is skipped",
+            "dispatch-ignores-failed-preflight runs when preflight fails on workflow_dispatch",
             "implicit-skip skips on schedule when gate is skipped",
             "implicit-skip skips on workflow_dispatch when gate is skipped",
-            "missing-prefetch-check runs when prefetch fails",
+            "missing-prefetch-check runs when prefetch fails on schedule",
+            "missing-prefetch-check runs when prefetch fails on workflow_dispatch",
             "negated-schedule skips on schedule when gate is skipped",
             "preflight-trailing-success skips on schedule when gate is skipped",
             "preflight-trailing-success skips on workflow_dispatch when gate is skipped",
