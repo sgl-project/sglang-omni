@@ -334,7 +334,8 @@ public final class DictationHost: ObservableObject {
                 pendingStart = Task { [weak self] in
                     guard let self else { return }
                     defer { self.pendingStart = nil }
-                    if !self.holding {
+                    let reopens = !self.holding
+                    if reopens {
                         do {
                             try await self.holdMicrophone()
                         } catch {
@@ -342,7 +343,15 @@ public final class DictationHost: ObservableObject {
                             return
                         }
                     }
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled else {
+                        // Cancelled while the microphone opened: the state already says idle (or off), so let it go
+                        // again, unless a newer press is opening it.
+                        if reopens && self.pendingStart == nil {
+                            self.holding = false
+                            self.microphone.release()
+                        }
+                        return
+                    }
                     guard !command.expired(at: Date()) else {
                         self.eventStream?.append("expired", id: command.id, ["request": command.request ?? NSNull(), "from": "hold"])
                         self.sessionChanged(self.session.state)  // ready, holding the microphone again

@@ -54,6 +54,25 @@ import Testing
         #expect(s.harness.recorder.started == 0 && s.harness.recorder.isHeld && s.state.phase == .ready)
     }
 
+    /// A press while the microphone is let go (idle, or lost to a call), cancelled while it opens again (a second tap,
+    /// the keyboard leaving): the state says idle, so the microphone is let go again, not held until the idle timeout.
+    /// The idle here comes from a lost microphone: the suite's fast idle heartbeat would let it go by itself.
+    @Test func aCancelWhileTheMicrophoneOpensLetsItGoAgain() async throws {
+        let s = Setup()
+        await s.host.activate()
+        defer { s.host.end() }
+        s.harness.recorder.loseMicrophone()
+        await eventually { s.state.phase == .failed }
+        try s.command(1, .start)
+        try s.command(2, .cancel)  // before the reopening task runs on the main actor
+        await eventually { s.harness.recorder.heldCount == 2 }
+        await waitUntil { s.harness.recorder.releases == 1 }
+        #expect(s.state.phase == .idle && s.harness.recorder.started == 0)
+        #expect(s.harness.recorder.releases == 1, "the microphone is open while the state says idle")
+        try await s.dictate(3, .transcribe)
+        #expect(s.state.resultFor == "r3" && s.harness.recorder.heldCount == 3)
+    }
+
     /// Voxt opened again after idle (its Open button, or the app's own foreground): it holds the microphone again and
     /// runs the press still within its deadline once, not a start the keyboard gave up on.
     @Test func openingVoxtAfterIdleHoldsTheMicrophoneAndRunsTheStillValidPress() async throws {
