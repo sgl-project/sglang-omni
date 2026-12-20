@@ -119,6 +119,8 @@
 "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here.";
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
 "Ready when Voxt opens" = "Ready when Voxt opens";
+"Diagnostics log" = "Diagnostics log";
+"Keeps the steps of each dictation and their times on this iPhone, to find why one was lost. Never what you said or typed, and nothing is sent." = "Keeps the steps of each dictation and their times on this iPhone, to find why one was lost. Never what you said or typed, and nothing is sent.";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt.";
 "Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording.";

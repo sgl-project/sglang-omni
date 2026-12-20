@@ -18,9 +18,12 @@ struct KeyboardAndHost {
     let keyboard: KeyboardModel
 
     /// core and speech default to the fakes; settings is read the way the app's snapshot is, on every use.
+    /// diagnostics: the app's switch, on before either side starts (as after a relaunch with it on).
     init(core: (CoreService)? = nil, speech: (@Sendable (AppSettings, KeyStore) -> SpeechEngine)? = nil,
-         settings: @escaping () -> AppSettings = { AppSettings() }) async {
-        let harness = Harness()
+         settings: @escaping () -> AppSettings = { AppSettings() }, transcript: String = "hello there",
+         microphone: MicrophoneHolder? = nil, diagnostics: Bool = false) async {
+        channel.diagnostics = diagnostics
+        let harness = Harness(speech: transcript)
         let fake = harness.core
         recorder = harness.recorder
         self.core = fake
@@ -29,7 +32,7 @@ struct KeyboardAndHost {
                                      speech: speech ?? { _, _ in words }, microphoneAllowed: { true })
         env.flushInterval = .milliseconds(20)
         session = VoiceSession(environment: env, feature: .transcribe, settings: settings)
-        host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true },
+        host = DictationHost(channel: channel, session: session, microphone: microphone ?? recorder, microphoneAllowed: { true },
                              describe: { "problem: \($0)" })
         host.beat = .seconds(3600)  // the tests read and write the state themselves
         await host.activate()

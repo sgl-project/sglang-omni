@@ -133,7 +133,7 @@ public final class KeyboardModel: ObservableObject {
     }
     public private(set) var events: [InsertEvent] = []
     var clock: () -> Date = Date.init
-    /// E2: when set, each event is also appended to this file (off by default).
+    /// E2: when set, each event is also appended to this file (the app's diagnostics switch, off by default).
     public var eventStream: EventStream?
 
     private func log(_ kind: InsertEvent.Kind, chars: Int, changed: Bool? = nil) {
@@ -254,6 +254,7 @@ public final class KeyboardModel: ObservableObject {
         self.channel = channel
         self.input = input
         self.openApp = openApp
+        eventStream = channel?.events("keyboard")  // the app's diagnostics switch, read once per keyboard load
         // A keyboard recreated after an extension reload does not blindly auto-type
         // into an unknown field, but surfaces any fresh unacknowledged answer for
         // 1-tap Insert/Copy so dictated text is never silently lost.

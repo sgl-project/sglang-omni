@@ -48,6 +48,17 @@ struct KeyboardSettings: View {
             } footer: {
                 Text(L("Off: the keyboard turns the microphone on when you first tap it, by opening Voxt."))
             }
+            if let host = model.dictation {
+                Section {
+                    Toggle(L("Diagnostics log"), isOn: Binding(get: { host.diagnostics }, set: {
+                        host.diagnostics = $0
+                        model.objectWillChange.send()
+                    }))
+                    .accessibilityIdentifier("keyboard.diagnostics")
+                } footer: {
+                    Text(L("Keeps the steps of each dictation and their times on this iPhone, to find why one was lost. Never what you said or typed, and nothing is sent."))
+                }
+            }
             #if os(iOS)
             Section {
                 Button(L("Open Settings")) {

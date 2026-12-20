@@ -80,7 +80,29 @@ public final class DictationHost: ObservableObject {
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
         session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
+        attachDiagnostics()
         publish()
+    }
+
+    /// The diagnostics switch (Settings → Voxt keyboard, off by default): this process's event file and the
+    /// microphone's stage lines. The keyboard reads the same switch when it loads.
+    public var diagnostics: Bool {
+        get { eventStream != nil }
+        set {
+            channel.diagnostics = newValue
+            attachDiagnostics()
+        }
+    }
+
+    private func attachDiagnostics() {
+        eventStream = channel.events("app")
+        // AU2: the recorder's lines come from its queue; the main queue keeps them in order with the host's own
+        let trace: @Sendable (String, [String: any Sendable]) -> Void = { [weak self] event, fields in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.audioEvent(event, fields) } }
+        }
+        (microphone as? MicRecorder)?.trace = eventStream == nil ? nil : trace
+        // the device clock at launch: each later line's "m" minus this is how long the process had run
+        eventStream?.append("launch", id: state.command, ["uptime": launched])
     }
 
     /// Handles the keyboard's link: turns the session on. False when url
@@ -562,8 +584,9 @@ public final class DictationHost: ObservableObject {
     }
     /// D7: "background", "inactive" or "active" when a start command arrives; the app sets it (VoxtKit has no UIApplication).
     public var appState: () -> String = { "unknown" }
-    /// E2: when set, publishing and clearing an answer are appended to this file (off by default).
+    /// E2: when set, publishing and clearing an answer are appended to this file (`diagnostics`, off by default).
     public var eventStream: EventStream?
+    private let launched = ProcessInfo.processInfo.systemUptime
     private var loggedPublish = 0
     private var resultLocal: LocalOutcome?
 }

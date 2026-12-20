@@ -309,6 +309,27 @@ public final class DictationChannel: @unchecked Sendable {
         read(LanguagePreference.self, from: languageURL)?.language ?? ""
     }
 
+    private var diagnosticsURL: URL { directory.appendingPathComponent("events-on") }
+
+    /// The diagnostics switch (Settings → Voxt keyboard, off by default), one marker file both processes read, so a
+    /// shipped build turns event files on only when the user does.
+    public var diagnostics: Bool {
+        get { FileManager.default.fileExists(atPath: diagnosticsURL.path) }
+        set {
+            if newValue {
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: diagnosticsURL.path, contents: nil)
+            } else {
+                try? FileManager.default.removeItem(at: diagnosticsURL)
+            }
+        }
+    }
+
+    /// This process's event file ("app", "keyboard") while diagnostics are on, else nil.
+    public func events(_ process: String) -> EventStream? {
+        diagnostics ? EventStream(url: directory.appendingPathComponent("events-\(process).jsonl")) : nil
+    }
+
     /// Calls handler, on the main queue, whenever the other side posts
     /// signal, until the observation is released.
     public func observe(_ signal: Signal, handler: @escaping @Sendable () -> Void) -> DarwinObservation {

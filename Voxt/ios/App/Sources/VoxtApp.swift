@@ -1,7 +1,7 @@
 import SwiftUI
+import VoxtKit
 import VoxtUI
 #if canImport(VoxtLocal)
-import VoxtKit
 import VoxtLocal
 #endif
 
@@ -48,7 +48,19 @@ struct VoxtApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
-                .task { preloadLocalModels() }
+                .task {
+                    // diagnostics (off by default): whether Voxt was on screen when a keyboard press reached it
+                    model.dictation?.appState = {
+                        MainActor.assumeIsolated {
+                            switch UIApplication.shared.applicationState {
+                            case .active: "active"
+                            case .inactive: "inactive"
+                            default: "background"
+                            }
+                        }
+                    }
+                    preloadLocalModels()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     model.memoryWarning()  // M2: the models live in the app; the keyboard extension holds none
                 }
