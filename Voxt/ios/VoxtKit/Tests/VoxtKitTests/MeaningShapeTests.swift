@@ -42,6 +42,12 @@ struct MeaningShapeTests {
         ("Meet me at Gate 5 after lunch.", "Meet me after lunch.", "designator dropped: 5"),
         // A cue that corrects the hour does not take the room back.
         ("会议室 B，三点，不，四点开会。", "四点开会。", "designator dropped: B"),
+        // A room number counts whole; a wrong one the number rule lets through is still a changed value.
+        ("明天在会议室12开会。", "明天开会。", "designator dropped: 12"),
+        ("Meet me in Room 12 at noon.", "Meet me at noon.", "designator dropped: 12"),
+        ("Meet me in Room 305 at noon.", "Meet me at noon.", "digits changed: 305"),  // 3+ digits stay the digit rule's
+        ("一楼会议室12，下午3点开会。", "一楼会议室13，下午3点开会。", "value changed: 13"),
+        ("明天在会议室12开会。", "明天在会议室13开会。", "number nobody said: 13"),
         // 不用 run into the value excludes it: the roles swapped in the answer's own words.
         ("先别发，改成 POST，不是 PUT，可以吗？", "先别发，用PUT不用POST，可以吗？", "correction reversed: wrote PUT, said POST"),
         ("能不能把会议改到周四。", "把会议改到周四。", "question dropped"),
@@ -76,6 +82,9 @@ struct MeaningShapeTests {
         // A place letter the speaker took back may go.
         ("会议室 B，不对，会议室 C，下午开会。", "会议室C，下午开会。"),
         ("会议室B，不对，C，下午开会。", "会议室C，下午开会。"),
+        ("会议室12，不对，13，下午开会。", "会议室13，下午开会。"),
+        ("明天在会议室12开会。", "明天在会议室十二开会。"),
+        ("订单号四零七二九五一六三八四零，今天到。", "订单号407295163840，今天到。"),
         ("能不能帮我把会议改到周四。", "请帮我把会议改到周四。"),
         ("那个怎么说呢，这个方案有点复杂。", "这个方案有点复杂。"),
         ("嗯那个就是我们这个版本呢先不发吧，然后周五的时候再看一下。", "这个版本先不发，周五再看一下。"),
@@ -107,6 +116,8 @@ struct MeaningShapeTests {
     @Test func onlyAPlaceLetterIsADesignator() {
         #expect(Meaning.designators("I booked a room, a desk and Room a in the 5G 区.").isEmpty)
         #expect(Meaning.designators("会议室 B，B 座，Gate 3").map(\.0) == ["B", "B", "3"])
+        // A number with a unit or time after the place word is no room: "号12点", "区2023年".
+        #expect(Meaning.designators("会议室12，Room 305，五号12点，三区2023年").map(\.0) == ["12", "305"])
     }
 
     /// A lower-case word after "instead of" is a term only when the glossary or the take writes it as one.

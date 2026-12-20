@@ -269,9 +269,11 @@ enum Meaning {
     /// answer may not write one nobody said (insertText) nor, with keepMeaning, drop one the speaker did not take back:
     /// it is taken back when a correction cue within Correction.gap characters after it is followed, within as many
     /// again, by another designator or a bare letter (or number) like it ("会议室B，不对，C"); a cue that corrects
-    /// something else ("会议室 B，三点，不，四点") does not. Not counted: a letter with no place word ("a", "I"), a
+    /// something else ("会议室 B，三点，不，四点") does not. A number after a place word counts whole ("会议室12",
+    /// "Room 305"), unless a unit or time follows ("号12点"). Not counted: a letter with no place word ("a", "I"), a
     /// letter run into a number ("5G 区", "单号P五三二…"), a lower-case letter after an English word.
-    static let designator = AddedNumbers.re(#"(?:会议室|房间|楼|门|号|区|座|栋|单元|厅|室|登机口)\s*([A-Za-z]|\d)(?![A-Za-z0-9零一二两三四五六七八九十幺])|(?<![A-Za-z0-9])([A-Za-z])\s*(?:座|栋|区|楼|门|口|厅|单元|号)|\b(?:Gate|Room|Building|Terminal|Hall|Block|Zone|Wing|Door|Floor|Level|Platform|Section)\s+([A-Z]|\d)(?![A-Za-z0-9])"#)
+    static let designator = AddedNumbers.re(#"(?:会议室|房间|楼|门|号|区|座|栋|单元|厅|室|登机口)\s*([A-Za-z]|\d|"# + multiDigit + #")(?![A-Za-z0-9零一二两三四五六七八九十幺])|(?<![A-Za-z0-9])([A-Za-z])\s*(?:座|栋|区|楼|门|口|厅|单元|号)|\b(?:Gate|Room|Building|Terminal|Hall|Block|Zone|Wing|Door|Floor|Level|Platform|Section)\s+([A-Z]|\d|"# + multiDigit + #")(?![A-Za-z0-9])"#)
+    static let multiDigit = #"\d{2,}(?!\s*(?:[点时分秒年月日号万千百个块元人多岁度%％:：]|\.\d))"#
     /// Each designator of s, upper-cased, and whether the speaker takes it back.
     static func designators(_ s: String) -> [(String, Bool)] {
         let ns = s as NSString
@@ -285,9 +287,9 @@ enum Meaning {
             return (ns.substring(with: r).uppercased(), back)
         }
     }
-    /// s holds the letter or digit x on its own (a digit also as a spoken numeral, "三号门").
+    /// s holds the letter or number x on its own (a number also spoken, "三号门", or read out digit by digit, "订单号四零七…").
     static func says(_ s: String, _ x: String) -> Bool {
-        AddedNumbers.has(#"(?<![A-Za-z0-9])"# + x + #"(?![A-Za-z0-9])"#, s)
+        [s, DigitRuns.written(s)].contains { AddedNumbers.has(#"(?<![A-Za-z0-9])"# + x + #"(?![A-Za-z0-9])"#, $0) }
             || Int(x).map { AddedNumbers.values(s).contains($0) } == true
     }
 
