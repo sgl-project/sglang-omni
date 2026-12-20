@@ -95,20 +95,6 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Voxt
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # Drives the app in the simulator against a fake server (see the file).
-  VoxtHost:  # D7: a separate host app with one text box, no Voxt code; logs text changes (length, hash, time only)
-    type: application
-    platform: iOS
-    sources:
-      - path: Host
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID).host
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
-        SWIFT_VERSION: "5.0"
-        CODE_SIGN_STYLE: Automatic
-        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   VoxtUITests:
     type: bundle.ui-testing
     platform: iOS
