@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Literal, Mapping, TypedDict, TypeVar, overload
 
 import numpy as np
 import torch
-from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
 
 from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH
 from sglang_omni.models.qwen3_tts.codec_state_arena import (
@@ -36,7 +35,11 @@ from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
 )
 from sglang_omni.models.qwen3_tts.payload_types import Qwen3TTSState
 from sglang_omni.platforms import current_platform
-from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
+from sglang_omni.platforms.device_graph import (
+    DeviceGraphBackend,
+    ReplayableGraph,
+    freeze_gc_for_capture,
+)
 from sglang_omni.profiler.event_recorder import (
     RequestEventBuffer,
     RequestEventSnapshot,
@@ -1468,14 +1471,12 @@ class Qwen3TTSStreamingVocoderScheduler(
             for runner in runners
         )
         collection_guard = (
-            freeze_gc(enable_cudagraph_gc=False)
-            if freeze_once
-            else contextlib.nullcontext()
+            freeze_gc_for_capture() if freeze_once else contextlib.nullcontext()
         )
         with collection_guard:
             for runner in runners:
                 if runner is not None:
-                    runner.capture(gc_frozen=freeze_once)
+                    runner.capture()
                 else:
                     pass
         # note (ratish): whole requests step through the window graphs and batch on the initial

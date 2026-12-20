@@ -9,12 +9,10 @@ import os
 import threading
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 import torch
-from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
 
 from sglang_omni.models.qwen3_tts.codec_state_arena import Qwen3TTSCodecStateArena
 from sglang_omni.models.qwen3_tts.incremental_codec import (
@@ -24,8 +22,10 @@ from sglang_omni.models.qwen3_tts.incremental_codec import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import (
     DeviceGraphBackend,
+    DeviceGraphBatchCapture,
     DeviceGraphPool,
     ReplayableGraph,
+    batch_capture,
 )
 from sglang_omni.utils.device import device_guard, has_device_streams
 from sglang_omni.utils.gpu_memory import format_bytes_gib
@@ -211,7 +211,7 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         self.graphs_lock = threading.Lock()
         self.graph_pool.runners.append(self)
 
-    def capture(self, *, gc_frozen: bool = False) -> None:
+    def capture(self) -> None:
         """Capture all shapes, reusing the scheduler's GC freeze when present."""
         if not self.configured or self.capture_complete:
             return
@@ -224,39 +224,37 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
             for batch_size in self.batch_sizes
         ]
         temporary: dict[IncrementalCodecGraphKey, CapturedIncrementalCodecGraph] = {}
-        pool: DeviceGraphPool | None = None
-        capture_stream: torch.Stream | None = None
         try:
-            collection_guard = (
-                nullcontext()
-                if gc_frozen
-                else freeze_gc(enable_cudagraph_gc=not current_platform.is_cuda())
-            )
-            with device_guard(self.device), collection_guard:
+            with device_guard(self.device):
                 before = self.memory_snapshot()
                 self.memory_stats["before"] = before
                 self.require_headroom(before["free_bytes"])
-                if self.graph_pool.handle is None:
-                    self.graph_pool.handle = self.graph_backend.graph_pool_handle()
+                if self.graph_pool.capture_stream is None:
                     self.graph_pool.capture_stream = self.device_module.Stream(
                         device=self.device, priority=self.graph_pool.stream_priority
                     )
                 else:
                     pass
-                pool = self.graph_pool.handle
-                capture_stream = self.graph_pool.capture_stream
-                for key in sorted(
-                    keys,
-                    key=lambda item: (item.batch_bucket, item.fresh_frames),
-                    reverse=True,
-                ):
-                    temporary[key] = self.capture_graph(
-                        key, pool=pool, capture_stream=capture_stream
-                    )
-                    self.device_module.empty_cache()
-                    self.require_headroom(
-                        self.device_module.mem_get_info(self.device)[0], key=key
-                    )
+                is_cuda = current_platform.is_cuda()
+                with batch_capture(
+                    self.graph_backend,
+                    device=self.device,
+                    pool=self.graph_pool.handle,
+                    stream=self.graph_pool.capture_stream,
+                    thread_local_errors=True,
+                    reclaim_memory=not is_cuda,
+                    freeze_gc=is_cuda,
+                ) as capture_batch:
+                    self.graph_pool.handle = capture_batch.pool
+                    for key in sorted(
+                        keys,
+                        key=lambda item: (item.batch_bucket, item.fresh_frames),
+                        reverse=True,
+                    ):
+                        temporary[key] = self.capture_graph(key, capture_batch)
+                        self.require_headroom(
+                            self.device_module.mem_get_info(self.device)[0], key=key
+                        )
                 after = self.memory_snapshot()
                 self.memory_stats["after"] = after
                 self.memory_stats["graph_footprint_bytes"] = max(
@@ -267,7 +265,10 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         except Exception as exc:
             reason = f"capture_failed: {type(exc).__name__}: {exc}"
             self.rollback_capture(
-                temporary, pool=pool, capture_stream=capture_stream, reason=reason
+                temporary,
+                pool=self.graph_pool.handle,
+                capture_stream=self.graph_pool.capture_stream,
+                reason=reason,
             )
             logger.warning(
                 f"Qwen3-TTS incremental Codec graph capture on the {self.mode} runner disabled every runner on its stream: {reason}",
@@ -316,9 +317,7 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
     def capture_graph(
         self,
         key: IncrementalCodecGraphKey,
-        *,
-        pool: DeviceGraphPool,
-        capture_stream: torch.Stream,
+        capture_batch: DeviceGraphBatchCapture,
     ) -> CapturedIncrementalCodecGraph:
         static_codes = torch.zeros(
             (key.batch_bucket, self.num_quantizers, key.fresh_frames),
@@ -336,7 +335,9 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
             else None
         )
         resources = CaptureResourceSet(
-            pool=pool, stream=capture_stream, keepalives=[static_codes]
+            pool=capture_batch.pool,
+            stream=capture_batch.stream,
+            keepalives=[static_codes],
         )
         graph: ReplayableGraph | None = None
         # note (ratish): the compiled decode guards on this index's inference flag, so the
@@ -344,38 +345,28 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         static_index = self.scratch_index(key.batch_bucket)
         try:
             self.warmup_capture_shape(
-                key, static_codes, static_valid_frames, static_index, resources
+                key,
+                static_codes,
+                static_valid_frames,
+                static_index,
+                resources,
+                capture_batch,
             )
-            current_stream = self.device_module.current_stream(self.device)
             compiled = key.fresh_frames in self.compile_fresh_frames
             resources.keepalives.append(static_index)
             if static_valid_frames is not None:
                 resources.keepalives.append(static_valid_frames)
             else:
                 pass
-            capture_stream.wait_stream(current_stream)
-            try:
-                # note (swsqy): CUDA warmup already synchronized the stream and released unused allocator blocks.
-                with (
-                    torch.inference_mode(),
-                    self.graph_backend.capture(
-                        pool=pool,
-                        stream=capture_stream,
-                        thread_local_errors=True,
-                        reclaim_memory=not current_platform.is_cuda(),
-                    ) as graph,
-                ):
-                    resources.keepalives.append(graph)
-                    state = self.arena.gather_by_index(static_index)
-                    waveform = self.decode_captured(
-                        static_codes, static_valid_frames, state, compiled=compiled
-                    )
-                    self.arena.scatter_by_index(static_index, state)
-            finally:
-                self.device_module.set_stream(current_stream)
+            with torch.inference_mode(), capture_batch.capture() as graph:
+                resources.keepalives.append(graph)
+                state = self.arena.gather_by_index(static_index)
+                waveform = self.decode_captured(
+                    static_codes, static_valid_frames, state, compiled=compiled
+                )
+                self.arena.scatter_by_index(static_index, state)
             resources.keepalives.append(waveform)
-            current_stream.wait_stream(capture_stream)
-            capture_stream.synchronize()
+            capture_batch.flush_allocator()
             return CapturedIncrementalCodecGraph(
                 graph=graph,
                 static_codes=static_codes,
@@ -398,12 +389,11 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         static_valid_frames: torch.Tensor | None,
         static_index: torch.Tensor,
         resources: CaptureResourceSet,
+        capture_batch: DeviceGraphBatchCapture,
     ) -> None:
-        """Run eager decodes that settle one shape before graph capture."""
-        capture_stream = resources.stream
+        """Run eager decodes on the batch stream before capturing this shape."""
         compiled = key.fresh_frames in self.compile_fresh_frames
-        capture_stream.wait_stream(self.device_module.current_stream(self.device))
-        with self.device_module.stream(capture_stream), torch.inference_mode():
+        with torch.inference_mode():
             if compiled:
                 trace_state = self.arena.gather_by_index(static_index)
                 resources.keepalives.append(trace_state)
@@ -416,13 +406,13 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 self.decode_captured(
                     static_codes, static_valid_frames, warmup_state, compiled=compiled
                 )
-        capture_stream.synchronize()
-        del resources.keepalives[1:]
-        if current_platform.is_cuda():
-            # note (swsqy): cached warmup blocks would compete with the private graph pool for free VRAM.
-            self.device_module.empty_cache()
+        if capture_batch.reclaim_memory:
+            assert capture_batch.stream is not None
+            capture_batch.stream.synchronize()
         else:
-            pass
+            # note (swsqy): cached warmup blocks would compete with the private graph pool for free VRAM.
+            capture_batch.flush_allocator()
+        del resources.keepalives[1:]
 
     def decode_captured(
         self,
