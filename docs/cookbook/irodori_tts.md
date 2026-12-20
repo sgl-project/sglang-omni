@@ -14,7 +14,7 @@ No extra install is needed beyond [Installation](../get_started/installation.md)
 sgl-omni serve --model-path Aratako/Irodori-TTS-v5-Small --port 8000
 ```
 
-On one H200 the server was ready 27 to 36 s after launch, and the GPU held at most 11.9 GiB from startup to the end of a run at concurrency 64; on one RTX 5090, an earlier version was ready in 15 s and held at most 7.0 GiB. The pipeline sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` unless you set it yourself, so that buffers of many different lengths do not fragment the allocator.
+On one H200 with cached weights, RF took 25.5 and 32.6 seconds to become ready across two launches. MF took about 24.5 seconds in both runs. GPU memory peaked at 12,235 MiB across the four launches. The pipeline sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` unless you set it yourself, so that buffers of many different lengths do not fragment the allocator.
 
 ## Request
 
@@ -70,7 +70,7 @@ curl -fS -X POST http://127.0.0.1:8000/v1/audio/speech \
 
 As in the original, the model reads the transcript followed by the new text, while the Duration Predictor reads only the new text. The preceding audio and the new speech share one 60 s clip, so the new speech is at most 59 s long, and the preceding audio is cut to fit beside it. The new text is not split into chunks. The new speech is decoded after the last second of the preceding audio, and that second is dropped, so the seam has its left context. Reference audio, a Voice caption and a Style caption can be combined with a continuation.
 
-On an H200, 8 Common Voice clips (6.7 to 9.8 s) were each continued with a new JSUT sentence. Their Whisper character error rate was 11.7% against the original's 11.2%, both with the rectified-flow checkpoint; every length matched the original's. The MeanFlow checkpoint gave 18.3% against 13.7%: two of the 8 sentences came out with different wording. On one server with the same new texts, a continuation took 65 ms on average at concurrency 1 against 47 ms without one, and 52 requests/s at concurrency 32 against 66. About 14 ms of each continuation request is CPU work on the preceding audio: reading and resampling it, then normalizing its loudness.
+An earlier H200 test used eight Common Voice clips (6.7 to 9.8 seconds), each continued with a new JSUT sentence. With the 40-step RF schedule, Whisper character error rate was 11.7% for Omni and 11.2% for the original runtime. Every length matched. With MF it was 18.3% and 13.7% respectively. Two of the eight MF sentences came out with different wording.
 
 ### Long text
 
@@ -78,19 +78,19 @@ One generation covers at most 60 s. A text with more than `--preprocessing.facto
 
 The chunks are generated side by side and returned as one waveform, each chunk's trailing silence trimmed and 0.3 s of silence put between chunks. Every chunk keeps the request's reference audio and captions. Without reference audio (a free voice or a Voice caption), the first chunk is generated first and the others take its voice as their reference, so the voice does not change partway through; the request then takes about one chunk's time longer.
 
-On an H200, a 998-character Japanese story sent as one request came back in 0.54 to 0.62 s as 211 to 228 s of audio, in 12 chunks (0.58 to 0.68 s the first time, when the CUDA graphs for its sizes were captured). Its Whisper character error rate, chunk by chunk, was 4.4% when cloned, 4.3% to 4.4% with a Voice caption and 4.5% to 4.8% with a free voice. The original implementation, given the whole story, stops at 60 s (75% to 89% character error rate against the full text). Given the same 12 chunks, it took 7.1 to 13.3 s one after another and 3.1 to 3.5 s as one batch, with 4.4%, 3.7% and 4.3%.
+For a 998-character story with a reference voice, both checkpoints returned 220.82 seconds of audio in 12 chunks. See [Single-request latency](#single-request-latency) for the time to receive the entire WAV.
 
-The first 121 and 221 characters of the story (24 to 51 s of audio) were generated in one pass. Over the three voice modes, their Whisper character error rate was 5.2% on average, against 6.1% when the same texts were split. Without reference audio the request no longer waits for a first chunk, so it took 0.13 to 0.22 s against 0.16 to 0.26 s; cloned, it took 0.14 and 0.22 s against 0.13 and 0.21 s. At concurrency 8 on 200-character texts, throughput was the same either way (6.1 requests per second). Texts whose predicted length exceeds 60 s, such as the first 340 or 407 characters or the whole story, are split as before; the whole text is encoded once to get its estimate, which added about 0.01 to 0.02 s to the story.
+In an earlier 40-step RF test, the first 121 and 221 characters of the story fit in one pass (24 to 51 seconds of audio). Across three voice modes, Whisper character error rate averaged 5.2% in one pass and 6.1% when the same text was split.
 
 ### Fast decoder
 
 [Semantic-DACVAE-Japanese-32dim-Fast-Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) is a smaller decoder for the same latents (9.2M parameters) that writes 24 kHz audio, and the default. Its weights file also holds the codec encoder, bit-identical to the DACVAE one, which encodes reference and continuation audio. `--decoder.factory.codec_path Aratako/Semantic-DACVAE-Japanese-32dim` selects the DACVAE decoder, which writes 48 kHz audio; pass the same path to `--generation.factory.codec_path` to download only that file. It runs in float32, as its release asks, since its quality drops in bfloat16. A batch's clips are packed into one sequence with zeros between them, so each decodes as it would alone, and the pass replays a CUDA graph captured at startup for the next of five packed lengths (up to the default `max_batch_frames`); a longer batch runs without a graph.
 
-On an H200, its output for the same latents differed from the original's decoder only by a floor more than 100 dB below the signal. A 5 s clip decoded in 1.3 ms against 2.7 ms for the DACVAE decoder, and 13 clips of 4.6 s in 4.3 ms against 34 ms. Most of the rest is float32 matrix multiplication without tensor cores: with TF32 it took 0.9 and 2.4 ms, but the waveforms moved 45 to 57 dB below the signal, so the decoder stays in float32. On the 80-text set below, in separate fresh servers, it served 22.0 requests per second at concurrency 1 (0.043 s mean latency) against 20.5 (0.045 s), 64.4 at concurrency 16 against 53.4, and 77.9 at concurrency 32 (0.40 s) against 65.2 (0.47 s), with a Whisper character error rate of 9.73% against 9.68% and the same peak GPU memory.
+On an H200, its output for the same latents differed from the original's decoder only by a floor more than 100 dB below the signal. A 5 s clip decoded in 1.3 ms against 2.7 ms for the DACVAE decoder, and 13 clips of 4.6 s in 4.3 ms against 34 ms. An earlier 40-step RF comparison on the same GPU measured 77.9 requests/s at concurrency 32 with the fast decoder and 65.2 with DACVAE. Whisper character error rate was 9.73% and 9.68%, respectively.
 
 ### FP8
 
-Steps of at least 1024 packed frames, which come with concurrency, run the diffusion transformer's projections in FP8 on GPUs with FP8 tensor cores (Ada and later) when sgl-kernel is installed: each row of activations and each output channel of a weight gets its own scale. Smaller steps stay in bfloat16, where FP8 is not faster. On the 80-text set below, with the fast decoder, an H200 served 93.3 requests per second at concurrency 32 against 76.9 in bfloat16, with a Whisper character error rate of 9.47% against 9.73% and a WavLM speaker similarity of 0.944 against 0.943 between the cloned voices and their references. `--generation.factory.fp8_min_rows 0` keeps bfloat16. The MeanFlow checkpoint stays in bfloat16 unless the flag is set: with four steps the FP8 error reaches the audio, and on 16 MeanFlow texts at concurrency 16 one clip came out as noise and the error rate rose from 4.1% to 7.0%.
+On GPUs with FP8 tensor cores (Ada and later) and sgl-kernel installed, RF uses FP8 projections for steps of at least 1,024 packed frames. Activations use a scale per row and weights use a scale per output channel. Smaller steps stay in BF16. Set `--generation.factory.fp8_min_rows 0` to keep BF16 throughout. In an earlier 40-step RF test on H200 at concurrency 32, FP8 raised throughput from 76.9 to 93.3 requests/s. Whisper character error rate was 9.73% in BF16 and 9.47% with FP8. MF defaults to BF16 because enabling FP8 caused one of 16 test clips to become noise and raised character error rate from 4.1% to 7.0%.
 
 ## Batching
 
@@ -111,18 +111,36 @@ Requests join and leave the running batch between any two Euler steps, so a new 
 
 ## Performance
 
-80 Japanese texts drawn from the Common Voice 8.0 and JSUT basic5000 test sets (6 to 71 characters, 4.6 s of audio on average), a third each as free voice, Voice and Style captions, and cloning from eight Common Voice clips, on one H200. SGLang-Omni ran with its defaults (the fast decoder and FP8 projections from 1024 packed frames) on two fresh servers with closed-loop HTTP clients, and the table gives their mean; at each concurrency, one untimed pass over the set came before the timed requests (80, or four per client when that is more). The original implementation ([Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS) at `aeff593`) has no server, so it ran in process, without HTTP: one request at a time, or with the texts grouped by its batch compatibility key into batches of at most the concurrency, each batch once untimed first. Its latency is the time of the batch a request was in. It ran the transformer in bfloat16 and the DACVAE decoder in float32, which is faster for it than bfloat16.
+These measurements use a single NVIDIA H200. RF is `Irodori-TTS-v5-Small` and MF is `Irodori-TTS-v5-Small-MF`. Both checkpoints used the same 80 Japanese texts, 40 each from Common Voice 8.0 and JSUT basic5000. There were 27 free voices, 27 styled requests and 26 clones. Only RF received voice captions on the styled requests.
 
-| Concurrency | SGLang-Omni requests per second | SGLang-Omni mean / P95 latency | Original requests per second | Original mean latency |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 24.6 | 0.039 / 0.048 s | 2.41 (1.33 without its CUDA graph option) | 0.41 s (0.75 s) |
-| 4 | 52.3 | 0.074 / 0.106 s | 5.73 | 0.65 s |
-| 16 | 77.9 | 0.20 / 0.25 s | 7.75 | 1.74 s |
-| 32 | 99.3 | 0.31 / 0.34 s | 8.14 | 2.62 s |
-| 64 | 104.3 | 0.58 / 0.67 s | – | – |
+SGLang-Omni used closed-loop HTTP clients, the 24 kHz fast decoder and the default 24 RF or four MF updates. The [original runtime](https://github.com/Aratako/Irodori-TTS/tree/aeff5930839bd729b293b651b2371aa4e4c669bf) ran in process with its 48 kHz DACVAE decoder, a BF16 transformer and 40 RF or four MF updates. The ratios include all these differences. Each result averages two fresh processes with warmup. [PR #5427](https://github.com/sgl-project/sglang-omni/pull/5427) also compares two revisions of the 24 kHz HTTP server.
 
-At concurrency 64, half the requests wait for one of the 32 running slots. The original's largest compatible group in this set has 27 texts, so its batches of 64 would be those of 32. The Whisper character error rate was 9.5% for SGLang-Omni (9.2% and 9.8% on the two servers) and 9.99% for the original run one request at a time, with the same mean length.
+### Concurrent throughput
 
-With `Aratako/Irodori-TTS-v5-Small-MF` on 16 longer texts (8.2 s of audio on average, free voice and cloning), SGLang-Omni served 36.0 requests per second at concurrency 1 (0.025 s mean latency) and 153 at concurrency 16 (0.095 s), with a Whisper character error rate of 3.4% and 4.1%; the original served 5.41 one at a time (0.18 s) and 10.5 in batches of up to 16 (0.42 s).
+Values are completed requests per second. C is the maximum number of requests in flight for Omni and the maximum static batch size for the original runtime. Its largest compatible group had 27 requests, so C32 and C64 used identical group sizes. Omni queues requests beyond its 32 running slots.
 
-On an RTX 5090, an earlier version (before the encoder CUDA graphs, the fused residual and decoder kernels, the channels-last decoder, the bfloat16 decoder default and the packed batching) served 10.0 requests per second at concurrency 1 with every text new to the server (0.10 s mean latency) and 15.0 at concurrency 32 (2.07 s).
+| Model | Run | C1 | C4 | C16 | C32 | C64 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| RF | Original | 2.20 | 5.27 | 7.35 | 7.76 | 7.95 |
+| RF | **Omni** | **34.68** | **70.67** | **110.41** | **126.61** | **135.53** |
+| RF | Speedup | 15.77× | 13.42× | 15.02× | 16.33× | 17.05× |
+| MF | Original | 5.54 | 11.32 | 14.94 | 15.37 | 16.11 |
+| MF | **Omni** | **93.75** | **200.18** | **342.65** | **462.09** | **663.81** |
+| MF | Speedup | 16.91× | 17.69× | 22.94× | 30.06× | 41.21× |
+
+### Single-request latency
+
+Values are milliseconds to complete one request. Mean and P95 cover all 80 short texts. Free, Styled and Cloned are means for each group. The last column measures the complete 998-character cloned story. Omni accepts one request and returns one WAV. The original runtime processes the same 12 chunks as one batch and returns separate clips. Its single-call limit would truncate the full text at 60 seconds.
+
+| Model | Run | Mean | P95 | Free | Styled | Cloned | 998 chars |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RF | Original | 457.95 | 618.79 | 474.37 | 434.75 | 465.01 | 3542.71 |
+| RF | **Omni** | **28.20** | **34.23** | **25.94** | **28.93** | **29.78** | **383.74** |
+| RF | Speedup | 16.24× | 18.08× | 18.29× | 15.03× | 15.61× | 9.23× |
+| MF | Original | 180.39 | 198.91 | 184.21 | 175.90 | 181.10 | 1218.02 |
+| MF | **Omni** | **10.12** | **11.21** | **9.44** | **10.50** | **10.43** | **88.03** |
+| MF | Speedup | 17.82× | 17.74× | 19.50× | 16.75× | 17.37× | 13.84× |
+
+Whisper large-v3-turbo character error rate at C1 was 9.55% for Omni and 9.99% for the original with RF, and 9.73% and 9.68% with MF. On the 998-character story, CER for Omni and the original was 4.40% and 4.40% with RF, and 6.76% and 6.22% with MF. CER measures transcription errors and does not assess naturalness.
+
+On an RTX 5090, an earlier RF implementation served 10.0 requests/s at C1 and 15.0 at C32. The current revision was only benchmarked on H200.
