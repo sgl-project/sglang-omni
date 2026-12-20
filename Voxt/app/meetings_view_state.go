@@ -102,6 +102,7 @@ type meetingDetailViewState struct {
 	Error              string                    `json:"error"`
 	Correcting         bool                      `json:"correcting"`
 	Working            *meetingWork              `json:"working,omitempty"`
+	DraftAnswer        string                    `json:"draft_answer,omitempty"`
 	Answering          bool                      `json:"answering"`
 	CanUseLLM          bool                      `json:"can_use_llm"`
 	ShowMore           bool                      `json:"show_more"`
