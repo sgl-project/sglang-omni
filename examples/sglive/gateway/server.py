@@ -674,12 +674,13 @@ class Gateway:
                 continue
             try:
                 async with websockets.connect(FRONT_WS, max_size=None) as front:
-                    session_config: dict = {
-                        "instructions": FRONT_INSTRUCTIONS,
-                        "sglang": {"max_slice_nums": 1},
-                    }
+                    session_config: dict = {"sglang": {"max_slice_nums": 1}}
                     if FRONT_DELEGATE:
+                        # Note (Jiaxin Deng): Realtime-Venus-Omni delegated 6/6 spoken requests with its own prompt, 1/6 with ours
+                        # plus "use delegate", and with ours alone it said the form was filled instead.
                         session_config["tools"] = [DELEGATE_TOOL]
+                    else:
+                        session_config["instructions"] = FRONT_INSTRUCTIONS
                     await front.send(
                         json.dumps(
                             {

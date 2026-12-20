@@ -77,6 +77,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(received_events[0]["type"], "session.update")
         self.assertEqual(received_events[0]["session"]["tools"], [server.DELEGATE_TOOL])
+        self.assertNotIn("instructions", received_events[0]["session"])
         item_events = [
             event
             for event in received_events
