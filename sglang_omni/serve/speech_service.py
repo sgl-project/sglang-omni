@@ -116,6 +116,7 @@ class SpeechRequestUpdates(TypedDict, total=False):
     language: str
     ref_audio: str
     references: list[SpeechReference]
+    stage_params: dict[str, dict[str, object]]
 
 
 @dataclass(frozen=True)
@@ -781,7 +782,8 @@ class SpeechRequestValidator:
         ],
         reference_task_lock: asyncio.Lock,
     ) -> PreparedSpeechRequest:
-        updates = self.prepare_generation_updates(request)
+        # note (XXXXRT666): a model's generation updates may load media through the reference connector, so they run off the event loop like the reference fields
+        updates = await asyncio.to_thread(self.prepare_generation_updates, request)
         cache_key = batch_reference_cache_key(request)
         async with reference_task_lock:
             task = reference_tasks.get(cache_key)

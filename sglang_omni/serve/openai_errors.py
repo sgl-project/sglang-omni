@@ -84,6 +84,7 @@ _BAD_REQUEST_MARKERS = (
     "YuE2 request:",
     "Magenta RT3 request:",
     "GPT-SoVITS request:",
+    "Irodori-TTS request:",
     "; packaged voices:",
     "Native generation request ",
     "Native chat request rejected: ",
