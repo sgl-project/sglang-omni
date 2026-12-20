@@ -69,6 +69,26 @@ def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) 
     return max(displays, key=area)
 
 
+def front_window(
+    windows: list[dict], pid: int, focused: ax.Rectangle | None
+) -> tuple[int, ax.Rectangle]:
+    """The app's window at its focused window's bounds, else its frontmost normal window."""
+    # Note (Suning Zhao): Chrome's address bar suggestions are a window of their own above the page, so the
+    # frontmost window changed with every typed URL and the next step was skipped as a window change.
+    candidates = []
+    for item in windows:
+        if item["kCGWindowOwnerPID"] == pid and item["kCGWindowLayer"] == 0:
+            rect = item["kCGWindowBounds"]
+            x, y = rect["X"], rect["Y"]
+            candidates.append(
+                (item["kCGWindowNumber"], (x, y, x + rect["Width"], y + rect["Height"]))
+            )
+    return next(
+        (candidate for candidate in candidates if candidate[1] == focused),
+        candidates[0] if candidates else (0, (0, 0, 0, 0)),
+    )
+
+
 def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -> bytes:
     with objc.autorelease_pool():
         content_result = Future()
@@ -177,17 +197,16 @@ class DesktopPage:
         generation = self.monitor.generation
         app = front_app()
         pid = app.processIdentifier()
-        window_id, bounds = 0, (0, 0, 0, 0)
-        for item in Q.CGWindowListCopyWindowInfo(
-            Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
-            Q.kCGNullWindowID,
-        ):
-            if item["kCGWindowOwnerPID"] == pid and item["kCGWindowLayer"] == 0:
-                window_id = item["kCGWindowNumber"]
-                rect = item["kCGWindowBounds"]
-                x, y = rect["X"], rect["Y"]
-                bounds = x, y, x + rect["Width"], y + rect["Height"]
-                break
+        focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+        window_id, bounds = front_window(
+            Q.CGWindowListCopyWindowInfo(
+                Q.kCGWindowListOptionOnScreenOnly
+                | Q.kCGWindowListExcludeDesktopElements,
+                Q.kCGNullWindowID,
+            ),
+            pid,
+            ax.bounds(focused) if focused else None,
+        )
         error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
         if error or not ids:
             raise PlaywrightError("No active display")
