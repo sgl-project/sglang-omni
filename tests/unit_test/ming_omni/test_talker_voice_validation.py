@@ -929,7 +929,7 @@ def test_generate_emits_final_true_when_duration_cap_hits(monkeypatch):
     assert flags == [False, False, True]
 
 
-def test_generate_captures_the_decode_graph_under_the_attention_pin(
+def test_generate_captures_the_decode_graph_with_thread_local_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     talker = object.__new__(MingOmniTalker)
@@ -937,12 +937,6 @@ def test_generate_captures_the_decode_graph_under_the_attention_pin(
     pool_entry = talker.model_graph_pool.get()
     talker.model_graph_pool.put((*pool_entry[:4], None))
     events: list[str] = []
-
-    @contextmanager
-    def graph_capture_attention() -> Iterator[None]:
-        events.append("attention_pinned")
-        yield
-        events.append("attention_released")
 
     class FakeGraph:
         def replay(self) -> None:
@@ -961,7 +955,6 @@ def test_generate_captures_the_decode_graph_under_the_attention_pin(
         "sglang_omni.models.ming_omni.talker.modeling_ming_omni_talker.current_platform",
         SimpleNamespace(
             get_device_graph_backend=get_device_graph_backend,
-            graph_capture_attention=graph_capture_attention,
         ),
     )
 
@@ -975,4 +968,4 @@ def test_generate_captures_the_decode_graph_under_the_attention_pin(
         )
     )
 
-    assert events == ["attention_pinned", "capture:True", "attention_released"]
+    assert events == ["capture:True"]

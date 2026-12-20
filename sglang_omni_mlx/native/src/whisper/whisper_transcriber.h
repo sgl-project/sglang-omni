@@ -51,9 +51,7 @@ private:
     std::string text;
     int generated_token_count = 0;
     bool reached_token_limit = false;
-    int verify_round_count = 0;
-    int proposed_draft_token_count = 0;
-    int accepted_draft_token_count = 0;
+    omni_common::DraftStatistics draft_statistics;
   };
 
   // The code of the language token a language names, when there is one.

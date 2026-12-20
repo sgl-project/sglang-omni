@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 # Qwen3-ASR was trained with canonical full names in the forced-language
-# suffix: ``language <NAME><asr_text>``.
+# suffix: language <NAME><asr_text>.
 LANGUAGE_CODE_TO_NAME: dict[str, str] = {
     "ar": "Arabic",
     "yue": "Cantonese",

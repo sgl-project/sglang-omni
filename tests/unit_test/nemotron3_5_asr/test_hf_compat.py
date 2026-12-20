@@ -15,6 +15,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
+from transformers.integrations import sdpa_attention
 
 from sglang_omni.models.nemotron3_5_asr.encoder import (
     NemotronStreamingEncoderGraphRunner,
@@ -53,6 +54,7 @@ from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron3_5_asr import (
     Nemotron3_5AsrForRNNT,
 )
 from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming import (
+    NemotronAsrStreamingEncoderAttention,
     NemotronAsrStreamingEncoderCausalConvPaddingCache,
     NemotronAsrStreamingEncoderModelOutput,
 )
@@ -546,3 +548,46 @@ def test_parakeet_compat_forwards_cache_aware_encoder_kwargs(
     ]
     assert prepared["encoder_valid_lengths"].tolist() == [3, 3]
     assert prepared["encoder_frame_idxs"].tolist() == [0, 0]
+
+
+def test_attention_keeps_position_bias_under_the_torch_npu_mask_conversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SDPA must see the additive relative-position bias as a position bias.
+
+    Transformers inverts any non-bool attention mask when torch_npu is
+    importable, so passing the bias through attention_mask returned an all-zero
+    attention output. Compare SDPA against eager with the same weights and a
+    mask that hides at least one key from every query; a finite, non-zero output
+    would still pass if the bias or the mask were dropped.
+    """
+    # Strict: a renamed flag should fail the test instead of silently skipping.
+    monkeypatch.setattr(sdpa_attention, "_is_torch_npu_available", True)
+    position_bias_mask = Mock(wraps=sdpa_attention.create_position_bias_mask)
+    monkeypatch.setattr(sdpa_attention, "create_position_bias_mask", position_bias_mask)
+    torch.manual_seed(0)
+    config = NemotronAsrStreamingEncoderConfig(
+        hidden_size=16,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        attention_bias=False,
+        attention_dropout=0.0,
+    )
+    # Transformers selects the attention kernel through a private attribute.
+    config._attn_implementation = "eager"  # noqa: leading-underscore
+    attention = NemotronAsrStreamingEncoderAttention(config, layer_idx=0).eval()
+
+    hidden_states = torch.randn(1, 6, 16)
+    position_embeddings = torch.randn(1, 11, 16)
+    attention_mask = torch.ones(1, 1, 6, 6, dtype=torch.bool)
+    attention_mask[..., -1] = False
+    with torch.no_grad():
+        eager_output, _ = attention(hidden_states, position_embeddings, attention_mask)
+
+    config._attn_implementation = "sdpa"  # noqa: leading-underscore
+    with torch.no_grad():
+        sdpa_output, _ = attention(hidden_states, position_embeddings, attention_mask)
+
+    torch.testing.assert_close(sdpa_output, eager_output, atol=1e-4, rtol=1e-4)
+    # The bias must reach SDPA through the interface, not a direct F.sdpa call.
+    position_bias_mask.assert_called_once()

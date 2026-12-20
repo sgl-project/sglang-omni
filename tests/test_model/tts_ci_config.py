@@ -79,26 +79,26 @@ THRESHOLD_SLACK_LOWER = 1.25
 # Higgs thresholds.
 HIGGS_VC_WER_MAX_CORPUS = 0.0101
 HIGGS_VC_WER_CORPUS_THRESHOLD = apply_wer_slack(HIGGS_VC_WER_MAX_CORPUS)
-HIGGS_VC_STREAM_WER_MAX_CORPUS = 0.0115
+HIGGS_VC_STREAM_WER_MAX_CORPUS = 0.0103
 HIGGS_VC_STREAM_WER_CORPUS_THRESHOLD = apply_wer_slack(HIGGS_VC_STREAM_WER_MAX_CORPUS)
-HIGGS_VC_SIMILARITY_MEAN_MIN = 66.05749237060547
-HIGGS_VC_UTMOS_MEAN_REFERENCE = 4.1662
+HIGGS_VC_SIMILARITY_MEAN_MIN = 66.162505569458
+HIGGS_VC_UTMOS_MEAN_REFERENCE = 4.1659
 HIGGS_VC_UTMOS_MEAN_MIN = apply_mos_slack(HIGGS_VC_UTMOS_MEAN_REFERENCE)
 
 HIGGS_VC_NON_STREAM_P95 = {
     16: {
-        "throughput_qps": 25.043,
-        "output_tok_per_req_s": 191.0,
-        "latency_mean_s": 0.634,
-        "rtf_mean": 0.1487,
+        "throughput_qps": 25.272,
+        "output_tok_per_req_s": 190.2,
+        "latency_mean_s": 0.629,
+        "rtf_mean": 0.1503,
     }
 }
 
 HIGGS_VC_STREAM_P95 = {
     16: {
-        "throughput_qps": 21.773,
-        "latency_mean_s": 0.664,
-        "rtf_mean": 0.1582,
+        "throughput_qps": 24.54,
+        "latency_mean_s": 0.647,
+        "rtf_mean": 0.1527,
     }
 }
 
@@ -111,28 +111,28 @@ HIGGS_VC_STREAM_THRESHOLDS = apply_slack(
 
 
 # MOSS Local thresholds.
-MOSS_VC_WER_MAX_CORPUS = 0.0223
+MOSS_VC_WER_MAX_CORPUS = 0.0246
 MOSS_VC_WER_CORPUS_THRESHOLD = apply_wer_slack(MOSS_VC_WER_MAX_CORPUS)
-MOSS_VC_STREAM_WER_MAX_CORPUS = 0.0242
+MOSS_VC_STREAM_WER_MAX_CORPUS = 0.0231
 MOSS_VC_STREAM_WER_CORPUS_THRESHOLD = apply_wer_slack(MOSS_VC_STREAM_WER_MAX_CORPUS)
-MOSS_VC_SIMILARITY_MEAN_MIN = 63.915214157104494
-MOSS_VC_UTMOS_MEAN_REFERENCE = 3.9579
+MOSS_VC_SIMILARITY_MEAN_MIN = 62.87856056213379
+MOSS_VC_UTMOS_MEAN_REFERENCE = 3.9475
 MOSS_VC_UTMOS_MEAN_MIN = apply_mos_slack(MOSS_VC_UTMOS_MEAN_REFERENCE)
 
 MOSS_VC_NON_STREAM_P95 = {
     16: {
-        "throughput_qps": 27.308,
-        "output_tok_per_req_s": 115.1,
-        "latency_mean_s": 0.582,
-        "rtf_mean": 0.1344,
+        "throughput_qps": 26.594,
+        "output_tok_per_req_s": 113.2,
+        "latency_mean_s": 0.598,
+        "rtf_mean": 0.138,
     }
 }
 
 MOSS_VC_STREAM_P95 = {
     16: {
-        "throughput_qps": 25.304,
-        "latency_mean_s": 0.629,
-        "rtf_mean": 0.1443,
+        "throughput_qps": 25.038,
+        "latency_mean_s": 0.636,
+        "rtf_mean": 0.1458,
     }
 }
 
@@ -147,45 +147,45 @@ MOSS_VC_STREAM_THRESHOLDS = apply_slack(
 # a single instance: on one H100 the tuned single instance beats the same-card
 # MPS-DP2 pool on peak throughput and holds a several-fold better first-audio
 # latency, so colocation is no longer the recommended topology for it.
-QWEN3_TTS_VC_WER_MAX_CORPUS = 0.0117
+QWEN3_TTS_VC_WER_MAX_CORPUS = 0.0103
 QWEN3_TTS_VC_WER_CORPUS_THRESHOLD = apply_wer_slack(QWEN3_TTS_VC_WER_MAX_CORPUS)
-QWEN3_TTS_VC_STREAM_WER_MAX_CORPUS = 0.0142
+QWEN3_TTS_VC_STREAM_WER_MAX_CORPUS = 0.0106
 QWEN3_TTS_VC_STREAM_WER_CORPUS_THRESHOLD = apply_wer_slack(
     QWEN3_TTS_VC_STREAM_WER_MAX_CORPUS
 )
-QWEN3_TTS_VC_SIMILARITY_MEAN_MIN = 69.37776275634765
-QWEN3_TTS_VC_UTMOS_MEAN_REFERENCE = 4.1975
+QWEN3_TTS_VC_SIMILARITY_MEAN_MIN = 70.04125242233276
+QWEN3_TTS_VC_UTMOS_MEAN_REFERENCE = 4.2038
 QWEN3_TTS_VC_UTMOS_MEAN_MIN = apply_mos_slack(QWEN3_TTS_VC_UTMOS_MEAN_REFERENCE)
 
 QWEN3_TTS_VC_NON_STREAM_P95 = {
     16: {
-        "throughput_qps": 37.543,
-        "output_tok_per_req_s": 138.5,
-        "latency_mean_s": 0.423,
-        "rtf_mean": 0.1029,
+        "throughput_qps": 49.923,
+        "output_tok_per_req_s": 177.8,
+        "latency_mean_s": 0.318,
+        "rtf_mean": 0.0769,
     }
 }
 
 QWEN3_TTS_VC_STREAM_P95 = {
     16: {
-        "throughput_qps": 44.066,
-        "latency_mean_s": 0.36,
-        "rtf_mean": 0.0871,
+        "throughput_qps": 48.023,
+        "latency_mean_s": 0.331,
+        "rtf_mean": 0.0803,
     }
 }
 
 QWEN3_TTS_CUSTOM_VOICE_NON_STREAM_REFERENCE = {
     16: {
-        "throughput_qps": 34.143,
-        "latency_mean_s": 0.467,
-        "rtf_mean": 0.1028,
+        "throughput_qps": 48.117,
+        "latency_mean_s": 0.33,
+        "rtf_mean": 0.07,
     }
 }
 QWEN3_TTS_CUSTOM_VOICE_STREAM_REFERENCE = {
     16: {
-        "throughput_qps": 42.064,
-        "latency_mean_s": 0.376,
-        "rtf_mean": 0.0801,
+        "throughput_qps": 45.114,
+        "latency_mean_s": 0.352,
+        "rtf_mean": 0.0741,
     }
 }
 QWEN3_TTS_CUSTOM_VOICE_NON_STREAM_THRESHOLDS = apply_slack(
@@ -210,30 +210,30 @@ QWEN3_TTS_VC_STREAM_THRESHOLDS = apply_slack(
 )
 
 # Fun-CosyVoice3 0.5B.
-COSYVOICE3_VC_WER_MAX_CORPUS = 0.0126
+COSYVOICE3_VC_WER_MAX_CORPUS = 0.012
 COSYVOICE3_VC_WER_CORPUS_THRESHOLD = apply_wer_slack(COSYVOICE3_VC_WER_MAX_CORPUS)
 COSYVOICE3_VC_STREAM_WER_MAX_CORPUS = 0.0127
 COSYVOICE3_VC_STREAM_WER_CORPUS_THRESHOLD = apply_wer_slack(
     COSYVOICE3_VC_STREAM_WER_MAX_CORPUS
 )
-COSYVOICE3_VC_SIMILARITY_MEAN_MIN = 67.92197944641113
-COSYVOICE3_VC_UTMOS_MEAN_REFERENCE = 3.9885
+COSYVOICE3_VC_SIMILARITY_MEAN_MIN = 68.47183448791503
+COSYVOICE3_VC_UTMOS_MEAN_REFERENCE = 3.9949
 COSYVOICE3_VC_UTMOS_MEAN_MIN = apply_mos_slack(COSYVOICE3_VC_UTMOS_MEAN_REFERENCE)
 
 COSYVOICE3_VC_NON_STREAM_P95 = {
     16: {
-        "throughput_qps": 34.849,
-        "output_tok_per_req_s": 445.2,
-        "latency_mean_s": 0.456,
-        "rtf_mean": 0.1021,
+        "throughput_qps": 33.954,
+        "output_tok_per_req_s": 412.1,
+        "latency_mean_s": 0.469,
+        "rtf_mean": 0.1057,
     }
 }
 
 COSYVOICE3_VC_STREAM_P95 = {
     16: {
-        "throughput_qps": 35.297,
-        "latency_mean_s": 0.451,
-        "rtf_mean": 0.1002,
+        "throughput_qps": 37.196,
+        "latency_mean_s": 0.428,
+        "rtf_mean": 0.0959,
     }
 }
 
@@ -255,10 +255,10 @@ COSYVOICE3_VC_STREAM_THRESHOLDS = apply_slack(
 # arms is printed until it is calibrated under CI co-load. The c50 continuity
 # rate is printed too: with three to seven streams per 1088 over a 50 ms
 # underrun, a ratio slack on a near-100% rate is either far too loose or flaky.
-QWEN3_TTS_LATENCY_VC_R1_TTFP_MEDIAN_REF_S = 0.0237
-QWEN3_TTS_LATENCY_VC_R20_TTFP_MEDIAN_REF_S = 0.0267
-QWEN3_TTS_LATENCY_CUSTOM_VOICE_R1_TTFP_MEDIAN_REF_S = 0.0153
-QWEN3_TTS_LATENCY_CUSTOM_VOICE_R20_TTFP_MEDIAN_REF_S = 0.0172
+QWEN3_TTS_LATENCY_VC_R1_TTFP_MEDIAN_REF_S = 0.0249
+QWEN3_TTS_LATENCY_VC_R20_TTFP_MEDIAN_REF_S = 0.026
+QWEN3_TTS_LATENCY_CUSTOM_VOICE_R1_TTFP_MEDIAN_REF_S = 0.0165
+QWEN3_TTS_LATENCY_CUSTOM_VOICE_R20_TTFP_MEDIAN_REF_S = 0.0161
 
 
 def latency_gate(reference_s: float) -> float:

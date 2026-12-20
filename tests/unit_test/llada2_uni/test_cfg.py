@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from array import array
 from types import SimpleNamespace as NS
+from typing import Protocol
 from unittest.mock import create_autospec
 
 import pytest
@@ -13,6 +14,7 @@ from flashinfer.prefill import (
     BatchPrefillWithPagedKVCacheWrapper,
     BatchPrefillWithRaggedKVCacheWrapper,
 )
+from sglang.srt.configs.model_config import AttentionArch
 from sglang.srt.dllm.config import DllmConfig
 from sglang.srt.dllm.mixin.req import DllmReqPhase
 from sglang.srt.layers.attention.flashinfer_backend import (
@@ -21,16 +23,22 @@ from sglang.srt.layers.attention.flashinfer_backend import (
 )
 from sglang.srt.layers.radix_attention import AttentionType, RadixAttention
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
-from sglang.srt.mem_cache.kv_index_translator import KVIndexTranslator
+from sglang.srt.mem_cache.kv.alloc.id_space import IdSpaceKind
+from sglang.srt.mem_cache.kv.alloc.runner_ids import RunnerIds
+from sglang.srt.mem_cache.kv.router import PlainPoolRouter
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
+from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from transformers import PretrainedConfig
 
 import sglang_omni.models.llada2_uni.cfg_attention_backend as cfg_attention_backend
+import sglang_omni.models.llada2_uni.cfg_attention_backend_triton as cfg_attention_backend_triton
 from sglang_omni.model_runner.sglang_model_runner import CFGCudaGraphRunner
 from sglang_omni.models.llada2_uni.bootstrap import validate_cfg
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
@@ -71,6 +79,25 @@ def test_cfg_rejects_paged_only_with_resolved_decode_graphs(
     )
     if paged_only and decode_backend != CudaGraphBackend.DISABLED:
         with pytest.raises(ValueError, match="SGLANG_FLASHINFER_USE_PAGED=1"):
+            validate_cfg(server_args)
+    else:
+        validate_cfg(server_args)
+
+
+@pytest.mark.parametrize(
+    "decode_backend", [CudaGraphBackend.DISABLED, CudaGraphBackend.FULL]
+)
+def test_triton_cfg_rejects_decode_graphs(decode_backend: str) -> None:
+    server_args = NS(
+        dllm_algorithm="LowConfidenceCFG",
+        attention_backend=cfg_attention_backend_triton.TRITON_CFG_ATTENTION_BACKEND,
+        prefill_attention_backend=None,
+        decode_attention_backend=None,
+        dllm_fdfo=False,
+        cuda_graph_config=NS(decode=NS(backend=decode_backend)),
+    )
+    if decode_backend != CudaGraphBackend.DISABLED:
+        with pytest.raises(ValueError, match="only in eager mode"):
             validate_cfg(server_args)
     else:
         validate_cfg(server_args)
@@ -301,7 +328,7 @@ def test_attention_masks_local_and_cached_padding() -> None:
         head_dim=2,
         q_data_type=torch.float32,
         data_type=torch.float32,
-        prefill_wrapper_ragged=RaggedWrapperStub(),
+        prefill_wrappers_ragged=[RaggedWrapperStub()],
     )
     batch = NS(
         dllm_left_pad_lens_cpu=[0, 6],
@@ -311,7 +338,7 @@ def test_attention_masks_local_and_cached_padding() -> None:
         seq_lens=torch.tensor([8, 8]),
         extend_prefix_lens=torch.tensor([4, 4]),
         req_pool_indices=torch.tensor([0, 1]),
-        kv_loc_plan=None,
+        iteration_ids=None,
     )
 
     backend.init_forward_metadata(batch)
@@ -341,7 +368,7 @@ def test_attention_masks_local_and_cached_padding() -> None:
     backend.init_forward_metadata_out_graph(batch)
     begin_forward.assert_called_once()
     assert begin_forward.call_args.args[3].tolist() == [8, 2]
-    assert begin_forward.call_args.kwargs["plan"] is batch.kv_loc_plan
+    assert begin_forward.call_args.kwargs["plan"] is batch.iteration_ids
 
 
 def make_attention_backend(
@@ -360,6 +387,7 @@ def make_attention_backend(
     backend = object.__new__(cfg_attention_backend.LLaDA2CFGFlashInferAttnBackend)
     backend.token_to_kv_pool = pool
     backend.num_wrappers = 1
+    backend.dispatch_reason = None
     backend.is_dllm_model = True
     backend.prefill_uses_dequant_workspace = False
     backend.kv_cache_quant_method = NS(needs_global_scale=lambda: False)
@@ -367,13 +395,13 @@ def make_attention_backend(
     backend.cfg_prefill_wrapper_ragged = BatchPrefillWithRaggedKVCacheWrapper(
         workspace, "NHD", backend="fa2"
     )
-    backend.prefill_wrapper_ragged = BatchPrefillWithRaggedKVCacheWrapper(
-        workspace, "NHD", backend="fa2"
-    )
+    backend.prefill_wrappers_ragged = [
+        BatchPrefillWithRaggedKVCacheWrapper(workspace, "NHD", backend="fa2")
+    ]
     backend.prefill_wrappers_paged = [
         BatchPrefillWithPagedKVCacheWrapper(workspace, "NHD", backend="fa2")
     ]
-    backend.kv_index_translator = KVIndexTranslator(
+    backend.runner_ids = RunnerIds(
         req_to_token=req_pool.req_to_token,
         token_to_kv_pool_allocator=allocator,
         token_to_kv_pool=pool,
@@ -388,18 +416,102 @@ def make_attention_backend(
     updater.kv_indptr = [torch.zeros(batch_size + 1, dtype=torch.int32, device=device)]
     updater.qo_indptr = [torch.zeros(batch_size + 1, dtype=torch.int32, device=device)]
     updater.kv_last_page_len = torch.ones(batch_size, dtype=torch.int32, device=device)
-    updater.prefill_wrapper_ragged = backend.prefill_wrapper_ragged
+    updater.prefill_wrappers_ragged = backend.prefill_wrappers_ragged
     backend.indices_updater_prefill = updater
     return backend, req_pool
 
 
+def make_triton_attention_backend(
+    batch_size: int,
+) -> tuple[cfg_attention_backend_triton.LLaDA2CFGTritonAttnBackend, ReqToTokenPool]:
+    device = "cuda" if torch.cuda.is_available() else "xpu"
+    dtype = torch.bfloat16
+    heads, head_dim = 2, 64
+    capacity = batch_size * 16
+    pool = MHATokenToKVPool(capacity, 1, dtype, heads, head_dim, 1, device, False)
+    req_pool = ReqToTokenPool(batch_size, 16, device, False)
+    req_pool.req_to_token[:batch_size] = torch.arange(
+        1, capacity + 1, device=device
+    ).view(batch_size, 16)
+    allocator = TokenToKVPoolAllocator(capacity, dtype, device, pool, False)
+    model_config = NS(
+        attention_arch=AttentionArch.MHA,
+        head_dim=head_dim,
+        v_head_dim=head_dim,
+        swa_v_head_dim=head_dim,
+        is_encoder_decoder=False,
+        linear_attn_registry_result=None,
+        hf_config=PretrainedConfig(),
+        get_num_kv_heads=lambda tensor_parallel_size, dcp_size=1: heads,
+        get_max_num_attention_heads=lambda: heads,
+    )
+    runner = NS(
+        device=device,
+        gpu_id=0,
+        kv_cache_dtype=dtype,
+        is_draft_worker=False,
+        sliding_window_size=None,
+        model_config=model_config,
+        token_to_kv_pool=pool,
+        token_to_kv_pool_allocator=allocator,
+        req_to_token_pool=req_pool,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+        decode_num_tokens_per_req=lambda: 1,
+        runner_ids=RunnerIds(
+            req_to_token=req_pool.req_to_token,
+            token_to_kv_pool_allocator=allocator,
+            token_to_kv_pool=pool,
+            page_size=1,
+            device=device,
+        ),
+    )
+    with (
+        get_parallel().override(attn_tp_size=1, attn_dcp_rank=0),
+        get_context().override_server_args(
+            attention_backend=cfg_attention_backend_triton.TRITON_CFG_ATTENTION_BACKEND
+        ),
+    ):
+        backend = cfg_attention_backend_triton.LLaDA2CFGTritonAttnBackend(runner)
+    return backend, req_pool
+
+
+class AttentionBackendFactory(Protocol):
+    def __call__(self, batch_size: int) -> tuple[
+        cfg_attention_backend.LLaDA2CFGFlashInferAttnBackend
+        | cfg_attention_backend_triton.LLaDA2CFGTritonAttnBackend,
+        ReqToTokenPool,
+    ]: ...
+
+
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="FlashInfer requires CUDA")
+@pytest.mark.parametrize(
+    "make_backend",
+    [
+        pytest.param(
+            make_attention_backend,
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="FlashInfer requires CUDA"
+            ),
+            id="flashinfer",
+        ),
+        pytest.param(
+            make_triton_attention_backend,
+            marks=pytest.mark.skipif(
+                not (torch.cuda.is_available() or torch.xpu.is_available()),
+                reason="Triton requires CUDA or XPU",
+            ),
+            id="triton",
+        ),
+    ],
+)
 @pytest.mark.parametrize("initial_prefix", [0, 4])
-def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) -> None:
-    device, dtype = "cuda", torch.bfloat16
+def test_attention_matches_dense_across_padding_boundary(
+    make_backend: AttentionBackendFactory, initial_prefix: int
+) -> None:
+    dtype = torch.bfloat16
     heads, head_dim, block_size = 2, 64, 4
-    backend, req_pool = make_attention_backend(2)
+    backend, req_pool = make_backend(2)
+    device = req_pool.req_to_token.device
     pool = backend.token_to_kv_pool
     layer = RadixAttention(
         heads, head_dim, head_dim**-0.5, heads, 0, attn_type=AttentionType.ENCODER_ONLY
@@ -416,6 +528,9 @@ def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) ->
 
     for prefix in (initial_prefix, initial_prefix + block_size):
         batch = NS(
+            batch_size=2,
+            spec_info=None,
+            mha_one_shot=False,
             dllm_left_pad_lens_cpu=left_padding,
             extend_prefix_lens_cpu=[prefix, prefix],
             extend_seq_lens_cpu=[block_size, block_size],
@@ -426,11 +541,14 @@ def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) ->
             extend_prefix_lens=torch.full(
                 (2,), prefix, dtype=torch.int32, device=device
             ),
+            extend_seq_lens=torch.full(
+                (2,), block_size, dtype=torch.int32, device=device
+            ),
             req_pool_indices=torch.arange(2, dtype=torch.int32, device=device),
             out_cache_loc=slots[:, prefix : prefix + block_size].flatten(),
         )
-        translator = backend.kv_index_translator
-        translator.own_plan(batch).bind(batch, translator)
+        runner_ids = backend.runner_ids
+        runner_ids.own_plan(batch).bind(batch, runner_ids)
         queries = torch.randn(
             2,
             block_size,
@@ -562,8 +680,8 @@ def test_cfg_graph_replay_matches_eager_across_requests() -> None:
                 extend_seq_lens_cpu=[block_size] * 3,
                 dllm_left_pad_lens_cpu=padding,
             )
-            translator = eager_backend.kv_index_translator
-            translator.own_plan(eager_batch).bind(eager_batch, translator)
+            runner_ids = eager_backend.runner_ids
+            runner_ids.own_plan(eager_batch).bind(eager_batch, runner_ids)
             eager_backend.init_forward_metadata(eager_batch)
             expected = eager_backend.forward_extend(
                 queries[:12], current_keys[:12], current_values[:12], layer, eager_batch
@@ -572,8 +690,8 @@ def test_cfg_graph_replay_matches_eager_across_requests() -> None:
             graph_batch.out_cache_loc.copy_(
                 request_pool.req_to_token[:4, prefix : prefix + block_size].flatten()
             )
-            translator = backend.kv_index_translator
-            translator.own_plan(graph_batch).bind(graph_batch, translator)
+            runner_ids = backend.runner_ids
+            runner_ids.own_plan(graph_batch).bind(graph_batch, runner_ids)
             backend.cfg_replay_batch = eager_batch
             backend.init_forward_metadata_out_graph(graph_batch)
             backend.cfg_replay_batch = None
@@ -624,8 +742,13 @@ def test_attention_writes_kv_for_masked_extend(
     )
     writes = []
     backend.token_to_kv_pool = NS(
+        start_layer=0,
+        layer_transfer_counter=None,
         get_kv_buffer=lambda _layer_id: object(),
         set_kv_buffer=lambda *args: writes.append(args),
+    )
+    backend.token_to_kv_pool.layer_router = PlainPoolRouter(
+        backend.token_to_kv_pool, IdSpaceKind.FULL
     )
     backend._kv_write_scales = lambda _layer: (
         None,
@@ -643,7 +766,7 @@ def test_attention_writes_kv_for_masked_extend(
         v_scale_float=None,
         is_cross_attention=False,
     )
-    batch = NS(out_cache_loc=torch.arange(4))
+    batch = NS(out_cache_loc=torch.arange(4), out_cache_loc_is_physical=False)
 
     result = backend.forward_extend(current, current, current, layer, batch)
 

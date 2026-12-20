@@ -9,10 +9,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.managers import mm_schedule, mm_utils
-from sglang.srt.managers.mm_utils import (
-    general_mm_embed_routine,
-    init_mm_embedding_cache,
-)
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.managers.mm_utils import general_mm_embed_routine
 from sglang.srt.managers.schedule_batch import (
     Modality,
     MultimodalDataItem,

@@ -55,7 +55,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-interrupted",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "System audio only",
           "status_code": "interrupted",
           "status_label": "Interrupted",
@@ -89,7 +89,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-finishing",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "finishing",
           "status_label": "Finishing",
@@ -119,7 +119,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-failed",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone only",
           "status_code": "failed",
           "status_label": "Failed",
@@ -171,6 +171,7 @@
           "start_ms": 1000,
           "time_text": "00:01",
           "speaker": "You",
+          "speaker_id": "me",
           "me": true,
           "text": "Microphone text",
           "translation": "麦克风文本",
@@ -182,6 +183,7 @@
           "start_ms": 3000,
           "time_text": "00:03",
           "speaker": "Alice",
+          "speaker_id": "s1",
           "me": false,
           "text": "System text",
           "translation": "",
@@ -193,7 +195,15 @@
         "playing": true,
         "position_text": "01:05",
         "highlight": 1
-      }
+      },
+      "voices": [
+        {
+          "id": "s1",
+          "label": "Speaker 1",
+          "name": "Alice",
+          "sample": "System text"
+        }
+      ]
     }
   }
 }

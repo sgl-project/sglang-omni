@@ -33,9 +33,12 @@ from sglang_omni.models.sensenova_u1.native.pipeline_config import (
 )
 from sglang_omni.models.sensenova_u1.native.sampling import SenseNovaU1SamplingParams
 from tests.unit_test.fixtures.sensenova import (
+    mock_cpu_device_memory,
+    single_device_server_args,
     tiny_sensenova_config,
     tiny_sensenova_model,
     tiny_sensenova_tokenizer,
+    torch_fused_op_backend,
 )
 
 DECODER_LAYERS = 2
@@ -83,7 +86,7 @@ class Unpatchify(Protocol):
 
 
 @pytest.fixture(autouse=True)
-def cpu_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+def cpu_generation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for variable in CACHE_DIT_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(
@@ -91,9 +94,9 @@ def cpu_generation(monkeypatch: pytest.MonkeyPatch) -> None:
         "get_global_server_args",
         lambda: SimpleNamespace(comfyui_mode=False),
     )
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (4 * 1024**3, 0))
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
-    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 0)
+    mock_cpu_device_memory(monkeypatch)
+    with torch_fused_op_backend():
+        yield
 
 
 @pytest.fixture
@@ -755,14 +758,8 @@ def test_invalid_server_settings_fail_startup(
 ) -> None:
     for variable, value in environment.items():
         monkeypatch.setenv(variable, value)
-    server_args = SimpleNamespace(
-        num_gpus=1,
-        enable_torch_compile=False,
-        lora_path=None,
-        is_arg_explicitly_set=lambda option: False,
-    )
     with pytest.raises(ValueError, match=message):
-        SenseNovaU1PipelineConfig().validate_server_args(server_args)
+        SenseNovaU1PipelineConfig().validate_server_args(single_device_server_args())
 
 
 def test_server_compute_blocks_beyond_the_decoder_fail_at_load(

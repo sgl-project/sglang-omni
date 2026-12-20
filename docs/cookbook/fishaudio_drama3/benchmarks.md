@@ -62,6 +62,8 @@ Table 4 compares the layouts under [Tensor Parallelism](tuning.md#tensor-paralle
 
 *Table 4. Drama 3 FP8 checkpoint on Seed-TTS English, non-streaming requests at concurrency 8.*
 
+The two RTX 5090 tensor-parallel rows above predate enabling Triton codebook and head sampling on compute capability 12.0.
+
 ## Native MLX Parity and Performance
 
 The numerical reference for the [native MLX server](platforms.md) is mlx-audio 0.6.2 (`f6d5da9`: `mlx_audio/tts/models/fish_drama3` and `mlx_audio/codec/models/fish_s1_dac`) on the same checkpoint and MLX 0.32.3; `native/licenses/fishaudio_drama3-MIT.txt` holds its license. The native runtime runs the gated delta rule on MLX's `mx::fast::gated_delta_update`, where mlx-audio runs its own Metal kernel, and the two round their bf16 outputs differently. With mlx-audio's gated delta step on the same MLX primitive and the same seed (given to `fishaudio_drama3_synthesize`), the native runtime samples the same codes and decodes the same PCM16 samples on every seeded test request.
