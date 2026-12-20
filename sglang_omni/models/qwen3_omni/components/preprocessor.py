@@ -180,11 +180,11 @@ _QWEN3_OMNI_SPECIAL_TOKEN_KEYS = (
 
 
 def extra_special_tokens_compat(model_dir: str) -> dict[str, str]:
-    """Rebuild ``extra_special_tokens`` for tokenizer_config exported by transformers 5.x.
+    """Rebuild extra_special_tokens for tokenizer_config exported by transformers 5.x.
 
-    transformers 5.x writes the multimodal special tokens (``image_token`` etc.)
-    as top-level keys in ``tokenizer_config.json`` instead of under the
-    ``extra_special_tokens`` dict that transformers 4.x expects.
+    transformers 5.x writes the multimodal special tokens (image_token etc.)
+    as top-level keys in tokenizer_config.json instead of under the
+    extra_special_tokens dict that transformers 4.x expects.
     """
     config_path = Path(model_dir) / "tokenizer_config.json"
     if not config_path.is_file():
@@ -357,7 +357,7 @@ class Qwen3OmniPreprocessor:
             self.max_seq_len = get_context_length(thinker_text_config)
         else:
             self.max_seq_len = max_seq_len
-        # Only override ``extra_special_tokens`` when the checkpoint omits them
+        # Only override extra_special_tokens when the checkpoint omits them
         # (transformers 5.x layout). Passing an empty dict would clobber the
         # tokens a transformers 4.x checkpoint already declares in its config.
         extra_special_tokens = extra_special_tokens_compat(self.model_dir)
@@ -479,6 +479,8 @@ class Qwen3OmniPreprocessor:
         """Convert simple messages to HF's structured multimodal format."""
         if num_images == 0 and num_audios == 0 and num_videos == 0:
             return messages
+        elif not messages:
+            messages = [{"role": "user", "content": []}]
         else:
             pass
 

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """HTTP routes served by the stage process that owns their runtime.
 
-A stage whose config lists ``http_routes`` serves an ASGI app from its own
+A stage whose config lists http_routes serves an ASGI app from its own
 process, on a Unix socket in the pipeline's IPC runtime directory. The Omni
 HTTP server relays every request under those path prefixes to that socket as
 ASGI messages. The routes therefore start with their stage, and the HTTP
 process never imports the runtime they need.
 
-The stage side is :class:`StageHttpServer`, the HTTP side is
-:class:`StageRoutes`. Both use only the standard library and Starlette, and the
+The stage side is StageHttpServer, the HTTP side is
+StageRoutes. Both use only the standard library and Starlette, and the
 relay is model agnostic: request and response bodies stream in the chunks the
 servers produce, a client disconnect reaches the stage app, and a stage that
 stops serving answers 503 on its routes.

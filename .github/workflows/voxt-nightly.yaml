@@ -32,7 +32,7 @@ jobs:
       checks: read
       contents: read
       issues: read
-      pull-requests: read
+      pull-requests: write
       statuses: read
 
   # Fails when Voxt's code can reach a known vulnerability in the Go standard

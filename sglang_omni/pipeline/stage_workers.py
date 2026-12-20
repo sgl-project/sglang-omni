@@ -14,7 +14,7 @@ import sys
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
@@ -47,6 +47,7 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.proto import AbortMessage, AdminResultMessage
 from sglang_omni.scheduling.message import StageScheduler
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
@@ -67,12 +68,12 @@ logger = logging.getLogger(__name__)
 class StageLaunchConfig:
     """Resolved launch metadata for one logical stage instance.
 
-    ``StageWorkerProcessSpec`` is the OS-process payload. A worker process may
+    StageWorkerProcessSpec is the OS-process payload. A worker process may
     carry multiple launch configs for colocated non-TP stages, while TP ranks
     each get their own launch config and process.
 
     All string references (factory, merge_fn) are dotted import
-    paths resolved by the child via :func:`import_string`.
+    paths resolved by the child via import_string.
     """
 
     # Identity
@@ -208,7 +209,7 @@ class StageWorkerProcessSpec:
 def get_worker_process_env(spec: StageWorkerProcessSpec) -> dict[str, str]:
     """Return the spawn-time env overrides for *spec*.
 
-    Hard invariant: a TP stage (``tp_size > 1``) must own its OS process
+    Hard invariant: a TP stage (tp_size > 1) must own its OS process
     exclusively. Its CUDA env remap and NCCL settings depend on being the sole
     tenant, so mixing a TP stage with any other stage in the same process group
     is a placement bug. A stage that owns native child processes also owns its
@@ -416,7 +417,7 @@ class StageGroup:
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     def process_start_attempts(self) -> set[str]:
-        """Return process names whose ``Process.start()`` was called."""
+        """Return process names whose Process.start() was called."""
         return set(
             self._process_start_attempts
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -815,15 +816,15 @@ def run_process(
     """Construct and drive all stages owned by one OS process.
 
     Multi-stage semantics (since the topology PR):
-    - All stages in ``spec.stage_specs`` share this OS process and one asyncio
-      event loop. ``asyncio.gather`` runs them concurrently; **if any stage
-      raises, the whole process exits** and ``MultiProcessPipelineRunner``'s
-      ``_monitor_children`` will fail-all in-flight requests on the
+    - All stages in spec.stage_specs share this OS process and one asyncio
+      event loop. asyncio.gather runs them concurrently; **if any stage
+      raises, the whole process exits** and MultiProcessPipelineRunner's
+      _monitor_children will fail-all in-flight requests on the
       coordinator. There is no per-stage failure isolation inside one process
       group.
-    - Scheduler construction is serialized by :func:`gpu_startup_lock` per GPU
-      inside :func:`_construct_scheduler` — so when N stages on the same GPU
-      live in this process, cold-start time degrades from ``max`` to ``sum``
+    - Scheduler construction is serialized by gpu_startup_lock per GPU
+      inside _construct_scheduler — so when N stages on the same GPU
+      live in this process, cold-start time degrades from max to sum
       across them.
     """
     local_dispatcher = LocalStageDispatcher()
@@ -903,6 +904,7 @@ def run_process(
                         else None
                     ),
                     startup_lock_wait_callback=on_startup_lock_wait,
+                    process_cache_owner=spec.stage_specs[0].stage_name,
                 )
             )
             report_startup_progress(spec)
@@ -995,8 +997,6 @@ def reclaim_process_gpu_memory(
         pass
     gc.collect()
     try:
-        import torch
-
         if current_platform.is_cpu():
             return
         else:
@@ -1036,6 +1036,8 @@ def construct_stage(
     local_dispatcher: LocalStageDispatcher | None = None,
     process_failure_callback: ProcessFailureCallback | None = None,
     startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    process_cache_owner: str | None = None,
 ) -> Stage:
     gpu_id = spec.gpu_id
     # A stage whose native engine owns subprocesses never computes in this
@@ -1056,7 +1058,10 @@ def construct_stage(
         spec.tp_size,
     )
 
-    scheduler = construct_scheduler(spec, gpu_id, log, startup_lock_wait_callback)
+    stage_caches = StageCacheRegistry()
+    scheduler = construct_scheduler(
+        spec, gpu_id, log, startup_lock_wait_callback, stage_caches=stage_caches
+    )
 
     def _target_list(targets: str | list[str] | None) -> list[str]:
         if targets is None:
@@ -1232,6 +1237,8 @@ def construct_stage(
         input_handler=input_handler,
         comm_config=spec.comm_config,
         scheduler=scheduler,
+        stage_caches=stage_caches,
+        process_cache_owner=process_cache_owner,
         project_payload=project_payload or None,
         stream_targets=spec.stream_targets or None,
         get_stream_done_targets=get_stream_done_targets,
@@ -1283,8 +1290,6 @@ def apply_total_reserve_cap(
         return
     else:
         pass
-    import torch
-
     if not torch.cuda.is_available():
         return
     else:
@@ -1310,12 +1315,15 @@ def construct_scheduler(
     gpu_id: int | None,
     log: logging.Logger,
     startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    stage_caches: StageCacheRegistry | None = None,
 ) -> StageScheduler:
     """Build a scheduler, serializing GPU factory work per visible device."""
 
     from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 
     apply_total_reserve_cap(spec, gpu_id, log)
+    # Module-level caches belong to the process, even if one stage imports them first.
     factory = import_string(spec.factory)
     factory_args = apply_typed_stage_kwargs(
         factory,
@@ -1333,12 +1341,17 @@ def construct_scheduler(
     )
 
     def _invoke() -> StageScheduler:
-        if kv_cache_bytes is None:
-            return factory(**factory_args)
-        else:
-            pass
-        with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
-            return factory(**factory_args)
+        cache_scope = (
+            stage_cache_scope(stage_caches)
+            if stage_caches is not None
+            else nullcontext()
+        )
+        with cache_scope:
+            if kv_cache_bytes is None:
+                return factory(**factory_args)
+            else:
+                with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
+                    return factory(**factory_args)
 
     if gpu_id is None:
         return _invoke()

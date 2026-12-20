@@ -263,7 +263,6 @@ def test_outer_thinker_forward_accepts_sidecar_request_identity():
     wrapper.model = fake_model
     wrapper.logits_processor = lambda *args, aux_hidden_states: args[0]
     wrapper.lm_head = object()
-    wrapper.fused_rope_gate = None
     wrapper.decode_live_rows = DecodeLiveRows()
     input_ids = torch.tensor([1, 2], dtype=torch.long)
     positions = torch.tensor([0, 1], dtype=torch.long)
@@ -361,7 +360,6 @@ def make_bare_wrapper(error: RuntimeError | None = None) -> Qwen3OmniThinkerForC
     wrapper.model = RecordingTextModel(wrapper.decode_live_rows, error)
     wrapper.logits_processor = lambda *args, aux_hidden_states: args[1]
     wrapper.lm_head = object()
-    wrapper.fused_rope_gate = None
     return wrapper
 
 

@@ -24,7 +24,7 @@ Pipeline startup defaults to `mem_fraction_static=0.50` on NPU and `0.85` elsewh
 
 NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.
 
-The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.
+The encoder uses NPU SDPA; the encoder CUDA Graph and the dense prefill CUDA Graph described below apply to CUDA only.
 
 ## Server Configuration
 
@@ -102,6 +102,22 @@ stages:
   asr:
     engine:
       cuda_graph_backend_prefill: disabled
+```
+
+## Dense Prefill CUDA Graph
+
+When the pre-LM encoder and the prefill CUDA Graph above are on, as they are by default, Whisper on CUDA also captures
+its whole decoder prefill as one CUDA Graph per batch size, so disabling the prefill graph disables this one too. A
+prefill batch replays it when every request has the default four-token prompt, no cached prefix and full encoder
+states, which is the shape of ordinary transcription and translation once the language is known. Any other batch, for
+example the language detection prefill that a request without a language sends first, one for srt or vtt timestamps,
+a longer prompt or logprobs, uses the breakable graph above. To turn off only the dense graph:
+
+```yaml
+stages:
+  asr:
+    factory:
+      enable_dense_prefill_cuda_graph: false
 ```
 
 ## Prefill Coalescing
@@ -224,7 +240,7 @@ for response formats and other ASR models.
 |---|---|---|---|
 | `file` | file | required | Audio file uploaded as multipart form data |
 | `model` | string | server default | Model identifier |
-| `language` | string | unset | Optional source-language hint; on translations this is a SGLang-Omni extension |
+| `language` | string | unset | Source language, such as `fr`; unset, it is detected from the audio. On translations this is a SGLang-Omni extension |
 | `prompt` | string | unset | Optional text used as Whisper prev-context conditioning |
 | `response_format` | string | `json` | `json`, `verbose_json`, raw `text`, `srt`, or `vtt` |
 | `temperature` | float | `0.0` | Sampling temperature; defaults to greedy decoding. A negative value returns HTTP 422 |
@@ -234,12 +250,14 @@ for response formats and other ASR models.
 | `beam_search_length_penalty` | float | `1.0` | Beam search length penalty, from -10 to 10; `0` ranks hypotheses by their raw log-probability |
 | `beam_search_early_stopping` | string | `false` | When beam search stops: `false`, `true` or `never` |
 | `return_no_speech_prob` | bool | `false` | Return `sglext.no_speech_prob` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
-| `return_language_probability` | bool | `false` | Return `sglext.language_probability` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
+| `return_language_probability` | bool | `false` | Return `sglext.language_probability` and `sglext.language` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
 
 The serving route selects the internal `task` from the endpoint (`transcribe`
 or `translate`); it is not a public form field. The route uses the ASR stage
 default unless the pipeline is configured another way. For smoke tests, keep
 the request minimal and use `response_format=json`.
+
+Without `language`, a transcription first detects it with one extra decoder step on the same audio, which picks the most likely language as openai-whisper's `detect_language` does, and then transcribes in that language. This holds for greedy, beam and streaming requests; `verbose_json` reports the detected language, and so does `sglext.language` with `return_language_probability=true`. Requests take a code such as `fr`; responses name the language, such as `french`, as OpenAI's `verbose_json` does. A long upload detects once, on the first chunk with speech, and every chunk uses that language. English-only (`*.en`) checkpoints transcribe in English. Naming `language` skips the extra step.
 
 For both transcription and translation, `srt` and `vtt` request Whisper's
 model-derived segment timestamps. Non-streaming subtitle requests are
@@ -279,6 +297,8 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 
 Greedy and beam requests share one server and one decode step, and beam requests take the async-decode lookahead as greedy requests do. A beam step selects its candidates on the device when it launches and commits them after it resolves, so a group runs one more step after the step that finishes it, and that step is discarded. A decode step whose batch also holds a timestamped greedy request runs without the lookahead, as it does without beams.
 
+Pass `--asr.factory.enable_shared_beam_cross_attention true` (or set `enable_shared_beam_cross_attention: true` under `stages.asr.factory` in YAML; opt-in, off by default) on NVIDIA CUDA with FlashInfer in float16 or bfloat16 to read each beam group's shared encoder K/V once per decode step across all active beams via a grouped Triton cross-attention kernel captured inside the existing decode CUDA graphs; outputs are not bitwise identical to the default FlashInfer per-beam decode path due to floating-point reduction order, enabling the flag also routes greedy decode rows through the grouped kernel (leaving high-concurrency greedy throughput near baseline), and unsupported setups fall back to standard cross-attention on non-CUDA/ROCm, non-FlashInfer, non-NHD or translated KV caches, float32/FP8/FP4 or mismatched-dtype KV caches, speculative servers, `SGLANG_ENABLE_METADATA_GLUE_GRAPH=1`, or `enable_torch_compile=true`.
+
 `beam_search_length_penalty` and `beam_search_early_stopping` replace the two Hugging Face defaults above and behave like `generate`'s `length_penalty` and `early_stopping`. `score` becomes `cum_logprob` divided by the number of generated tokens raised to the length penalty, so `0` ranks by the raw log-probability. `false` stops once the best running beam, scored at its current length, cannot beat the worst finished hypothesis; `true` stops as soon as `beam_width` hypotheses are finished; `never` scores the running beam at `max_new_tokens` instead when the length penalty is positive. TensorRT-LLM's defaults, `length_penalty=0` and `early_stopping=1`, are `beam_search_length_penalty=0` and `beam_search_early_stopping=true` here.
 
 `repetition_penalty` reaches beam requests the way TensorRT-LLM's beam search and Hugging Face `generate` apply it: after the log-softmax, the log-probability of a token already in a beam's sequence, decoder prompt included, is multiplied by the penalty, and the other tokens' log-probabilities are left as they are. Greedy requests use SGLang's penalty, which scales the logits before the softmax and counts generated tokens only.
@@ -305,14 +325,15 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   "sglext": {
     "n_best": [...],
     "no_speech_prob": 0.0021,
-    "language_probability": 0.9873
+    "language_probability": 0.9873,
+    "language": "english"
   }
 }
 ```
 
-Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names; when unset, English on `/v1/audio/transcriptions` and the detected language on `/v1/audio/translations`; or the detected language on a language-detection request. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
+Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names, or the detected one when it names none or only detects the language. `return_language_probability=true` also returns that language in `sglext.language`. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
 
-`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`. Either field returns HTTP 400 with `stream=true` and with audio long enough to be split into chunks, because each chunk has its own values.
+`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`, and `stream=true` returns them on the terminal `transcript.text.done` event. When `/v1/audio/transcriptions` splits a long upload into chunks, `json` and `verbose_json` return per-chunk entries in `sglext.chunk_probabilities` (each with `start`, `end`, and the requested probability fields), omitting RMS-skipped silent chunks and leaving top-level `sglext.no_speech_prob` and `sglext.language_probability` unset; when `return_language_probability=true`, top-level `sglext.language` names the upload's language (either the requested one or the language detected on the first chunk with speech). Plain-text `text` responses carry no `sglext`.
 
 ## Long Audio
 

@@ -11,6 +11,7 @@ from dataclasses import replace
 from sglang_omni.proto.session import OutputChunk, wire_size
 from sglang_omni.proto.streams import (
     AUDIO_FORMATS,
+    PCM16_STEREO,
     PCM_F32,
     TURN_DONE,
     TURN_INTERRUPTED,
@@ -28,10 +29,10 @@ Budgeted = tuple[OutputChunk, int]
 def split_audio(
     output: OutputChunk, size: int, head_ms: float
 ) -> tuple[Budgeted, Budgeted] | None:
-    """The first head_ms of an audio chunk and the rest, cut on a sample boundary, or None when head_ms holds no whole sample; the two sizes add up to `size`."""
+    """The first head_ms of an audio chunk and the rest, cut on a sample boundary, or None when head_ms holds no whole sample; the two sizes add up to size."""
     payload = output.payload
     assert isinstance(payload, bytes)
-    sample_bytes = 4 if output.format == PCM_F32 else 2
+    sample_bytes = 4 if output.format in (PCM_F32, PCM16_STEREO) else 2
     cut = (
         int(len(payload) * head_ms / output.duration_ms) // sample_bytes * sample_bytes
     )
@@ -56,10 +57,10 @@ def split_audio(
 class DeliveryPacer:
     """The outputs of one node on their way to the client, with the bytes each holds of the output budget.
 
-    `offer` queues an output and `release` returns what may leave now, in
+    offer queues an output and release returns what may leave now, in
     order, contiguous audio of one turn joined into chunks of at most the
-    lead; the deliverer keeps what it has not yet handed on in `unsent`.
-    `wake` is set whenever the queue changes, and `wait` returns on it or
+    lead; the deliverer keeps what it has not yet handed on in unsent.
+    wake is set whenever the queue changes, and wait returns on it or
     once the first held chunk may leave.
     """
 

@@ -8,6 +8,7 @@ import re
 from sglang_omni.admission import QueueFullError
 
 _BAD_REQUEST_MARKERS = (
+    "Invalid Index-Translate request.",
     "Unsupported language:",
     "repetition_penalty must be in (0, 2]",
     "beam_width",
@@ -41,6 +42,10 @@ _BAD_REQUEST_MARKERS = (
     "MiniCPM-o video inputs must be",
     "MiniCPM-o video inputs must have shape",
     "MiniCPM-o video frames must have",
+    "MiniCPM-o speech output does not stream",
+    "speech input must be nonempty text",
+    "speech requests require the speech pipeline",
+    "speech input has no speakable tokens",
     "video_url requires a media URL",
     "chat content part",
     "max_new_tokens must be",
@@ -74,8 +79,12 @@ _BAD_REQUEST_MARKERS = (
     "PersonaPlex takes one caller recording",
     "Unsupported PersonaPlex audio input",
     "Drama 3 request:",
+    "Zonos3 request:",
     "Ming 3 ASR request:",
     "YuE2 request:",
+    "Magenta RT3 request:",
+    "GPT-SoVITS request:",
+    "Irodori-TTS request:",
     "; packaged voices:",
     "Native generation request ",
     "Native chat request rejected: ",

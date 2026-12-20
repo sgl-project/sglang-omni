@@ -1,7 +1,7 @@
 # Installation — CUDA
 
 Install SGLang-Omni on Linux with an NVIDIA GPU. Docker is recommended.
-The current stable release is [v0.2.0 on PyPI](https://pypi.org/project/sglang-omni/).
+The current stable release is [v0.3.0 on PyPI](https://pypi.org/project/sglang-omni/).
 
 ## Other platforms
 
@@ -62,7 +62,7 @@ pip install uv
 uv venv .venv -p 3.12
 source .venv/bin/activate
 
-uv pip install --prerelease=allow "sglang-omni==0.2.0"
+uv pip install --prerelease=allow "sglang-omni==0.3.0"
 ```
 
 **FlashInfer kernels.** The image's provided `/opt/sglang` Python environment already includes compatible precompiled FlashInfer kernels, so it does not need a separate JIT-cache installation. The `.venv` created above is isolated and may not inherit those packages; if you use it, you can install the optional cache there after installing SGLang-Omni.
@@ -88,7 +88,7 @@ source .venv/bin/activate
 **Install SGLang-Omni.**
 
 ```bash
-uv pip install --prerelease=allow "sglang-omni==0.2.0"
+uv pip install --prerelease=allow "sglang-omni==0.3.0"
 ```
 
 To install the latest version on the index, run `uv pip install --prerelease=allow sglang-omni`.
