@@ -1,5 +1,6 @@
 """Exercise Chat Completions routing and streamed actions without a model server."""
 
+import io
 import json
 import os
 import unittest
@@ -9,6 +10,7 @@ import httpx
 from gateway import executor, server
 from gateway.executor import Executor, Tabs
 from gateway.router import route_request
+from PIL import Image
 from pydantic import JsonValue
 
 
@@ -18,6 +20,26 @@ def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_still_reuses_the_middle_frame(self) -> None:
+        """Two changes above the threshold and one below it take four decodes."""
+        frames = []
+        for gray in (0, 2, 4, 5):
+            buffer = io.BytesIO()
+            Image.new("L", (256, 160), gray).save(buffer, "PNG")
+            frames.append(buffer.getvalue())
+        agent = Executor(
+            "https://example.org", "test", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+        )
+        with (
+            patch.object(executor, "DESKTOP", True),
+            patch.object(agent, "screenshot", side_effect=frames) as capture,
+            patch.object(executor.asyncio, "sleep", new_callable=AsyncMock),
+            patch.object(Image, "open", wraps=Image.open) as decode,
+        ):
+            await agent.wait_still()
+        self.assertEqual(capture.await_count, 4)
+        self.assertEqual(decode.call_count, 4)
+
     async def stream_actions(self, stream: str) -> list[dict[str, str | int]]:
         agent = Executor(
             "https://example.org/v1",

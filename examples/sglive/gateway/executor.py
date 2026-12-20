@@ -14,6 +14,7 @@ import sys
 import time
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -263,13 +264,22 @@ LINE_COMMANDS = (
 )
 
 
-def looks_same(a: bytes, b: bytes, limit: float = 0.5) -> bool:
+@dataclass
+class ScreenSample:
+    """Keep the comparison image only while this screenshot is in use."""
+
+    data: bytes
+
+    @cached_property
+    def thumbnail(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
+
+
+def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
-    small = [
-        Image.open(io.BytesIO(shot)).convert("L").resize((128, 80)) for shot in (a, b)
-    ]
-    return ImageStat.Stat(ImageChops.difference(*small)).mean[0] < limit
+    difference = ImageChops.difference(a.thumbnail, b.thumbnail)
+    return ImageStat.Stat(difference).mean[0] < limit
 
 
 def is_command(line: str) -> bool:
@@ -764,10 +774,10 @@ class Executor:
             await asyncio.sleep(1.5)
             return
         await asyncio.sleep(0.5)
-        last = await self.screenshot()
+        last = ScreenSample(await self.screenshot())
         for _ in range(10):
             await asyncio.sleep(0.25)
-            shot = await self.screenshot()
+            shot = ScreenSample(await self.screenshot())
             # Note (Jiaxin Deng): a fight's particles alone move 0.4-0.5 between two shots; an attack moves 2 or more.
             if looks_same(shot, last, 1.5):
                 return
@@ -799,11 +809,13 @@ class Executor:
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
+                sample = ScreenSample(shot)
                 if (
-                    previous_shot
+                    previous_shot is not None
+                    and previous_shot.data
                     and history
                     and "   " not in history[-1]
-                    and looks_same(shot, previous_shot)
+                    and looks_same(sample, previous_shot)
                 ):
                     note = (
                         "NOTHING HAPPENED: it is your move"
@@ -815,7 +827,7 @@ class Executor:
                         self.messages[-1]["content"] += "\n" + note
                     else:
                         outcome += "\n" + note
-                previous_shot = shot
+                previous_shot = sample
                 if (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
