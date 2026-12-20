@@ -161,28 +161,6 @@ extension StagedModels {
         try await waitFailed()
         guard case .failed = LocalEngines.cleanupPhase else { Issue.record("Try again did not load the 4B"); return }
     }
-
-    /// MEM-01 on real models (env VOXT_STAGED): a model call longer than the idle time (a long final clean-up) is use;
-    /// the 4B is still attached when it ends, not released under it.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
-    func aLongModelCallIsNotIdleTime() async throws {
-        let src = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("busy-\(UUID())")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        for name in ["qasr06am", "coreml-4b-am", "q4b.gguf"] {
-            try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: src.appendingPathComponent(name).resolvingSymlinksInPath())
-        }
-        try Data(#"{"idleReleaseSeconds": 3.0}"#.utf8).write(to: folder.appendingPathComponent("switches.json"))
-        let cache = LocalInstall.Cache()
-        let held = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
-        for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 20_000_000) }
-        _ = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)  // the clock restarts: it runs out in 3 s
-        #expect(held.clean != nil)
-        try await held.run { Thread.sleep(forTimeInterval: 4.5) }  // a final clean-up of a long dictation
-        #expect(held.clean != nil)
-        cache.release()
-    }
 }
 
 extension LocalEnginesTests {
@@ -308,10 +286,9 @@ extension LocalEnginesTests {
         #expect(LocalEngines.preparing?() == nil, "no install started")
         #expect(LocalEngines.installHeld == .lowPower)
 
-        try Data(#"{"saveEnergy": false}"#.utf8).write(to: models.appendingPathComponent("switches.json"))
+        LocalEngines.deviceStrain = { nil }
         #expect(LocalEngines.prepare?(s) == false)
-        #expect(LocalEngines.installHeld == nil && LocalEngines.preparing?() != nil, "switch off: the install starts")
-        try fm.removeItem(at: models.appendingPathComponent("switches.json"))
+        #expect(LocalEngines.installHeld == nil && LocalEngines.preparing?() != nil, "the strain passed: the install starts")
         for _ in 0..<200 where LocalEngines.preparing?() != nil { Thread.sleep(forTimeInterval: 0.01) }
 
         try fm.createDirectory(at: src, withIntermediateDirectories: true)  // the finished install may have removed it

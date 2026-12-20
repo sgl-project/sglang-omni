@@ -6,7 +6,9 @@ import VoxtKit
 /// (coreml-4b-am) and its tokenizer (q4b.gguf).
 public enum LocalInstall {
     public static let asrPackages = ["qasr06am", "qasr17x"]
-    static let parts = asrPackages + ["coreml-4b-am", "q4b.gguf"]
+    /// The Core ML 4B's package folder.
+    static let cleanFolder = "coreml-4b-am"
+    static let parts = asrPackages + [cleanFolder, "q4b.gguf"]
 
     /// On by default (12-19): with cleanup chosen but the 4B or its tokenizer missing, load recognition only, so a
     /// dictation still types (logged raw_only) instead of failing. A missing ASR is an error either way; nothing falls
@@ -15,68 +17,6 @@ public enum LocalInstall {
     /// The last load: preparing while it runs, then ready (with or without cleanup) or failed with the reason.
     public enum LoadState: Equatable, Sendable { case idle, preparing, ready(cleanup: Bool), failed(String) }
     nonisolated(unsafe) public private(set) static var state = LoadState.idle
-
-    /// Candidate switches, so one test build covers every arm: Models/switches.json, read at each load (a change
-    /// reloads). Missing keys, or a missing or bad file, keep the defaults. The settings page lists `effective`.
-    public struct Switches: Equatable, Sendable {
-        public var draftTokens = 16, tailDraft = 2, verifySizes: [Int] = [], fitOutputToKV = false
-        public var earlyEverySeconds = 4.0, finalFirst = false
-        public var earlyLaterSeconds = 0.0, earlyAfterSeconds = 0.0  // ENG-018
-        /// ENG-015 D2: early pass on a pause with new text [pauseSeconds, quietRMS, minNewChars]; empty (default): off.
-        public var earlyPause: [Double] = []
-        /// MEM-01: release the models this long after the last load request; 0 (the default) keeps them.
-        public var idleReleaseSeconds = 0.0
-        /// M3: adapt that time to the recent gaps between dictations [floorSeconds, capSeconds, marginSeconds]
-        /// (IdleGaps.seconds); needs idleReleaseSeconds > 0. Empty (default): off, the fixed time.
-        public var adaptiveIdle: [Double] = []
-        /// ENG-010 / ENG-008 candidates for a test build: the 4B package folder (a K16 package sits beside the shipped
-        /// one), its decode function, and the early clean-up gate [minNewChars, quietSeconds, quietRMS, maxBacklog]
-        /// (empty: off). Defaults are the shipped behavior.
-        public var cleanFolder = "coreml-4b-am", cleanDecode = false, earlyGate: [Double] = []
-        /// ENG-014: clean the text so far while recording, as the Mac experiments do (relay.earlyPass). Off by default.
-        public var earlyPass = false
-        /// ENG-015: also clean each settled part while recording and keep it for the final request (relay.parts). Off by default.
-        public var earlyParts = false, earlyDraft = false
-        /// ENG-013: recognition through the ASR prefill function only, so its decode function is never loaded. Off by default.
-        public var asrPrefillOnly = false
-        /// M2 item 4: let go of the ASR encoder after each take's final transcript. Off by default.
-        public var releaseEncoder = false
-        /// H4: in Low Power Mode or a serious thermal state, skip the early clean-ups (the final one runs) and hold the
-        /// 4B's auto-install. On by default.
-        public var saveEnergy = true
-        public init() {}
-        public init(json: Data?) {
-            guard let json, let d = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else { return }
-            draftTokens = d["draftTokens"] as? Int ?? draftTokens
-            tailDraft = d["tailDraft"] as? Int ?? tailDraft
-            verifySizes = d["verifySizes"] as? [Int] ?? verifySizes
-            fitOutputToKV = d["fitOutputToKV"] as? Bool ?? fitOutputToKV
-            earlyEverySeconds = d["earlyEverySeconds"] as? Double ?? earlyEverySeconds
-            earlyLaterSeconds = d["earlyLaterSeconds"] as? Double ?? earlyLaterSeconds
-            earlyAfterSeconds = d["earlyAfterSeconds"] as? Double ?? earlyAfterSeconds
-            earlyPause = (d["earlyPause"] as? [Double]).flatMap { $0.count == 3 ? $0 : nil } ?? earlyPause
-            finalFirst = d["finalFirst"] as? Bool ?? finalFirst
-            idleReleaseSeconds = d["idleReleaseSeconds"] as? Double ?? idleReleaseSeconds
-            adaptiveIdle = (d["adaptiveIdle"] as? [Double]).flatMap { $0.count == 3 ? $0 : nil } ?? adaptiveIdle
-            cleanFolder = (d["cleanFolder"] as? String).flatMap { $0.contains("/") || $0.hasPrefix(".") ? nil : $0 } ?? cleanFolder
-            cleanDecode = d["cleanDecode"] as? Bool ?? cleanDecode
-            earlyGate = (d["earlyGate"] as? [Double]).flatMap { $0.count == 4 ? $0 : nil } ?? earlyGate
-            earlyPass = d["earlyPass"] as? Bool ?? earlyPass
-            earlyParts = d["earlyParts"] as? Bool ?? earlyParts
-            earlyDraft = d["earlyDraft"] as? Bool ?? earlyDraft
-            asrPrefillOnly = d["asrPrefillOnly"] as? Bool ?? asrPrefillOnly
-            releaseEncoder = d["releaseEncoder"] as? Bool ?? releaseEncoder
-            saveEnergy = d["saveEnergy"] as? Bool ?? saveEnergy
-        }
-        public var rows: [(String, String)] {
-            [("draftTokens", "\(draftTokens)"), ("tailDraft", "\(tailDraft)"), ("verifySizes", verifySizes.map(String.init).joined(separator: ",")),
-             ("fitOutputToKV", "\(fitOutputToKV)"), ("earlyEverySeconds", "\(earlyEverySeconds)"), ("earlyLaterSeconds", "\(earlyLaterSeconds)"), ("earlyAfterSeconds", "\(earlyAfterSeconds)"), ("earlyPause", earlyPause.map { "\($0)" }.joined(separator: ",")), ("finalFirst", "\(finalFirst)"),
-             ("idleReleaseSeconds", "\(idleReleaseSeconds)"), ("adaptiveIdle", adaptiveIdle.map { "\($0)" }.joined(separator: ",")), ("cleanFolder", cleanFolder), ("cleanDecode", "\(cleanDecode)"),
-             ("earlyGate", earlyGate.map { "\($0)" }.joined(separator: ",")), ("earlyPass", "\(earlyPass)"), ("earlyParts", "\(earlyParts)"), ("earlyDraft", "\(earlyDraft)"), ("asrPrefillOnly", "\(asrPrefillOnly)"), ("releaseEncoder", "\(releaseEncoder)"), ("saveEnergy", "\(saveEnergy)")]
-        }
-    }
-    /// The switches the loaded models use; nil before the first load.
-    nonisolated(unsafe) public private(set) static var effective: Switches?
 
     /// Whether a load with these choices loads the 4B, or the error that stops it. MEM-04: parts listed in
     /// manifest.json must also match it byte for byte (sha256) before anything loads.
@@ -280,7 +220,6 @@ public enum LocalInstall {
         LocalEngines.status = {
             let left = preparer.left  // a set in Import that cannot install yet: still copying, or damaged
             return status(folder) + cache.notice + (left.isEmpty ? [] : [("Import", "incomplete " + left.prefix(3).joined(separator: ", "))])
-                + (effective?.rows.map { ("switch \($0.0)", $0.1) } ?? [])
         }
         LocalEngines.preparing = { preparer.progress }
         LocalEngines.prepare = { s in
@@ -289,8 +228,7 @@ public enum LocalInstall {
             let need = missing(folder, asr: s.localASR, cleanup: s.localCleanup)
             guard !need.isEmpty else { return false }
             // H4: only the 4B waits for the strain to pass; without the ASR nothing works, so its install goes ahead
-            let saveEnergy = Switches(json: try? Data(contentsOf: folder.appendingPathComponent("switches.json"))).saveEnergy
-            if !need.contains(s.localASR), let strain = LocalEngines.strain(saveEnergy: saveEnergy) {
+            if !need.contains(s.localASR), let strain = LocalEngines.strain() {
                 if preparer.progress == nil { LocalEngines.installHeld = strain; CoreMLDecoder.trace?("import held: \(strain.rawValue)") }
                 return false
             }
@@ -379,7 +317,7 @@ public enum LocalInstall {
 
     final class Cache: @unchecked Sendable {
         private let lock = NSLock()
-        private var loaded: (asr: String, cleanup: Bool, switches: Switches, print: String, models: LocalModels, with4B: Bool)?
+        private var loaded: (asr: String, cleanup: Bool, print: String, models: LocalModels, with4B: Bool)?
         /// H2: a changed package that failed its check while the models in memory kept working: its fingerprint (so the
         /// same files are not checked again on every recording) and why.
         private var rejected: (print: String, why: String)?
@@ -413,7 +351,7 @@ public enum LocalInstall {
             if let models { models.detach(); LocalEngines.noteMemory("release_4b", ["phase": "\(phase)"]) } else if all { release(phase) }
         }
 
-        /// Item 3: the last failed load (its choice, files and switches) and the failures in a row, and the same for the 4B
+        /// Item 3: the last failed load (its choice and files) and the failures in a row, and the same for the 4B
         /// loaded after recognition. A request inside the wait gets the error at once, so a bad package is not loaded (or
         /// hashed) again on every dictation and foreground; new files or Try again (forgetFailures) skip the wait.
         private var failure: (key: String, error: Error, at: Date, count: Int)?
@@ -452,22 +390,13 @@ public enum LocalInstall {
             let before = lock.withLock { loaded?.models }
             let models = try load(folder: folder, asr: asr, cleanup: cleanup)
             if before !== models { LocalEngines.noteMemory("load_asr") }
-            armIdle(lock.withLock { loaded?.switches }.map(idleSeconds) ?? 0)
+            armIdle(0)
             return models
         }
 
         /// M3: the recent gaps between dictations; nil (tests, no app group) keeps none.
         var gaps: IdleGaps?
         func dictationEnded() { gaps?.record(now()) }
-
-        /// MEM-01's idle time, or with adaptiveIdle on, the one the recent gaps call for.
-        func idleSeconds(_ s: Switches) -> Double {
-            guard s.idleReleaseSeconds > 0, s.adaptiveIdle.count == 3, let gaps else { return s.idleReleaseSeconds }
-            let history = gaps.gaps
-            let t = IdleGaps.seconds(base: s.idleReleaseSeconds, gaps: history, floor: s.adaptiveIdle[0], cap: s.adaptiveIdle[1], margin: s.adaptiveIdle[2])
-            CoreMLDecoder.trace?("idle release after \(Int(t)) s (adaptive, \(history.count) gaps)")
-            return t
-        }
 
         /// M3, for the memory lines: the models held (the ASR, "+4b" once attached) and the bytes on disk of each
         /// part loaded or loading.
@@ -476,7 +405,7 @@ public enum LocalInstall {
             var f: [String: Any] = ["models": l.asr + (l.models.clean != nil ? "+4b" : ""),
                                     "asr_disk": LocalInstall.diskBytes(folder.appendingPathComponent(l.asr))]
             if l.with4B {
-                f["clean_disk"] = LocalInstall.diskBytes(folder.appendingPathComponent(l.switches.cleanFolder))
+                f["clean_disk"] = LocalInstall.diskBytes(folder.appendingPathComponent(cleanFolder))
                     + LocalInstall.diskBytes(folder.appendingPathComponent("q4b.gguf"))
             }
             return f
@@ -484,14 +413,12 @@ public enum LocalInstall {
 
         /// APP-02: the 4B on its own thread, attached only if `models` are still the ones in use.
         /// Call with `lock` held.
-        private func cleanupLater(_ models: LocalModels, folder: URL, switches: Switches) {
+        private func cleanupLater(_ models: LocalModels, folder: URL) {
             generation += 1
             let mine = generation
             Thread.detachNewThread { [self] in
                 do {
-                    let c = try LocalModels.cleanup(folder.appendingPathComponent(switches.cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path,
-                                                    draftTokens: switches.draftTokens, tailDraft: switches.tailDraft, cleanDecode: switches.cleanDecode,
-                                                    verifySizes: switches.verifySizes, fitOutputToKV: switches.fitOutputToKV)
+                    let c = try LocalModels.cleanup(folder.appendingPathComponent(cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path)
                     let current = { self.generation == mine && self.loaded?.models === models }
                     guard lock.withLock({ cleanupFailure = nil; return current() }) else {
                         CoreMLDecoder.trace?("4B load dropped: ended after a newer state"); return
@@ -520,9 +447,8 @@ public enum LocalInstall {
 
         private func load(folder: URL, asr: String, cleanup: Bool) throws -> LocalModels {
             try lock.withLock {
-                let switches = Switches(json: try? Data(contentsOf: folder.appendingPathComponent("switches.json")))
                 let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, reloads
-                let same = loaded.map { $0.asr == asr && $0.cleanup == cleanup && $0.switches == switches } ?? false
+                let same = loaded.map { $0.asr == asr && $0.cleanup == cleanup } ?? false
                 if loaded?.print == print { rejected = nil }  // the files in use are back
                 if let loaded, same, loaded.print == print || rejected?.print == print {
                     if let rejected, dropped {  // the files on disk failed their check: do not load the 4B from them
@@ -532,11 +458,11 @@ public enum LocalInstall {
                     } else if dropped {  // the 4B went for idleness or failed: bring it back after recognition, as on a first load
                         dropped = false
                         LocalEngines.report(.preparing)
-                        cleanupLater(loaded.models, folder: folder, switches: switches)
+                        cleanupLater(loaded.models, folder: folder)
                     }
                     return loaded.models
                 }
-                let key = "\(asr) \(cleanup) \(print) \(switches.rows.map(\.1))"
+                let key = "\(asr) \(cleanup) \(print)"
                 if let f = failure, f.key == key, waiting(f.at, f.count) {
                     CoreMLDecoder.trace?("load skipped: failed \(f.count)x with these files")
                     throw f.error
@@ -560,30 +486,16 @@ public enum LocalInstall {
                     // APP-02: recognition first; the 4B (minutes on a first launch) loads after it, off this lock, and
                     // recordings until then are recognised only. The same choice then gets the same models back.
                     let models = try LocalModels(asr: folder.appendingPathComponent(asr), clean: nil,
-                                                 vocab: folder.appendingPathComponent("q4b.gguf").path, asrPrefillOnly: switches.asrPrefillOnly)
-                    models.earlyEverySeconds = switches.earlyEverySeconds
-                    models.earlyLaterSeconds = switches.earlyLaterSeconds; models.earlyAfterSeconds = switches.earlyAfterSeconds
-                    models.finalFirst = switches.finalFirst
-                    models.releaseEncoder = switches.releaseEncoder
-                    models.saveEnergy = switches.saveEnergy
-                    models.earlyGate = LocalModels.gate(switches.earlyGate)
-                    models.earlyPause = LocalModels.pause(switches.earlyPause)
-                    models.relay.earlyPass = switches.earlyPass
-                    models.relay.parts = switches.earlyParts
-                    models.relay.draft = switches.earlyDraft  // MEAS-05: the experiments draft the final clean from the early one
+                                                 vocab: folder.appendingPathComponent("q4b.gguf").path)
+                    models.relay = LocalModels.Relay(earlyPass: true, draft: true, parts: true)
                     models.earlyParts = { await LocalEngines.earlyParts?($0) }
-                    // one part: the early pass covers it; more: only the last, with the settled ones cleaned apart (earlyParts)
-                    models.earlyMessages = { [parts = switches.earlyParts] text in
-                        await LocalEngines.earlyParts?(text).flatMap { $0.count == 1 || parts ? $0.last : nil }
-                    }
-                    loaded = (asr, cleanup, switches, print, models, with4B)
-                    LocalInstall.effective = switches
-                    // MEAS-01: a phone run's trace says which switches were in effect, so a missing key cannot pass unseen
-                    CoreMLDecoder.trace?("switches " + switches.rows.map { "\($0.0)=\($0.1)" }.joined(separator: " "))
+                    // the settled parts are cleaned apart (relay.parts); the early pass takes the last one
+                    models.earlyMessages = { text in await LocalEngines.earlyParts?(text)?.last }
+                    loaded = (asr, cleanup, print, models, with4B)
                     failure = nil
                     LocalInstall.state = .ready(cleanup: false)
                     LocalEngines.report(with4B ? .preparing : .none)
-                    if with4B { cleanupLater(models, folder: folder, switches: switches) }
+                    if with4B { cleanupLater(models, folder: folder) }
                     return models
                 } catch {
                     LocalInstall.state = .failed("\(error)")

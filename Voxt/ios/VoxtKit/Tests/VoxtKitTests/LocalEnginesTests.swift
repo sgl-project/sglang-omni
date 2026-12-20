@@ -512,7 +512,7 @@ struct NamedSpeech: SpeechEngine {
                  SpeechSettings.row("qasr06am", raw), SpeechSettings.row("in use", "previous models; the changed package failed: \(e)")]
     for text in shown { #expect(!text.contains("weight.bin") && !text.contains("bytes"), "\(text)") }
     #expect(shown[1].hasPrefix("The models were not copied completely"))
-    #expect(SpeechSettings.row("qasr06am", "ready") == "ready" && SpeechSettings.row("switch draftTokens", "16") == "16")
+    #expect(SpeechSettings.row("qasr06am", "ready") == "ready")
     let kinds: [PackageProblem] = [.manifestCorrupt, .missing, .incomplete, .versionMismatch, .loadFailed]
     #expect(Set(kinds.map(\.message)).count == kinds.count && Set(kinds.map(\.label)).count == kinds.count, "each kind says something else")
     #expect(PackageProblem("missing coreml-4b-am, q4b.gguf") == .missing)
@@ -689,40 +689,19 @@ struct NegatedChangeTests {
     #expect(LocalModels.missCause(nil, eos: true) == nil)
 }
 
-/// 2.1: one test build reads the candidate switches from switches.json; keys it leaves out, or a bad file, keep the defaults.
-@Test func switchesFileSetsOnlyTheKeysItNames() {
-    let s = LocalInstall.Switches(json: Data(#"{"draftTokens": 15, "verifySizes": [16], "finalFirst": true, "asrPrefillOnly": true}"#.utf8))
-    #expect(s.draftTokens == 15 && s.verifySizes == [16] && s.finalFirst && s.asrPrefillOnly)
-    #expect(!LocalInstall.Switches().asrPrefillOnly)
-    #expect(s.tailDraft == 2 && s.earlyEverySeconds == 4 && !s.fitOutputToKV)
-    #expect(LocalInstall.Switches(json: Data("not json".utf8)) == LocalInstall.Switches())
-    #expect(LocalInstall.Switches(json: nil).rows.first! == ("draftTokens", "16"))
-}
-
-/// ENG-010 / ENG-008: a test build can point at the K16 package and turn on the gate; defaults stay the shipped ones.
-@Test func switchesPickTheCleanupPackageAndGate() {
-    let s = LocalInstall.Switches(json: Data(#"{"cleanFolder": "coreml-4b-am-k1536-q16", "cleanDecode": true, "earlyGate": [12, 0.5, 0.01, 120]}"#.utf8))
-    #expect(s.cleanFolder == "coreml-4b-am-k1536-q16" && s.cleanDecode && s.earlyGate == [12, 0.5, 0.01, 120])
-    #expect(LocalInstall.Switches(json: Data(#"{"earlyPass": true}"#.utf8)).earlyPass && !s.earlyPass, "ENG-014: off unless set")
-    #expect(LocalInstall.Switches(json: Data(#"{"earlyParts": true}"#.utf8)).earlyParts && !s.earlyParts, "ENG-015: off unless set")
-    #expect(LocalInstall.Switches(json: Data(#"{"releaseEncoder": true}"#.utf8)).releaseEncoder && !s.releaseEncoder, "M2 item 4: off unless set")
-    #expect(LocalInstall.Switches().rows.contains { $0 == ("releaseEncoder", "false") }, "MEAS-01: the trace names it")
-    #expect(LocalInstall.Switches(json: Data(#"{"earlyDraft": true}"#.utf8)).earlyDraft && !s.earlyDraft, "MEAS-05: off unless set")
+/// ENG-018 and APP-01.
+@Test func earlySpacingAndFinalOutcomeLines() {
     // ENG-018: every 8 s up to 60 s (last at 56), then every 12 s from there
     let due = { (t: Double) in Double(LiveASRSession.due(Int(t * 16000), every: 8 * 16000, later: 12 * 16000, after: 60 * 16000)) / 16000 }
     #expect([7.9, 8, 55, 56, 67.9, 68, 80, 81].map(due) == [0, 8, 48, 56, 56, 68, 80, 80], "ENG-018: 8 s grid, then 12 s from 56 s")
     #expect(LiveASRSession.due(100 * 16000, every: 8 * 16000, later: 0, after: 0) == 96 * 16000, "off: the 8 s grid")
-    #expect(LocalInstall.Switches(json: Data(#"{"earlyLaterSeconds": 12, "earlyAfterSeconds": 60}"#.utf8)).earlyLaterSeconds == 12)
     let user = "<input>ab 504 cd</input>"
     #expect(LocalCleanupModel.outcome(LocalAnswer(text: "xyz", finishReason: "stop"), user: user) == "final clean in=9 out=3 stop=stop")
     #expect(LocalCleanupModel.outcome(.failed("refused: digits changed: 504"), user: user) == "final plain:digits_changed in=9", "APP-01: rule name only")
     #expect(LocalCleanupModel.outcome(.failed("timeout"), user: user) == "final plain:error in=9")
-    let g = LocalModels.gate(s.earlyGate)
+    let g = LocalModels.gate([12, 0.5, 0.01, 120])
     #expect(g?.minNewChars == 12 && g?.maxBacklog == 120 && g?.quietSeconds == 0.5)
-    let d = LocalInstall.Switches()
-    #expect(d.cleanFolder == "coreml-4b-am" && !d.cleanDecode && LocalModels.gate(d.earlyGate) == nil)
-    // a folder name only: no paths out of the models folder; a gate needs all four numbers
-    #expect(LocalInstall.Switches(json: Data(#"{"cleanFolder": "../x", "earlyGate": [12, 0.5]}"#.utf8)) == d)
+    #expect(LocalModels.gate([12, 0.5]) == nil)
 }
 
 /// D: an early transcript is cleaned only after a pause and with enough new text.
@@ -782,7 +761,6 @@ struct NegatedChangeTests {
         defer { CoreMLDecoder.trace = nil }
         let t0 = Date()
         let first = try cache.models(folder: folder, asr: "qasr06am", cleanup: true)
-        #expect(lines.lock.withLock { lines.all }.contains { $0.hasPrefix("switches ") && $0.contains("asrPrefillOnly=") }, "MEAS-01: the load traces its switches")
         print("STAGED recognition_ready_s", Date().timeIntervalSince(t0))
         #expect(first.clean == nil && LocalEngines.cleanupPhase == .preparing)
         for _ in 0..<1200 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 100_000_000) }
@@ -872,38 +850,6 @@ struct NegatedChangeTests {
         try await waitCleanup()
         print("MEM reload_cleanup_s", Date().timeIntervalSince(t0), "rss_mb", rssMB())
         #expect(again.clean != nil)
-    }
-
-    /// MEM-01: with idleReleaseSeconds set, the models are let go once no recording asked for them that long, and a
-    /// request in between restarts the clock (real models, env VOXT_STAGED).
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
-    func idleModelsAreReleasedAfterTheSetTime() async throws {
-        let src = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("idle-\(UUID())")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for name in ["qasr06am", "coreml-4b-am", "q4b.gguf"] {
-            try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: src.appendingPathComponent(name).resolvingSymlinksInPath())
-        }
-        try Data(#"{"idleReleaseSeconds": 1.0}"#.utf8).write(to: folder.appendingPathComponent("switches.json"))
-        let cache = LocalInstall.Cache()
-        weak var held: LocalModels?
-        func waitCleanup() async throws { for _ in 0..<600 where LocalEngines.cleanupPhase == .preparing { try await Task.sleep(nanoseconds: 20_000_000) } }
-        do { held = try cache.models(folder: folder, asr: "qasr06am", cleanup: true) }
-        try await waitCleanup()
-        #expect(held?.clean != nil)
-        try await Task.sleep(nanoseconds: 600_000_000)
-        do { #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === held) }  // restarts the clock
-        try await Task.sleep(nanoseconds: 700_000_000)
-        #expect(held?.clean != nil)  // 1.3 s since the first request, 0.7 s since the last
-        try await Task.sleep(nanoseconds: 600_000_000)
-        #expect(held != nil && held?.clean == nil)  // first idle period: only the 4B goes
-        #expect(LocalEngines.cleanupPhase == .released, "an unloaded 4B is installed, not missing")
-        do { #expect(try cache.models(folder: folder, asr: "qasr06am", cleanup: true) === held) }  // recognition kept
-        try await waitCleanup()
-        #expect(held?.clean != nil)  // and the 4B comes back on the next request
-        try await Task.sleep(nanoseconds: 2_300_000_000)
-        #expect(held == nil)  // two idle periods: everything released
-        #expect(LocalEngines.cleanupPhase == .released)
     }
 
     /// H2: a version swap to a half-copied 4B or ASR keeps the models in use (the 4B included) and says why; the same
@@ -1031,17 +977,7 @@ struct NegatedChangeTests {
     #expect(t(speech(4.1), 0, 0)?.at == every)
 
     #expect(LocalModels.pause([0.4, 0.01, 8])! == (0.4, Float(0.01), 8))
-    #expect(LocalModels.pause([]) == nil && LocalInstall.Switches().earlyPause.isEmpty, "off unless set")
-    #expect(LocalInstall.Switches(json: Data(#"{"earlyPause": [0.4, 0.01, 8]}"#.utf8)).earlyPause == [0.4, 0.01, 8])
-    #expect(LocalInstall.Switches(json: Data(#"{"earlyPause": [0.4]}"#.utf8)).earlyPause.isEmpty, "needs all three numbers")
-}
-
-/// M3: adaptiveIdle is off unless all three numbers are set, and the trace names it.
-@Test func adaptiveIdleSwitchIsOffByDefault() {
-    #expect(LocalInstall.Switches().adaptiveIdle.isEmpty)
-    #expect(LocalInstall.Switches(json: Data(#"{"adaptiveIdle": [20, 300, 30]}"#.utf8)).adaptiveIdle == [20, 300, 30])
-    #expect(LocalInstall.Switches(json: Data(#"{"adaptiveIdle": [20, 300]}"#.utf8)).adaptiveIdle.isEmpty, "needs all three")
-    #expect(LocalInstall.Switches().rows.contains { $0 == ("adaptiveIdle", "") })
+    #expect(LocalModels.pause([]) == nil && LocalModels.pause([0.4]) == nil, "needs all three numbers")
 }
 
 /// M3: the idle time follows the usual gap (75th percentile): just past the base it holds longer, never under the base,
@@ -1053,30 +989,6 @@ struct NegatedChangeTests {
     #expect(f([5, 10, 10, 10, 10]) == 60, "short gaps never shorten it")
     #expect(IdleGaps.seconds(base: 60, gaps: [85, 85, 85, 85, 85], floor: 20, cap: 100, margin: 30) == 100, "capped")
     #expect(f([600, 900, 30, 1200, 700]) == 20, "usually away longer: the floor")
-}
-
-/// M3: the cache records each dictation's end on its clock into the history (end to end, the last 20), and its idle
-/// time uses that history only with the switch on.
-@Test func adaptiveIdleUsesTheRecordedGaps() {
-    final class Clock: @unchecked Sendable { var t = Date(timeIntervalSince1970: 1_000_000) }
-    let suite = "m3-gaps-\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let clock = Clock(), cache = LocalInstall.Cache()
-    cache.now = { clock.t }
-    cache.gaps = IdleGaps(defaults: defaults)
-    for gap in [0.0, 70, 80, 70, 80, 75] { clock.t += gap; cache.dictationEnded() }
-    #expect(cache.gaps?.gaps == [70, 80, 70, 80, 75], "the first end has no gap before it")
-    var s = LocalInstall.Switches(json: Data(#"{"idleReleaseSeconds": 60}"#.utf8))
-    #expect(cache.idleSeconds(s) == 60, "off: the fixed time")
-    s.adaptiveIdle = [20, 300, 30]
-    #expect(cache.idleSeconds(s) == 110)
-    s.idleReleaseSeconds = 0
-    #expect(cache.idleSeconds(s) == 0, "no idle release: nothing to adapt")
-    for _ in 0..<25 { clock.t += 1000; cache.dictationEnded() }
-    #expect(cache.gaps?.gaps.count == IdleGaps.keep)
-    s.idleReleaseSeconds = 60
-    #expect(cache.idleSeconds(s) == 20, "long gaps: the floor")
-    #expect(LocalInstall.Cache().idleSeconds(s) == 60, "no history store: the fixed time")
 }
 
 /// M3: the memory line's disk sizes add every file of a package folder, or the one file; nothing loaded names nothing.

@@ -472,7 +472,7 @@ extension SpeechSettings {
 
     /// A row of LocalEngines.status: a model's problem says what kind it is; the raw reason is in the trace.
     static func row(_ name: String, _ state: String) -> String {
-        if state == "ready" || name.hasPrefix("switch ") { return state }
+        if state == "ready" { return state }
         if name == "in use" { return L("previous models; the new copy: %@", PackageProblem(state).label) }
         return PackageProblem(state).label
     }
