@@ -374,6 +374,10 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	}
 	lower := strings.ToLower(why)
 	switch {
+	case custom && (strings.Contains(lower, "does not support tools") || strings.Contains(lower, "does not support tool call") ||
+		strings.Contains(lower, "tools are not supported") || strings.Contains(lower, "tool calling is not supported") ||
+		strings.Contains(lower, "tool calls are not supported")):
+		return fix(translator.T("This model doesn’t support tool calls. Start a new task with another model."), translator.T("Task model"), taskFixModel)
 	case strings.Contains(lower, "no space left") || strings.Contains(lower, "enospc"):
 		return fix(translator.T("The disk is full."), translator.T("Free up space"), taskFixStorage)
 	case strings.Contains(lower, "fork/exec") || strings.Contains(lower, "exec format error") || strings.Contains(lower, "bad cpu type"):

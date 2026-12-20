@@ -533,7 +533,14 @@ func (s *Session) fail(err error) {
 	// Some services echo the rejected key. Snapshot errors go into task history.
 	for _, entry := range s.cfg.Env {
 		name, key, _ := strings.Cut(entry, "=")
-		if (name == CompatibleKeyEnv || name == "DEEPSEEK_API_KEY") && key != "" && strings.Contains(err.Error(), key) {
+		if (name != CompatibleKeyEnv && name != "DEEPSEEK_API_KEY") || key == "" || key == "no-key" || !strings.Contains(err.Error(), key) {
+			continue
+		}
+		if len(key) < 8 {
+			// Only redact explicit echoes of short keys. "1" can be part of HTTP 401.
+			r := strings.NewReplacer("API key: "+key, "API key: [redacted]", "Bearer "+key, "Bearer [redacted]")
+			err = errors.New(r.Replace(err.Error()))
+		} else {
 			err = errors.New(strings.ReplaceAll(err.Error(), key, "[redacted]"))
 		}
 	}

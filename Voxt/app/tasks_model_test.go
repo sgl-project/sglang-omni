@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -67,7 +68,8 @@ func TestTaskModelSelection(t *testing.T) {
 	a.talkToTask(item.id)
 	a.tasksUI.draft = "follow up"
 	a.sendTask()
-	if len(*runs) != 1 || a.tasksUI.draft != "follow up" || a.taskModelProblem(saved.item()) == nil {
+	problem := a.taskModelProblem(saved.item())
+	if len(*runs) != 1 || a.tasksUI.draft != "follow up" || problem == nil || !strings.Contains(problem.Text, "switch back") {
 		t.Fatal("history crossed services")
 	}
 	a.setTaskModel(p.ID)
@@ -75,6 +77,57 @@ func TestTaskModelSelection(t *testing.T) {
 	a.sendTask()
 	if len(*runs) != 2 || (*runs)[1].cfg.ID != "s1" || (*runs)[1].cfg.Model != p.Model {
 		t.Fatal("did not resume the original session")
+	}
+}
+
+func TestTaskModelUnavailableOnFollowUp(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	p := settings.Provider{ID: "custom", Endpoint: "http://localhost:9000/v1", Model: "original"}
+	a.updateSettings(func(s *settings.Settings) { providers.Put(s, p) })
+	a.setTaskModel(p.ID)
+	a.fixTask("", taskFixTold)
+	item := send(t, a, tt, "first")
+	answer(a, item, "done")
+	a.setTaskModel("")
+	a.fixTask("", taskFixTold)
+	a.talkToTask(item.id)
+	a.tasksUI.draft = "follow up"
+	a.tasks.selection = taskSelection{Text: "context"}
+	a.updateSettings(func(s *settings.Settings) { providers.Remove(s, p.ID) })
+	for _, replacement := range []settings.Provider{
+		{}, // deleted
+		{ID: p.ID, Endpoint: p.Endpoint, Model: "replacement"},
+		{ID: p.ID, Endpoint: "http://localhost:9001/v1", Model: p.Model},
+	} {
+		if replacement.ID != "" {
+			a.updateSettings(func(s *settings.Settings) { providers.Put(s, replacement) })
+		}
+		a.sendTask()
+		v := a.tasksPageModel(a.now())
+		if v.Ready || len(v.Blocks) != 1 || !strings.Contains(v.Blocks[0].Text, "new task") || v.Blocks[0].Action == taskFixModel {
+			t.Errorf("%+v: unavailable model recovery: %+v", replacement, v.Blocks)
+		}
+	}
+	frames(tt)
+	click(t, tt, "Make it a new task")
+	if a.tasks.to != "" || a.tasksUI.draft != "follow up" || a.tasks.selection.Text != "context" || len(*runs) != 1 || len((*runs)[0].said) != 1 {
+		t.Fatal("switching tasks lost or sent the draft")
+	}
+}
+
+func TestTaskModelToolSupport(t *testing.T) {
+	for _, msg := range []string{
+		"HTTP 400: this model does not support tools", "Model does not support tool calls",
+		"Tool calling is not supported", "tools are not supported by this model", "Tool calls are not supported",
+	} {
+		fix := taskFailure(i18n.CurrentTranslator(), harness.Snapshot{Err: errors.New(msg)}, true)
+		if fix.Action != taskFixModel || !strings.Contains(fix.Text, "tool calls") {
+			t.Errorf("%s: %+v", msg, fix)
+		}
+	}
+	const other = "invalid arguments for tool calls"
+	if fix := taskFailure(i18n.CurrentTranslator(), harness.Snapshot{Err: errors.New(other)}, true); fix.Detail != other {
+		t.Fatal("hid an unrelated tool error")
 	}
 }
 

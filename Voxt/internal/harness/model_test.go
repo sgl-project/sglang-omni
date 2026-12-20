@@ -43,13 +43,22 @@ func TestCompatibleModelPatch(t *testing.T) {
 }
 
 func TestModelErrorDoesNotStoreKey(t *testing.T) {
+	for _, key := range []string{"no-key", "1", "sk"} {
+		const message = "HTTP 401: task rejected in no-key mode"
+		s := New(Config{Env: []string{CompatibleKeyEnv + "=" + key}})
+		s.fail(&turnError{ReasonKey, message})
+		if got := s.Snapshot(); got.Err == nil || got.Err.Error() != message {
+			t.Errorf("redaction damaged the error: %v", got.Err)
+		}
+	}
 	for _, name := range []string{CompatibleKeyEnv, "DEEPSEEK_API_KEY"} {
-		const key = "test-value-with=padding"
-		s := New(Config{Env: []string{name + "=" + key}})
-		s.fail(&turnError{ReasonKey, "Invalid API key: " + key})
-		got := s.Snapshot()
-		if got.Reason != ReasonKey || got.Err == nil || strings.Contains(got.Err.Error(), key) {
-			t.Fatalf("wrong or unredacted error for %s", name)
+		for _, key := range []string{"test-value-with=padding", "sk", "1"} {
+			s := New(Config{Env: []string{name + "=" + key}})
+			s.fail(&turnError{ReasonKey, "HTTP 401: Invalid API key: " + key})
+			got := s.Snapshot()
+			if got.Reason != ReasonKey || got.Err == nil || got.Err.Error() != "HTTP 401: Invalid API key: [redacted]" {
+				t.Fatalf("wrong or unredacted error for %s", name)
+			}
 		}
 	}
 }

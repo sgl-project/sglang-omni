@@ -76,20 +76,23 @@ func (a *app) chooseTaskModel(id string) {
 	}
 }
 
+func (a *app) selectableTaskModel(id string) (settings.TaskModel, bool) {
+	if id == "" {
+		return settings.TaskModel{}, true // Built-in DeepSeek is always in the picker.
+	}
+	p, exists := providers.Setup(a.prefs, id)
+	if !exists || a.setupMissing(local.LLM, p) != "" {
+		return settings.TaskModel{}, false
+	}
+	return taskModelOf(p)
+}
+
 func (a *app) setTaskModel(id string) {
 	if a.tasksBusy() {
 		return
 	}
-	var model settings.TaskModel
-	if id != "" {
-		p, exists := providers.Setup(a.prefs, id)
-		var ok bool
-		model, ok = taskModelOf(p)
-		if !exists || !ok || a.setupMissing(local.LLM, p) != "" {
-			return
-		}
-	}
-	if model == a.prefs.Features.TaskModel {
+	model, ok := a.selectableTaskModel(id)
+	if !ok || model == a.prefs.Features.TaskModel {
 		return
 	}
 	a.closeIdleTaskRuns()
@@ -120,6 +123,9 @@ func (a *app) taskModelProblem(item *taskItem) *taskFixViewState {
 	var message string
 	switch {
 	case item != nil && item.model != model:
+		if available, ok := a.selectableTaskModel(item.model.Provider); !ok || available != item.model {
+			return &taskFixViewState{Text: i18n.T("The original model is no longer available. Start a new task instead."), Warn: true, Progress: -1}
+		}
 		message = i18n.T("To continue this task, switch back to %s in Settings → Tasks.", taskModelLabel(item.model))
 		if item.model.BaseURL != "" {
 			message += " " + item.model.BaseURL
