@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import collections
+import hashlib
 import io
 import itertools
 import json
@@ -12,7 +14,7 @@ import os
 import re
 import sys
 import time
-from contextlib import aclosing, nullcontext
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -104,6 +106,12 @@ KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
+# Prefill screenshots taken while a step settles, so the next step whose screenshot is one of them only decodes.
+PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
+PREFILL_PERIOD_S = 0.125
+# Note (Jiaxin Deng): one step decoding plus two frames prefilling, as in the Skydive replica; an older frame
+# that is still prefilling is cancelled so that a newer one never waits behind it.
+PREFILL_INFLIGHT = 2
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -277,6 +285,95 @@ def parse_tool_call(content: str) -> dict:
     return tool_action(name, arguments)
 
 
+def line_body(model: str, image: str, text: str) -> dict:
+    """The request of one line-style step; a prefill sends the same body, so the server caches what the step reads."""
+    return {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": image}},
+                    {"type": "text", "text": text},
+                ],
+            },
+        ],
+        "stream": True,
+        "stream_options": {"include_usage": True, "continuous_usage_stats": True},
+    }
+
+
+def data_url(shot: bytes) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(shot).decode()
+
+
+@dataclass
+class FramePrefill:
+    """Sends screenshots ahead of the step that will read them, newest first, at most PREFILL_INFLIGHT at a time."""
+
+    base_url: str
+    model: str
+    client: httpx.AsyncClient
+    inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
+    warmed: collections.deque = field(
+        default_factory=lambda: collections.deque(maxlen=4)
+    )
+    sent: int = 0
+
+    def warm(self, shot: bytes, text: str) -> None:
+        key = hashlib.sha1(shot).digest() + text.encode()
+        if key in self.inflight or key in self.warmed:
+            return
+        while len(self.inflight) >= PREFILL_INFLIGHT:
+            self.inflight.pop(next(iter(self.inflight))).cancel()
+        self.sent += 1
+        self.inflight[key] = asyncio.create_task(self.send(key, shot, text))
+
+    async def send(self, key: bytes, shot: bytes, text: str) -> None:
+        body = {**line_body(self.model, data_url(shot), text), "max_tokens": 1}
+        try:
+            # Streamed, so closing the connection aborts a cancelled prefill on the server.
+            async with self.client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                json=body,
+                headers=executor_headers(),
+            ) as reply:
+                reply.raise_for_status()
+                async for _ in reply.aiter_lines():
+                    pass
+            self.warmed.append(key)
+        except httpx.HTTPError:
+            pass
+        finally:
+            if self.inflight.get(key) is asyncio.current_task():
+                del self.inflight[key]
+
+    async def claim(self, shot: bytes, text: str) -> bool:
+        """Called before a step sends shot: waits for its own prefill and cancels the rest, which nobody will read."""
+        key = hashlib.sha1(shot).digest() + text.encode()
+        own = self.inflight.pop(key, None)
+        for task in self.inflight.values():
+            task.cancel()
+        self.inflight.clear()
+        if own:
+            try:
+                await asyncio.shield(own)
+            except asyncio.CancelledError:
+                own.cancel()
+                raise
+        return key in self.warmed
+
+    def close(self) -> None:
+        for task in self.inflight.values():
+            task.cancel()
+        self.inflight.clear()
+
+
 LINE_COMMANDS = (
     "goto",
     "click",
@@ -321,6 +418,24 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     difference = ImageChops.difference(a.thumbnail, b.thumbnail)
     return ImageStat.Stat(difference).mean[0] < limit
+
+
+def no_effect(
+    sample: ScreenSample, previous: ScreenSample | None, history: list[str]
+) -> str:
+    """The note the last action gets when the screen did not change after it, or an empty string."""
+    if not (
+        previous is not None
+        and previous.data
+        and history
+        and "   " not in history[-1]
+        and looks_same(sample, previous)
+    ):
+        return ""
+    elif history[-1] == "wait":
+        return "NOTHING HAPPENED: it is your move"
+    else:
+        return "NO EFFECT: the screen did not change"
 
 
 def is_command(line: str) -> bool:
@@ -556,6 +671,8 @@ class StepMetric:
     prompt_tokens: int | None
     cached_tokens: int | None
     action: dict
+    # Whether this step's screenshot had been prefilled; None when prefill is off.
+    prefilled: bool | None = None
 
 
 @dataclass
@@ -581,6 +698,7 @@ class Executor:
     irreversible: list[dict] = field(default_factory=list)
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
+    prefill: FramePrefill | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -725,21 +843,14 @@ class Executor:
         outcome: str,
         shot: bytes,
     ):
-        image = "data:image/jpeg;base64," + base64.b64encode(shot).decode()
+        image = data_url(shot)
         if STYLE == "tools":
             async for action, call in self.ask_tools_model(
                 client, task, outcome, image
             ):
                 yield action, call
             return
-        controls = "".join(
-            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
-        )
-        text = (
-            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
-            + ("\n".join(history[-12:]) or "none")
-        )
+        text = await self.step_text(task, history)
         pending, yielded, done = "", 0, None
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
@@ -775,6 +886,16 @@ class Executor:
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
             yield self.read_action(pending), pending.strip()
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        controls = "".join(
+            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
+            for number, entry in enumerate(self.table, 1)
+        )
+        return (
+            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
+            + ("\n".join(history[-12:]) or "none")
+        )
 
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
@@ -826,28 +947,10 @@ class Executor:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
-        body = {
-            "model": self.model,
-            "temperature": 0,
-            "max_tokens": 300,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": image}},
-                        {"type": "text", "text": text},
-                    ],
-                },
-            ],
-            "stream": True,
-            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
-        }
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=body,
+            json=line_body(self.model, image, text),
             headers=executor_headers(),
         ) as reply:
             reply.raise_for_status()
@@ -1142,6 +1245,58 @@ class Executor:
                 return
             last = shot
 
+    @asynccontextmanager
+    async def prefilling(self, client: httpx.AsyncClient):
+        if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
+            self.prefill = FramePrefill(self.base_url, self.model, client)
+        try:
+            yield
+        finally:
+            if self.prefill:
+                self.prefill.close()
+
+    async def screen_note(
+        self,
+        sample: ScreenSample,
+        previous: ScreenSample | None,
+        history: list[str],
+        clicked_at: tuple[int, int] | None,
+    ) -> str:
+        """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        note = no_effect(sample, previous, history)
+        if (
+            note
+            and clicked_at
+            and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
+        ):
+            note += FIELD_NOTE
+        return note
+
+    async def settle(
+        self,
+        task: str,
+        history: list[str],
+        previous_shot: ScreenSample | None,
+        clicked_at: tuple[int, int] | None,
+    ) -> None:
+        """Waits SETTLE_S for the page to react to a click, prefilling the frames it shows meanwhile."""
+        deadline = time.perf_counter() + SETTLE_S
+        while (left := deadline - time.perf_counter()) > 0:
+            await asyncio.sleep(min(PREFILL_PERIOD_S, left) if self.prefill else left)
+            # A frame taken just before the step's own screenshot would not finish prefilling ahead of it.
+            if self.prefill and deadline - time.perf_counter() > PREFILL_PERIOD_S / 2:
+                shot = await self.screenshot()
+                sample = (
+                    previous_shot.next_sample(shot)
+                    if previous_shot is not None
+                    else ScreenSample(shot)
+                )
+                note = await self.screen_note(
+                    sample, previous_shot, history, clicked_at
+                )
+                seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+                self.prefill.warm(shot, await self.step_text(task, seen))
+
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
@@ -1153,11 +1308,11 @@ class Executor:
             client_context = nullcontext(self.http)
         else:
             client_context = httpx.AsyncClient(timeout=60)
-        async with client_context as client:
+        async with client_context as client, self.prefilling(client):
             clicked = False
             for step in range(MAX_STEPS):
                 if clicked:
-                    await asyncio.sleep(SETTLE_S)
+                    await self.settle(task, history, previous_shot, clicked_at)
                 fence = self.page.foreground() if DESKTOP else None
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
@@ -1216,22 +1371,9 @@ class Executor:
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
-                if (
-                    previous_shot is not None
-                    and previous_shot.data
-                    and history
-                    and "   " not in history[-1]
-                    and looks_same(sample, previous_shot)
+                if note := await self.screen_note(
+                    sample, previous_shot, history, clicked_at
                 ):
-                    note = (
-                        "NOTHING HAPPENED: it is your move"
-                        if history[-1] == "wait"
-                        else "NO EFFECT: the screen did not change"
-                    )
-                    if clicked_at and await self.page.evaluate(
-                        FOCUSED_FIELD_JS, list(clicked_at)
-                    ):
-                        note += FIELD_NOTE
                     history[-1] += "   " + note
                     if self.messages and self.messages[-1]["role"] == "tool":
                         self.messages[-1]["content"] += "\n" + note
@@ -1252,6 +1394,11 @@ class Executor:
                     )
                     return None
                 started = time.perf_counter()
+                prefilled = (
+                    await self.prefill.claim(shot, await self.step_text(task, history))
+                    if self.prefill
+                    else None
+                )
                 calls, results = [], []
                 self.usage = {}
                 async with aclosing(
@@ -1372,6 +1519,7 @@ class Executor:
                                 "cached_tokens"
                             ),
                             action,
+                            prefilled,
                         )
                         self.metrics.append(metric)
                         await self.emit(
