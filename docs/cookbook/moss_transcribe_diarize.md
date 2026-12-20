@@ -265,10 +265,20 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 | `temperature` | float | model default (`0.0`) | Sampling temperature. A negative value returns HTTP 422 |
 | `max_new_tokens` | int | duration scaled | Max generated tokens. With the stock config, omitted requests use `max(512, 10 * audio seconds)`; empty audio uses a 128-token fallback. A fixed stage value disables duration scaling. Explicit values always win and are clamped to the remaining model context |
 | `prompt` | string | unset | Optional instruction override; omit to use the built-in transcribe+diarize prompt |
+| `keyterms` | JSON string array | unset | Hotwords such as names and product terms, at most 20 of at most 30 characters each; more, or malformed JSON, returns HTTP 400. Repeated `keyterms[]` fields, which the OpenAI SDK sends for `extra_body={"keyterms": [...]}`, work too; a request may not send both forms. The server appends them to the instruction (`prompt`, or the built-in one) as `热词提示：a, b` when the instruction has Chinese characters, otherwise ` Hotwords: a, b`. `json` and `verbose_json` responses then report `applied_keyterms`, the number of terms applied |
 
 `verbose_json` parses the model markup into OpenAI-style `segments` with
 `start`, `end`, and speaker-prefixed `text` (for example `[S01]...`).
 `json` / `text` return the full transcript string without segment parsing.
+
+Pass hotwords with `keyterms`:
+
+```bash
+curl -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F model=OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  -F file=@docs/_static/audio/gaokao-listening.wav \
+  -F 'keyterms=["David", "photosynthesis"]'
+```
 
 ### Speculative Decoding
 
