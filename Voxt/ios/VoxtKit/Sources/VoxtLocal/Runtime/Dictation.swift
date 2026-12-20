@@ -56,7 +56,7 @@ enum Dictation {
     }
 }
 
-/// J3 (ios/day4/j3/meaning.py): two meaning checks, off unless the keepMeaning setting is on. A question the speaker asks must stay
+/// J3: two meaning checks, off unless the keepMeaning setting is on. A question the speaker asks must stay
 /// a question: fillers ("怎么说呢？", "you know?") and a question the speaker corrects at once ("Two weeks? Oh no, three")
 /// do not count. "Not sure" must stay. The answer is refused, so the part is kept as recognised.
 enum Meaning {
@@ -389,7 +389,7 @@ enum Correction {
     }
 }
 
-/// Q2 v4 (day3/q1/digits.py): a run of 3+ digits read out one by one (an address, a code, a card number) must come back
+/// Q2 v4: a run of 3+ digits read out one by one (an address, a code, a card number) must come back
 /// as the same digit string. A run the speaker corrects within 80 characters is skipped, since the answer may rightly change it.
 enum DigitRuns {
     static let word: [String: Character] = ["zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
@@ -454,7 +454,7 @@ enum DigitRuns {
     }
 }
 
-/// Q2 v3 (day3/q1/added.py with guard2.values): a written number in the answer whose digits cannot be built from the numbers
+/// Q2 v3: a written number in the answer whose digits cannot be built from the numbers
 /// the transcript holds, spoken or written. Digits are removed greedily by every value heard, longest first; any non-zero digit
 /// left means the model wrote a number nobody said.
 enum AddedNumbers {
@@ -482,7 +482,7 @@ enum AddedNumbers {
         }
         return total + cur
     }
-    /// guard2.values, as whole numbers (fractions dropped, as added.py's int() does).
+    /// the numbers said, as whole numbers (fractions dropped).
     static func values(_ t: String) -> Set<Int> {
         var v = Set<Int>()
         for d in all(re(#"\d+(?:\.\d+)?"#), t.replacingOccurrences(of: ",", with: "")) { v.insert(Int(Double(d)!)) }
