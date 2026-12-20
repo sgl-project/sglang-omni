@@ -70,6 +70,7 @@ struct KeyboardAndHost {
         k.host.handleCommand()
         k.keyboard.refresh()
         #expect(k.input.typed == [] && k.keyboard.recoveryText == nil && k.keyboard.status == .ready)
+        #expect(k.keyboard.events.map(\.kind) == [.received, .late, .acknowledged])
         await k.dictate("Next one.")
         #expect(k.input.typed == ["Next one."])
     }
@@ -122,9 +123,9 @@ struct KeyboardAndHost {
         k.keyboard.cancelProcessing()
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
             .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
-        let press = try #require(lines.first { $0["e"] as? String == "pressed" }?["id"] as? Int)
+        let press = try #require(lines.first { $0["e"] as? String == "pressed" }?["request"] as? String)
         let cancelled = lines.filter { $0["e"] as? String == "cancelled" }
-        #expect(cancelled.count == 1 && cancelled[0]["for"] as? Int == press, "\(lines)")
+        #expect(cancelled.count == 1 && cancelled[0]["for"] as? String == press, "\(lines)")
     }
 
     /// A cancelled recording the app has not taken yet: a state read before it does is not a recording to re-attach.
@@ -143,11 +144,38 @@ struct KeyboardAndHost {
         #expect(k.input.typed == ["After cancel."])
     }
 
-    /// A late answer: the app finishes a dictation this keyboard did not ask for (the extension was rebuilt while
-    /// the app worked). Which field it was for cannot be known, so it is offered, not typed.
-    @Test func anAnswerThisKeyboardDidNotAskForIsOfferedNotTyped() async {
+    /// INSERT, keyboard rebuilt while the app worked (the extension reloaded): the request it waited for is on disk, so
+    /// its answer goes into the field the dictation started in, once, even when the keyboard not yet gone reads it too.
+    @Test func aRebuiltKeyboardTypesItsOwnAnswerOnce() async {
         let k = await KeyboardAndHost()
         await k.record("Earlier.")
+        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        rebuilt.refresh()
+        await k.session.settled()
+        rebuilt.refresh()
+        k.keyboard.refresh()  // the old keyboard reads the same answer (a duplicate notification)
+        rebuilt.refresh()
+        #expect(k.input.typed == ["Earlier."] && rebuilt.recoveryText == nil)
+        #expect(k.channel.acknowledgedResultID() == k.channel.state()?.resultID)
+    }
+
+    /// The same, with the answer already on disk when the rebuilt keyboard comes up: it is still its own, never taken.
+    @Test func aKeyboardRebuiltAfterItsAnswerLandedTypesItOnce() async {
+        let k = await KeyboardAndHost()
+        await k.record("Landed.")
+        await k.session.settled()
+        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        rebuilt.refresh()
+        rebuilt.refresh()
+        #expect(k.input.typed == ["Landed."] && rebuilt.recoveryText == nil)
+    }
+
+    /// A late answer: the app finishes a dictation no keyboard here waits for (one from before the request was kept on
+    /// disk). Which field it was for cannot be known, so it is offered, not typed.
+    @Test func anAnswerThisKeyboardDidNotAskForIsOfferedNotTyped() async throws {
+        let k = await KeyboardAndHost()
+        await k.record("Earlier.")
+        try FileManager.default.removeItem(at: k.channel.directory.appendingPathComponent("request.json"))
         let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
         rebuilt.refresh()
         await k.session.settled()

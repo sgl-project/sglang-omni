@@ -253,3 +253,8 @@ final class MemoryKeyStore: KeyStore, @unchecked Sendable {
         keys[account] = key?.isEmpty == false ? key : nil
     }
 }
+
+extension DictationCommand {
+    /// The command without its request, a UUID the keyboard makes at random.
+    var unnamed: DictationCommand { DictationCommand(id: id, action: action, feature: feature, take: take) }
+}

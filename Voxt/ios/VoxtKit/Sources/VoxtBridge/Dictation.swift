@@ -35,12 +35,16 @@ public struct DictationCommand: Codable, Equatable, Sendable {
     public var feature: DictationFeature?
     /// For retry and discard.
     public var take: UUID?
+    /// The dictation the command belongs to: a UUID string made at the press (start) or the retry and repeated by its
+    /// stop and cancel. The answer names it (DictationState.resultFor) and the keyboard's receipt repeats it.
+    public var request: String?
 
-    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil) {
+    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, request: String? = nil) {
         self.id = id
         self.action = action
         self.feature = feature
         self.take = take
+        self.request = request
     }
 }
 
@@ -80,13 +84,21 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var take: UUID?
     /// Live streaming partial transcript while recording (optional, backwards-compatible).
     public var partial: String?
-    /// The start or retry command whose work the answer is, so the keyboard types only its own dictation's answer;
-    /// nil from an app that does not say.
-    public var resultFor: Int?
+    /// The request (DictationCommand.request) the answer is for, so the keyboard types only its own dictation's
+    /// answer; nil from an app that does not say. On disk as "for".
+    public var resultFor: String?
+    /// The app's keyboard session: a new UUID string each time the app turns it on, so a keyboard can tell that its
+    /// request went to a session that is gone (the app was relaunched or turned the session off and on).
+    public var session: String?
+
+    enum CodingKeys: String, CodingKey {
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, session
+        case resultFor = "for"
+    }
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
-                resultFor: Int? = nil) {
+                resultFor: String? = nil, session: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -98,11 +110,25 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.take = take
         self.partial = partial
         self.resultFor = resultFor
+        self.session = session
     }
 
     /// Whether the app is there to answer a command at now.
     public func isAlive(at now: Date) -> Bool {
         phase != .off && aliveUntil > now
+    }
+}
+
+/// The dictation a keyboard waits for: its request, the app's session that took it, and the field it started in.
+public struct PendingRequest: Codable, Equatable, Sendable {
+    public var request: String
+    public var session: String?
+    public var document: UUID?
+
+    public init(request: String, session: String?, document: UUID?) {
+        self.request = request
+        self.session = session
+        self.document = document
     }
 }
 
@@ -157,9 +183,11 @@ public final class DictationChannel: @unchecked Sendable {
     private var stateURL: URL { directory.appendingPathComponent("state.json") }
     private var ackURL: URL { directory.appendingPathComponent("ack.json") }
     private var languageURL: URL { directory.appendingPathComponent("language.json") }
+    private var requestURL: URL { directory.appendingPathComponent("request.json") }
 
     private struct ResultAck: Codable {
         var resultID: Int
+        var request: String?
     }
 
     private struct LanguagePreference: Codable {
@@ -186,11 +214,31 @@ public final class DictationChannel: @unchecked Sendable {
         read(DictationState.self, from: stateURL)
     }
 
-    /// Tells the app that the keyboard has handled resultID, so the app can
+    /// Tells the app that the keyboard has handled resultID, the answer for request, so the app can
     /// remove the answer text from state.json without racing command.json.
-    public func acknowledge(_ resultID: Int) throws {
-        try write(ResultAck(resultID: resultID), to: ackURL)
+    public func acknowledge(_ resultID: Int, request: String? = nil) throws {
+        try write(ResultAck(resultID: resultID, request: request), to: ackURL)
         post(.command)
+    }
+
+    /// The keyboard's own record of the dictation it waits for, kept here so that a keyboard rebuilt meanwhile types
+    /// its answer. The app never reads it.
+    public func setPendingRequest(_ pending: PendingRequest) throws {
+        try write(pending, to: requestURL)
+    }
+
+    public func pendingRequest() -> PendingRequest? {
+        read(PendingRequest.self, from: requestURL)
+    }
+
+    /// Removes the pending request if it is request: true for the one caller that removed it, so of two keyboards
+    /// (one rebuilt, one not yet gone) only one types the answer, and a later request is never removed for an older one.
+    public func takePendingRequest(_ request: String) -> Bool {
+        lock.withLock {
+            guard let data = try? Data(contentsOf: requestURL),
+                  (try? JSONDecoder().decode(PendingRequest.self, from: data))?.request == request else { return false }
+            return (try? FileManager.default.removeItem(at: requestURL)) != nil
+        }
     }
 
     /// The highest resultID acknowledged by the keyboard, or 0 when none.

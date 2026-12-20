@@ -46,8 +46,8 @@ public final class DictationHost: ObservableObject {
     private var activationGeneration: UInt = 0
     private var pendingStart: Task<Void, Never>?
     private var pendingStopAfterStart = false
-    /// The start or retry command the session is working for: the answer it gives is named for it (resultFor).
-    private var work: Int?
+    /// The request (DictationCommand.request) the session is working for: the answer it gives is named for it.
+    private var work: String?
     private var watching: Set<AnyCancellable> = []
     /// AU2: whether the microphone is held; false after it could not open or was lost, so the next start opens it again
     /// first (mixable, as a hold is) instead of reporting a ready that cannot record.
@@ -93,6 +93,7 @@ public final class DictationHost: ObservableObject {
             await existing.value
             return
         }
+        lastCommand = max(lastCommand, channel.command()?.id ?? 0)  // sent to the session that was off: not this one's
         let gen = activationGeneration
         let turning = Task { [weak self] in
             guard let self else { return }
@@ -128,6 +129,7 @@ public final class DictationHost: ObservableObject {
             return
         }
         active = true
+        state.session = UUID().uuidString  // a keyboard's request to an earlier session is not this one's
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }
         }
@@ -268,10 +270,10 @@ public final class DictationHost: ObservableObject {
         }
         switch command.action {
         case .start:
-            eventStream?.append("work_started", id: command.id, ["app_state": appState()])  // D7: id is the command id
+            eventStream?.append("work_started", id: command.id, ["app_state": appState(), "request": command.request ?? NSNull()])  // D7: id is the command id
             if !session.isBusy && pendingStart == nil {
                 session.feature = .transcribe // until the stop names it
-                work = command.id
+                work = command.request
                 // Recording from now on: the keyboard must not read this
                 // command's id beside the last answer's phase.
                 state.phase = .recording
@@ -323,7 +325,7 @@ public final class DictationHost: ObservableObject {
             session.cancel() // back to ready, through sessionChanged
         case .retry:
             if !session.isBusy, let id = command.take {
-                work = command.id
+                work = command.request
                 state.phase = .processing
                 state.take = nil
                 dropDeliveredResult()
@@ -470,7 +472,7 @@ public final class DictationHost: ObservableObject {
                 // MEAS-05: the source of this answer; "unknown" off the local path
                 eventStream?.append("published", id: state.resultID, ["chars": state.result.count, "sha": EventStream.sha(state.result), "command": state.command,
                                                                       "source": resultLocal?.source ?? "unknown", "skip": resultLocal?.skip?.logKey ?? NSNull(),
-                                                                      "for": state.resultFor.map { $0 as Any } ?? NSNull()])
+                                                                      "for": state.resultFor ?? NSNull()])
             }
         } catch {
             eventStream?.append("publish_failed", id: state.resultID)

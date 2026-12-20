@@ -90,7 +90,7 @@ import Testing
         }
 
         func command(_ id: Int, _ action: DictationCommand.Action, _ feature: DictationFeature? = nil) throws {
-            try channel.send(DictationCommand(id: id, action: action, feature: feature))
+            try channel.send(DictationCommand(id: id, action: action, feature: feature, request: action == .start ? "r\(id)" : nil))
             host.handleCommand()
         }
 
@@ -176,7 +176,7 @@ import Testing
         s.harness.core.error = nil
         let previous = s.state.resultID
         keyboard.retry()
-        #expect(s.channel.command() == DictationCommand(id: 3, action: .retry, take: take.id))
+        #expect(s.channel.command()?.unnamed == DictationCommand(id: 3, action: .retry, take: take.id))
         #expect(keyboard.saved == nil && keyboard.status == .processing(translating: false))
         s.host.handleCommand()
         await waitUntil { s.state.phase == .done }
@@ -198,7 +198,7 @@ import Testing
         keyboard.choice = .translate
         keyboard.release()
         keyboard.cancel()
-        #expect(s.channel.command() == DictationCommand(id: 2, action: .cancel, feature: .translate))
+        #expect(s.channel.command()?.unnamed == DictationCommand(id: 2, action: .cancel, feature: .translate))
         s.host.handleCommand()
         let take = try #require(takes.takes().first)
         #expect(take.feature == .translate && take.status == .cancelled)
@@ -213,7 +213,7 @@ import Testing
         keyboard.keptNotice = 4
         keyboard.refresh()
         keyboard.discardSaved()
-        #expect(s.channel.command() == DictationCommand(id: 3, action: .discard, take: take.id))
+        #expect(s.channel.command()?.unnamed == DictationCommand(id: 3, action: .discard, take: take.id))
         s.host.handleCommand()
         #expect(takes.takes().isEmpty && s.state.take == nil && keyboard.saved == nil)
     }
@@ -442,6 +442,22 @@ import Testing
         #expect(s.state.resultID == 5 && s.state.result == "done")
     }
 
+    /// SESSION: a start the keyboard sent while the session was off (its state late on disk) belongs to no session:
+    /// turning on again does not record it; the next press does.
+    @Test func aStartSentWhileTheSessionWasOffIsNotRunWhenItTurnsOn() async throws {
+        let s = Setup()
+        await s.host.activate()
+        let first = s.state.session
+        s.host.end()
+        try s.channel.send(DictationCommand(id: 5, action: .start, request: "stale"))
+        await s.host.activate()
+        s.host.handleCommand()
+        #expect(s.session.state == .idle && s.harness.recorder.started == 0 && s.state.phase == .ready)
+        #expect(s.state.session != nil && s.state.session != first)
+        try await s.dictate(6, .transcribe)
+        #expect(s.state.resultFor == "r6" && s.state.result == "done")
+    }
+
     /// APP-02: the host was killed while recording; the relaunch shows ready, not a recording nobody makes, and records again.
     @Test func aRelaunchAfterAKillMidRecordingIsReady() async throws {
         let channel = testChannel()
@@ -556,12 +572,12 @@ import Testing
         let read = { (name: String) in try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8).split(separator: "\n")
             .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] } }
         let published = try read("app.jsonl").filter { $0["e"] as? String == "published" }
-        #expect(published.map { $0["for"] as? Int } == [1, 3, 5, 7, 9, retry.id], "\(published)")
+        #expect(published.map { $0["for"] as? String } == ["r1", "r3", "r5", "r7", "r9", retry.request], "\(published)")
         #expect(published.map { $0["source"] as? String } == ["unknown", "fallback", "raw_only", "not_attached", "rejected", "unknown"])
         let kb = try read("keyboard.jsonl")
         #expect(kb.first { $0["e"] as? String == "retry" }?["id"] as? Int == retry.id, "\(kb)")
         let cancelled = kb.filter { $0["e"] as? String == "cancelled" }
-        #expect(cancelled.count == 1 && cancelled[0]["for"] as? Int == pressed.id, "\(kb)")
+        #expect(cancelled.count == 1 && cancelled[0]["for"] as? String == pressed.request, "\(kb)")
     }
 
     /// A3: the next answer still being made keeps the last one the keyboard has not acknowledged.
@@ -854,7 +870,7 @@ final class FakeInput: TextInput {
         #expect(s.model.status == .ready)
         s.model.press()
         #expect(s.model.stage == .choosing && s.model.status == .recording(0) && s.model.startedAt != nil)
-        #expect(s.channel!.command() == DictationCommand(id: 5, action: .start))
+        #expect(s.channel!.command()?.unnamed == DictationCommand(id: 5, action: .start))
         s.model.refresh() // the app has not started yet: still shown as recording
         #expect(s.model.status == .recording(0))
         s.handled(.recording, level: 0.4)
@@ -874,7 +890,7 @@ final class FakeInput: TextInput {
         #expect(s.model.stage == .listening && s.channel!.command()?.id == 5)
         s.model.release()
         #expect(!s.model.isRecording)
-        #expect(s.channel!.command() == DictationCommand(id: 6, action: .stop, feature: .translate))
+        #expect(s.channel!.command()?.unnamed == DictationCommand(id: 6, action: .stop, feature: .translate))
         #expect(s.model.status == .processing(translating: true))
         s.publish(Self.alive(.recording, command: 5)) // not handled yet: still writing
         #expect(s.model.status == .processing(translating: true))
@@ -890,7 +906,7 @@ final class FakeInput: TextInput {
         let s = Setup(state: Self.alive(.ready))
         s.record()
         s.model.release()
-        #expect(s.channel!.command() == DictationCommand(id: 2, action: .stop, feature: .transcribe))
+        #expect(s.channel!.command()?.unnamed == DictationCommand(id: 2, action: .stop, feature: .transcribe))
     }
 
     @Test func cancelDropsTheRecording() {
@@ -906,14 +922,14 @@ final class FakeInput: TextInput {
         let s = Setup(state: Self.alive(.processing, feature: .translate))
         #expect(s.model.status == .processing(translating: true))
         s.model.press()
-        #expect(s.channel!.command() == DictationCommand(id: 1, action: .cancel) && !s.model.isRecording)
+        #expect(s.channel!.command()?.unnamed == DictationCommand(id: 1, action: .cancel) && !s.model.isRecording)
     }
 
     @Test func reattachesToActiveHostRecordingInsteadOfIgnoringIt() {
         let s = Setup(state: Self.alive(.recording, feature: .translate, level: 0.5))
         #expect(s.model.isRecording && s.model.stage == .listening && s.model.choice == .translate)
         s.model.finish()
-        #expect(s.channel!.command() == DictationCommand(id: 1, action: .stop, feature: .translate))
+        #expect(s.channel!.command()?.unnamed == DictationCommand(id: 1, action: .stop, feature: .translate))
     }
 
     @Test func leavingTheScreenWhileRecordingKeepsHostRecordingAndReattachesOnReturn() {
@@ -929,7 +945,7 @@ final class FakeInput: TextInput {
         s.model.appear()
         #expect(s.model.isRecording && s.model.stage == .listening && s.model.choice == .translate)
         s.model.finish()
-        #expect(s.channel!.command() == DictationCommand(id: 2, action: .stop, feature: .translate))
+        #expect(s.channel!.command()?.unnamed == DictationCommand(id: 2, action: .stop, feature: .translate))
     }
 
     @Test func theAppEndingTheRecordingEndsItHereToo() {
@@ -1004,7 +1020,7 @@ final class FakeInput: TextInput {
         s.model.select(.transcribe) // switches active listening mode
         #expect(s.model.choice == .transcribe)
         s.model.finish()
-        #expect(!s.model.isRecording && s.channel!.command() == DictationCommand(id: 2, action: .stop, feature: .transcribe))
+        #expect(!s.model.isRecording && s.channel!.command()?.unnamed == DictationCommand(id: 2, action: .stop, feature: .transcribe))
         s.model.finish() // idle: nothing
         #expect(s.channel!.command()?.id == 2)
     }
@@ -1023,7 +1039,7 @@ final class FakeInput: TextInput {
     @Test func cancelProcessingNeverStartsARecordingIfAlreadyDoneOrExpired() {
         let s = Setup(state: Self.alive(.processing, feature: .transcribe))
         s.model.cancelProcessing()
-        #expect(s.channel!.command() == DictationCommand(id: 1, action: .cancel) && !s.model.isRecording)
+        #expect(s.channel!.command()?.unnamed == DictationCommand(id: 1, action: .cancel) && !s.model.isRecording)
         // App finished right before the user tapped Cancel: refresh, never send .start.
         try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Done."))
         s.model.cancelProcessing()
