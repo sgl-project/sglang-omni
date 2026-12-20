@@ -23,6 +23,7 @@ def test_voxtral_torch_compile_defaults(
     )
 
     monkeypatch.setattr(platforms.current_platform, "is_cpu", lambda: cpu_platform)
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: False)
     builder = VoxtralTtsEngineBuilder(
         enable_async_decode=True, async_decode_min_batch_size=1
     )
