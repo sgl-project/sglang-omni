@@ -189,11 +189,12 @@ func (a *app) rebuildMeetingDetail() {
 		a.mv.translator = i18n.NewTranslator(i18n.Locale())
 	}
 	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
+	a.mv.detailPercent = a.meetingFinishingPercent(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
 		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat,
 		Loading: detail.loading, Answering: detail.busy, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
-		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
+		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, FinishingPercent: a.mv.detailPercent, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
 		ReadingFont:    settings.ResolveFont(a.prefs.Appearance.Font),
 		OnNeuralEngine: a.meetingANEOn(),
 		Playback: meetingPlaybackStateInput{
@@ -375,12 +376,27 @@ func storeSegmentsToExport(rows []store.MeetingSegment) []meeting.ExportSegment 
 }
 
 // meetingFinishingSince: when the meeting id began finishing, while the
-// live meeting is that one and finishing; zero otherwise.
+// live meeting is that one and finishing, or while its final pass runs
+// again from its page; zero otherwise (a meeting a crash left finishing).
 func (a *app) meetingFinishingSince(id string) time.Time {
-	if a.meetSnap.ID != id || a.meetSnap.State != meeting.StateFinishing {
-		return time.Time{}
+	if a.meetSnap.ID == id && a.meetSnap.State == meeting.StateFinishing {
+		return a.meetSnap.Since
 	}
-	return a.meetSnap.Since
+	if a.meetFinishing != nil {
+		if since, _, ok := a.meetFinishing(id); ok {
+			return since
+		}
+	}
+	return time.Time{}
+}
+
+// meetingFinishingPercent: how far meeting id's final pass is, 0 to 100.
+func (a *app) meetingFinishingPercent(id string) int {
+	if a.meetFinishing == nil {
+		return 0
+	}
+	_, progress, _ := a.meetFinishing(id)
+	return int(progress * 100)
 }
 
 func meetingSpeakerNames(names map[string]string) string {

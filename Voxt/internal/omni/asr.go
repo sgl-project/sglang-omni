@@ -228,6 +228,12 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
 	}
+	if r.length && stripTags(mossCut.ReplaceAllString(r.text, "")) == "" {
+		// Timestamps and speaker labels alone up to the budget: MOSS counts
+		// them over sound that is not speech (a notification chime in an
+		// otherwise silent track). Nothing was said, at any length of piece.
+		return asr.Result{Duration: res.Duration, Model: res.Model, Latency: res.Latency}, nil
+	}
 	if r.length { // with what it wrote before the budget ended it
 		return res, &asr.Error{Kind: asr.KindServer, Provider: Provider, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit", Retryable: true}
 	}

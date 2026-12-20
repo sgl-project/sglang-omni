@@ -258,6 +258,9 @@ func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
 			ui.Text(c, fmt.Sprintf("%d:%02d", int(took.Minutes()), int(took.Seconds())%60)).TextColor(colors.Text3).FontFeatures("tnum")
 			c.After(time.Second - took%time.Second)
 		}
+		if work != nil && work.Percent > 0 {
+			ui.Text(c, fmt.Sprintf("%d%%", work.Percent)).TextColor(colors.Text3).FontFeatures("tnum")
+		}
 	})
 }
 

@@ -21,7 +21,7 @@ func (m *Manager) releaseFinalPass(id string) {
 // Reprocess reruns the final transcription pass unless it is already running.
 func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	m.mu.Lock()
-	if m.finalizing[id] {
+	if _, running := m.finalizing[id]; running {
 		m.mu.Unlock()
 		return nil
 	}
@@ -29,7 +29,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return ErrBusy
 	}
-	m.finalizing[id] = true
+	m.finalizing[id] = finalPass{since: m.cfg.Now()}
 	cfg := m.cfg
 	m.mu.Unlock()
 	defer m.releaseFinalPass(id)
@@ -60,9 +60,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	}
 	s := m.snap
 	m.mu.Unlock()
-	if current {
-		m.notify(s)
-	}
+	m.notify(s) // an earlier meeting's page shows the pass too (Finishing)
 	err = FinalizePass(ctx, cfg, mt, m.finalizeProgress(id))
 	m.mu.Lock()
 	current = m.id == id
@@ -178,14 +176,36 @@ func (m *Manager) dropCorrectOverlap(id string) {
 	}
 }
 
+// finalPass is a final pass that runs: when it began and how far it is (0 to 1).
+type finalPass struct {
+	since    time.Time
+	progress float64
+}
+
+// Finishing reports whether meeting id's final pass runs, after the meeting
+// ended or again from its page, since when and how far it is (0 to 1).
+func (m *Manager) Finishing(id string) (since time.Time, progress float64, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.finalizing[id]
+	return p.since, p.progress, ok
+}
+
 func (m *Manager) finalizeProgress(id string) func(float64) {
 	return func(p float64) {
 		m.mu.Lock()
-		if m.id != id {
+		pass, running := m.finalizing[id]
+		moved := running && int(p*100) != int(pass.progress*100)
+		if running {
+			pass.progress = p
+			m.finalizing[id] = pass
+		}
+		if m.id == id {
+			m.snap.Progress = p
+		} else if !moved { // an earlier meeting's pass: its page redraws once per percent
 			m.mu.Unlock()
 			return
 		}
-		m.snap.Progress = p
 		s := m.snap
 		m.mu.Unlock()
 		m.notify(s)
