@@ -82,25 +82,18 @@ import Testing
         #expect(new.takePendingRequest(b) && !old.takePendingRequest(b) && !new.takePendingRequest(b))
     }
 
-    /// The same, with the old keyboard's take running while the new keyboard writes: in every round B survives the
-    /// old take and is consumed exactly once.
-    @Test func aRacingOldTakeNeverRemovesTheNewerRequest() throws {
+    /// The interleaving itself: the old keyboard is inside its take of A when the new keyboard writes B. B survives
+    /// and is consumed exactly once.
+    @Test func aNewerRequestWrittenDuringAnOldTakeSurvives() throws {
         let dir = scratchDirectory()
         let old = DictationChannel(directory: dir, name: "voxt.tests.\(UUID().uuidString)")
         let new = DictationChannel(directory: dir, name: old.name)
-        var lost = 0
-        for _ in 0..<400 {
-            let a = UUID().uuidString, b = UUID().uuidString
-            try old.setPendingRequest(PendingRequest(request: a, session: nil, document: nil))
-            DispatchQueue.concurrentPerform(iterations: 2) { lane in
-                if lane == 0 {
-                    _ = old.takePendingRequest(a)
-                } else {
-                    try? new.setPendingRequest(PendingRequest(request: b, session: nil, document: nil))
-                }
-            }
-            if !new.takePendingRequest(b) { lost += 1 }
-        }
-        #expect(lost == 0)
+        let a = UUID().uuidString, b = UUID().uuidString
+        try old.setPendingRequest(PendingRequest(request: a, session: nil, document: nil))
+        old.beforeTake = { try? new.setPendingRequest(PendingRequest(request: b, session: nil, document: nil)) }
+        _ = old.takePendingRequest(a)
+        old.beforeTake = nil
+        #expect(new.pendingRequest()?.request == b)
+        #expect(new.takePendingRequest(b) && !old.takePendingRequest(b))
     }
 }

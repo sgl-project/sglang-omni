@@ -272,8 +272,12 @@ public final class DictationChannel: @unchecked Sendable {
     /// Removes request's record: true for the one caller, in any process, whose unlink removed it, so of two keyboards
     /// (one rebuilt, one not yet gone) only one types the answer, and no request is removed for another.
     public func takePendingRequest(_ request: String) -> Bool {
-        (try? FileManager.default.removeItem(at: requestFile(request))) != nil
+        beforeTake?()
+        return (try? FileManager.default.removeItem(at: requestFile(request))) != nil
     }
+
+    /// Tests only: runs inside takePendingRequest before the record goes, so a test can put another keyboard's write there.
+    var beforeTake: (() -> Void)?
 
     private func requestFile(_ request: String) -> URL {
         let name = request.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "request"
