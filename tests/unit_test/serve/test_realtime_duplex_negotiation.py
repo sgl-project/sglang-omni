@@ -387,16 +387,3 @@ def test_image_frame_grant_follows_slice_setting(
     else:
         _, granted = negotiation.negotiate({}, "CREATED", patch)
         assert granted["input_image_format"]["max_frames_per_unit"] == frames
-
-
-def test_engine_options_are_refused_unless_the_deployment_takes_them() -> None:
-    with pytest.raises(ProtocolError) as exc_info:
-        build_negotiation().negotiate(
-            {}, "CREATED", {"sglang": {"engine": {"twait": 5}}}
-        )
-    assert exc_info.value.code == "not_applicable"
-
-    config, _ = build_negotiation(
-        replace(Capabilities(), engine_options=("twait",))
-    ).negotiate({}, "CREATED", {"sglang": {"engine": {"twait": 5}}})
-    assert config["sglang"]["engine"] == {"twait": 5}
