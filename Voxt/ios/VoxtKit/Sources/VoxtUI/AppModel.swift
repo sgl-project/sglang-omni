@@ -97,7 +97,13 @@ public final class AppModel: ObservableObject {
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
-        LocalEngines.readinessChanged = { [weak self] _ in Task { @MainActor in self?.localReadiness = LocalEngines.readiness } }
+        dictation?.restoringMessage = L("Restoring the cleanup")
+        LocalEngines.readinessChanged = { [weak self] _ in
+            Task { @MainActor in
+                self?.localReadiness = LocalEngines.readiness
+                self?.dictation?.localReadinessChanged(LocalEngines.readiness)
+            }
+        }
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone

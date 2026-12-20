@@ -248,3 +248,46 @@ import Testing
         #expect(k.channel.state()?.offReason == .refused && k.recorder.started == 0)
     }
 }
+
+/// P0 LOAD in the keyboard: while a take that chose the 4B at its press records or waits, and the 4B is coming back
+/// after a release, the keyboard says so; the text goes when the 4B is back or the take ends.
+@MainActor
+@Suite(.timeLimit(.minutes(1))) struct RestoringCleanupTests {
+    @Test func aTakeThatChoseThe4BSaysItIsComingBack() async throws {
+        var local = AppSettings()
+        local.speech.engine = .local
+        let k = await KeyboardAndHost(settings: { local })
+        defer { k.host.end() }
+        k.host.restoringMessage = "Restoring the cleanup"
+        var restoring = LocalReadiness(cleanup: .loading)
+        restoring.cleanupWasReady = true
+        k.host.localReadinessChanged(restoring)
+        k.keyboard.press()
+        k.host.handleCommand()
+        await waitUntil { k.session.state == .recording }
+        #expect(k.channel.state()?.message == "Restoring the cleanup")
+        k.host.localReadinessChanged(LocalReadiness(cleanup: .ready))
+        #expect(k.channel.state()?.message == "")
+        k.host.localReadinessChanged(restoring)
+        k.core.hang = true
+        k.keyboard.refresh()
+        k.keyboard.release()
+        k.keyboard.finish()
+        k.host.handleCommand()
+        await waitUntil { k.channel.state()?.phase == .processing }
+        k.keyboard.refresh()
+        #expect(k.keyboard.progressMessage == "Restoring the cleanup")
+        k.keyboard.cancelProcessing()
+        k.host.handleCommand()
+        await waitUntil { k.channel.state()?.phase == .ready }
+        #expect(k.channel.state()?.message == "", "the take ended")
+
+        local.speech.localCleanup = false  // recognition only chosen: nothing is coming back for this take
+        k.core.hang = false
+        k.keyboard.press()
+        k.host.handleCommand()
+        await waitUntil { k.session.state == .recording }
+        #expect(k.channel.state()?.message == "")
+        k.session.cancel()
+    }
+}

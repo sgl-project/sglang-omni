@@ -52,6 +52,12 @@ public final class DictationHost: ObservableObject {
     /// AU2: whether the microphone is held; false after it could not open or was lost, so the next start opens it again
     /// first (mixable, as a hold is) instead of reporting a ready that cannot record.
     private var holding = false
+    /// P0 LOAD: the app's words for a 4B coming back after a release (AppModel sets them), shown while a keyboard take
+    /// that chose the 4B at its press records or waits for it.
+    public var restoringMessage = ""
+    /// Whether the current take chose the local engine with the 4B at its press, and whether the 4B is coming back.
+    private var takeChoseCleanup = false
+    private var cleanupRestoring = LocalEngines.readiness.restoringCleanup
 
     deinit {
         heartbeat?.cancel()
@@ -313,6 +319,8 @@ public final class DictationHost: ObservableObject {
             eventStream?.append("work_started", id: command.id, ["app_state": appState(), "request": command.request ?? NSNull(),
                                                                  "from": state.phase.rawValue])  // D7: id is the command id
             if !session.isBusy && pendingStart == nil {
+                let speech = session.settings().speech
+                takeChoseCleanup = speech.engine == .local && speech.localCleanup
                 session.feature = .transcribe // until the stop names it
                 work = command.request
                 // Recording from now on: the keyboard must not read this
@@ -424,9 +432,23 @@ public final class DictationHost: ObservableObject {
             state.phase = .failed
         }
         if state.phase != .done && state.phase != .failed {
-            state.message = ""
+            state.message = restoringShown ? restoringMessage : ""
         }
         publish()
+    }
+
+    /// The loader's readiness changed (AppModel passes each change on): the take's "restoring" text follows it.
+    public func localReadinessChanged(_ readiness: LocalReadiness) {
+        cleanupRestoring = readiness.restoringCleanup
+        guard active, state.phase == .recording || state.phase == .processing else { return }
+        let text = restoringShown ? restoringMessage : ""
+        guard state.message != text else { return }
+        state.message = text
+        publish()
+    }
+
+    private var restoringShown: Bool {
+        takeChoseCleanup && cleanupRestoring && (state.phase == .recording || state.phase == .processing)
     }
 
     /// Passes the live streaming partial transcript on while recording.

@@ -104,6 +104,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// The app's words while it records or works on the answer (the 4B coming back), shown in place of "Transcribing…".
+    @Published public private(set) var progressMessage = ""
     /// Why the app's session is off, in the app's words, shown above Open Voxt; empty when it does not say.
     @Published public private(set) var offMessage = ""
     /// A completed transcript that arrived after the user moved to a different text field,
@@ -829,6 +831,8 @@ public final class KeyboardModel: ObservableObject {
             show(.off)
             return
         }
+        let progress = state.phase == .recording || state.phase == .processing ? state.message : ""
+        if progressMessage != progress { progressMessage = progress }
         if alive && state.phase != .idle {
             unanswered = false  // the app holds the microphone again
         } else if unanswered && waking == nil {

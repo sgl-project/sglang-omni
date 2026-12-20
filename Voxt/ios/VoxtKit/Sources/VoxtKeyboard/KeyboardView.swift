@@ -432,7 +432,7 @@ public struct KeyboardView: View {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .tint(heroForeground)
-                            Text(translating ? K("Translating…") : K("Transcribing…"))
+                            Text(model.progressMessage.isEmpty ? (translating ? K("Translating…") : K("Transcribing…")) : model.progressMessage)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(heroForeground)
                                 .lineLimit(1)
