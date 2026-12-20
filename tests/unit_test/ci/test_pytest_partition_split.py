@@ -447,6 +447,35 @@ def test_oversized_split_file_surfaces_failure_in_new_uncached_case(
     assert "new case failure in oversized file" in failing[0].stdout
 
 
+def test_parametrized_failure_survives_parameter_order_that_differs_between_shards(
+    tmp_path: Path,
+) -> None:
+    """Splitting cases of one function once dropped values when shards ordered them differently."""
+    order_marker = tmp_path / "reversed_order"
+    workspace, stub_root, durations_file = setup_split_workspace(
+        tmp_path,
+        {
+            "tests/test_oversized_parameters.py": (
+                "from pathlib import Path\nimport pytest\n"
+                f"marker = Path({str(order_marker)!r})\n"
+                "values = [[0], [1], [2], [3]]\n"
+                "if marker.exists():\n    values.reverse()\nelse:\n    marker.touch()\n"
+                "@pytest.mark.parametrize('value', values)\n"
+                "def test_value(value) -> None:\n    assert value != [3]\n"
+                "def test_other() -> None:\n    assert True\n"
+            ),
+        },
+        {"tests/test_oversized_parameters.py": 200.0},
+    )
+
+    shards = run_two_shards(
+        workspace, stub_root, durations_file, tmp_path, "parameters"
+    )
+
+    assert sorted(shard.returncode for shard in shards) == [0, 1]
+    assert all(shard.executed_cases for shard in shards)
+
+
 def test_oversized_file_using_venv_plugin_session_fixture_still_splits(
     tmp_path: Path,
 ) -> None:

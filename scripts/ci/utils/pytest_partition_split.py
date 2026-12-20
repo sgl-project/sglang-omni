@@ -201,7 +201,7 @@ def has_class_setup_teardown(item: pytest.Function) -> bool:
 
 
 def classify_file_split_mode(file_items: Sequence[pytest.Item], rootpath: Path) -> str:
-    """Choose the finest safe splitting granularity ('file', 'class', or 'item')."""
+    """Choose the finest safe splitting granularity ('file', 'class', or 'function')."""
     if not file_items:
         return "file"
     else:
@@ -264,7 +264,7 @@ def classify_file_split_mode(file_items: Sequence[pytest.Item], rootpath: Path) 
     if has_class_scope:
         return "class"
     else:
-        return "item"
+        return "function"
 
 
 def build_oversized_units(
@@ -282,14 +282,17 @@ def build_oversized_units(
         split_mode = classify_file_split_mode(file_items, rootpath)
         if split_mode == "file":
             units.append((relative_path, file_estimated, file_items))
-        elif split_mode == "class":
+        else:
             grouped: dict[str, list[pytest.Item]] = defaultdict(list)
             for item in file_items:
-                class_collector = item.getparent(pytest.Class)
+                class_collector = (
+                    item.getparent(pytest.Class) if split_mode == "class" else None
+                )
+                # note (onedaydayy): shards can order parameters differently, so one index-based ID can name different values and splitting a function can drop a case.
                 group_key = (
                     class_collector.nodeid
                     if class_collector is not None
-                    else item.nodeid
+                    else f"{item.parent.nodeid}::{item.originalname}"
                 )
                 grouped[group_key].append(item)
             for group_key in sorted(grouped):
@@ -299,15 +302,6 @@ def build_oversized_units(
                     for item in group_items
                 )
                 units.append((group_key, group_weight, group_items))
-        else:
-            for item in file_items:
-                units.append(
-                    (
-                        item.nodeid,
-                        item_durations.get(item.nodeid, fallback_estimated),
-                        [item],
-                    )
-                )
     return units
 
 
