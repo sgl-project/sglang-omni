@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/text.h"
 
+#ifdef _WIN32
+#include <icu.h>
+#else
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -246,12 +250,21 @@ bool Contains(const std::string &text, const char *needle) {
 
 bool ContainsStandaloneSpace(const std::string &text) {
   const std::vector<uint32_t> code_points = CodePoints(text);
+#ifdef _WIN32
+  // Note (Jiaxin Deng): CoreFoundation's NonBase set is the Unicode marks (M*).
+  const auto is_mark = [](uint32_t code_point) {
+    return (U_GET_GC_MASK(static_cast<UChar32>(code_point)) & U_GC_M_MASK) != 0;
+  };
+#else
   const CFCharacterSetRef combining =
       CFCharacterSetGetPredefined(kCFCharacterSetNonBase);
+  const auto is_mark = [combining](uint32_t code_point) {
+    return CFCharacterSetIsLongCharacterMember(combining, code_point) != 0;
+  };
+#endif
   for (size_t index = 0; index < code_points.size(); ++index) {
-    if (code_points[index] == ' ' && (index + 1 == code_points.size() ||
-                                      !CFCharacterSetIsLongCharacterMember(
-                                          combining, code_points[index + 1]))) {
+    if (code_points[index] == ' ' &&
+        (index + 1 == code_points.size() || !is_mark(code_points[index + 1]))) {
       return true;
     } else {
     }

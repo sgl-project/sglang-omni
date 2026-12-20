@@ -15,7 +15,32 @@
 #include "silero_vad/vad_service.h"
 #include "sortformer/sortformer_service.h"
 
+#if defined(_WIN32)
+#include <variant>
+
+#include "mlx/backend/gpu/device_info.h"
+#endif
+
 namespace {
+
+// Fails the load on a machine MLX's CUDA backend cannot run on; MLX itself
+// would fail later with an unrelated error.
+void RequireGpu() {
+#if defined(_WIN32)
+  if (mlx::core::gpu::device_count() == 0) {
+    throw std::runtime_error("no usable NVIDIA GPU: none found, or its driver "
+                             "is missing or older than CUDA 13's");
+  }
+  const auto &info = mlx::core::gpu::device_info(0);
+  const size_t major = std::get<size_t>(info.at("compute_capability_major"));
+  const size_t minor = std::get<size_t>(info.at("compute_capability_minor"));
+  if (major * 10 + minor < 75) {
+    throw std::runtime_error(
+        "no usable NVIDIA GPU: compute capability " + std::to_string(major) +
+        "." + std::to_string(minor) + ", CUDA 13 needs 7.5 (Turing) or newer");
+  }
+#endif
+}
 
 using qwen3_asr::AudioLayout;
 using qwen3_asr::TranscriptionOptions;
@@ -27,6 +52,11 @@ public:
                 const omni_common::DraftOptions &draft)
       : transcriber_(model_directory, draft), realtime_(realtime) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
+#if defined(_WIN32)
+    // Note (Jiaxin Deng): MLX's CUDA backend compiles kernels on first use;
+    // done at load, a first dictation does not wait about a minute for them.
+    transcriber_.WarmKernels();
+#endif
   }
 
   asr_service::Transcription
@@ -217,6 +247,14 @@ public:
     // Note (Jiaxin Deng): freed MLX buffers go back to the system, so an idle
     // server holds only the model.
     mlx::core::set_cache_limit(0);
+#if defined(_WIN32)
+    // Note (Jiaxin Deng): as Qwen3-ASR's WarmKernels; a cold first VAD call
+    // otherwise takes 16 s of NVRTC.
+    const std::vector<float> second(omni_common::kSampleRate);
+    service_.SpeechTimestamps(second, service_.defaults());
+    silero_vad::StreamState state;
+    service_.FeedSamples(second, state);
+#endif
   }
 
   asr_service::Transcription
@@ -314,6 +352,7 @@ int main(int argc, char **argv) {
   qwen3_asr.max_batch = [&]() { return max_batch; };
   qwen3_asr.batch_runner = qwen3_asr::BatchableTranscriptionRunner();
   qwen3_asr.load = [&](const std::filesystem::path &model_directory) {
+    RequireGpu();
     auto model = std::make_unique<Qwen3ASRModel>(
         model_directory,
         qwen3_asr::MakeRealtimeSettings(decode_interval_ms, first_decode_ms,
@@ -335,11 +374,13 @@ int main(int argc, char **argv) {
   asr_service::ServedKind silero_vad = qwen3_asr;
   silero_vad.model_kind = "silero_vad";
   silero_vad.load = [](const std::filesystem::path &model_directory) {
+    RequireGpu();
     return std::make_unique<SileroVADModel>(model_directory);
   };
   asr_service::ServedKind sortformer = qwen3_asr;
   sortformer.model_kind = "sortformer";
   sortformer.load = [](const std::filesystem::path &model_directory) {
+    RequireGpu();
     return std::make_unique<SortformerModel>(model_directory);
   };
   return asr_service::Serve(argc, argv, {qwen3_asr, silero_vad, sortformer});

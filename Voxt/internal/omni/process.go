@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
 // endpoint is a ready server's address and name.
@@ -64,7 +67,7 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 		// A runtime without Silero's copy (built before it, or sglang's
 		// own build) runs it on qwen3_asr_server; the other kinds need
 		// their own server.
-		switch b := filepath.Join(filepath.Dir(cfg.Binary), spec.Binary); {
+		switch b := serverPath(filepath.Dir(cfg.Binary), spec.Binary); {
 		case exists(b):
 			bin = b
 		case !servedByQwen(spec.Kind):
@@ -80,7 +83,7 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 		}
 	}
 	cmd := exec.Command(bin, args...)
-	cmd.Env = append(serverEnv(os.Environ()), cfg.Env...)
+	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, err
@@ -153,6 +156,9 @@ func (p *process) waitReady(ready <-chan readyEvent, timeout time.Duration) erro
 			return nil
 		case ev.Event == "failed":
 			p.kill()
+			if strings.Contains(ev.Reason, noGPUReason) {
+				return fmt.Errorf("%w: %s", asr.ErrNoGPU, ev.Reason)
+			}
 			return errors.New(ev.Reason)
 		default:
 			p.kill()
@@ -219,9 +225,14 @@ func (p *process) wait(d time.Duration) bool {
 	}
 }
 
+// noGPUReason starts a server's load failure on a computer without a GPU
+// it runs on (qwen3_asr_server.cpp's RequireGpu, on Windows).
+const noGPUReason = "no usable NVIDIA GPU"
+
 // serverEnv is VoxtNew's environment without the dynamic loader's
-// settings a debugger or test runner injects (Voxt's runtimeEnvironment).
-func serverEnv(env []string) []string {
+// settings a debugger or test runner injects (Voxt's runtimeEnvironment),
+// with what binary's platform adds (platformEnv).
+func serverEnv(env []string, binary string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "DYLD_") || strings.HasPrefix(kv, "__XPC_DYLD_") {
@@ -229,7 +240,7 @@ func serverEnv(env []string) []string {
 		}
 		out = append(out, kv)
 	}
-	return out
+	return append(out, platformEnv(env, binary)...)
 }
 
 // knowsCacheLimit runs cfg.Binary with an invalid --cache-limit-mb: a
@@ -242,7 +253,7 @@ func knowsCacheLimit(cfg Config) bool {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cfg.Binary, "--model-kind", kindQwen3ASR,
 		"--model-directory", os.DevNull, "--cache-limit-mb", "-2")
-	cmd.Env = append(serverEnv(os.Environ()), cfg.Env...)
+	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
 	out, _ := cmd.CombinedOutput()
 	return strings.Contains(string(out), "--cache-limit-mb must")
 }
@@ -277,6 +288,15 @@ func (t *tail) String() string {
 }
 
 // exists reports whether path is a file that can be found.
+// serverPath is server name's binary in dir, with the .exe Windows gives it.
+func serverPath(dir, name string) string {
+	p := filepath.Join(dir, name)
+	if runtime.GOOS == "windows" && !exists(p) {
+		p += ".exe"
+	}
+	return p
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
