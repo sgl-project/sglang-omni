@@ -66,12 +66,19 @@ func shortPath(p string) string {
 	if ascii || err != nil {
 		return p
 	}
-	buf := make([]uint16, len(u)) // never longer than p
-	n, err := syscall.GetShortPathName(&u[0], &buf[0], uint32(len(buf)))
-	if err != nil || n == 0 || int(n) > len(buf) {
-		return p
+	// Note (Jiaxin Deng): a short name can be longer than its long one (a Thai
+	// letter gets six); a buffer too small returns the size it needs.
+	buf := make([]uint16, len(u))
+	for {
+		n, err := syscall.GetShortPathName(&u[0], &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 {
+			return p
+		}
+		if int(n) < len(buf) {
+			return syscall.UTF16ToString(buf[:n])
+		}
+		buf = make([]uint16, n)
 	}
-	return syscall.UTF16ToString(buf[:n])
 }
 
 // Runs reports whether this platform's runtime serves model id (true for

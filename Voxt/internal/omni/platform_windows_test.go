@@ -62,6 +62,22 @@ func TestShortPath(t *testing.T) {
 	if !isASCII(short) || !sameFile(t, short, dir) {
 		t.Errorf("shortPath(%q) = %q", dir, short)
 	}
+	// A one-character name under an already short folder: its 8.3 name is
+	// longer than the path it replaces.
+	base := t.TempDir()
+	b16, _ := syscall.UTF16FromString(base)
+	buf := make([]uint16, syscall.MAX_PATH)
+	n, err := syscall.GetShortPathName(&b16[0], &buf[0], uint32(len(buf)))
+	if err != nil || int(n) >= len(buf) {
+		t.Fatal(err)
+	}
+	grown := filepath.Join(syscall.UTF16ToString(buf[:n]), "\u0e01")
+	if err := os.Mkdir(grown, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if short := shortPath(grown); !isASCII(short) || !sameFile(t, short, grown) {
+		t.Errorf("shortPath(%q) = %q", grown, short)
+	}
 	if ascii := t.TempDir(); shortPath(ascii) != ascii {
 		t.Errorf("an ASCII path changed: %q", shortPath(ascii))
 	}
