@@ -131,6 +131,7 @@ class Gateway:
             "route_ms": [],
             "model_ms": [],
             "prompt_tokens": [],
+            "cached_tokens": [],
             "context_characters": [],
         }
 
@@ -185,6 +186,8 @@ class Gateway:
             self.record("model_ms", event["model_ms"])
             if event["prompt_tokens"]:
                 self.record("prompt_tokens", event["prompt_tokens"])
+            if event.get("cached_tokens") is not None:
+                self.record("cached_tokens", event["cached_tokens"])
             self.memory.record(
                 EventKind.ACTION,
                 " ".join(str(value) for value in event["action"].values())[:200],

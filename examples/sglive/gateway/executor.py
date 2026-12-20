@@ -473,6 +473,7 @@ class StepMetric:
     model_ms: float
     exec_ms: float
     prompt_tokens: int | None
+    cached_tokens: int | None
     action: dict
 
 
@@ -496,6 +497,8 @@ class Executor:
     claude: anthropic.AsyncAnthropic | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
+    # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
+    usage: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -570,6 +573,7 @@ class Executor:
             "tool_choice": "auto",
             "messages": self.messages,
             "stream": True,
+            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
         content, yielded = "", 0
         pending: dict[int, ToolCall] = {}
@@ -586,7 +590,9 @@ class Executor:
                 elif raw[5:].strip() == "[DONE]":
                     break
                 else:
-                    choices = json.loads(raw[5:]).get("choices", [])
+                    data = json.loads(raw[5:])
+                    self.usage = data.get("usage") or self.usage
+                    choices = data.get("choices", [])
                 if not choices or choices[0].get("index", 0) != 0:
                     continue
                 else:
@@ -754,6 +760,7 @@ class Executor:
                 },
             ],
             "stream": True,
+            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
         async with client.stream(
             "POST",
@@ -764,7 +771,9 @@ class Executor:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
                 if raw.startswith("data: {"):
-                    for choice in json.loads(raw[6:]).get("choices", []):
+                    data = json.loads(raw[6:])
+                    self.usage = data.get("usage") or self.usage
+                    for choice in data.get("choices", []):
                         yield choice["delta"].get("content") or ""
 
     def read_action(self, line: str) -> dict:
@@ -1046,6 +1055,7 @@ class Executor:
                     self.table = await self.page.elements()
                 started = time.perf_counter()
                 calls, results = [], []
+                self.usage = {}
                 async with aclosing(
                     self.ask_model(client, task, history, outcome, shot)
                 ) as stream:
@@ -1148,7 +1158,16 @@ class Executor:
                             )
                             results.append(history[-1])
                         exec_ms = (time.perf_counter() - started) * 1000
-                        metric = StepMetric(step, model_ms, exec_ms, None, action)
+                        metric = StepMetric(
+                            step,
+                            model_ms,
+                            exec_ms,
+                            self.usage.get("prompt_tokens"),
+                            (self.usage.get("prompt_tokens_details") or {}).get(
+                                "cached_tokens"
+                            ),
+                            action,
+                        )
                         self.metrics.append(metric)
                         await self.emit(
                             {
