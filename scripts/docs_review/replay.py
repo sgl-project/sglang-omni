@@ -273,6 +273,26 @@ def case_files(path: Path) -> list[Path]:
         return [path]
 
 
+def pull_request_splits(cases: list[ReplayCase]) -> dict[int, Split]:
+    """The split of every pull request; refuses one whose revisions are in both."""
+    split_by_pull_request: dict[int, Split] = {}
+    mixed: set[int] = set()
+    for case in cases:
+        split = split_by_pull_request.setdefault(case.pull_request_number, case.split)
+        if split != case.split:
+            mixed.add(case.pull_request_number)
+        else:
+            pass
+    if mixed:
+        raise ValueError(
+            "pull requests with revisions in both splits: "
+            + ", ".join(f"#{number}" for number in sorted(mixed))
+            + "; put each in one with the split command"
+        )
+    else:
+        return split_by_pull_request
+
+
 def load_cases(path: Path, allow_unadjudicated: bool = False) -> list[ReplayCase]:
     """Load cases from one JSON list or from a directory of them."""
     cases: list[ReplayCase] = []
@@ -293,8 +313,11 @@ def load_cases(path: Path, allow_unadjudicated: bool = False) -> list[ReplayCase
             "cases with unadjudicated review comments cannot be scored; "
             "label each as defect, nit or skip first: " + ", ".join(pending)
         )
+    elif not allow_unadjudicated:
+        pull_request_splits(cases)
     else:
-        return cases
+        pass
+    return cases
 
 
 def dataset_fingerprint(cases: list[ReplayCase]) -> str:
@@ -366,7 +389,16 @@ def freeze_dataset(
     existing = manifest_path(cases_path)
     if existing.exists():
         earlier: object = json.loads(existing.read_text(encoding="utf-8"))
-        if isinstance(earlier, dict) and earlier.get("version") != version:
+        if (
+            isinstance(earlier, dict)
+            and earlier.get("version") == version
+            and earlier.get("cases_sha256") != manifest["cases_sha256"]
+        ):
+            raise ValueError(
+                f"{version} is already frozen with other cases "
+                f"({str(earlier.get('cases_sha256'))[:12]}); use a new version name"
+            )
+        elif isinstance(earlier, dict) and earlier.get("version") != version:
             manifest["previous"] = {
                 "version": earlier.get("version"),
                 "cases_sha256": earlier.get("cases_sha256"),
@@ -395,6 +427,7 @@ def dataset_version(
         pass
     manifest: object = json.loads(manifest_file.read_text(encoding="utf-8"))
     assert isinstance(manifest, dict)
+    pull_request_splits(cases)
     if manifest.get("cases_sha256") == fingerprint:
         version = str(manifest["version"])
     else:

@@ -42,6 +42,7 @@ from scripts.docs_review.replay import (
     Split,
     commit_is_present,
     fetch_ref,
+    pull_request_splits,
 )
 
 NOTE_LIMIT = 600
@@ -649,12 +650,17 @@ def merge_cases(
 
     A case already in the file keeps its own defects (their kind, rule and
     lines are the adjudication) and gains only comments it did not have.
-    Its materials and revisions are refreshed from the draft.
+    Its materials and revisions are refreshed from the draft. The split and the
+    tags are decisions too: a refreshed case keeps them, and a new revision takes
+    the split its pull request already has.
     """
     by_id = {case.sample_id: case for case in existing}
+    split_by_pull_request = pull_request_splits(existing)
     merged = list(existing)
     for draft in drafts:
         current = by_id.get(draft.sample_id)
+        split = split_by_pull_request.setdefault(draft.pull_request_number, draft.split)
+        draft = draft.model_copy(update={"split": split})
         if current is None:
             merged.append(draft)
             by_id[draft.sample_id] = draft
@@ -665,12 +671,14 @@ def merge_cases(
                 for defect in draft.labeled_defects
                 if defect.defect_id not in known
             ]
+            kept_tags = [tag for tag in current.tags if tag != OMITTED_TEXT_TAG]
             refreshed = draft.model_copy(
                 update={
                     "labeled_defects": defects,
                     "ignored_rule_ids": current.ignored_rule_ids,
                     "include_paths": current.include_paths,
-                    "split": current.split,
+                    "tags": kept_tags
+                    + [tag for tag in draft.tags if tag not in kept_tags],
                 }
             )
             merged[merged.index(current)] = refreshed

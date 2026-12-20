@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What a replay may show the reviewer: every text as it stood at the cutoff."""
+"""What a replay may show the reviewer, and which split a pull request belongs to."""
 
 from __future__ import annotations
 
@@ -14,11 +14,22 @@ from scripts.docs_review.mine import (
     clean_case,
     draft_cases,
     fetch_record,
+    merge_cases,
+    write_cases,
 )
-from scripts.docs_review.replay import ReplayCase, run_replay
+from scripts.docs_review.replay import (
+    ReplayCase,
+    freeze_dataset,
+    load_cases,
+    manifest_path,
+    run_replay,
+)
+from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_replay import (
+    BASE_SHA,
     GUIDE,
     GUIDE_TEXT,
+    HEAD_SHA,
     FakeGitHub,
     FixedClock,
     ScriptedReviewer,
@@ -26,6 +37,7 @@ from tests.unit_test.scripts.test_docs_review_replay import (
     findings_json,
     git_command,
     guide_repository,
+    make_case,
     pull_record,
     review_comment,
     sample_budget,
@@ -242,3 +254,74 @@ def test_a_clean_case_is_cut_off_at_the_merge(
     assert case is not None
     shown = inputs_given_to_the_reviewer(tmp_path, [case])
     assert ANSWER not in shown[0] and "Check the port." in shown[0]
+
+
+def pinned_case(sample_id: str, split: str, tags: list[str]) -> ReplayCase:
+    return make_case(BASE_SHA, HEAD_SHA, sample_id=sample_id, defects=[]).model_copy(
+        update={"split": split, "tags": tags}
+    )
+
+
+def test_mining_again_keeps_the_split_and_tags_of_a_pull_request(
+    tmp_path: Path,
+) -> None:
+    _, head, later_head = mined_repository(tmp_path / "repo")
+    drafts = mine(tmp_path / "repo", pull_record(head, later_head))
+    drafts = [draft.model_copy(update={"split": "held_out"}) for draft in drafts]
+    pinned = drafts[0].model_copy(
+        update={"split": "calibration", "tags": ["dev30", OMITTED_TEXT_TAG]}
+    )
+
+    merged = merge_cases([pinned], drafts)
+
+    assert [(case.sample_id, case.split) for case in merged] == [
+        ("pr7-r1", "calibration"),
+        ("pr7-r2", "calibration"),
+    ]
+    # The text that was missing has been restored, so only that tag goes.
+    assert merged[0].tags == ["dev30"]
+
+
+def test_a_new_revision_takes_the_split_of_a_differently_named_case() -> None:
+    merged = merge_cases(
+        [pinned_case("wheel-config", "calibration", ["dev30"])],
+        [pinned_case("pr7-r1", "held_out", [])],
+    )
+
+    assert {case.split for case in merged} == {"calibration"}
+
+
+def test_a_pull_request_in_both_splits_is_refused_everywhere(tmp_path: Path) -> None:
+    cases = [
+        pinned_case("pr7-r1", "calibration", ["dev30"]),
+        pinned_case("pr7-r2", "held_out", []),
+    ]
+    directory = tmp_path / "cases"
+    write_cases(directory, cases)
+    before = (directory / "pr7.json").read_bytes()
+
+    with pytest.raises(ValueError, match="both splits: #7"):
+        load_cases(directory)
+    with pytest.raises(ValueError, match="both splits: #7"):
+        freeze_dataset(directory, "v1", SPLIT_DATE)
+    with pytest.raises(ValueError, match="both splits: #7"):
+        merge_cases(cases, [])
+    assert not manifest_path(directory).exists()
+    assert (directory / "pr7.json").read_bytes() == before
+
+    # The split command is the way out, so it can still read them.
+    assert main(["split", "--cases", str(directory), "--calibration", "7"]) == 0
+    assert {case.split for case in load_cases(directory)} == {"calibration"}
+
+
+def test_a_frozen_version_name_is_not_reused_for_other_cases(tmp_path: Path) -> None:
+    directory = tmp_path / "cases"
+    write_cases(directory, [pinned_case("pr7-r1", "calibration", [])])
+    freeze_dataset(directory, "v1", SPLIT_DATE)
+    frozen = manifest_path(directory).read_bytes()
+    freeze_dataset(directory, "v1", SPLIT_DATE)
+    write_cases(directory, [pinned_case("pr7-r1", "held_out", [])])
+
+    with pytest.raises(ValueError, match="already frozen with other cases"):
+        freeze_dataset(directory, "v1", SPLIT_DATE)
+    assert manifest_path(directory).read_bytes() == frozen
