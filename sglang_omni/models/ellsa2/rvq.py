@@ -56,7 +56,7 @@ def residual_stack(reverse: bool) -> nn.Sequential:
 class ResidualStack(nn.Module):
     def __init__(self, reverse: bool) -> None:
         super().__init__()
-        # Note (Junnan Li): The wrapper only gives the blocks the checkpoint's `model.` key prefix.
+        # Note (Junnan Li): The wrapper only gives the blocks the checkpoint's model. key prefix.
         self.model = residual_stack(reverse)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

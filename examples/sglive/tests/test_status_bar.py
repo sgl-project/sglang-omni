@@ -1,0 +1,453 @@
+"""Desktop status bar checks. These tests open no window and contact no model service."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import queue
+import subprocess
+import threading
+from array import array
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from gateway import server
+from gateway.bar import (
+    BAR_HEIGHT,
+    CARD_HEIGHT,
+    CIRCLE,
+    GAP,
+    QUEUED_LINES,
+    WIDTH,
+    Bar,
+    BarProcess,
+    BarView,
+    Phase,
+    read_views,
+    wave_heights,
+)
+from gateway.bar_image import BarFonts, draw_base, draw_wave, drawable, fit
+from gateway.server import Gateway
+from PIL import ImageChops, ImageFont
+
+LOOK = {"type": "task", "text": "send the mail", "route": "look"}
+CLICK = {
+    "type": "action",
+    "step": 2,
+    "action": {"action": "click", "x": 512, "y": 300, "element": "Send"},
+}
+
+
+def last_view(events: list[dict]) -> BarView:
+    bar = Bar()
+    for event in events:
+        bar.apply(event)
+    return bar.view()
+
+
+@pytest.mark.parametrize(
+    "events,voice",
+    [
+        ([{"type": "speech_started"}], "…"),
+        (
+            [{"type": "speech_started"}, {"type": "user_text", "text": "打开邮件"}],
+            "打开邮件 …",
+        ),
+        (
+            [
+                {"type": "speech_started"},
+                {"type": "user_text", "text": "打开邮件"},
+                {"type": "speech_stopped"},
+            ],
+            "打开邮件",
+        ),
+        # Noise that the recognizer heard no words in must not leave the bar looking as if it still listened.
+        ([{"type": "speech_started"}, {"type": "speech_stopped"}], ""),
+        # A new utterance replaces the old words at once, before any of its own are recognized.
+        (
+            [
+                {"type": "user_text", "text": "打开邮件"},
+                {"type": "speech_started"},
+            ],
+            "…",
+        ),
+        ([{"type": "user_text", "text": "typed\n  request"}], "typed request"),
+        # Half of a character pair, which a recognizer can return, is nothing a window can draw.
+        ([{"type": "user_text", "text": "a\ud800b"}], "ab"),
+    ],
+)
+def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) -> None:
+    assert last_view(events).voice == voice
+
+
+@pytest.mark.parametrize(
+    "events,phase,status",
+    [
+        ([LOOK], Phase.WORKING, "Looking at the screen…"),
+        # Coordinates mean nothing to the person watching, the control's name does.
+        ([LOOK, CLICK], Phase.WORKING, "Step 3 · click Send"),
+        (
+            [LOOK, CLICK, {"type": "done", "answer": "Mail sent."}],
+            Phase.IDLE,
+            "✓ Mail sent.",
+        ),
+        ([LOOK, {"type": "done", "answer": ""}], Phase.IDLE, "✓ Done"),
+        # A request the router resolved by itself is over once its one action is shown: no done event follows it.
+        (
+            [
+                {"type": "task", "text": "press enter", "route": "press_key"},
+                {
+                    "type": "action",
+                    "step": 0,
+                    "action": {"action": "press_key", "key": "Enter"},
+                },
+            ],
+            Phase.IDLE,
+            "✓ press_key Enter",
+        ),
+        (
+            [
+                LOOK,
+                {
+                    "type": "confirm_request",
+                    "action": {**CLICK["action"], "target": "Send"},
+                },
+            ],
+            Phase.CONFIRMING,
+            'Say "confirm" or "cancel": click Send',
+        ),
+        (
+            [
+                LOOK,
+                {"type": "confirm_request", "action": CLICK["action"]},
+                {"type": "declined", "action": CLICK["action"]},
+            ],
+            Phase.IDLE,
+            "Cancelled: click Send",
+        ),
+        (
+            [LOOK, CLICK, {"type": "stopped", "reason": "voice"}],
+            Phase.IDLE,
+            "■ Stopped (voice)",
+        ),
+        # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
+        (
+            [
+                LOOK,
+                {"type": "done", "answer": "Mail sent."},
+                {"type": "stopped", "reason": "key"},
+            ],
+            Phase.IDLE,
+            "✓ Mail sent.",
+        ),
+        (
+            [LOOK, {"type": "done", "answer": ""}, {"type": "ignored", "text": "嗯"}],
+            Phase.IDLE,
+            "Ignored: not a request",
+        ),
+        (
+            [LOOK, {"type": "error", "message": "ReadTimeout:\n no reply"}],
+            Phase.FAILED,
+            "ReadTimeout: no reply",
+        ),
+        # Words said while a screen task runs can fail to transcribe; the task goes on, and so must its steps on the bar.
+        (
+            [LOOK, {"type": "error", "message": "ReadTimeout"}, CLICK],
+            Phase.WORKING,
+            "Step 3 · click Send",
+        ),
+        # A request that follows a screen task which did end in an error is not a step of that task.
+        (
+            [
+                LOOK,
+                {"type": "error", "message": "ReadTimeout"},
+                {"type": "task", "text": "press enter", "route": "press_key"},
+                {
+                    "type": "action",
+                    "step": 0,
+                    "action": {"action": "press_key", "key": "Enter"},
+                },
+            ],
+            Phase.IDLE,
+            "✓ press_key Enter",
+        ),
+        # Words the router ignores while a screen task runs do not stop it, so the bar keeps showing the task.
+        (
+            [LOOK, CLICK, {"type": "ignored", "text": "嗯"}],
+            Phase.WORKING,
+            "Step 3 · click Send",
+        ),
+        (
+            [{"type": "dictation", "on": True}],
+            Phase.DICTATING,
+            'Say "结束听写" to leave',
+        ),
+        (
+            [
+                {"type": "dictation", "on": True},
+                {
+                    "type": "action",
+                    "step": 0,
+                    "action": {"action": "type_text", "text": "三点开会"},
+                },
+            ],
+            Phase.DICTATING,
+            "✓ type_text 三点开会",
+        ),
+        (
+            [{"type": "dictation", "on": True}, {"type": "dictation", "on": False}],
+            Phase.IDLE,
+            "Dictation ended",
+        ),
+    ],
+)
+def test_the_status_line_follows_the_agent(
+    events: list[dict], phase: Phase, status: str
+) -> None:
+    view = last_view(events)
+    assert (view.phase, view.status) == (phase, status)
+
+
+def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
+    bar = Bar()
+    bar.apply(LOOK)
+    assert bar.apply({"type": "speech_started"}).phase is Phase.HEARING
+    assert bar.apply({"type": "speech_stopped"}).phase is Phase.WORKING
+
+
+def test_the_wave_rests_when_idle_and_stays_inside_its_circle() -> None:
+    moments = [step * 0.05 for step in range(200)]
+    assert len({tuple(wave_heights(Phase.IDLE, moment)) for moment in moments}) == 1
+    for phase in (Phase.HEARING, Phase.WORKING):
+        waves = [wave_heights(phase, moment) for moment in moments]
+        assert len({tuple(wave) for wave in waves}) > 1
+        assert all(
+            len(wave) == 4 and 4 <= min(wave) <= max(wave) <= 16 for wave in waves
+        )
+
+
+def test_a_long_line_is_cut() -> None:
+    view = last_view(
+        [
+            {"type": "user_text", "text": "字" * 500},
+            {"type": "done", "answer": "a" * 500},
+        ]
+    )
+    assert len(view.voice) == len(view.status) == 120
+
+
+def test_event_lines_become_views_and_the_end_of_the_stream_closes_the_bar() -> None:
+    lines = [
+        {"type": "user_text", "text": "打开邮件"},
+        # Events that change nothing on the bar must not redraw it.
+        {"type": "front_text", "text": "好的"},
+        # A line the bar cannot read is skipped: the thread that reads must live, or the gateway's pipe fills up.
+        "not an event",
+        {"type": "action"},
+        LOOK,
+    ]
+    stream = io.BytesIO(
+        b"\xff\n"
+        + "".join(
+            json.dumps(line, ensure_ascii=False) + "\n" for line in lines
+        ).encode()
+    )
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    shown = [views.get_nowait() for _ in range(views.qsize())]
+    assert [view and (view.voice, view.status) for view in shown] == [
+        ("", "Ready"),
+        ("打开邮件", "Ready"),
+        ("打开邮件", "Looking at the screen…"),
+        None,
+    ]
+
+
+FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(14))
+HEARD = BarView(
+    voice="open the mail", status="Step 3 · click Send", phase=Phase.WORKING
+)
+
+
+def test_the_picture_has_soft_edges_and_nothing_around_its_shapes() -> None:
+    """Edges drawn with whole pixels only, and a color standing in for see-through, looked like a staircase."""
+    alpha = draw_base(HEARD, 1.0, FONTS).getchannel("A")
+    assert alpha.size == (WIDTH, CARD_HEIGHT + GAP + BAR_HEIGHT)
+    # Outside a rounded corner and between the card and the capsule the screen shows through; the shapes hide it.
+    assert alpha.getpixel((0, 0)) == alpha.getpixel((WIDTH // 2, CARD_HEIGHT + 3)) == 0
+    assert alpha.getpixel((WIDTH // 2, CARD_HEIGHT // 2)) == 255
+    assert alpha.getpixel((WIDTH // 2, CARD_HEIGHT + GAP + BAR_HEIGHT // 2)) == 255
+    assert set(alpha.crop((0, 0, 16, 16)).tobytes()) - {0, 255}
+
+
+def test_the_card_is_not_drawn_when_nothing_was_heard() -> None:
+    silent = BarView(voice="", status="Ready", phase=Phase.IDLE)
+    alpha = draw_base(silent, 1.0, FONTS).getchannel("A")
+    assert alpha.crop((0, 0, WIDTH, CARD_HEIGHT + GAP)).getextrema() == (0, 0)
+    assert alpha.getpixel((WIDTH // 2, CARD_HEIGHT + GAP + BAR_HEIGHT // 2)) == 255
+
+
+def test_the_picture_grows_with_the_display_scale() -> None:
+    assert draw_base(HEARD, 1.5, FONTS).size == (
+        round(WIDTH * 1.5),
+        round((CARD_HEIGHT + GAP + BAR_HEIGHT) * 1.5),
+    )
+
+
+def test_the_wave_changes_nothing_outside_its_circle() -> None:
+    base = draw_base(HEARD, 1.0, FONTS)
+    changed = ImageChops.difference(base, draw_wave(base, Phase.HEARING, 0.3, 1.0))
+    left, top, right, bottom = changed.convert("RGB").getbbox()
+    pill_top = CARD_HEIGHT + GAP + (BAR_HEIGHT - 34) / 2
+    assert 10 <= left and right <= 10 + CIRCLE
+    assert pill_top + 3 <= top and bottom <= pill_top + 3 + CIRCLE
+
+
+def test_a_mark_the_windows_font_lacks_is_drawn_as_one_it_has() -> None:
+    """A picture gets no fallback font, so a missing glyph would be drawn as an empty box."""
+    assert drawable("✓ Notepad is open") == "√ Notepad is open"
+
+
+def test_text_too_long_for_its_place_is_cut_to_fit() -> None:
+    cut = fit("word " * 60, FONTS.body, 200)
+    assert cut.endswith("…") and FONTS.body.getlength(cut) <= 200
+    assert fit("short", FONTS.body, 200) == "short"
+
+
+class Pipe:
+    """The bar's standard input: it keeps what is written, and can stop taking more or break, as a bar's does."""
+
+    def __init__(self) -> None:
+        self.written = b""
+        self.is_reading = threading.Event()
+        self.is_reading.set()
+        self.is_broken = False
+        self.closed = threading.Event()
+
+    def write(self, line: bytes) -> None:
+        # A write from the thread that runs the gateway is the bug: it stops everything when the bar stops reading.
+        assert threading.current_thread() is not threading.main_thread()
+        if self.is_broken:
+            raise BrokenPipeError
+        self.is_reading.wait()
+        self.written += line
+
+    def flush(self) -> None:
+        assert threading.current_thread() is not threading.main_thread()
+
+    def close(self) -> None:
+        self.closed.set()
+
+    def __enter__(self) -> Pipe:
+        return self
+
+    def __exit__(self, *error: object) -> None:
+        self.close()
+
+
+def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The bar exists in desktop mode only, where the gateway keeps no session log.
+    monkeypatch.setattr(server, "DESKTOP", True)
+    pipe = Pipe()
+    gateway = Gateway()
+    gateway.bar = BarProcess(Mock(stdin=pipe))
+
+    async def run() -> None:
+        await gateway.broadcast({"type": "frame", "jpeg": "AAAA"})
+        await gateway.broadcast({"type": "front_audio", "pcm": "AAAA"})
+        await gateway.broadcast({"type": "user_text", "text": "打开邮件"})
+        # Half of a character pair cannot be encoded as it is, and must not break the gateway's broadcast.
+        await gateway.broadcast({"type": "user_text", "text": "\ud800"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    gateway.bar.close()
+    assert pipe.closed.wait(5)
+    assert [json.loads(line) for line in pipe.written.splitlines()] == [
+        {"type": "user_text", "text": "打开邮件"},
+        {"type": "user_text", "text": "\ud800"},
+    ]
+
+
+def test_a_bar_that_stops_reading_cannot_hold_up_the_gateway() -> None:
+    """A bar that no longer read used to block the gateway on its full pipe, and with it the stop."""
+    pipe = Pipe()
+    pipe.is_reading.clear()
+    process = Mock(stdin=pipe)
+    gateway = Gateway()
+    gateway.bar = BarProcess(process)
+    client = AsyncMock()
+    gateway.clients.add(client)
+
+    async def run() -> None:
+        # One line is with the writer, the queue takes the next ones, and the last finds it full.
+        for _ in range(QUEUED_LINES + 2):
+            await gateway.broadcast({"type": "user_text", "text": "打开邮件"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    pipe.is_reading.set()
+    assert client.send_text.await_count == QUEUED_LINES + 2
+    # A bar that far behind shows a state that is long gone, so it is ended.
+    process.terminate.assert_called_once()
+
+
+def test_a_bar_that_is_gone_does_not_stop_the_gateway() -> None:
+    pipe = Pipe()
+    pipe.is_broken = True
+    # Its pipe is closed all the same, or the unwritten rest of it raises again when the gateway ends.
+    gateway = Gateway()
+    gateway.bar = BarProcess(Mock(stdin=pipe))
+    client = AsyncMock()
+    gateway.clients.add(client)
+
+    async def run() -> None:
+        await gateway.broadcast({"type": "user_text", "text": "打开邮件"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    gateway.bar.writer.join(5)
+    client.send_text.assert_awaited_once()
+    assert not gateway.bar.is_open and pipe.closed.is_set()
+
+
+def test_closing_lets_the_bar_leave_by_itself_and_ends_one_that_stays() -> None:
+    pipe = Pipe()
+    leaving = Mock(stdin=pipe)
+    BarProcess(leaving).close()
+    # The end of its input is what tells the bar to go.
+    assert pipe.closed.wait(5)
+    leaving.terminate.assert_not_called()
+
+    staying = Mock(stdin=Pipe())
+    staying.wait.side_effect = [subprocess.TimeoutExpired("bar", 2), 0]
+    BarProcess(staying).close()
+    # A bar that is still there has had its chance to leave, so it is not asked again but ended outright.
+    staying.kill.assert_called_once()
+
+
+def test_the_end_of_speech_is_announced() -> None:
+    """Without it the bar cannot tell an utterance with no words from one that is still being spoken."""
+    loud = array("h", [3000] * 2048).tobytes()
+    silent = bytes(len(loud))
+
+    async def run() -> list[str]:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"text": ""})
+            )
+        )
+        gateway.broadcast = AsyncMock()
+        await gateway.on_mic(loud)
+        for _ in range(6):
+            await gateway.on_mic(silent)
+        await gateway.http.aclose()
+        return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
+
+    assert asyncio.run(run()) == ["speech_started", "speech_stopped"]

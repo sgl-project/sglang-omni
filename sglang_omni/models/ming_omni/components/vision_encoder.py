@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ming-Omni vision encoder composing sglang's native ViT sub-modules.
 
-Builds the same ViT architecture as sglang's ``Qwen3OmniMoeVisionEncoder``
+Builds the same ViT architecture as sglang's Qwen3OmniMoeVisionEncoder
 (Qwen3-style ViT with deepstack mergers) but without the top-level
-``Qwen3VLMoeVisionModel`` runtime dependencies (PP group, server_args,
+Qwen3VLMoeVisionModel runtime dependencies (PP group, server_args,
 CUDA graph runners).
 
 Keeps:
-- TP via ``ColumnParallelLinear`` / ``RowParallelLinear`` / ``VocabParallelEmbedding``
-- Flash attention via ``VisionAttention``
+- TP via ColumnParallelLinear / RowParallelLinear / VocabParallelEmbedding
+- Flash attention via VisionAttention
 - Deepstack multi-scale feature support
 
 Skips (can be added later):
@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from functools import partial
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import numpy as np
 import torch
@@ -83,7 +83,7 @@ def build_qwen3_vision_block_kwargs(
     intermediate_dim: int,
     hidden_act: str,
     norm_layer,
-    quant_config: Optional[object],
+    quant_config: object | None,
     prefix: str,
 ) -> dict:
     return {
@@ -134,7 +134,7 @@ class MingOmniVisionEncoder(nn.Module):
     def __init__(
         self,
         vision_config,
-        quant_config: Optional[object] = None,
+        quant_config: object | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -266,8 +266,8 @@ class MingOmniVisionEncoder(nn.Module):
     def interpolate_pos_embed(self, grid_thw: list[list[int]]) -> torch.Tensor:
         """Bilinear interpolation of position embeddings.
 
-        Adapted from ``Qwen3VLMoeVisionModel.fast_pos_embed_interpolate_from_list``.
-        Uses ``align_corners=True`` (linspace from 0 to N-1).
+        Adapted from Qwen3VLMoeVisionModel.fast_pos_embed_interpolate_from_list.
+        Uses align_corners=True (linspace from 0 to N-1).
         """
         num_grid_per_side = self.num_grid_per_side
         m_size = self.spatial_merge_size
@@ -327,7 +327,7 @@ class MingOmniVisionEncoder(nn.Module):
     ) -> torch.Tensor:
         """Forward pass through the vision encoder.
 
-        Adapted from ``Qwen3VLMoeVisionModel.forward()`` without CUDA graph
+        Adapted from Qwen3VLMoeVisionModel.forward() without CUDA graph
         and flashinfer_cudnn paths.
 
         Args:
@@ -403,7 +403,7 @@ class MingOmniVisionEncoder(nn.Module):
 
     # --- weight loading ---
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> set[str]:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Load weights with Ming -> sglang name remapping."""
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()

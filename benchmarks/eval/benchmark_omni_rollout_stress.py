@@ -8,7 +8,7 @@ many-concurrent-session) traffic scales: per-level requests/s, output tokens/s,
 prompt-token counts, and p50/p95/p99 latency, plus any profiler events the
 server emits. This is a serving pressure / diagnostics tool (e.g. issue #760).
 
-Run from the repo root as a module so the ``benchmarks.`` imports resolve::
+Run from the repo root as a module so the benchmarks. imports resolve::
 
     python -m benchmarks.eval.benchmark_omni_rollout_stress \\
         --base-url http://localhost:8000 \\
@@ -16,10 +16,10 @@ Run from the repo root as a module so the ``benchmarks.`` imports resolve::
         --max-tokens 256 \\
         --output-dir results/rollout_stress
 
-By default it drives a multimodal MMMU sample (``--repo-id`` / ``--sample-index``)
-with audio output enabled; pass ``--text-only`` for a text-only prompt or
-``--prompt-override`` to supply the text. Results are written to
-``<output-dir>/rollout_stress_results.json``; pass ``--no-profile`` to skip the
+By default it drives a multimodal MMMU sample (--repo-id / --sample-index)
+with audio output enabled; pass --text-only for a text-only prompt or
+--prompt-override to supply the text. Results are written to
+<output-dir>/rollout_stress_results.json; pass --no-profile to skip the
 server-side event profiler.
 """
 
