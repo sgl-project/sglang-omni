@@ -180,6 +180,39 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         }
     }
 
+    /// A byte of a ready file changes on disk and its size stays: a restart does not count the file complete or list its
+    /// part, fetches only the damaged chunk (the chunks after it are kept), and the repaired file is whole again.
+    @Test func aRestartRepairsASameLengthDamagedFile() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), root = dir.appendingPathComponent("staging")
+        let first = makeDownloader(fixture, root: root)
+        first.start()
+        await waitFor(first) { $0.phase == .ready }
+        first.invalidate()
+        let path = "coreml-4b-am/dec.mlmodelc/weight.bin", url = first.readyFolder.appendingPathComponent(path)
+        var bytes = try Data(contentsOf: url)
+        bytes[5] ^= 0xff  // in the second of its three chunks
+        try bytes.write(to: url)
+        let damaged = fixture.chunks(path)[1], before = fixture.site.requests.count
+        fixture.site.lock.withLock { fixture.site.held = [damaged] }
+
+        let second = makeDownloader(fixture, root: root)
+        second.start()
+        let repairing = await waitFor(second) { _ in fixture.site.requests.dropFirst(before).contains(damaged) }
+        #expect(repairing.phase != .ready && !repairing.readyParts.contains("coreml-4b-am"))
+        #expect(readyManifest(second)[path] == nil, "not listed for LocalInstall while damaged")
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        second.pause()  // the held request never answers: start it again
+        second.resume()
+        await waitFor(second) { $0.phase == .ready }
+        #expect(Set(fixture.site.requests.dropFirst(before)) == [damaged], "only the damaged chunk")
+        for (path, content) in sampleModels {
+            #expect(try Data(contentsOf: second.readyFolder.appendingPathComponent(path)) == content, "\(path)")
+        }
+        #expect(readyManifest(second)[path] == ["\(bytes.count)", sha256Hex(sampleModels[path]!)])
+    }
+
     /// A chunk that arrives damaged is fetched again, and no other chunk is.
     @Test func aCorruptChunkIsFetchedAgainAlone() async throws {
         let dir = scratchDirectory()

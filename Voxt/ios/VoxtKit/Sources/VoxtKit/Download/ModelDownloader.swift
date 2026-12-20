@@ -348,7 +348,15 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         for file in catalog.files {
             let final = try safeURL(readyFolder, file.path), partial = try safeURL(partialFolder, file.path)
             if let size = Self.size(final), size == file.bytes {
-                completeFiles.insert(file.path)
+                // its size proves nothing: a byte changed on disk keeps it (on `queue`, never the main thread)
+                if try Self.sha256(final) == file.sha256 {
+                    completeFiles.insert(file.path)
+                } else {
+                    try? files.removeItem(at: partial)
+                    try files.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try files.moveItem(at: final, to: partial)
+                    try repair(file, partial: partial, final: final)
+                }
             } else if let size = Self.size(partial) {
                 // a crash can cut the last append short: keep whole chunks only
                 let whole = min(Int(size / catalog.chunkBytes), file.chunks.count)
@@ -357,10 +365,34 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                 try handle.close()
                 appendedChunks[file.path] = whole
             } else if try reuse(file, from: reuseSources, to: partial) {
-                try completeFile(file, partial: partial, final: final)
+                try repair(file, partial: partial, final: final)
             }
         }
         refreshProgress()
+    }
+
+    /// A whole-length file that may be damaged: its good chunks after the first bad one become verified chunks, the file
+    /// is cut at the bad one, and the assembly fetches only the bad ones and checks the whole file again (completeFile).
+    private func repair(_ file: ModelCatalog.File, partial: URL, final: URL) throws {
+        let reader = try FileHandle(forReadingFrom: partial)
+        defer { try? reader.close() }
+        var firstBad: Int?
+        for (index, chunk) in file.chunks.enumerated() {
+            let data = try reader.read(upToCount: Int(catalog.chunkBytes)) ?? Data()
+            guard ModelCatalog.hex(SHA256.hash(data: data)) == chunk else {
+                if firstBad == nil { firstBad = index }
+                continue
+            }
+            if firstBad != nil, !verifiedChunks.contains(chunk) {
+                try data.write(to: chunksFolder.appendingPathComponent(chunk), options: .atomic)
+                verifiedChunks.insert(chunk)
+            }
+        }
+        guard let firstBad else { return try completeFile(file, partial: partial, final: final) }
+        let writer = try FileHandle(forWritingTo: partial)
+        try writer.truncate(atOffset: UInt64(Int64(firstBad) * catalog.chunkBytes))
+        try writer.close()
+        appendedChunks[file.path] = firstBad
     }
 
     /// Clones a file another version or the installed Models already has (same path, size and SHA-256 in its manifest,
