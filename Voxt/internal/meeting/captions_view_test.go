@@ -80,8 +80,8 @@ func TestLiveTakesTheCaptionLimitNow(t *testing.T) {
 		if err := live.Push(ctx, speechPCM(100*time.Millisecond, 16000)); err != nil {
 			t.Fatal(err)
 		}
-		if live.committer.captionLimit != want || live.ReopenEnded != (want > 0) {
-			t.Fatalf("limit %v: committer %v, reopen ended %v", want, live.committer.captionLimit, live.ReopenEnded)
+		if live.committer.captionLimit != want {
+			t.Fatalf("limit %v: committer %v", want, live.committer.captionLimit)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -332,5 +333,44 @@ func TestUnlabeledDiarizerFallback(t *testing.T) {
 				t.Fatalf("unlabeled final pass returned %+v, want one %q segment without a speaker", segments, tc.want)
 			}
 		})
+	}
+}
+
+// limitDiarizer answers each request with one line at its start, and
+// refuses audio longer than most as running past the token budget.
+type limitDiarizer struct {
+	most time.Duration
+	asks []time.Duration
+}
+
+func (f *limitDiarizer) Caps() asr.Caps { return asr.Caps{File: true} }
+
+func (f *limitDiarizer) Diarize(_ context.Context, req asr.FileRequest) (asr.Result, error) {
+	d := asr.Duration(req.Audio, 16000)
+	f.asks = append(f.asks, d)
+	if d > f.most {
+		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit"}
+	}
+	return asr.Result{Segments: []asr.SpeakerSegment{{Start: 0, End: time.Second, Speaker: "S01", Text: fmt.Sprintf("line %d", len(f.asks))}}}, nil
+}
+
+// TestDiarizeTrackHalvesAChunkPastItsBudget: one two-minute chunk whose
+// answer ran past the token budget failed an hour's meeting ("speaker
+// diarization reached the token limit"). Its halves are asked instead.
+func TestDiarizeTrackHalvesAChunkPastItsBudget(t *testing.T) {
+	const rate = 16000
+	d := &limitDiarizer{most: 40 * time.Second}
+	pcm := make([]byte, rate*2*120)
+	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, []vad.Segment{{Start: 0, End: rate * 120}}, nil)
+	if err != nil {
+		t.Fatalf("asked %v: %v", d.asks, err)
+	}
+	if len(segs) != 4 || segs[3].Start != 90*time.Second {
+		t.Errorf("segments %+v, want one from each quarter of the chunk (asked %v)", segs, d.asks)
+	}
+	// A piece too short to halve still reports the limit.
+	d = &limitDiarizer{most: time.Second}
+	if _, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, []vad.Segment{{Start: 0, End: rate * 120}}, nil); err == nil {
+		t.Errorf("no error from a model that refuses every piece (asked %v)", d.asks)
 	}
 }
