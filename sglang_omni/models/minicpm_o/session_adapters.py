@@ -45,7 +45,6 @@ from sglang_omni.models.minicpm_o.thinker_state import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
-    CONFIGURE,
     CONTROL,
     INJECT_TEXT,
     INTERRUPT,
@@ -78,10 +77,8 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
 )
-from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     Capabilities,
-    OutputSink,
     ProtocolError,
     Unit,
     samples_to_ms,
@@ -196,6 +193,8 @@ class ThinkerAdapter(ARSessionAdapter):
             # note (cuzmi): A stop ends the turn, and a task the model had not finished writing is no task.
             state.delegate_task_ids = None
             state.is_delegate_malformed = False
+            # Drop queued mid-session injections so a prompt queued before an interrupt is not spoken later.
+            state.backend_token_ids = []
             self.cut_reply(state, keep_through_unit_of(event))
         elif control_type(event) == TRUNCATE:
             state = self.states[session_identity]
@@ -237,19 +236,6 @@ class ThinkerAdapter(ARSessionAdapter):
                     pass
             else:
                 pass
-        elif control_type(event) == CONFIGURE:
-            state = self.states[session_identity]
-            payload = event.payload
-            if isinstance(payload, dict):
-                instructions = payload.get("instructions")
-                if isinstance(instructions, str):
-                    self.queue_injected_tokens(
-                        state, self.encode_injected_text(instructions, role="system")
-                    )
-                else:
-                    pass
-            else:
-                pass
         else:
             pass
 
@@ -269,31 +255,24 @@ class ThinkerAdapter(ARSessionAdapter):
         state.backend_token_ids += token_ids
 
     def encode_injected_text(self, text: str, *, role: str) -> list[int]:
-        """Encode mid-session injected text with protocol tokens stripped."""
+        """Encode mid-session injected text with protocol tokens stripped.
+
+        Always uses a bracketed role prefix rather than delegate backend tokens so
+        non-tool system messages (e.g. confirmation prompts) are not confused with
+        completed delegate tool results on Venus checkpoints.
+        """
         sanitized = sanitize_protocol_text(text).strip()
         if not sanitized:
             return []
         else:
             pass
-        delegate_tokens = self.special.delegate_tokens
-        if delegate_tokens is not None and role == "system":
-            return [
-                delegate_tokens.backend_start,
-                *self.tokenizer.encode(
-                    sanitized,
-                    add_special_tokens=False,
-                    split_special_tokens=True,
-                ),
-                delegate_tokens.backend_end,
-            ]
-        else:
-            return list(
-                self.tokenizer.encode(
-                    f"[{role}] {sanitized}\n",
-                    add_special_tokens=False,
-                    split_special_tokens=True,
-                )
+        return list(
+            self.tokenizer.encode(
+                f"[{role}] {sanitized}\n",
+                add_special_tokens=False,
+                split_special_tokens=True,
             )
+        )
 
     def cut_reply(
         self, state: MiniCPMOThinkerSessionState, keep_through_unit: int | None
@@ -981,16 +960,9 @@ class OutputConverter:
 
 
 class RealtimeAdapter(CoordinatorAdapter):
-    """The coordinator adapter with the client stop, the client truncate, mid-session text and instruction updates, and the client's answers to the calls of a native duplex reply."""
+    """The coordinator adapter with the client stop, the client truncate, mid-session text injection, and the client's answers to the calls of a native duplex reply."""
 
     output_converter: OutputConverter
-    last_instructions: str | None = None
-
-    async def open(
-        self, session_id: str, config: SessionConfiguration, emit: OutputSink
-    ) -> None:
-        self.last_instructions = config.get("instructions")
-        await super().open(session_id, config, emit)
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""
@@ -1166,32 +1138,6 @@ class RealtimeAdapter(CoordinatorAdapter):
             stages=[THINKER_STAGE],
         )
 
-    async def update(self, config: SessionConfiguration) -> None:
-        """Forward mid-session instruction changes to the running thinker."""
-        assert self.session_identity is not None
-        instructions = config.get("instructions")
-        if instructions is None or instructions == self.last_instructions:
-            return
-        else:
-            pass
-        self.last_instructions = instructions
-        if not instructions.strip():
-            return
-        else:
-            pass
-        await self.client.control_session(
-            self.session_identity,
-            TimedChunk(
-                CONTROL,
-                0,
-                0,
-                0,
-                {"type": CONFIGURE, "instructions": instructions},
-                format=SESSION_CONTROL,
-            ),
-            stages=[THINKER_STAGE],
-        )
-
 
 def build_realtime_deployment(
     client: Client, config: MiniCPMODuplexPipelineConfig
@@ -1246,7 +1192,6 @@ def build_realtime_deployment(
             tail_policy="pad",
             supports_natural_finish=True,
             supports_reference_audio=True,
-            supports_instruction_updates=True,
             supports_text_injection=True,
             supports_truncate=True,
             supports_cancel=True,

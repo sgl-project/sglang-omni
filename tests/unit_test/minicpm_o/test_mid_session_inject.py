@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MiniCPM-o mid-session text injection and instruction updates."""
+"""MiniCPM-o mid-session text injection tests."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from sglang_omni.models.minicpm_o.special_tokens import (
 from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import CONFIGURE, CONTROL, INJECT_TEXT, SESSION_CONTROL
+from sglang_omni.proto.streams import CONTROL, INJECT_TEXT, INTERRUPT, SESSION_CONTROL
 from sglang_omni.serve.realtime.types import ProtocolError
 
 IDENTITY = SessionIdentity("session", 0)
@@ -84,12 +84,10 @@ def make_thinker_adapter(
     return adapter, state
 
 
-def test_build_realtime_deployment_advertises_injection_and_instruction_updates() -> (
-    None
-):
+def test_build_realtime_deployment_advertises_text_injection_only() -> None:
     config = MiniCPMODuplexPipelineConfig(model_path="openbmb/MiniCPM-o-4_5")
     deployment = build_realtime_deployment(MagicMock(), config)
-    assert deployment.capabilities.supports_instruction_updates is True
+    assert deployment.capabilities.supports_instruction_updates is False
     assert deployment.capabilities.supports_text_injection is True
 
 
@@ -103,7 +101,7 @@ def test_sanitize_protocol_text_strips_nested_protocol_tokens() -> None:
     assert "Hello" in cleaned and "world" in cleaned
 
 
-def test_thinker_control_injects_system_text_with_and_without_delegate_tokens() -> None:
+def test_thinker_control_uses_bracketed_span_even_with_delegate_tokens() -> None:
     adapter_with, state_with = make_thinker_adapter(with_delegate=True)
     event = TimedChunk(
         CONTROL,
@@ -114,10 +112,10 @@ def test_thinker_control_injects_system_text_with_and_without_delegate_tokens() 
         format=SESSION_CONTROL,
     )
     adapter_with.control(IDENTITY, event)
-    assert state_with.backend_token_ids[0] == 1003
-    assert state_with.backend_token_ids[-1] == 1004
-    decoded = "".join(chr(t) for t in state_with.backend_token_ids[1:-1])
-    assert decoded == "Task done"
+    assert 1003 not in state_with.backend_token_ids
+    assert 1004 not in state_with.backend_token_ids
+    decoded = "".join(chr(t) for t in state_with.backend_token_ids)
+    assert decoded == "[system] Task done\n"
     state_with.speech_detector.reset.assert_called_once()
 
     adapter_without, state_without = make_thinker_adapter(with_delegate=False)
@@ -127,29 +125,43 @@ def test_thinker_control_injects_system_text_with_and_without_delegate_tokens() 
     state_without.speech_detector.reset.assert_called_once()
 
 
-def test_thinker_control_handles_configure_instructions_update() -> None:
+def test_thinker_interrupt_clears_queued_injections() -> None:
     adapter, state = make_thinker_adapter(with_delegate=False)
-    event = TimedChunk(
-        CONTROL,
-        0,
-        0,
-        0,
-        {"type": CONFIGURE, "instructions": "Be concise."},
-        format=SESSION_CONTROL,
+    state.reply_units = []
+    adapter.control(
+        IDENTITY,
+        TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": INJECT_TEXT, "role": "system", "text": "Confirm submit?"},
+            format=SESSION_CONTROL,
+        ),
     )
-    adapter.control(IDENTITY, event)
-    decoded = "".join(chr(t) for t in state.backend_token_ids)
-    assert decoded == "[system] Be concise.\n"
+    assert state.backend_token_ids
+
+    adapter.control(
+        IDENTITY,
+        TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": INTERRUPT, "keep_through_unit": None},
+            format=SESSION_CONTROL,
+        ),
+    )
+    assert state.backend_token_ids == []
 
 
 @pytest.mark.asyncio
-async def test_realtime_adapter_create_item_and_update_send_control_chunks() -> None:
+async def test_realtime_adapter_create_item_sends_control_chunk() -> None:
     client = MagicMock()
     client.control_session = AsyncMock()
     adapter = object.__new__(RealtimeAdapter)
     adapter.client = client
     adapter.session_identity = IDENTITY
-    adapter.last_instructions = "Old prompt"
 
     with pytest.raises(ProtocolError) as blank_exc:
         await adapter.create_item("system", "   ")
@@ -168,17 +180,6 @@ async def test_realtime_adapter_create_item_and_update_send_control_chunks() -> 
         "role": "system",
         "text": "Executor finished.",
     }
-
-    # Unchanged instructions send no control chunk.
-    await adapter.update({"instructions": "Old prompt"})
-    assert client.control_session.await_count == 1
-
-    # Changed instructions send CONFIGURE to THINKER_STAGE.
-    await adapter.update({"instructions": "New prompt"})
-    assert client.control_session.await_count == 2
-    _, cfg_chunk = client.control_session.call_args.args
-    assert client.control_session.call_args.kwargs == {"stages": [THINKER_STAGE]}
-    assert cfg_chunk.payload == {"type": CONFIGURE, "instructions": "New prompt"}
 
 
 def test_thinker_build_holds_injected_tokens_until_idle_and_skips_stale_draft() -> None:
@@ -212,7 +213,7 @@ def test_thinker_build_holds_injected_tokens_until_idle_and_skips_stale_draft() 
             format=SESSION_CONTROL,
         ),
     )
-    expected_injected = [1003, ord("O"), ord("K"), 1004]
+    expected_injected = [ord(ch) for ch in "[system] OK\n"]
     assert state.backend_token_ids == expected_injected
 
     def run_build() -> list[int]:
@@ -230,7 +231,7 @@ def test_thinker_build_holds_injected_tokens_until_idle_and_skips_stale_draft() 
     state.speech_detector.score.return_value = []
     ids_speaking = run_build()
     assert state.backend_token_ids == expected_injected
-    assert 1003 not in ids_speaking
+    assert ord("O") not in ids_speaking
 
     # 2. While the user is speaking, injected tokens still stay queued.
     state.is_turn_ended = True
@@ -238,7 +239,7 @@ def test_thinker_build_holds_injected_tokens_until_idle_and_skips_stale_draft() 
     state.speech_detector.step.return_value = "speech"
     ids_user_speaking = run_build()
     assert state.backend_token_ids == expected_injected
-    assert 1003 not in ids_user_speaking
+    assert ord("O") not in ids_user_speaking
 
     # 3. On the next idle unit, injected tokens drain and stale draft tokens are skipped.
     state.draft_token_ids = [999, 998]

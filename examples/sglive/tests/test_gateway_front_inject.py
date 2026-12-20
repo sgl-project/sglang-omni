@@ -50,7 +50,6 @@ async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None
     front = FakeFront()
     gw.front = front
     gw.front_supports_inject = True
-    gw.front_supports_instruction_updates = True
 
     broadcasts: list[dict] = []
 
@@ -79,10 +78,11 @@ async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None
     gw.pending_confirm.set_result(True)
     assert await confirm_task is True
 
-    updated = await gw.front_update_instructions("Current task: search SGLang")
-    assert updated is True
-    assert front.sent[2]["type"] == "session.update"
-    assert front.sent[2]["session"] == {"instructions": "Current task: search SGLang"}
+    gw.pending = asyncio.current_task()
+    await gw.begin_task("search SGLang", since=None, vision=False)
+    assert len(front.sent) == 3
+    assert front.sent[2]["type"] == "conversation.item.create"
+    assert front.sent[2]["item"]["content"][0]["text"] == "Current task: search SGLang"
 
 
 @pytest.mark.asyncio
@@ -93,8 +93,6 @@ async def test_gateway_skips_injection_when_front_lacks_capability() -> None:
     front = FakeFront()
     gw.front = front
     gw.front_supports_inject = False
-    gw.front_supports_instruction_updates = False
 
     assert await gw.front_inject("hello") is False
-    assert await gw.front_update_instructions("new") is False
     assert front.sent == []

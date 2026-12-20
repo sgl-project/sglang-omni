@@ -102,7 +102,6 @@ class Gateway:
         self.front_task = None
         self.front_seq = 0
         self.front_supports_inject = False
-        self.front_supports_instruction_updates = False
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
         self.speech: list[bytes] = []
@@ -304,9 +303,7 @@ class Gateway:
             self.ask_confirm,
         )
         self.executor.may_act.set()
-        await self.front_update_instructions(
-            f"{FRONT_INSTRUCTIONS}\nCurrent task: {text}"
-        )
+        await self.front_inject(f"Current task: {text}")
 
     async def handle_utterance(
         self, utterance: str | bytes, since: float | None, final: asyncio.Event
@@ -530,7 +527,6 @@ class Gateway:
         except Exception as exc:
             self.front = None
             self.front_supports_inject = False
-            self.front_supports_instruction_updates = False
             await self.broadcast({"type": "error", "message": f"front closed: {exc}"})
 
     async def front_inject(self, text: str, *, role: str = "system") -> bool:
@@ -549,18 +545,6 @@ class Gateway:
         )
         return self.front is not None
 
-    async def front_update_instructions(self, instructions: str) -> bool:
-        cleaned = instructions.strip()
-        if not self.front or not self.front_supports_instruction_updates or not cleaned:
-            return False
-        await self.front_send(
-            {
-                "type": "session.update",
-                "session": {"instructions": cleaned},
-            }
-        )
-        return self.front is not None
-
     async def close_front(self) -> None:
         if self.front_task:
             self.front_task.cancel()
@@ -568,7 +552,6 @@ class Gateway:
             self.front_task = self.front = None
             self.front_seq = 0
             self.front_supports_inject = False
-            self.front_supports_instruction_updates = False
             self.mic_ms = 0.0
 
     async def front_loop(self) -> None:
@@ -606,9 +589,6 @@ class Gateway:
                             self.front_supports_inject = bool(
                                 granted.get("supports_text_injection")
                             )
-                            self.front_supports_instruction_updates = bool(
-                                granted.get("supports_instruction_updates")
-                            )
                             await self.broadcast({"type": "front_ready"})
                         elif kind == "response.output_audio.delta":
                             await self.broadcast(
@@ -630,7 +610,6 @@ class Gateway:
             self.front = None
             self.front_seq = 0
             self.front_supports_inject = False
-            self.front_supports_instruction_updates = False
             self.mic_ms = 0.0
             await asyncio.sleep(1)
 
