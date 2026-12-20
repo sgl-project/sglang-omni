@@ -203,6 +203,9 @@ struct SpeechSettings: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             }
+            if model.localSetup != nil {
+                Section { LocalSetupCard(model: model) }  // the Voice screen's card: the same state and action
+            }
             switch model.settings.speech.engine {
             case .local:
                 let readiness = model.localReadiness, wanted = model.settings.speech.localCleanup
@@ -238,7 +241,7 @@ struct SpeechSettings: View {
                 Section {
                     Toggle(L("Only on this iPhone"), isOn: speech.requireOffline)
                 } footer: {
-                    Text(L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version."))
+                    Text(Self.onDeviceFooter(localModels: LocalEngines.available))
                 }
             case .remote:
                 Section {
@@ -514,6 +517,13 @@ extension SpeechSettings {
     }
 
     /// Under the 4B choice: what it does when ready, or why it cannot be chosen now.
+    /// Apple's recognition explained; a build with Voxt's own models offers them in the card above instead of later.
+    static func onDeviceFooter(localModels: Bool) -> String {
+        localModels
+            ? L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead.")
+            : L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version.")
+    }
+
     static func cleanupDetail(_ cleanup: LocalReadiness.Model) -> String {
         cleanup == .ready ? L("Qwen3-4B removes fillers and fixes punctuation, keeping what you said.")
                           : L("Not ready: %@", describe(cleanup))

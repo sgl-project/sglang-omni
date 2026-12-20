@@ -216,6 +216,21 @@ extension LocalEnginesTests {
         for _ in 0..<500 where LocalEngines.loading { try await Task.sleep(nanoseconds: 10_000_000) }
     }
 
+    /// The Speech models page shows the Voice screen's card (localSetup), so with Apple's recognition chosen it offers
+    /// the download, and its footer no longer says Voxt's models come later; a build without them still says so.
+    @MainActor @Test func theSpeechModelsPageOffersTheDownloadTheVoiceScreenDoes() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir); LocalEngines.factory = nil }
+        LocalEngines.factory = fakeLoader(cleanup: nil)
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
+                           saveDelay: .zero, microphoneAllowed: { true })
+        app.attach(makeDownloader(fixture, root: dir.appendingPathComponent("staging")), models: dir.appendingPathComponent("Models"))
+        #expect(app.settings.speech.engine == .onDevice && app.localSetup?.actions == [.prepare])
+        #expect(!SpeechSettings.onDeviceFooter(localModels: LocalEngines.available).contains("later version"))
+        #expect(SpeechSettings.onDeviceFooter(localModels: false).contains("later version"))
+    }
+
     /// Old users keep their choices: a launch neither switches the engine nor continues a download the user left for
     /// another engine (it only offers Resume), nor one whose version Models has; a download the user began goes on.
     @MainActor @Test func aLaunchKeepsTheUsersChoices() async throws {
