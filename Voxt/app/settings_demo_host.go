@@ -172,6 +172,15 @@ func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
 	host.record("setSessionKeys %d %s", slot, keys)
 }
 
+func (host *meetingDemoHost) setTaskKeys(keys string) { host.record("setTaskKeys %s", keys) }
+func (host *meetingDemoHost) chooseTasksFolder()      { host.record("chooseTasksFolder") }
+func (host *meetingDemoHost) setTaskBackup(on bool)   { host.record("setTaskBackup %t", on) }
+func (host *meetingDemoHost) showTaskBackups(versions bool) {
+	host.record("showTaskBackups %t", versions)
+}
+func (host *meetingDemoHost) setTaskAsk(on bool) { host.record("setTaskAsk %t", on) }
+
+func (host *meetingDemoHost) setTasksOn(on bool)    { host.record("setTasksOn %t", on) }
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }
 func (host *meetingDemoHost) setMeetingPowerSaving(on bool) {
 	host.record("setMeetingPowerSaving %t", on)
@@ -218,8 +227,8 @@ func (host *meetingDemoHost) resetSettings()            { host.record("resetSett
 func (host *meetingDemoHost) manageTransfer(in settingsTransferIntent) {
 	host.record("manageTransfer %s", in.Op)
 }
-func (host *meetingDemoHost) exportLibrary() { host.record("exportLibrary") }
-func (host *meetingDemoHost) importLibrary() { host.record("importLibrary") }
+func (host *meetingDemoHost) exportLibrary(withKeys bool) { host.record("exportLibrary %t", withKeys) }
+func (host *meetingDemoHost) importLibrary(withKeys bool) { host.record("importLibrary %t", withKeys) }
 func (host *meetingDemoHost) askErase() {
 	host.settingsStorageUI.resetAsk = "everything"
 	host.settingsStorageUI.resetText = ""

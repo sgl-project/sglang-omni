@@ -1,0 +1,123 @@
+{
+  "name": "settings-tasks-normal",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/tasks",
+    "shown_path": "/settings/tasks",
+    "sections": [
+      {
+        "id": "general",
+        "title": "通用",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "models",
+        "title": "语音识别模型",
+        "english": "Speech models download delete install recognition"
+      },
+      {
+        "id": "language-models",
+        "title": "语言模型",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "permissions",
+        "title": "权限",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "audio",
+        "title": "音频",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "shortcuts",
+        "title": "快捷键",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "tasks",
+        "title": "任务",
+        "english": "Tasks DeepSeek Harness shortcut task folder ask before changing other files permission"
+      },
+      {
+        "id": "appearance",
+        "title": "外观",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "privacy",
+        "title": "隐私",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "存储",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "experimental",
+        "title": "实验功能",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
+        "id": "about",
+        "title": "诊断与关于",
+        "english": "Diagnostics about version bug report"
+      }
+    ],
+    "tasks": {
+      "keys": "已关闭",
+      "key_options": [
+        {
+          "label": "已关闭",
+          "keys": ""
+        },
+        {
+          "label": "右 ⌥",
+          "keys": "RightOption"
+        },
+        {
+          "label": "右 ⌥ ⇧",
+          "keys": "RightOption+Shift"
+        },
+        {
+          "label": "⌃ 右 ⌥",
+          "keys": "Control+RightOption"
+        },
+        {
+          "label": "右 ⌘",
+          "keys": "RightCommand"
+        },
+        {
+          "label": "右 ⇧",
+          "keys": "RightShift"
+        },
+        {
+          "label": "fn",
+          "keys": "Fn"
+        },
+        {
+          "label": "fn ⇧",
+          "keys": "Fn+Shift"
+        },
+        {
+          "label": "fn ⌃",
+          "keys": "Fn+Control"
+        },
+        {
+          "label": "⌥空格",
+          "keys": "Option+Space"
+        },
+        {
+          "label": "⌃⌥空格",
+          "keys": "Control+Option+Space"
+        }
+      ],
+      "problems": null,
+      "folder": "~/Voxt Tasks",
+      "ask": true
+    }
+  }
+}

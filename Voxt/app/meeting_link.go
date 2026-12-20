@@ -399,10 +399,7 @@ func (a *app) meetingCorrect(id string) {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
-		err := a.meetMgr.CorrectTranscript(ctx, id)
-		if err == nil {
-			err = a.meetMgr.GenerateMeetingSummary(ctx, id)
-		}
+		err := a.meetMgr.CorrectAndSummarize(ctx, id)
 		a.post(func() {
 			if err != nil {
 				a.toast(i18n.T("Could not correct the transcript: %v", err))

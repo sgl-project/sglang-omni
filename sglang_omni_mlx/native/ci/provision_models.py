@@ -7,7 +7,9 @@ Every file is checked against the SHA-256 in model_pins.json. A checkpoint
 lands in <data_root>/models/<org>_<name>; a Whisper checkpoint also gets the
 tokenizer files of its openai/whisper-* repo in that directory, where Voxt
 puts them, and Fun-CosyVoice3 gets its S3 speech tokenizer's checkpoint in
-speech_tokenizer/. The corpus comes from provision.py.
+speech_tokenizer/. A GPT-SoVITS model brings the repositories it shares with the
+others, which it finds beside it under their own names. The corpus comes from
+provision.py.
 """
 
 from __future__ import annotations
@@ -34,6 +36,10 @@ class TokenizerSource(FileSource):
 
 class ModelPin(FileSource):
     tokenizer: NotRequired[TokenizerSource]
+    # Its directory under models/; <org>_<name> when absent.
+    directory: NotRequired[str]
+    # The other pinned repositories the checkpoint reads.
+    components: NotRequired[list[str]]
 
 
 def main() -> None:
@@ -47,7 +53,12 @@ def main() -> None:
     pins: dict[str, ModelPin] = json.loads(
         (CI_DIRECTORY / "model_pins.json").read_text()
     )
-    for repo in arguments.model or list(pins):
+    repos = [
+        name
+        for repo in arguments.model or pins
+        for name in (repo, *pins[repo].get("components", []))
+    ]
+    for repo in dict.fromkeys(repos):
         if repo in arguments.exclude_model:
             continue
         else:

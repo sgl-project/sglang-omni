@@ -274,16 +274,21 @@ def start_qwen3_omni_fp8_colocated_router(tmp_path_factory: pytest.TempPathFacto
         CiRouterTopology,
         launch_managed_router,
     )
+    from tests.utils.mps_state import isolated_mps_state_root
 
-    with launch_managed_router(
-        tmp_path_factory=tmp_path_factory,
-        model_path=QWEN3_OMNI_FP8_TEST_MODEL_PATH,
-        model_name=QWEN3_OMNI_MODEL_NAME,
-        worker_extra_args=QWEN3_OMNI_FP8_COLOCATED_VIDEO_ARGS,
-        router_topology=CiRouterTopology.OMNI_TEXT,
-        num_workers=2,
-        num_gpus_per_worker=1,
-    ) as router:
+    with (
+        isolated_mps_state_root() as mps_env,
+        launch_managed_router(
+            tmp_path_factory=tmp_path_factory,
+            model_path=QWEN3_OMNI_FP8_TEST_MODEL_PATH,
+            model_name=QWEN3_OMNI_MODEL_NAME,
+            worker_extra_args=QWEN3_OMNI_FP8_COLOCATED_VIDEO_ARGS,
+            router_topology=CiRouterTopology.OMNI_TEXT,
+            num_workers=2,
+            num_gpus_per_worker=1,
+            worker_env=mps_env,
+        ) as router,
+    ):
         yield router
 
 
@@ -298,18 +303,25 @@ def start_qwen3_omni_bf16_colocated_router(
         CiRouterTopology,
         launch_managed_router,
     )
+    from tests.utils.mps_state import isolated_mps_state_root
 
-    with launch_managed_router(
-        tmp_path_factory=tmp_path_factory,
-        model_path=QWEN3_OMNI_TEST_MODEL_PATH,
-        model_name=QWEN3_OMNI_MODEL_NAME,
-        worker_extra_args=worker_extra_args,
-        router_topology=(
-            CiRouterTopology.OMNI_AUDIO if audio_output else CiRouterTopology.OMNI_TEXT
-        ),
-        num_workers=2,
-        num_gpus_per_worker=1,
-    ) as router:
+    with (
+        isolated_mps_state_root() as mps_env,
+        launch_managed_router(
+            tmp_path_factory=tmp_path_factory,
+            model_path=QWEN3_OMNI_TEST_MODEL_PATH,
+            model_name=QWEN3_OMNI_MODEL_NAME,
+            worker_extra_args=worker_extra_args,
+            router_topology=(
+                CiRouterTopology.OMNI_AUDIO
+                if audio_output
+                else CiRouterTopology.OMNI_TEXT
+            ),
+            num_workers=2,
+            num_gpus_per_worker=1,
+            worker_env=mps_env,
+        ) as router,
+    ):
         yield router
 
 
