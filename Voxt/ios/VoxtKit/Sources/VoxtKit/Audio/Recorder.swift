@@ -316,7 +316,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     private let session: AudioSessionDriver
     private let engine: AudioEngineDriver
-    private let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
+    let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
     private let lock = NSLock()
     private let clock: @Sendable () -> TimeInterval
     private var samples: [Float] = []
@@ -334,6 +334,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private var mixing = false
     /// On the queue: resources acquired in begin() that close() must release.
     private var sessionActive = false
+    /// On the queue: between an interruption's start and end (a call); re-arming then only fails and drops the hold.
+    private var interrupted = false
     private var sessionObservers: [NSObjectProtocol] = []
     private var engineObserver: NSObjectProtocol?
     /// AU2: one line per audio stage failure, notification, rebuild and first frame; metadata only, nil when off.
@@ -378,7 +380,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     }
                     if !self.held {
                         try self.open(mixing: false)
-                    } else if !self.engine.isRunning {
+                    } else if !self.engine.isRunning || !self.sessionActive {
+                        // An interruption (a call) deactivated the session even when the engine still says it runs.
                         // A held background session stays mixable (.mixWithOthers) so re-arming
                         // from the background never triggers OSStatus 560557684.
                         do {
@@ -506,6 +509,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             }
             trace?("mic_rebuild", ["ok": true])
         }
+        interrupted = false
         trace?("mic_started", audioFields().merging(["path": path]) { $1 })
     }
 
@@ -573,7 +577,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     /// On the queue: re-arms a held microphone, or reports it lost.
     private func rearmHeld() {
-        guard held, !lock.withLock({ running }) else { return }
+        guard held, !interrupted, !lock.withLock({ running }) else { return }
         do {
             try rearm(mixing: true)
         } catch {
@@ -625,9 +629,11 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     self.notifyInterrupted()
                     self.queue.async {
                         self.sessionActive = false
+                        self.interrupted = true
                     }
                 } else {
                     self.queue.async {
+                        self.interrupted = false
                         guard self.held, !self.lock.withLock({ self.running }) else { return }
                         if shouldResume {
                             self.rearmHeld()
@@ -641,6 +647,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                 self.notifyInterrupted()
                 self.queue.async {
                     self.sessionActive = false
+                    self.interrupted = false
                     self.rebuildEngineObserver()
                     if self.held && !self.lock.withLock({ self.running }) {
                         self.rearmHeld()
@@ -734,6 +741,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private func close() {
         held = false
         mixing = false
+        interrupted = false
         lock.withLock {
             running = false
             recordingStartedAt = nil

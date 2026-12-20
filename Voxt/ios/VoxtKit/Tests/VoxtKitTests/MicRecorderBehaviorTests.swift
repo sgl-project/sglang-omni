@@ -475,6 +475,48 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         #expect(trace.fields("mic_rebuild").first?["ok"] as? Bool == true)
         recorder.release()
     }
+
+    /// A call deactivates the session; the press after it opens the session again even when the engine still says it runs.
+    @Test func thePressAfterACallReactivatesTheSession() async throws {
+        let session = FakeAudioSessionDriver()
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 0 })
+        try await recorder.hold { _ in }
+        session.postInterruption(began: true, shouldResume: false)
+        #expect(engine.isRunning)
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(session.lock.withLock { session.activeHistory } == [true, true])
+        #expect(engine.lock.withLock { engine.startTapCount } == 2)
+        recorder.cancel()
+        recorder.release()
+    }
+
+    /// During a call re-arming only fails: the hold waits for the call's end instead of being dropped (and the
+    /// keyboard's session ended), so the next press after the call records.
+    @Test func aCallKeepsTheHoldForItsEnd() async throws {
+        let session = FakeAudioSessionDriver()
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 0 })
+        let lost = LockBox(false)
+        try await recorder.hold { _ in lost.set(true) }
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        session.postInterruption(began: true, shouldResume: false)
+        engine.setRunning(false)
+        session.lock.withLock { session.setActiveError = NSError(domain: NSOSStatusErrorDomain, code: 561_017_449) }
+        _ = recorder.stop()  // the recording the call interrupted ends
+        engine.postConfigurationChange()
+        await withCheckedContinuation { done in recorder.queue.async { done.resume() } }
+        #expect(!lost.get())
+
+        session.lock.withLock { session.setActiveError = nil }
+        session.postInterruption(began: false, shouldResume: true)
+        await eventually { engine.isRunning || lost.get() }
+        #expect(engine.isRunning && !lost.get())
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        engine.emit(makeSineBuffer(sampleRate: 48_000, channels: 1, frames: 4800))
+        #expect(!recorder.stop().samples.isEmpty)
+        recorder.release()
+    }
 }
 
 private final class LockBox<T>: @unchecked Sendable {
