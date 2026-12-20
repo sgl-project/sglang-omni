@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.docs_review.agent import MAX_PULL_REQUEST_TEXT_CHARACTERS
 from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.mine import (
     OMITTED_TEXT_TAG,
@@ -19,6 +20,7 @@ from scripts.docs_review.mine import (
 )
 from scripts.docs_review.replay import (
     ReplayCase,
+    build_request,
     freeze_dataset,
     load_cases,
     manifest_path,
@@ -81,7 +83,15 @@ def mine(
 
 
 def inputs_given_to_the_reviewer(tmp_path: Path, cases: list[ReplayCase]) -> list[str]:
-    """Replay the cases and return the exact text each review received."""
+    """Replay the cases and return the prompt of each review.
+
+    The prompt cuts a long text short, while the checks without a model read all of it, so the answer must be absent from the whole request too.
+    """
+    for case in cases:
+        request = build_request(
+            case, tmp_path / "repo", tmp_path / "ledger.sqlite", None, None
+        )
+        assert ANSWER not in request.pull_request_title + request.pull_request_text
     reviewer = ScriptedReviewer([findings_json()] * len(cases))
     run_replay(
         cases,
@@ -207,6 +217,37 @@ def test_the_title_and_description_are_shown_as_they_stood_at_the_cutoff(
     assert first.title == "Refactor the guide"
     assert ANSWER not in shown[0] and "Refactor the guide" in shown[0]
     assert "Fixed everything the review asked for." not in shown[0]
+
+
+def test_a_later_edit_beyond_the_length_of_the_prompt_is_kept_out(
+    tmp_path: Path,
+) -> None:
+    _, head, later_head = mined_repository(tmp_path / "repo")
+    record = pull_record(head, later_head)
+    pull = record["pull"]
+    assert isinstance(pull, dict)
+    long_description = "Background. " * MAX_PULL_REQUEST_TEXT_CHARACTERS
+    pull.update(
+        edits(("2026-11-19T04:33:01Z", long_description)), body=long_description
+    )
+    edited_issue_comment(record)
+    record["comment_histories"] = {
+        "issue-comment": edits(
+            ("2026-11-23T08:30:00Z", ANSWER),
+            ("2026-11-20T00:00:00Z", "Please also check the port."),
+        )
+    }
+
+    first, _ = mine(tmp_path / "repo", record)
+    (prompt,) = inputs_given_to_the_reviewer(tmp_path, [first])
+    request = build_request(
+        first, tmp_path / "repo", tmp_path / "ledger.sqlite", None, None
+    )
+
+    # The comment is past the cut, so the prompt alone could not show a leak.
+    assert "maintainer commented" not in prompt
+    assert "Please also check the port." in request.pull_request_text
+    assert ANSWER not in request.pull_request_text
 
 
 def test_a_description_without_its_history_is_left_out(tmp_path: Path) -> None:

@@ -322,7 +322,13 @@ def add_replay_arguments(replay_parser: argparse.ArgumentParser) -> None:
         type=Path,
         help="JSON list of replay cases pinned to reviewed revisions.",
     )
-    replay_parser.add_argument("--budget-file", type=Path)
+    replay_parser.add_argument(
+        "--budget-file",
+        type=Path,
+        help="Spending limits. The pull request and daily limits apply within each "
+        "case's own ledger, so every case gets the same allowance; nothing caps the "
+        "whole run.",
+    )
     replay_parser.add_argument("--model-file", type=Path)
     replay_parser.add_argument(
         "--judge-model-file",
