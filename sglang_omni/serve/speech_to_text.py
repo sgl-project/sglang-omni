@@ -25,6 +25,7 @@ from sglang_omni.client import (
     GenerateRequest,
     SamplingParams,
 )
+from sglang_omni.scheduling.types import SpecTokensDetailsDict
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import (
     SglExt,
@@ -66,8 +67,13 @@ class SpeechToTextForm:
     max_new_tokens: int | None
     stream: bool
     return_spec_tokens_details: bool
+    return_no_speech_prob: bool
+    return_language_probability: bool
     beam_width: int | None
     beam_search_diversity_rate: float | None
+    beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: str | None = None
 
 
 async def parse_speech_to_text_form(
@@ -81,9 +87,16 @@ async def parse_speech_to_text_form(
     max_new_tokens: int | None = Form(default=None, ge=1),
     stream: bool = Form(default=False),
     return_spec_tokens_details: bool = Form(default=False),
+    return_no_speech_prob: bool = Form(default=False),
+    return_language_probability: bool = Form(default=False),
     # The upper bound is the endpoints' 400, not a form 422.
     beam_width: int | None = Form(default=None, ge=1),
     beam_search_diversity_rate: float | None = Form(default=None, allow_inf_nan=False),
+    # parent or rank; the Whisper request builder validates it.
+    beam_search_diversity_mode: str | None = Form(default=None),
+    beam_search_length_penalty: float | None = Form(default=None, allow_inf_nan=False),
+    # true, false or never; the Whisper request builder validates it.
+    beam_search_early_stopping: str | None = Form(default=None),
 ) -> SpeechToTextForm:
     return SpeechToTextForm(
         file=file,
@@ -96,8 +109,13 @@ async def parse_speech_to_text_form(
         max_new_tokens=max_new_tokens,
         stream=stream,
         return_spec_tokens_details=return_spec_tokens_details,
+        return_no_speech_prob=return_no_speech_prob,
+        return_language_probability=return_language_probability,
         beam_width=beam_width,
         beam_search_diversity_rate=beam_search_diversity_rate,
+        beam_search_diversity_mode=beam_search_diversity_mode,
+        beam_search_length_penalty=beam_search_length_penalty,
+        beam_search_early_stopping=beam_search_early_stopping,
     )
 
 
@@ -166,6 +184,9 @@ def build_speech_to_text_generate_request(
     segment_timestamps: bool = False,
     beam_width: int | None = None,
     beam_search_diversity_rate: float | None = None,
+    beam_search_diversity_mode: str | None = None,
+    beam_search_length_penalty: float | None = None,
+    beam_search_early_stopping: str | bool | None = None,
 ) -> GenerateRequest:
     """Keep endpoint policy out of model-neutral request construction."""
     params: dict[str, str | bool | int | float] = {"task": task}
@@ -192,6 +213,18 @@ def build_speech_to_text_generate_request(
         pass
     if beam_search_diversity_rate is not None:
         params["beam_search_diversity_rate"] = beam_search_diversity_rate
+    else:
+        pass
+    if beam_search_diversity_mode is not None:
+        params["beam_search_diversity_mode"] = beam_search_diversity_mode
+    else:
+        pass
+    if beam_search_length_penalty is not None:
+        params["beam_search_length_penalty"] = beam_search_length_penalty
+    else:
+        pass
+    if beam_search_early_stopping is not None:
+        params["beam_search_early_stopping"] = beam_search_early_stopping
     else:
         pass
     # note (ratish): 0.0 is the transcription API's own default temperature.
@@ -221,6 +254,27 @@ def build_speech_to_text_generate_request(
 build_transcription_generate_request = build_speech_to_text_generate_request
 
 
+def build_language_detection_request(
+    *,
+    audio_bytes: bytes,
+    filename: str | None,
+    content_type: str | None,
+    model: str,
+) -> GenerateRequest:
+    """One greedy decoder step whose output is the spoken language's code."""
+    return build_speech_to_text_generate_request(
+        audio_bytes=audio_bytes,
+        filename=filename,
+        content_type=content_type,
+        model=model,
+        language=None,
+        prompt=None,
+        temperature=None,
+        max_new_tokens=1,
+        detect_language=True,
+    )
+
+
 async def detect_speech_language(
     client: Client,
     *,
@@ -231,16 +285,11 @@ async def detect_speech_language(
     request_id: str,
 ) -> str | None:
     """Identify the spoken language with one greedy decoder step."""
-    gen_req = build_speech_to_text_generate_request(
+    gen_req = build_language_detection_request(
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
         model=model,
-        language=None,
-        prompt=None,
-        temperature=None,
-        max_new_tokens=1,
-        detect_language=True,
     )
     try:
         result = await client.completion(gen_req, request_id=f"{request_id}-lang")
@@ -467,12 +516,11 @@ def assemble_speech_to_text_response(
     raw_text = text
     headers = truncation_headers(finish_reason)
     visible_finish_reason = reported_truncation(finish_reason)
+    text = adapter.postprocess_text(raw_text)
     if normalized_response_format == "text":
-        return PlainTextResponse(raw_text, headers=headers)
+        return PlainTextResponse(text, headers=headers)
     else:
         pass
-
-    text = adapter.postprocess_text(raw_text)
 
     if (
         normalized_response_format in SEGMENT_RESPONSE_FORMATS
@@ -619,20 +667,36 @@ async def speech_to_text_stream(
     adapter: TranscriptionAdapter,
     duration_s: float,
     operation_name: str = "transcription",
+    language: str | None = None,
     return_spec_tokens_details: bool = False,
+    return_no_speech_prob: bool = False,
+    return_language_probability: bool = False,
 ) -> AsyncIterator[str]:
     """Keep terminal event ordering stable for OpenAI-compatible clients."""
     final_text: str | None = None
     finish_reason: str | None = None
-    sglext: SglExt | None = None
+    spec_tokens_details: SpecTokensDetailsDict | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
+    chunk_language: str | None = None
 
     def _event_for(chunk: GenerateChunk) -> str | None:
-        nonlocal final_text, finish_reason, sglext
-        chunk_sglext = build_sglext(
-            return_spec_tokens_details, chunk.spec_tokens_details
-        )
-        if chunk_sglext is not None:
-            sglext = chunk_sglext
+        nonlocal final_text, finish_reason, spec_tokens_details
+        nonlocal no_speech_prob, language_probability, chunk_language
+        if chunk.spec_tokens_details is not None:
+            spec_tokens_details = chunk.spec_tokens_details
+        else:
+            pass
+        if chunk.no_speech_prob is not None:
+            no_speech_prob = chunk.no_speech_prob
+        else:
+            pass
+        if chunk.language_probability is not None:
+            language_probability = chunk.language_probability
+        else:
+            pass
+        if chunk.language is not None:
+            chunk_language = chunk.language
         else:
             pass
         if chunk.finish_reason is not None:
@@ -679,6 +743,19 @@ async def speech_to_text_stream(
     usage = (
         TranscriptionUsage(seconds=math.ceil(duration_s)) if duration_s > 0 else None
     )
+    sglext = build_sglext(
+        return_spec_tokens_details,
+        spec_tokens_details,
+        no_speech_prob=(no_speech_prob if return_no_speech_prob else None),
+        language_probability=(
+            language_probability if return_language_probability else None
+        ),
+        language=(
+            adapter.reported_language(chunk_language or language)
+            if return_language_probability
+            else None
+        ),
+    )
     done_event = TranscriptionTextDoneEvent(
         text=text,
         usage=usage,
@@ -699,7 +776,10 @@ async def create_speech_to_text_streaming_response(
     architectures: list[str] | None,
     operation_name: str = "transcription",
     duration_s: float | None = None,
+    language: str | None = None,
     return_spec_tokens_details: bool = False,
+    return_no_speech_prob: bool = False,
+    return_language_probability: bool = False,
 ) -> Response:
     """Delay headers until backend admission can still return an HTTP error."""
     adapter = resolve_speech_to_text_adapter(architectures)
@@ -737,7 +817,10 @@ async def create_speech_to_text_streaming_response(
             adapter=adapter,
             duration_s=duration_s,
             operation_name=operation_name,
+            language=language,
             return_spec_tokens_details=return_spec_tokens_details,
+            return_no_speech_prob=return_no_speech_prob,
+            return_language_probability=return_language_probability,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Request-Id": request_id},

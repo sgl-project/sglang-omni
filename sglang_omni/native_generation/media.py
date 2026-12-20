@@ -2,8 +2,8 @@
 """Serve the native SGLang media routes of a generation stage from that stage.
 
 A pipeline whose generation stage runs native multimodal_gen lists
-ROUTE_PREFIXES in that stage's ``http_routes``, and the stage's scheduler
-returns a :class:`NativeMediaApp` from ``http_app()``. The routes then run in
+ROUTE_PREFIXES in that stage's http_routes, and the stage's scheduler
+returns a NativeMediaApp from http_app(). The routes then run in
 the generation stage process, which already holds the native runtime, start
 with the stage, and send requests straight to the native scheduler the stage
 owns. The Omni HTTP process relays them (sglang_omni.serve.stage_routes) and
@@ -17,12 +17,13 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
 from starlette.types import Receive, Scope, Send
 
 from sglang_omni.native_generation import ROUTE_PREFIXES
@@ -66,7 +67,7 @@ EXTRA_CONTAINERS = frozenset({"extra_args", "extra_body", "extra_json", "extra_p
 
 
 def claim_native_port(avoid: set[int]) -> int:
-    """A port claimed across processes for this one, outside ``avoid``.
+    """A port claimed across processes for this one, outside avoid.
 
     A port read free and released is not reserved: on a busy host any
     process, outgoing connections included, can take it before native's
@@ -82,7 +83,7 @@ def claim_native_port(avoid: set[int]) -> int:
 
 
 def claim_native_ports(count: int, avoid: set[int]) -> int:
-    """The first of ``count`` consecutive ports claimed for this process.
+    """The first of count consecutive ports claimed for this process.
 
     Claims count up from the bottom of their range, so a run cut short by a
     port another process holds starts again after it. Ports passed over stay
@@ -159,9 +160,9 @@ class NativeMediaApp:
     and stats routes without Omni's admin key, and the action websocket stays
     out. The app reuses the native scheduler client and video job shutdown,
     and starts no native broker, since nothing in Omni sends offline jobs
-    through one. Its lifespan starts the scheduler client and the prompt
-    enhancer before the stage reports ready, so a failure to start fails the
-    stage with its cause.
+    through one. Its lifespan starts the scheduler client, the video cancel
+    publisher and the prompt enhancer before the stage reports ready, so a
+    failure to start fails the stage with its cause.
 
     A request in flight fails with 503 as soon as a native scheduler socket
     closes, which happens when its process exits, because native SGLang before
@@ -221,28 +222,33 @@ class NativeMediaApp:
             async_scheduler_client,
         )
 
-        async_scheduler_client.initialize(self.server_args)
-        watch = enhancer = None
-        # A failure before serving still releases what started.
-        try:
-            watch = asyncio.create_task(self.watch_scheduler())
+        async def stop_watch(watch: asyncio.Task[None]) -> None:
+            watch.cancel()
+            with suppress(asyncio.CancelledError):
+                await watch
+
+        # note (ratish): each release runs even when an earlier one raises, in the reverse of this order.
+        async with AsyncExitStack() as started:
+            async_scheduler_client.initialize(self.server_args)
+            started.callback(async_scheduler_client.close)
+            if self.server_args.cancel_endpoint is not None:
+                video_cancel.start_cancel_publisher(
+                    self.server_args.cancel_endpoint, self.server_args.dp_size
+                )
+                started.callback(video_cancel.stop_cancel_publisher)
+            else:
+                pass
             config = self.server_args.prompt_enhancer_config
-            enhancer = None if config is None else PromptEnhancer.from_file(config)
-            app.state.prompt_enhancer = enhancer
+            if config is not None:
+                enhancer = PromptEnhancer.from_file(config)
+                started.push_async_callback(enhancer.close)
+                app.state.prompt_enhancer = enhancer
+            else:
+                pass
+            started.push_async_callback(shutdown_video_jobs)
+            watch = asyncio.create_task(self.watch_scheduler())
+            started.push_async_callback(stop_watch, watch)
             yield
-        finally:
-            if watch is not None:
-                watch.cancel()
-                with suppress(asyncio.CancelledError):
-                    await watch
-            else:
-                pass
-            await shutdown_video_jobs()
-            if enhancer is not None:
-                await enhancer.close()
-            else:
-                pass
-            async_scheduler_client.close()
 
     async def police_request(self, request: Request) -> None:
         """Apply the server media policy before a native route reads a request.

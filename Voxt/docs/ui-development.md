@@ -56,14 +56,14 @@ The matching logic files build view state and implement actions:
 - `shell_nav_view_state.go`, `shell_notices_view_state.go`, `shell_logs_view_state.go`, `shell_commands_view_state.go`, `shell_announcement_view_state.go`, and `shell_view_state.go` build the shell's display data. The shell's controllers own navigation, the command registry, the notification centre's snapshot, the log's tail, the announcements, and the window's wiring (`shell_controller.go`, `shell_nav_controller.go`, `shell_notices_controller.go`, `shell_logs_controller.go`, `shell_commands_controller.go`, `shell_announcement_controller.go`).
 - `meeting_actions.go`, `history_actions.go`, `updates_actions.go`, `home_actions.go`, `onboarding_actions.go`, `appenhance_actions.go`, `dictionary_actions.go`, `remote_actions.go`, `models_actions.go`, `feature_actions.go`, `try_actions.go`, `settings_actions.go`, `settings_dialog_actions.go`, `settings_about_actions.go`, `permissions.go`, and `shell_actions.go` define user intents. `app` implements every intent in production. `meetingDemoHost` records them in the demo.
 
-Keep dimensions, colors, and widget choices in the view files. Run `go tool mygo vet .` and `go test ./internal/archtest` after moving code.
+Keep dimensions, colors, and widget choices in the view files. Run `go tool mygo vet ./app` and `go test ./internal/archtest` after moving code.
 
 ## Add or change fixture data
 
 Do not edit fixture JSON by hand. Change the production builder and its scenario in `meeting_fixture_scenarios_test.go`, `history_fixture_scenarios_test.go`, `session_fixture_scenarios_test.go`, `updates_fixture_scenarios_test.go`, `home_fixture_scenarios_test.go`, `onboarding_fixture_scenarios_test.go`, `appenhance_fixture_scenarios_test.go`, `dictionary_fixture_scenarios_test.go`, `remote_fixture_scenarios_test.go`, `models_fixture_scenarios_test.go`, `feature_fixture_scenarios_test.go`, `settings_fixture_scenarios_test.go`, or `shell_fixture_test.go`, then regenerate both languages:
 
 ```sh
-VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' .
+VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' ./app
 ```
 
 `TestMeetingViewStateGolden` builds every fixture through the production view-state builders. `TestMeetingFixtureCoverage`, `TestHistoryFixtureCoverage`, and `TestSessionFixtureCoverage` derive required states and problem codes from the domain declarations. `TestUpdatesFixtureCoverage` enumerates the updates display and release-check error branches, `TestHomeFixtureCoverage` checks home usage, empty and history-off states, and shortcut triggers, `TestOnboardingFixtureCoverage` enumerates the onboarding steps, permission states, and shortcut presets, `TestAppEnhancementFixtureCoverage` enumerates the app enhancement match sources, `TestDictionaryFixtureCoverage` derives the dictionary suggestion sources and checks the scan stages, `TestRemoteFixtureCoverage` enumerates the remote missing and problem codes, generation choices, and model waits, `TestModelsFixtureCoverage` enumerates the model kinds, runtimes, download errors, and keep-loaded choices, `TestFeatureFixtureCoverage` enumerates the feature and shortcut problem codes, `TestSettingsFixtureCoverage` checks the settings sections, permission states, sound sources, and capture modes, and `TestShellFixtureCoverage` checks the shell's fixture kinds, notice severities, and log levels and derives the helper failure reasons. These tests fail when a fixture is missing.
@@ -86,14 +86,14 @@ Use a short kind such as `note` for the new page. Keep the view in a `*_page.go`
 
 `TestFileSizes` limits production files to 600 lines and test files to 800. If the integration would cross either limit, split the demo code by topic into `<area>_demo.go` or `<area>_demo_test.go` before adding it.
 
-Run `go test ./internal/archtest` to check the new view's imports and `go test -run '^(TestMeeting(ViewStateGolden|FixtureCoverage)|TestHistoryFixtureCoverage|TestSessionFixtureCoverage|TestUpdatesFixtureCoverage|TestHomeFixtureCoverage|TestOnboardingFixtureCoverage|TestAppEnhancementFixtureCoverage|TestDictionaryFixtureCoverage|TestRemoteFixtureCoverage|TestModelsFixtureCoverage|TestFeatureFixtureCoverage|TestSettingsFixtureCoverage|TestShellFixtureCoverage)$' .` to check existing fixture coverage. Add the new area's own golden, rendering, and action tests beside those suites.
+Run `go test ./internal/archtest` to check the new view's imports and `go test -run '^(TestMeeting(ViewStateGolden|FixtureCoverage)|TestHistoryFixtureCoverage|TestSessionFixtureCoverage|TestUpdatesFixtureCoverage|TestHomeFixtureCoverage|TestOnboardingFixtureCoverage|TestAppEnhancementFixtureCoverage|TestDictionaryFixtureCoverage|TestRemoteFixtureCoverage|TestModelsFixtureCoverage|TestFeatureFixtureCoverage|TestSettingsFixtureCoverage|TestShellFixtureCoverage)$' ./app` to check existing fixture coverage. Add the new area's own golden, rendering, and action tests beside those suites.
 
 ## Render screenshots and check actions
 
 Render every fixture in both languages:
 
 ```sh
-VOXTNEW_DEMO_SHOTS=/tmp/voxt-meeting-demo go test -count=1 -run '^TestMeetingDemoScreenshots$' .
+VOXTNEW_DEMO_SHOTS=/tmp/voxt-meeting-demo go test -count=1 -run '^TestMeetingDemoScreenshots$' ./app
 ```
 
 The test writes one PNG per fixture as `<locale>-<scenario>.png` and checks each fixture's expected text and non-empty frame.
@@ -101,8 +101,8 @@ The test writes one PNG per fixture as `<locale>-<scenario>.png` and checks each
 Check fixture switching and control-to-action wiring:
 
 ```sh
-go test -count=1 -run '^Test(MeetingDemo(ActionControls|SwitchesFixtures)|HistoryDemoActionControls|SessionDemo.*|SessionOverlayDemoMatchesProduction|UpdatesDemoActionControls|HomeDemoActionControls|OnboardingDemo|AppEnhancementDemoActionControls|DictionaryDemoActionControls|RemoteDemoActionControls|ModelsDemo|FeatureDemoActionControls|SettingsDemoActionControls|ShellDemoActionControls)$' .
-go test -tags=meetingdemo -count=1 -run '^Test(Meeting|History|Session|Updates|Home|Onboarding|AppEnhancement|Dictionary|Remote|Models|Feature|Settings|Shell)(Demo|OverlayDemoMatchesProduction)' .
+go test -count=1 -run '^Test(MeetingDemo(ActionControls|SwitchesFixtures)|HistoryDemoActionControls|SessionDemo.*|SessionOverlayDemoMatchesProduction|UpdatesDemoActionControls|HomeDemoActionControls|OnboardingDemo|AppEnhancementDemoActionControls|DictionaryDemoActionControls|RemoteDemoActionControls|ModelsDemo|FeatureDemoActionControls|SettingsDemoActionControls|ShellDemoActionControls)$' ./app
+go test -tags=meetingdemo -count=1 -run '^Test(Meeting|History|Session|Updates|Home|Onboarding|AppEnhancement|Dictionary|Remote|Models|Feature|Settings|Shell)(Demo|OverlayDemoMatchesProduction)' ./app
 ```
 
 The first command clicks the action-bearing meeting, history, session-overlay, updates, home, onboarding, app enhancement, dictionary, remote, models, feature, settings, and shell controls covered by these demo suites and the local cancellation controls, then compares the exact recorded calls. It covers menus, confirmation dialogs, playback, search, settings, exports, cleanup, Privacy access, pill controls, answer-card controls, update preferences, the release dialog, activity paging, permissions, model choices, onboarding tries, rule editors, browser lists, dictionary terms, notes, provider cards, service dialogs, the LLM debug view, model downloads, deletion, Network, keep-loaded choices, shortcut editing, model selection, prompt controls, Try sessions, the settings sections, recorder states, and storage and diagnostics controls, and the shell's navigation, notice cards, log filtering and copy-all, command palette, shortcut sheet, and announcement dialog. It also compares production rendering with JSON fixtures. The second command compiles the enabled demo entry point.

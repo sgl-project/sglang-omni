@@ -372,7 +372,7 @@ class Zonos2ModelRunner(ModelRunner):
     def break_frame_loops(self, logits, row_t, run: int = 8):
         # Loop-collapse guard (vectorized over the on-device history ring): mask
         # the primary-codebook token where a request's full 9-codebook frame has
-        # repeated identically for `run` steps -- a degenerate loop the windowed
+        # repeated identically for run steps -- a degenerate loop the windowed
         # rep-penalty misses (validated WER/CER-neutral). Byte-exact to the scalar.
         pool = self.model.decode_state_pool
         ring = pool.rep_hist[row_t]  # [B, ring, n]

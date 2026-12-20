@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/speech_service.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -9,6 +11,7 @@
 #include <memory>
 #include <random>
 #include <stdexcept>
+#include <system_error>
 #include <typeinfo>
 
 #include "civetweb.h"
@@ -75,6 +78,36 @@ void LogFailure(std::exception_ptr error) {
   }
 }
 
+// body's field, or nullptr when it is missing or null; unlike FieldOr, it
+// does not copy a large value such as inline audio.
+const Json *FieldPointer(const Json &object, const char *name) {
+  const auto found = object.find(name);
+  return found == object.end() || found->is_null() ? nullptr : &*found;
+}
+
+// A text field stripped, or nothing when it is missing, null or blank.
+std::optional<std::string> OptionalText(const Json &object, const char *name,
+                                        const std::string &label,
+                                        size_t max_characters) {
+  const Json value = FieldOr(object, name, Json());
+  if (value.is_null()) {
+    return std::nullopt;
+  } else if (!value.is_string()) {
+    throw std::invalid_argument(label + " must be a string");
+  } else {
+  }
+  const std::string stripped =
+      omni_common::StripUnicodeWhitespace(value.get<std::string>());
+  if (omni_common::CodePointCount(stripped) > max_characters) {
+    throw std::invalid_argument(label + " must be at most " +
+                                std::to_string(max_characters) + " characters");
+  } else if (stripped.empty()) {
+    return std::nullopt;
+  } else {
+    return stripped;
+  }
+}
+
 } // namespace
 
 Json FieldOr(const Json &body, const char *name, Json fallback) {
@@ -106,6 +139,113 @@ std::optional<std::string> ParseModel(const Json &body) {
   } else {
     return std::nullopt;
   }
+}
+
+std::string ParseInput(const Json &body, size_t max_characters) {
+  const Json input = FieldOr(body, "input", Json());
+  if (!input.is_string() ||
+      omni_common::StripUnicodeWhitespace(input.get<std::string>()).empty()) {
+    throw std::invalid_argument("input must be a non-empty string");
+  } else if (omni_common::CodePointCount(input.get<std::string>()) >
+             max_characters) {
+    throw std::invalid_argument("input must be at most " +
+                                std::to_string(max_characters) + " characters");
+  } else {
+    return input.get<std::string>();
+  }
+}
+
+void RequireDefaultVoice(const Json &body) {
+  // Note (Minyi Tang): as CUDA's AliasChoices("voice", "speaker"), voice
+  // wins whenever it is given, even as null.
+  const Json voice = PresentFieldOr(
+      body, "voice", PresentFieldOr(body, "speaker", Json("default")));
+  if (!voice.is_string()) {
+    throw std::invalid_argument("voice must be a string");
+  } else if (voice != "" && voice != "default") {
+    throw std::invalid_argument("Unknown voice '" + voice.get<std::string>() +
+                                "'. Supported voices: default");
+  } else {
+  }
+}
+
+float NumberField(const Json &body, const char *name, float fallback,
+                  double low, double high, const std::string &range) {
+  const Json value = FieldOr(body, name, Json(fallback));
+  // Note (Jiaxin Deng): checked as the float it is used as, which a large
+  // double overflows to infinity.
+  if (!value.is_number() || !std::isfinite(value.get<float>()) ||
+      value.get<double>() < low || value.get<double>() > high) {
+    throw std::invalid_argument(std::string(name) + " must be a number " +
+                                range);
+  } else {
+  }
+  return value.get<float>();
+}
+
+// Note (Jiaxin Deng): the CUDA server's fields: ref_audio with ref_text, or
+// one references item, whose audio_path, ref_audio, audio or data holds the
+// audio and whose text is its transcript, else ref_text.
+RequestReference ParseReference(const Json &body, const std::string &model,
+                                size_t max_text_characters) {
+  const Json *references = FieldPointer(body, "references");
+  const Json *ref_audio = FieldPointer(body, "ref_audio");
+  if (references != nullptr && !references->is_array()) {
+    throw std::invalid_argument("references must be a list");
+  } else if (ref_audio != nullptr && !ref_audio->is_string()) {
+    throw std::invalid_argument("ref_audio must be a string");
+  } else if (references != nullptr && references->size() > 1) {
+    throw std::invalid_argument(model + " accepts exactly one reference");
+  } else {
+  }
+  const bool has_ref_audio = ref_audio != nullptr &&
+                             !ref_audio->get_ref<const std::string &>().empty();
+  const bool has_references = references != nullptr && !references->empty();
+  const std::optional<std::string> ref_text =
+      OptionalText(body, "ref_text", "ref_text", max_text_characters);
+  if (has_references && has_ref_audio) {
+    throw std::invalid_argument("give references or ref_audio, not both");
+  } else if (!has_references) {
+    return {has_ref_audio ? std::optional<ReferenceSource>(ReferenceSource{
+                                &ref_audio->get_ref<const std::string &>()})
+                          : std::nullopt,
+            ref_text};
+  } else {
+  }
+  const Json &reference = references->front();
+  if (!reference.is_object()) {
+    throw std::invalid_argument(model + " references must be objects");
+  } else if (FieldPointer(reference, "vq_codes") != nullptr) {
+    throw std::invalid_argument(
+        model + " does not take vq_codes; give reference audio");
+  } else {
+  }
+  const std::optional<std::string> reference_text = OptionalText(
+      reference, "text", "references[0].text", max_text_characters);
+  const std::optional<std::string> text =
+      reference_text.has_value() ? reference_text : ref_text;
+  for (const char *field : {"audio_path", "ref_audio", "audio"}) {
+    const Json *source = FieldPointer(reference, field);
+    if (source != nullptr && !source->is_string()) {
+      throw std::invalid_argument(std::string("references[0].") + field +
+                                  " must be a string");
+    } else if (source != nullptr &&
+               !source->get_ref<const std::string &>().empty()) {
+      return {ReferenceSource{&source->get_ref<const std::string &>()}, text};
+    } else {
+    }
+  }
+  const Json *data = FieldPointer(reference, "data");
+  const Json media_type = FieldOr(reference, "media_type", Json("audio/wav"));
+  if (data == nullptr || !data->is_string()) {
+    throw std::invalid_argument("references[0] has no audio");
+  } else if (!media_type.is_string() ||
+             (media_type != "audio/wav" && media_type != "audio/x-wav" &&
+              media_type != "audio/wave")) {
+    throw std::invalid_argument("reference audio must be a WAV file");
+  } else {
+  }
+  return {ReferenceSource{&data->get_ref<const std::string &>(), true}, text};
 }
 
 SpeechJob ParseCommonFields(const Json &body) {
@@ -524,6 +664,20 @@ void AddSpeechFlags(asr_service::ServedKind &kind,
   kind.load = [settings, load](const std::filesystem::path &model_directory) {
     return load(model_directory, settings->max_queued_requests,
                 settings->request_timeout_seconds);
+  };
+}
+
+void AddLocalMediaFlag(
+    asr_service::ServedKind &kind,
+    std::optional<std::filesystem::path> &allowed_directory) {
+  kind.flags["--allowed-local-media-path"] = [&allowed_directory](
+                                                 const std::string &value) {
+    std::error_code error;
+    allowed_directory = std::filesystem::canonical(value, error);
+    if (error || !std::filesystem::is_directory(*allowed_directory)) {
+      throw std::logic_error("--allowed-local-media-path must be a directory");
+    } else {
+    }
   };
 }
 

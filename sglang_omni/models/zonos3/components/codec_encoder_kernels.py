@@ -87,6 +87,7 @@ def biased_snake_kernel(
     else:
         pass
     alpha = tl.load(alpha_pointer + channels)
+    # note (zhaochenyang20): The shared SnakeBeta has a single rounding switch for the sums and the sine. This kernel needs bfloat16 sums and a float32 sine.
     inverse_alpha = libdevice.div_rn(1.0, libdevice.add_rn(alpha, EPSILON))
     sine = libdevice.sin(libdevice.mul_rn(alpha, samples))
     activated = libdevice.add_rn(

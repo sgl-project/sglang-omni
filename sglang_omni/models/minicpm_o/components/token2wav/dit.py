@@ -90,11 +90,39 @@ class Attention(torch.nn.Module):
         self.to_q = nn.Linear(dim, self.inner_dim, bias=qkv_bias)
         self.to_k = nn.Linear(dim, self.inner_dim, bias=qkv_bias)
         self.to_v = nn.Linear(dim, self.inner_dim, bias=qkv_bias)
+        self.register_buffer("fused_qkv_weight", None, persistent=False)
+        self.register_buffer("fused_qkv_bias", None, persistent=False)
         self.q_norm = norm_layer(self.head_dim) if qk_norm else nn.Identity()
         self.k_norm = norm_layer(self.head_dim) if qk_norm else nn.Identity()
         self.attn_drop = nn.Dropout(attn_drop)
         self.proj_drop = nn.Dropout(proj_drop)
         self.proj = nn.Linear(self.inner_dim, dim)
+
+    @torch.inference_mode(False)
+    def enable_fused_qkv(self) -> None:
+        """Pack projections on their final device and share the backing storage."""
+        if self.fused_qkv_weight is not None:
+            return
+        else:
+            pass
+        projections = (self.to_q, self.to_k, self.to_v)
+        self.fused_qkv_weight = torch.cat(
+            [projection.weight.detach() for projection in projections], dim=0
+        )
+        for projection, weight in zip(
+            projections, self.fused_qkv_weight.split(self.inner_dim), strict=True
+        ):
+            projection.weight = nn.Parameter(weight, requires_grad=False)
+        if self.to_q.bias is not None:
+            self.fused_qkv_bias = torch.cat(
+                [projection.bias.detach() for projection in projections], dim=0
+            )
+            for projection, bias in zip(
+                projections, self.fused_qkv_bias.split(self.inner_dim), strict=True
+            ):
+                projection.bias = nn.Parameter(bias, requires_grad=False)
+        else:
+            pass
 
     def to_heads(self, ts: torch.Tensor) -> torch.Tensor:
         b, t, c = ts.shape
@@ -111,9 +139,16 @@ class Attention(torch.nn.Module):
     ) -> tuple[torch.Tensor, AttentionState | None]:
         """A window holds keys and values over [new frames, history] with the history already written; the new keys and values are written into its leading frames in place."""
         b, t, c = x.shape
-        q = self.to_q(x)
-        k = self.to_k(x)
-        v = self.to_v(x)
+        if self.fused_qkv_weight is not None and (
+            window is not None or state is not None
+        ):
+            q, k, v = F.linear(x, self.fused_qkv_weight, self.fused_qkv_bias).split(
+                self.inner_dim, dim=-1
+            )
+        else:
+            q = self.to_q(x)
+            k = self.to_k(x)
+            v = self.to_v(x)
         q = self.to_heads(q)
         k = self.to_heads(k)
         v = self.to_heads(v)
@@ -191,21 +226,21 @@ class TimestepEmbedder(nn.Module):
         self.scale = 1000
         half = frequency_embedding_size // 2
         # note (MayDomine): autocast timesteps can remain FP32 with FP16 weights.
+        # note (goldenfox2025): key by (device, dtype) so mixed-dtype calls never overwrite a tensor captured by CUDA graphs.
         self.frequencies = torch.exp(
             -math.log(TIMESTEP_MAX_PERIOD) * torch.arange(half) / half
         )
-        self.frequency_cache: torch.Tensor | None = None
+        self.frequency_cache: dict[tuple[torch.device, torch.dtype], torch.Tensor] = {}
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
-        if (
-            self.frequency_cache is None
-            or self.frequency_cache.device != t.device
-            or self.frequency_cache.dtype != t.dtype
-        ):
-            self.frequency_cache = self.frequencies.to(t)
+        cache_key = (t.device, t.dtype)
+        frequencies = self.frequency_cache.get(cache_key)
+        if frequencies is None:
+            frequencies = self.frequencies.to(t)
+            self.frequency_cache[cache_key] = frequencies
         else:
             pass
-        angles = (t * self.scale)[:, None] * self.frequency_cache[None]
+        angles = (t * self.scale)[:, None] * frequencies[None]
         embedding = torch.cat([torch.cos(angles), torch.sin(angles)], dim=-1)
         if self.frequency_embedding_size % 2:
             embedding = torch.cat(

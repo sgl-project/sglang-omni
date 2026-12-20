@@ -747,19 +747,3 @@ func TestEarlyCleanupCancelledBeforeDeadlineCannotDeliver(t *testing.T) {
 		}
 	}
 }
-
-type sequencedCleanupFile struct {
-	mu    sync.Mutex
-	texts []string
-	calls int
-}
-
-func (provider *sequencedCleanupFile) Caps() asr.Caps { return asr.Caps{File: true} }
-
-func (provider *sequencedCleanupFile) Transcribe(context.Context, asr.FileRequest) (asr.Result, error) {
-	provider.mu.Lock()
-	defer provider.mu.Unlock()
-	text := provider.texts[min(provider.calls, len(provider.texts)-1)]
-	provider.calls++
-	return asr.Result{Text: text, Model: "sequenced"}, nil
-}

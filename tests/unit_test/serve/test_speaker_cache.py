@@ -8,6 +8,7 @@ import weakref
 import numpy as np
 
 from sglang_omni.scheduling.speaker_cache import SpeakerArtifactCache, SpeakerCacheKey
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 
 def test_speaker_cache_tracks_hits_misses_and_voice_invalidation() -> None:
@@ -37,7 +38,9 @@ def test_speaker_cache_tracks_hits_misses_and_voice_invalidation() -> None:
 
 
 def test_speaker_cache_evicts_oldest_entry_under_memory_pressure() -> None:
-    cache = SpeakerArtifactCache(max_bytes=64)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        cache = SpeakerArtifactCache(max_bytes=64)
     first = SpeakerCacheKey("higgs", "a", 1, "embedding")
     second = SpeakerCacheKey("higgs", "b", 1, "embedding")
 
@@ -47,6 +50,15 @@ def test_speaker_cache_evicts_oldest_entry_under_memory_pressure() -> None:
     assert cache.get(first) is None
     assert cache.get(second) is not None
     assert cache.stats()["eviction_count"] == 1
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": 1,
+        "misses": 1,
+        "merged": None,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": 48,
+    }
 
 
 def test_speaker_cache_does_not_retain_numpy_view_backing_buffer() -> None:

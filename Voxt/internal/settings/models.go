@@ -34,6 +34,9 @@ type Models struct {
 	// feature, once, including an external API chosen for another feature.
 	// Translate's own fallback model goes first.
 	LLMSwitch bool `json:"llmSwitch,omitempty"`
+	// LLMOrder is the order, by model id, in which LLMSwitch tries the
+	// other language models; models not in it follow, in the page's order.
+	LLMOrder []string `json:"llmOrder,omitempty"`
 	// Faster is each speech model's Faster transcription switch (its id:
 	// on): whether its server verifies the model's speculative draft. A
 	// model the user never switched is on while its draft is installed,

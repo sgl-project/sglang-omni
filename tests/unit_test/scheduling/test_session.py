@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Session value validation and stage state ownership without worker processes."""
 
+import json
 import queue
 import threading
 from array import array
 from collections import deque
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Literal
 from unittest.mock import Mock
@@ -13,17 +15,31 @@ from unittest.mock import Mock
 import msgpack
 import pytest
 import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
-from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
+from sglang.srt.managers.schedule_batch import (
+    FINISH_ABORT,
+    FINISH_LENGTH,
+    Req,
+    ReqKvInfo,
+)
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+)
+from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
+from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import Session
 from sglang.srt.session.streaming_session import SessionSlot, StreamingSession
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.admission import ContextExhaustedError, QueueFullError
+from sglang_omni.profiler.event_recorder import get_recorder
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     MSGPACK_BIN32_HEADER_GROWTH,
@@ -60,6 +76,7 @@ from tests.unit_test.fixtures.session_pipeline import (
     compute_registered,
     operation_metadata,
 )
+from tests.unit_test.fixtures.tiny_speculative_session import run_tiny_engine
 
 
 @dataclass
@@ -673,6 +690,7 @@ def test_context_exhaustion_releases_append_unit() -> None:
     bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
     bridge.units_by_request_id[request_id] = unit
     bridge.create_session_request = Mock()
+    bridge.check_session_capacity = Mock(return_value=None)
     scheduler.session_bridge = bridge
 
     OmniScheduler.enqueue_built_request(
@@ -691,46 +709,10 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.session_controller.get.return_value.abort_req.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    ("input_length", "requested_new_tokens", "expected_new_tokens"),
-    [
-        (7700, 2048, 474),
-        (8173, 2048, 1),
-        (8174, 2048, None),
-    ],
-)
-def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
-    monkeypatch: pytest.MonkeyPatch,
-    input_length: int,
-    requested_new_tokens: int,
-    expected_new_tokens: int | None,
-) -> None:
-    """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
-    monkeypatch.setattr(
-        omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
-    )
-    request_id = "append-spec"
-    identity = SessionIdentity("session-spec")
-    sampling_params = SamplingParams(
-        temperature=0.0,
-        max_new_tokens=requested_new_tokens,
-        min_new_tokens=0,
-    )
-    request = Req(
-        rid=request_id,
-        origin_input_text="",
-        origin_input_ids=[1] * input_length,
-        sampling_params=sampling_params,
-        vocab_size=128,
-    )
-    request.tokenizer = None
-    unit = SessionUnit(
-        request_id=request_id,
-        session_identity=identity,
-        stages=("thinker",),
-        chunk=TimedChunk("audio", 0, 1000, 0, b""),
-        session_request=request,
-    )
+def speculative_admission_scheduler(
+    enable_plain_fallback: bool = False,
+) -> OmniScheduler[SGLangARRequestData]:
+    """An AR scheduler with a DFlash draft and an 8191-token request limit."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_overlap = False
     scheduler.scheduler_thread_id = None
@@ -749,11 +731,10 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.backlogged_request_build_payloads = deque()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.running_batch = SimpleNamespace(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.chunked_req = None
     scheduler._pending_chunked_abort_req = (
         None  # noqa: leading-underscore  # upstream scheduler contract
     )
@@ -777,7 +758,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     scheduler.model_config = SimpleNamespace(context_len=8192, vocab_size=128)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
-    scheduler.enable_plain_fallback = False
+    scheduler.enable_plain_fallback = enable_plain_fallback
     scheduler.model_runner = SimpleNamespace(
         speculative_verifies_repetition_penalty=False,
         speculative_ignores_request_seed=False,
@@ -787,10 +768,57 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         16384, torch.float32, "cpu", kv_pool, False
     )
     scheduler.req_to_token_pool = SimpleNamespace(free_slots=[0, 1, 2, 3])
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
     scheduler.tree_cache = SimpleNamespace(
-        session_records=lambda: {}, evictable_size=lambda: 0
+        session_records=lambda: {},
+        evictable_size=lambda: 0,
+        supports_prefix_sharing=lambda: True,
+        window_checkpoint_interval=lambda: 0,
     )
     scheduler.session_controller = Mock()
+    scheduler.session_bridge = None
+    return scheduler
+
+
+@pytest.mark.parametrize(
+    ("input_length", "requested_new_tokens", "expected_new_tokens"),
+    [
+        (7700, 2048, 476),
+        (8173, 2048, 3),
+        (8174, 2048, None),
+    ],
+)
+def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
+    monkeypatch: pytest.MonkeyPatch,
+    input_length: int,
+    requested_new_tokens: int,
+    expected_new_tokens: int | None,
+) -> None:
+    """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    request_id = "append-spec"
+    identity = SessionIdentity("session-spec")
+    sampling_params = SamplingParams(
+        temperature=0.0,
+        max_new_tokens=requested_new_tokens,
+        min_new_tokens=0,
+    )
+    request = Req(
+        rid=request_id,
+        origin_input_text="",
+        origin_input_ids=[1] * input_length,
+        sampling_params=sampling_params,
+        vocab_size=128,
+    )
+    request.tokenizer = None
+    unit = SessionUnit(
+        request_id=request_id,
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+        session_request=request,
+    )
+    scheduler = speculative_admission_scheduler()
     bridge = ARSessionBridge(scheduler, Mock(), speculative_reserve_tokens=16)
     bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
     bridge.units_by_request_id[request_id] = unit
@@ -802,12 +830,13 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         enforce_request_limits=True,
         max_new_tokens=requested_new_tokens,
     )
-    OmniScheduler.enqueue_built_request(
-        scheduler,
-        StagePayload(request_id, OmniRequest(None), {}),
-        False,
-        req_data,
-    )
+    with get_context().override_server_args():
+        OmniScheduler.enqueue_built_request(
+            scheduler,
+            StagePayload(request_id, OmniRequest(None), {}),
+            False,
+            req_data,
+        )
 
     if expected_new_tokens is None:
         assert not scheduler.waiting_queue
@@ -821,10 +850,56 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         scheduler.session_controller.get.return_value.abort_req.assert_called_once()
     else:
         assert scheduler.outbox.empty()
-        assert scheduler.waiting_queue == [request]
+        assert list(scheduler.waiting_queue) == [request]
         assert request.sampling_params.max_new_tokens == expected_new_tokens
         assert req_data.max_new_tokens == expected_new_tokens
         assert unit.is_enqueued is True
+
+
+@pytest.mark.parametrize(
+    ("enable_plain_fallback", "input_length", "expected_new_tokens"),
+    [(False, 7700, 476), (True, 7700, 492), (False, 8174, None)],
+)
+def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+    enable_plain_fallback: bool,
+    input_length: int,
+    expected_new_tokens: int | None,
+) -> None:
+    """A request outside a session gets a budget that leaves the draft reserve, unless plain fallback takes it."""
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    scheduler = speculative_admission_scheduler(enable_plain_fallback)
+    request = Req(
+        rid="spec-request",
+        origin_input_text="",
+        origin_input_ids=[1] * input_length,
+        sampling_params=SamplingParams(
+            temperature=0.0, max_new_tokens=1_000_000, min_new_tokens=0
+        ),
+        vocab_size=128,
+    )
+    request.tokenizer = None
+    req_data = SGLangARRequestData(
+        req=request, enforce_request_limits=True, max_new_tokens=1_000_000
+    )
+
+    with get_context().override_server_args():
+        OmniScheduler.enqueue_built_request(
+            scheduler,
+            StagePayload("spec-request", OmniRequest(None), {}),
+            False,
+            req_data,
+        )
+
+    if expected_new_tokens is None:
+        assert not scheduler.waiting_queue
+        output = scheduler.outbox.get_nowait()
+        assert output.type == "error"
+        assert "exceeds the maximum allowed length (8173 tokens)" in str(output.data)
+    else:
+        assert scheduler.outbox.empty()
+        assert list(scheduler.waiting_queue) == [request]
+        assert request.sampling_params.max_new_tokens == expected_new_tokens
 
 
 def test_an_ar_stage_holds_the_read_takes_a_control_and_answers_the_read_at_close():
@@ -922,7 +997,7 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     scheduler.model_config.vocab_size = 100
     native = scheduler.session_controller.get.return_value
     native.session_id = identity.id
-    native.req_nodes = {}
+    native.turns = {}
     native.abort_req.side_effect = lambda: order.append("native")
     native_request = Mock(origin_input_ids=[10, 20, 30], to_finish=None)
     native.create_req.return_value = native_request
@@ -946,6 +1021,200 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     adapter.on_abort.assert_called_once_with(identity, unit)
     assert order == ["model", "native"]
     assert bridge.sessions[identity.id].unit is None
+
+
+def test_a_session_history_at_its_capacity_fills_the_request_row_exactly() -> None:
+    """A session cuts its history two tokens before the request size check requires."""
+    identity = SessionIdentity("native")
+    adapter = ARSessionAdapter()
+    adapter.bind_request = Mock()
+    adapter.plan_history_cut = Mock(return_value=None)
+    scheduler = Mock(max_req_len=100)
+    scheduler.model_config.vocab_size = 100
+    native = scheduler.session_controller.get.return_value
+    native.session_id = identity.id
+    native.turns = {}
+    native.create_req.return_value = Mock(origin_input_ids=[10, 20, 30], to_finish=None)
+    bridge = ARSessionBridge(scheduler, adapter)
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
+    payload = StagePayload("unit", OmniRequest(None), {})
+    bridge.accept(
+        payload,
+        SessionOperation(
+            "append", identity, ("thinker",), TimedChunk("text", 0, 0, 0, {})
+        ),
+    )
+    request = Req("unit", "", [30], SamplingParams(max_new_tokens=4), vocab_size=100)
+    request.tokenizer = Mock()
+    bridge.create_session_request(payload, SGLangARRequestData(req=request))
+    history_capacity = adapter.plan_history_cut.call_args.args[3]
+
+    size_check = SimpleNamespace(
+        draft_worker=None,
+        max_req_len=100,
+        max_total_num_tokens=1024,
+        page_size=1,
+        token_to_kv_pool_allocator=None,
+        model_config=SimpleNamespace(context_len=128),
+    )
+    with get_context().override_server_args():
+        errors = [
+            OmniScheduler.request_kv_capacity_error(
+                size_check,
+                Req(
+                    "joined",
+                    "",
+                    [0] * (history_length + 1),
+                    SamplingParams(max_new_tokens=4),
+                    vocab_size=100,
+                ),
+            )
+            for history_length in (history_capacity, history_capacity + 1)
+        ]
+    assert errors[0] is None
+    assert errors[1] is not None
+
+
+def test_session_kv_snapshot_reports_the_window_cursor_of_a_sliding_window_session(
+    tmp_path: Path,
+) -> None:
+    """A completed unit's KV snapshot on a sliding-window session reports the window eviction cursor the session record holds, not 0."""
+    identity = SessionIdentity("sliding-window")
+    kv_pool = SWAKVPool(
+        size=64,
+        size_swa=32,
+        page_size=1,
+        dtype=torch.float32,
+        head_num=1,
+        head_dim=4,
+        swa_attention_layer_ids=[0],
+        full_attention_layer_ids=[1],
+        device="cpu",
+    )
+    allocator = SWATokenToKVPoolAllocator(
+        size=64,
+        size_swa=32,
+        page_size=1,
+        dtype=torch.float32,
+        device="cpu",
+        kvcache=kv_pool,
+        need_sort=False,
+    )
+    record = ReqKvInfo(req_pool_idx=0, kv_committed_len=20, kv_allocated_len=20)
+    record.set_evicted_seqlen("swa", 12)
+    scheduler = Mock()
+    scheduler.token_to_kv_pool_allocator = allocator
+    scheduler.tree_cache = SimpleNamespace(
+        session_records=lambda: {identity.id: record},
+        evictable_size=lambda: 0,
+    )
+    bridge = ARSessionBridge(scheduler, ARSessionAdapter())
+    unit = SessionUnit(
+        request_id="unit",
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+    )
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
+    bridge.units_by_request_id["unit"] = unit
+    event_dir = tmp_path / "events"
+    recorder = get_recorder()
+    recorder.stop(wait=True)
+    recorder.start("session-kv-snapshot", str(event_dir), "thinker")
+    try:
+        bridge.complete("unit")
+    finally:
+        recorder.stop(wait=True)
+
+    [snapshot] = [
+        event["metadata"]
+        for path in sorted(event_dir.glob("events_*.jsonl"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+        for event in [json.loads(line)]
+        if event["event_name"] == "session_kv_snapshot"
+    ]
+    assert snapshot["session_logical_length"] == 20
+    assert snapshot["session_swa_evicted_length"] == 12
+    assert snapshot["session_window_kv_positions"] == 8
+
+
+def test_drafts_run_only_while_no_unit_runs_and_any_input_stops_them() -> None:
+    """A unit's result lets its session open one draft unit once no unit runs; a draft streams nothing and its output goes to the adapter, and any session's input cancels every running draft."""
+    first, second = SessionIdentity("first"), SessionIdentity("second")
+    adapter = ARSessionAdapter()
+    adapter.result = Mock(return_value=StagePayload("sent", OmniRequest(None), {}))
+    adapter.build_draft = Mock(
+        side_effect=lambda identity, payload, chunk: SGLangARRequestData(
+            req=Req(
+                payload.request_id,
+                "",
+                array("q", [1]),
+                SamplingParams(max_new_tokens=16),
+                vocab_size=NATIVE_VOCAB_SIZE,
+            )
+        )
+    )
+    adapter.keep_draft = Mock()
+    native_sessions = {
+        identity.id: Session(0, identity.id, streaming=True)
+        for identity in (first, second)
+    }
+    scheduler = Mock()
+    scheduler.max_req_len = 1024
+    scheduler.session_controller.get.side_effect = native_sessions.__getitem__
+    bridge = ARSessionBridge(scheduler, adapter)
+    for identity in (first, second):
+        bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
+
+    def append(identity: SessionIdentity, input_seq: int) -> SessionUnit:
+        return bridge.accept(
+            StagePayload(f"{identity.id}-{input_seq}", OmniRequest(None), {}),
+            SessionOperation(
+                "append",
+                identity,
+                ("thinker",),
+                TimedChunk("audio", input_seq * 1000, 1000, input_seq, b""),
+            ),
+        )
+
+    def finish(
+        unit: SessionUnit, request_data: SGLangARRequestData
+    ) -> StagePayload | None:
+        result = bridge.result(unit, request_data)
+        bridge.complete(unit.request_id)
+        return result
+
+    first_unit = append(first, 0)
+    second_unit = append(second, 0)
+    assert (
+        finish(first_unit, SGLangARRequestData(req=Mock()))
+        is adapter.result.return_value
+    )
+    assert bridge.start_drafts() == []
+
+    finish(second_unit, SGLangARRequestData(req=Mock()))
+    [(_, first_draft_data), (_, second_draft_data)] = bridge.start_drafts()
+    first_draft = bridge.sessions[first.id].unit
+    second_draft = bridge.sessions[second.id].unit
+    assert first_draft.is_draft and second_draft.is_draft
+    adapter.stream = Mock(return_value=(TimedChunk("audio", 0, 1000, 0, b"draft"),))
+    assert (
+        list(
+            bridge.stream_messages(
+                first_draft.request_id, first_draft_data, output=Mock()
+            )
+        )
+        == []
+    )
+    adapter.stream.assert_not_called()
+    first_draft_data.output_ids = [7, 8]
+    assert finish(first_draft, first_draft_data) is None
+
+    append(first, 1)
+
+    adapter.keep_draft.assert_called_once_with(first, [7, 8])
+    assert bridge.sessions[second.id].unit is None
 
 
 NATIVE_SESSION_ID = "native"
@@ -1074,6 +1343,260 @@ def rewound_third_unit(
     return third, match, freed
 
 
+def running_draft_bridge(
+    kept_token_count: int | None,
+) -> tuple[ARSessionBridge, SessionUnit, StreamingSession, list[tuple[int, int]]]:
+    """Run a draft on a real native session and its borrowed KV record, with allocation represented by a free-range recorder."""
+    session, prompt_length = spoken_native_session()
+    history_token_count = prompt_length + len(SECOND_UNIT_OUTPUT_IDS)
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        kv_committed_len=history_token_count - 1,
+        kv_allocated_len=history_token_count - 1,
+    )
+    freed: list[tuple[int, int]] = []
+    cache = SimpleNamespace(
+        page_size=1,
+        free_kv_row=lambda kv, ranges: freed.extend(ranges),
+        unlock=Mock(),
+        req_to_token_pool=SimpleNamespace(free=Mock()),
+        token_to_kv_pool_allocator=SimpleNamespace(storage=None, state_slots=None),
+    )
+    streaming = StreamingSession(cache)
+    streaming.slots[NATIVE_SESSION_ID] = SessionSlot(kv=record)
+    cache.release_session = streaming.release_session
+
+    def release_request_kv_cache(request: Req) -> None:
+        """Stand in for the scheduler's release: an aborted turn hands its record back and the row goes free."""
+        if not streaming.try_cache_finished_req(request):
+            cache.free_kv_row(
+                request.kv,
+                [(request.kv.cache_protected_len, request.kv.kv_allocated_len)],
+            )
+            request.kv.mark_kv_released()
+        else:
+            pass
+
+    cache.session_records = lambda: {
+        session_id: slot.kv for session_id, slot in streaming.slots.items()
+    }
+    draft = session.create_req(
+        tokenized_unit("unit-1-draft", [40, 41]), None, NATIVE_VOCAB_SIZE
+    )
+    draft.refresh_fill_ids()
+    streaming.try_match_prefix(
+        MatchPrefixParams(key=draft.full_untruncated_fill_ids[:-1], req=draft)
+    )
+    draft.output_ids.extend(range(50, 57))
+    draft.refresh_fill_ids()
+    draft.output_ids.append(57)
+    draft.skip_radix_cache_insert = True
+    draft.omni_data = None
+    record.set_row_len(len(draft.origin_input_ids) + len(draft.output_ids) - 1)
+    adapter = ARSessionAdapter()
+    adapter.prepare_unit = Mock(
+        return_value=ARSessionPreparation(kept_token_count=kept_token_count)
+    )
+    scheduler = Mock()
+    scheduler.waiting_queue = []
+    scheduler.session_controller.get.return_value = session
+    scheduler.tree_cache = cache
+    scheduler.release_request_kv_cache.side_effect = release_request_kv_cache
+    bridge = ARSessionBridge(scheduler, adapter)
+    identity = SessionIdentity(NATIVE_SESSION_ID)
+    unit = SessionUnit(
+        request_id=draft.rid,
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 2000, 1000, 2, b""),
+        session_request=draft,
+        is_prepared=True,
+        is_enqueued=True,
+        is_draft=True,
+        native_offset=history_token_count,
+        prompt_length=2,
+        embedding_spans=[audio_span(history_token_count, history_token_count + 1)],
+    )
+    bridge.sessions[identity.id] = BridgeSession(
+        session_identity=identity,
+        unit=unit,
+        embedding_spans=[FIRST_UNIT_AUDIO_SPAN, SECOND_UNIT_AUDIO_SPAN],
+    )
+    bridge.units_by_request_id[unit.request_id] = unit
+    return bridge, unit, streaming, freed
+
+
+def next_real_unit_after_draft(
+    bridge: ARSessionBridge, draft_unit: SessionUnit, streaming: StreamingSession
+) -> tuple[Req, MatchResult | None]:
+    """Append the real input and match the history left by draft cleanup."""
+    payload = StagePayload("unit-2", OmniRequest(None), {})
+    next_unit = bridge.accept(
+        payload,
+        SessionOperation(
+            "append",
+            draft_unit.session_identity,
+            ("thinker",),
+            TimedChunk("audio", 2000, 1000, 2, b""),
+        ),
+    )
+    assert bridge.prepare_unit(next_unit, payload) is False
+    session = bridge.bridge_scheduler.session_controller.get(NATIVE_SESSION_ID)
+    third = session.create_req(
+        tokenized_unit("unit-2", THIRD_UNIT_IDS), None, NATIVE_VOCAB_SIZE
+    )
+    third.refresh_fill_ids()
+    match = streaming.try_match_prefix(
+        MatchPrefixParams(key=third.full_untruncated_fill_ids[:-1], req=third)
+    )
+    return third, match
+
+
+DRAFT_OUTCOMES = (
+    "preempted",
+    "completed",
+    "completed-during-drain",
+    "retracted",
+    "failed-forward",
+)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kept_token_count"),
+    [
+        *(pytest.param(outcome, None, id=outcome) for outcome in DRAFT_OUTCOMES),
+        pytest.param("preempted", len(FIRST_UNIT_IDS), id="earlier-unit-cut"),
+    ],
+)
+def test_draft_cleanup_keeps_the_next_real_unit_runnable_and_reuses_its_history(
+    outcome: str, kept_token_count: int | None
+) -> None:
+    """However a draft ends, the next real unit extends the real history, with a pending user cut applied; a draft that ran to its end, was preempted or was retracted leaves its cached history reusable, a retracted draft hands its output to the adapter and leaves its session closable, and a draft whose forward failed leaves none of its unwritten KV behind."""
+    bridge, draft_unit, streaming, freed = running_draft_bridge(kept_token_count)
+    draft = draft_unit.session_request
+    assert draft is not None
+    drafted_token_ids = list(draft.output_ids)
+    kept_token_ids: list[int] = []
+
+    def save_draft(session_identity: SessionIdentity, output_ids: list[int]) -> None:
+        assert session_identity == draft_unit.session_identity
+        kept_token_ids.extend(output_ids)
+
+    def complete_draft() -> None:
+        draft.finished_len = len(draft.output_ids)
+        draft.finish_outside_step(FINISH_LENGTH(draft.finished_len))
+        assert streaming.try_cache_finished_req(draft)
+        draft_data = SGLangARRequestData(req=draft)
+        assert bridge.result(draft_unit, draft_data) is None
+        bridge.complete(draft_unit.request_id, draft_data)
+
+    bridge.adapter.keep_draft = save_draft
+    if outcome == "completed":
+        complete_draft()
+    elif outcome == "completed-during-drain":
+        bridge.bridge_scheduler.synchronize_launched_decode.side_effect = complete_draft
+    elif outcome == "retracted":
+        # note (bianyutong): Native retraction commits the running draft before putting it back in the queue.
+        assert streaming.try_cache_finished_req(draft)
+        draft.reset_for_retract()
+        bridge.bridge_scheduler.waiting_queue = [draft]
+    elif outcome == "failed-forward":
+        # note (bianyutong): Prefill allocation advances the KV lengths before the forward writes; handle_batch_failure marks the request to finish, then aborts it.
+        del draft.output_ids[:]
+        draft.refresh_fill_ids()
+        draft.kv.set_row_len(len(draft.full_untruncated_fill_ids))
+        draft.to_finish = FINISH_ABORT()
+        bridge.cancel(draft.rid)
+    else:
+        pass
+
+    third, match = next_real_unit_after_draft(bridge, draft_unit, streaming)
+
+    retained_ids = [
+        *FIRST_UNIT_IDS,
+        *FIRST_UNIT_OUTPUT_IDS,
+        *SECOND_UNIT_IDS,
+        *SECOND_UNIT_OUTPUT_IDS,
+    ][:kept_token_count]
+    assert third.to_finish is None
+    assert list(third.origin_input_ids) == [*retained_ids, *THIRD_UNIT_IDS]
+    assert list(third.full_untruncated_fill_ids) == list(third.origin_input_ids)
+    if outcome == "failed-forward":
+        assert match is None
+        assert freed
+    else:
+        assert match is not None
+        assert match.device_prefix_len == len(retained_ids)
+        assert all(start >= len(retained_ids) for start, end in freed)
+    assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == [
+        span
+        for span in (FIRST_UNIT_AUDIO_SPAN, SECOND_UNIT_AUDIO_SPAN)
+        if span.end <= len(retained_ids)
+    ]
+    if outcome == "retracted":
+        assert draft.finished()
+        assert kept_token_ids == drafted_token_ids
+    else:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("available_tokens", "kept_draft_tokens", "has_capacity"),
+    [(9, 3, True), (8, 0, True), (5, 0, False)],
+    ids=["fits-with-the-draft", "fits-without-the-draft", "rejected"],
+)
+def test_session_capacity_spends_remaining_kv_on_optional_draft_tokens(
+    available_tokens: int, kept_draft_tokens: int, has_capacity: bool
+) -> None:
+    """A draft takes the KV left after the real input and its full output budget; when that is short, the draft goes and the input is judged on its own."""
+    identity = SessionIdentity("capacity")
+    prompt_token_ids = list(range(8))
+    request = Req(
+        "real",
+        "",
+        array("q", [*prompt_token_ids, 20, 21, 22]),
+        SamplingParams(max_new_tokens=4),
+        vocab_size=NATIVE_VOCAB_SIZE,
+    )
+    request.refresh_fill_ids()
+    request_data = SGLangARRequestData(req=request)
+    retained = ReqKvInfo(req_pool_idx=0, kv_committed_len=6, kv_allocated_len=6)
+    scheduler = Mock()
+    scheduler.max_req_len = 64
+    scheduler.req_to_token_pool.free_slots = [1, 2]
+    scheduler.token_to_kv_pool_allocator.available_size.return_value = available_tokens
+    scheduler.tree_cache.session_records.return_value = {identity.id: retained}
+    scheduler.tree_cache.evictable_size.return_value = 0
+    scheduler.tree_cache.page_size = 1
+    scheduler.token_to_kv_pool_allocator.page_size = 1
+    adapter = ARSessionAdapter()
+
+    def drop_draft(candidate: SGLangARRequestData) -> int:
+        assert candidate is request_data
+        del candidate.req.origin_input_ids[len(prompt_token_ids) :]
+        candidate.req.refresh_fill_ids()
+        return 3
+
+    adapter.drop_draft = drop_draft
+    bridge = ARSessionBridge(scheduler, adapter)
+    unit = SessionUnit(
+        request_id=request.rid,
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+        session_request=request,
+        prompt_length=len(request.origin_input_ids),
+    )
+    bridge.units_by_request_id = {request.rid: unit}
+
+    error = bridge.check_session_capacity(request.rid, request_data)
+
+    assert (error is None) is has_capacity
+    assert list(request.origin_input_ids[:8]) == prompt_token_ids
+    assert len(request.origin_input_ids) == 8 + kept_draft_tokens
+    assert unit.prompt_length == len(request.origin_input_ids)
+
+
 def test_ar_bridge_rewind_hands_the_next_unit_the_kept_prompt_and_frees_the_rest() -> (
     None
 ):
@@ -1172,8 +1695,46 @@ def test_ar_bridge_refuses_a_rewind_that_does_not_land_between_units(
     with pytest.raises(ValueError):
         bridge.prepare_unit(unit, payload)
 
-    [last_request_node] = session.req_nodes.values()
-    assert list(last_request_node.req.output_ids) == SECOND_UNIT_OUTPUT_IDS
+    [last_request] = session.turns.values()
+    assert list(last_request.output_ids) == SECOND_UNIT_OUTPUT_IDS
     assert session.committed_origin_len == prompt_length
     assert record.kv_committed_len == prompt_length + COMMITTED_PAST_PROMPT
     assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == embedding_spans
+
+
+@pytest.mark.accelerator
+def test_cancelling_a_queued_turn_leaves_the_session_row_with_its_slot(
+    tmp_path: Path,
+) -> None:
+    """A turn cancelled while queued after a refused admission leaves the slot's row held and the free rows unchanged, and the close returns every row and slot."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "queued")
+    assert observations == {
+        "was_queued": True,
+        "slot_keeps_its_row": True,
+        "free_rows_unchanged": True,
+        "pools_restored": True,
+    }
+
+
+@pytest.mark.accelerator
+def test_cancelling_a_running_turn_takes_it_out_of_every_list(tmp_path: Path) -> None:
+    """A running turn cancelled leaves every request list, and its row and slots are freed once."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "running")
+    assert observations == {
+        "was_running": True,
+        "in_no_list": True,
+        "pools_restored": True,
+    }
+
+
+@pytest.mark.accelerator
+def test_closing_a_session_after_cancelling_its_retracted_turn_is_not_deferred(
+    tmp_path: Path,
+) -> None:
+    """A turn retracted under KV pressure and then cancelled is finished, so its session closes at once."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "retracted")
+    assert observations == {
+        "was_retracted": True,
+        "close_not_deferred": True,
+        "pools_restored": True,
+    }

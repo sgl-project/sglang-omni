@@ -7,11 +7,25 @@ final class SystemCaptureTests: XCTestCase {
     final class Run {}
 
     func testTapPlanLeavesOutOwnProcesses() {
-        let p = systemTapPlan(ownPIDs: [812, 0, 1, 811, 812], outputUID: "BuiltInSpeakerDevice")
-        XCTAssertEqual(p.excludedPIDs, [812, 811])
-        XCTAssertEqual(p.outputUID, "BuiltInSpeakerDevice")
+        let p = systemTapPlan(ownPIDs: [812, 0, 1, 811, 812])
+        XCTAssertEqual(p.pids, [812, 811])
         XCTAssertTrue(p.mono && p.mixdown && p.isPrivate && p.exclusive)
         XCTAssertFalse(p.muted, "the user must still hear the call")
+    }
+
+    func testSelfTestTapsTheHelperAloneAndMuted() {
+        let p = systemAudioTestPlan(helperPID: 812)
+        XCTAssertEqual(p.pids, [812])
+        XCTAssertFalse(p.exclusive, "no other app's sound")
+        XCTAssertTrue(p.muted, "the tone must not reach the speakers")
+        XCTAssertTrue(p.mono && p.mixdown && p.isPrivate)
+    }
+
+    func testSelfTestHearsItsToneAndNotSilence() {
+        // The tone comes back at 0.7 times its level over Bluetooth.
+        let tone: [Float] = [0, 0.7 * systemAudioTestTone, -0.7 * systemAudioTestTone]
+        XCTAssertTrue(tone.withUnsafeBufferPointer(systemAudioTestHeard))
+        XCTAssertFalse([Float](repeating: 0, count: 512).withUnsafeBufferPointer(systemAudioTestHeard))
     }
 
     func testOneOfEachKind() throws {
@@ -64,6 +78,28 @@ final class SystemCaptureTests: XCTestCase {
         XCTAssertEqual(clock.silenceBeforeBuffer(at: 3220, samples: 320, written: 35200), 0)
         XCTAssertEqual(clock.silenceWhileIdle(at: 3350, written: 35520), 0)
         XCTAssertEqual(clock.silenceWhileIdle(at: 3720, written: 35520), 4800)
+    }
+
+    func testShortGapIsNotPaddedLater() {
+        var clock = SystemCaptureClock(sampleRate: 16000, startedAt: 0)
+        XCTAssertEqual(clock.silenceBeforeBuffer(at: 100, samples: 1600, written: 0), 0)
+        // 150 ms later: under the grace, left alone (the archive places it by its time stamp).
+        XCTAssertEqual(clock.silenceBeforeBuffer(at: 250, samples: 1600, written: 1600), 0)
+        // After a 300 ms gap only that gap is padded (less the buffer), not
+        // the 50 ms left alone before it as well.
+        XCTAssertEqual(clock.silenceBeforeBuffer(at: 550, samples: 1600, written: 3200), 3200)
+        XCTAssertEqual(clock.silenceWhileIdle(at: 1050, written: 8000), 4800)
+    }
+
+    func testCappedPaddingIsNotPaddedLater() {
+        var clock = SystemCaptureClock(sampleRate: 16000, startedAt: 0)
+        XCTAssertEqual(clock.silenceBeforeBuffer(at: 100, samples: 1600, written: 0), 0)
+        // 400 ms after the last buffer, a 100 ms buffer: 300 ms missing, but
+        // its time stamp leaves room for 100 ms (the output's latency fell,
+        // AirPods to the speakers).
+        XCTAssertEqual(clock.silenceBeforeBuffer(at: 500, samples: 1600, written: 1600, limit: 1600), 1600)
+        // Idle after it: only what the idle time adds, not the 200 ms held back.
+        XCTAssertEqual(clock.silenceWhileIdle(at: 1000, written: 4800), 4800)
     }
 
     func testIdleOutputFillsToStopWithoutOverwritingAudio() {

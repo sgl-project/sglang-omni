@@ -1016,12 +1016,13 @@ func (w *Window) SetVibrancy(v Vibrancy) {
 // corners rounded by Radius, as for a transparent window that draws a
 // rounded HUD with room for its own shadow around it. Dark shows the
 // material as in the dark appearance whatever the app's, for a HUD that
-// stays dark over anything. The zero value fills the window, as without a
-// style. Other platforms ignore it.
+// stays dark over anything, and Light as in the light appearance. The zero
+// value fills the window, as without a style. Other platforms ignore it.
 type VibrancyStyle struct {
 	Top, Right, Bottom, Left float64
 	Radius                   float64
 	Dark                     bool
+	Light                    bool
 }
 
 // SetVibrancyStyle shapes the window's material (see VibrancyStyle); it

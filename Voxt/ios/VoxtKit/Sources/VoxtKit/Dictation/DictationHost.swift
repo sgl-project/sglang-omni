@@ -1,0 +1,384 @@
+import Combine
+import Foundation
+import VoxtBridge
+
+/// The app's side of the Voxt keyboard. A keyboard extension cannot
+/// record, so the app holds the microphone in the background from the
+/// moment it is opened (or the keyboard opens it, voxt://dictation) until
+/// the user turns it off or the system ends the app. Meanwhile the
+/// keyboard works in any app: the host runs each of its commands with its
+/// own voice session (the same Go core steps as the Voice screen, which
+/// has another) and publishes its state for the keyboard to show, and the
+/// answer for it to type.
+@MainActor
+public final class DictationHost: ObservableObject {
+    /// Whether the keyboard's session is on (the app holds the microphone).
+    @Published public private(set) var active = false
+
+    private let channel: DictationChannel
+    /// The keyboard's: every change of it is the keyboard's.
+    private let session: VoiceSession
+    private let microphone: MicrophoneHolder
+    private let microphoneAllowed: @Sendable () async -> Bool
+    /// The app's message for a problem, in the app's language.
+    private let describe: (SessionProblem) -> String
+    /// How often the app tells the keyboard it is there, how long each beat
+    /// counts, how long an idle held session stays open, and how long an
+    /// unacknowledged answer stays on disk.
+    var beat: Duration = .seconds(2)
+    private let beatLife: TimeInterval = 6
+    var idleTimeout: Duration = .seconds(300)
+    var resultRetention: Duration = .seconds(15)
+    /// Hard upper bound on a single background keyboard recording so the host
+    /// microphone cannot stay hot indefinitely if the keyboard extension is killed
+    /// by iOS while dismissed.
+    var maxRecordingDuration: Duration = .seconds(600)
+
+    private var state: DictationState
+    private var lastCommand: Int
+    private var lastLevel = Date.distantPast
+    private var resultPublishedAt: ContinuousClock.Instant?
+    private var observation: DarwinObservation?
+    private var heartbeat: Task<Void, Never>?
+    private var turningOn: Task<Void, Never>?
+    private var activationGeneration: UInt = 0
+    private var pendingStart: Task<Void, Never>?
+    private var pendingStopAfterStart = false
+    private var watching: Set<AnyCancellable> = []
+
+    deinit {
+        heartbeat?.cancel()
+        turningOn?.cancel()
+        pendingStart?.cancel()
+    }
+
+    public init(channel: DictationChannel, session: VoiceSession, microphone: MicrophoneHolder,
+                microphoneAllowed: @escaping @Sendable () async -> Bool, describe: @escaping (SessionProblem) -> String) {
+        self.channel = channel
+        self.session = session
+        self.microphone = microphone
+        self.microphoneAllowed = microphoneAllowed
+        self.describe = describe
+        // Commands and answers from before this launch are not run or typed again.
+        lastCommand = channel.command()?.id ?? 0
+        state = DictationState(phase: .off, resultID: channel.state()?.resultID ?? 0, command: lastCommand)
+        session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
+        session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
+        session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
+        publish()
+    }
+
+    /// Handles the keyboard's link: turns the session on. False when url
+    /// is not the keyboard's.
+    @discardableResult
+    public func open(_ url: URL) async -> Bool {
+        guard DictationChannel.isStart(url) else { return false }
+        await activate()
+        return true
+    }
+
+    /// Turns the keyboard's session on: holds the microphone and listens
+    /// for commands. The app opening and the keyboard's link can ask
+    /// together: they share one turning on.
+    public func activate() async {
+        guard !active else { return }
+        if let existing = turningOn {
+            await existing.value
+            return
+        }
+        let gen = activationGeneration
+        let turning = Task { [weak self] in
+            guard let self else { return }
+            defer { self.turningOn = nil }
+            await self.turnOn(generation: gen)
+        }
+        turningOn = turning
+        await turning.value
+    }
+
+    private func turnOn(generation: UInt) async {
+        guard await microphoneAllowed() else {
+            guard generation == activationGeneration else { return }
+            fail(.microphoneDenied)
+            return
+        }
+        guard generation == activationGeneration else { return }
+        do {
+            try await microphone.hold(onLost: { [weak self] in
+                Task { @MainActor in self?.end() }
+            })
+        } catch {
+            guard generation == activationGeneration else { return }
+            fail(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
+            return
+        }
+        guard generation == activationGeneration else {
+            microphone.release()
+            return
+        }
+        active = true
+        observation = channel.observe(.command) { [weak self] in
+            Task { @MainActor in self?.handleCommand() }
+        }
+        startHeartbeat()
+        state.phase = .ready
+        state.message = ""
+        publish()
+        handleCommand()
+    }
+
+    /// Turns the keyboard's session off and lets the microphone go.
+    public func end() {
+        activationGeneration &+= 1
+        turningOn?.cancel()
+        turningOn = nil
+        pendingStart?.cancel()
+        pendingStart = nil
+        pendingStopAfterStart = false
+        guard active else { return }
+        active = false
+        if session.isBusy {
+            session.cancel()
+        }
+        heartbeat?.cancel()
+        heartbeat = nil
+        observation = nil
+        microphone.release()
+        state.phase = .off
+        state.level = 0
+        state.partial = nil
+        state.result = ""
+        resultPublishedAt = nil
+        state.message = "" // a last failure is not why it is off
+        publish()
+    }
+
+    /// Removes any lingering answer or partial text from state.json (e.g. when clearing history).
+    public func clearResult() {
+        let disk = channel.state()
+        let hasText = !state.result.isEmpty || state.partial != nil || !(disk?.result.isEmpty ?? true) || disk?.partial != nil
+        guard hasText else { return }
+        state.result = ""
+        state.partial = nil
+        resultPublishedAt = nil
+        publish()
+    }
+
+    /// Stops offering a take handled in History or discarded by the keyboard.
+    public func forget(_ id: UUID) {
+        session.forget(id)
+        if state.take == id {
+            state.take = nil
+            publish()
+        }
+    }
+
+    /// Runs the keyboard's latest command, once, and drops acknowledged results from disk.
+    func handleCommand() {
+        var changed = false
+        if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {
+            state.result = ""
+            resultPublishedAt = nil
+            changed = true
+        }
+        guard let command = channel.command(), command.id > lastCommand else {
+            if changed {
+                publish()
+            }
+            return
+        }
+        lastCommand = command.id
+        state.command = command.id
+        guard active else {
+            publish()
+            return
+        }
+        switch command.action {
+        case .start:
+            if !session.isBusy && pendingStart == nil {
+                session.feature = .transcribe // until the stop names it
+                // Recording from now on: the keyboard must not read this
+                // command's id beside the last answer's phase.
+                state.phase = .recording
+                state.take = nil
+                state.partial = nil
+                state.result = ""
+                resultPublishedAt = nil
+                state.message = ""
+                pendingStopAfterStart = false
+                pendingStart = Task { [weak self] in
+                    guard let self else { return }
+                    defer { self.pendingStart = nil }
+                    guard !Task.isCancelled else { return }
+                    await self.session.start()
+                    if self.pendingStopAfterStart {
+                        self.pendingStopAfterStart = false
+                        self.session.stop()
+                    }
+                }
+            }
+        case .stop:
+            // The session reads the feature once the recording is recognised;
+            // a stop before the recording runs stops it as soon as it does.
+            let feature = command.feature ?? .transcribe
+            session.feature = feature == .translate ? .translate : .transcribe
+            state.feature = feature
+            if pendingStart != nil && !session.isBusy {
+                pendingStopAfterStart = true
+            } else {
+                session.stop()
+            }
+        case .cancel:
+            if let feature = command.feature {
+                session.feature = feature == .translate ? .translate : .transcribe
+                state.feature = feature
+            }
+            pendingStart?.cancel()
+            pendingStart = nil
+            pendingStopAfterStart = false
+            state.partial = nil
+            state.result = ""
+            resultPublishedAt = nil
+            session.cancel() // back to ready, through sessionChanged
+        case .retry:
+            if !session.isBusy, let id = command.take {
+                state.phase = .processing
+                state.take = nil
+                state.result = ""
+                resultPublishedAt = nil
+                state.message = ""
+                Task { await session.retry(id) }
+            }
+        case .discard:
+            if let id = command.take, session.discard(id) {
+                forget(id)
+            }
+        }
+        publish()
+    }
+
+    /// Mirrors the session into the keyboard's state.
+    private func sessionChanged(_ new: SessionState) {
+        guard active else { return }
+        switch new {
+        case .idle:
+            state.phase = .ready
+            state.take = session.kept
+            state.partial = nil
+        case .starting, .recording:
+            state.phase = .recording
+            state.take = nil
+        case .recognizing, .composing:
+            state.phase = .processing
+            state.take = nil
+            state.partial = nil
+            state.result = ""
+            resultPublishedAt = nil
+            state.feature = session.feature == .translate ? .translate : .transcribe
+            state.level = 0
+        case .done:
+            state.take = nil
+            state.partial = nil
+            // The session sets its result before its state.
+            state.result = session.result
+            state.resultID += 1
+            resultPublishedAt = state.result.isEmpty ? nil : ContinuousClock().now
+            state.message = session.warningProblem.map(describe) ?? ""
+            state.phase = .done
+        case .failed(let problem):
+            state.take = session.kept
+            state.partial = nil
+            state.message = describe(problem)
+            state.phase = .failed
+        }
+        if state.phase != .done && state.phase != .failed {
+            state.message = ""
+        }
+        publish()
+    }
+
+    /// Passes the live streaming partial transcript on while recording.
+    private func partialChanged(_ text: String) {
+        guard active, state.phase == .recording else { return }
+        let next = text.isEmpty ? nil : text
+        guard state.partial != next else { return }
+        state.partial = next
+        publish()
+    }
+
+    /// Passes the level on, ten times a second at most (and silence once).
+    private func levelChanged(_ level: Float) {
+        guard active, state.phase == .recording else { return }
+        let time = Date()
+        guard time.timeIntervalSince(lastLevel) >= 0.1 || (level == 0 && state.level != 0) else { return }
+        lastLevel = time
+        state.level = level
+        publish()
+    }
+
+    private func fail(_ problem: SessionProblem) {
+        state.phase = .off
+        state.message = describe(problem)
+        publish()
+    }
+
+    /// Beats while the session is on: the keyboard sees the app is there,
+    /// clears acknowledged or expired result text from disk, and releases the
+    /// microphone after idleTimeout without activity.
+    private func startHeartbeat() {
+        heartbeat?.cancel()
+        let beat = self.beat
+        let idleTimeout = self.idleTimeout
+        let resultRetention = self.resultRetention
+        let maxRecordingDuration = self.maxRecordingDuration
+        heartbeat = Task { [weak self] in
+            let clock = ContinuousClock()
+            var idleSince = clock.now
+            var recordingSince: ContinuousClock.Instant?
+            var seenCommand = self?.lastCommand ?? 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: beat)
+                guard let self, !Task.isCancelled else { return }
+                // Poll command.json on each heartbeat so a coalesced/dropped Darwin
+                // notification can never leave the keyboard stuck in Transcribing.
+                self.handleCommand()
+                guard self.active else { return }
+                if self.session.state == .recording {
+                    let startedAt = recordingSince ?? clock.now
+                    recordingSince = startedAt
+                    if startedAt.duration(to: clock.now) >= maxRecordingDuration {
+                        recordingSince = nil
+                        self.session.cancel()
+                    }
+                } else {
+                    recordingSince = nil
+                }
+                if self.session.isBusy || self.lastCommand != seenCommand {
+                    idleSince = clock.now
+                    seenCommand = self.lastCommand
+                } else if idleSince.duration(to: clock.now) >= idleTimeout {
+                    self.end()
+                    return
+                }
+                if self.state.phase != .recording && self.state.partial != nil {
+                    self.state.partial = nil
+                }
+                if !self.state.result.isEmpty {
+                    let acked = self.channel.acknowledgedResultID() >= self.state.resultID
+                    let expired = self.resultPublishedAt.map { $0.duration(to: clock.now) >= resultRetention } ?? true
+                    if acked || expired {
+                        self.state.result = ""
+                        self.state.partial = nil
+                        self.resultPublishedAt = nil
+                    }
+                }
+                self.publish()
+            }
+        }
+    }
+
+    private func publish() {
+        state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast
+        try? channel.publish(state) // the keyboard reads it again on its next beat
+    }
+}
