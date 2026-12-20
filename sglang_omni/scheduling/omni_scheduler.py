@@ -266,11 +266,12 @@ class PendingResult:
     buffer_bytes: int
     traced: bool
     cancelled: bool = False
+    stage: str | None = None
 
     def end_trace(self, status: str) -> None:
         if self.traced:
             self.traced = False
-            _emit_model_path_end(self.request_id, status=status)
+            _emit_model_path_end(self.request_id, status=status, stage=self.stage)
         else:
             pass
 
@@ -4331,7 +4332,10 @@ class OmniScheduler(Generic[RequestDataT]):
                 raise QueueFullError()
             else:
                 pending[request_id] = PendingResult(
-                    request_id, buffer_bytes, request_id in self.prefill_start_done
+                    request_id,
+                    buffer_bytes,
+                    traced=request_id in self.prefill_start_done,
+                    stage=_get_active_stage(),
                 )
                 self.prefill_start_done.discard(request_id)
                 return True

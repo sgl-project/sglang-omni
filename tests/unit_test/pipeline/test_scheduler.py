@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import gc
 import importlib
+import json
 import pickle
 import threading
 import time
@@ -84,6 +85,7 @@ from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.profiler import event_recorder
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
@@ -4065,6 +4067,48 @@ def test_stream_output_sets_finish_reason_and_drains_runner_before_terminal() ->
     assert data.req is req
 
 
+@pytest.mark.parametrize("status", ["success", "error", "aborted"])
+def test_deferred_result_keeps_scheduler_trace_stage(
+    status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A result worker or off-thread abort attributed the end event to the default stage."""
+    scheduler = object.__new__(OmniScheduler)
+    init_terminal_output_state(scheduler)
+    scheduler.running = True
+    scheduler.prefill_start_done = {"slow"}
+    scheduler.session_bridge = None
+    scheduler.aborted_request_ids = set()
+    scheduler.max_running_requests = 1
+    scheduler.outbox = Queue()
+    recorder = event_recorder.RequestEventRecorder()
+    monkeypatch.setattr(event_recorder, "RECORDER", recorder)
+    path = recorder.start("deferred", str(tmp_path), "coordinator")
+    token = event_recorder.set_active_stage("asr")
+    try:
+        event_recorder.emit_model_path_start("slow")
+        assert scheduler.reserve_request_result("slow", 8)
+        message = OutgoingMessage(
+            request_id="slow",
+            type="error" if status == "error" else "result",
+            data=None,
+        )
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            if status == "aborted":
+                worker.submit(scheduler.abort, "slow").result()
+            else:
+                pass
+            worker.submit(scheduler.complete_request_result, "slow", message).result()
+    finally:
+        event_recorder.reset_active_stage(token)
+        recorder.stop(wait=True)
+    events = [json.loads(line) for line in Path(path).read_text().splitlines()]
+    assert [(event["event_name"], event["stage"]) for event in events] == [
+        ("model_path_start", "asr"),
+        ("model_path_end", "asr"),
+    ]
+    assert events[-1]["metadata"]["status"] == status
+
+
 @pytest.mark.parametrize(
     "outcome", ["complete", "abort", "pause", "error", "prepare_error", "bytes", "stop"]
 )
@@ -4098,7 +4142,7 @@ def test_slow_host_result_does_not_hold_up_other_requests(
     monkeypatch.setattr(
         omni_scheduler_module,
         "_emit_model_path_end",
-        lambda rid, *, status: traces.append((rid, status)),
+        lambda rid, *, status, stage=None: traces.append((rid, status)),
     )
     started = threading.Event()
     release = threading.Event()

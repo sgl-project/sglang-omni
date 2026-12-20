@@ -167,6 +167,7 @@ class WordTokenizer:
             8: b"\n",
             9: b" ",
             10: b"world",
+            11: "。".encode(),
         }
         return b"".join(pieces[token] for token in tokens).decode(errors="replace")
 
@@ -230,15 +231,8 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
     ]
 
 
-@pytest.mark.parametrize(
-    ("language", "separator_token", "second_word"),
-    [("zh", 9, " 文"), ("mandarin", 9, " 文"), ("zh", 8, "\n文")],
-)
-def test_word_boundaries_ignore_standalone_whitespace(
-    language: str, separator_token: int, second_word: str
-) -> None:
-    """A space made the next word start 300 ms early and trailing whitespace got its own timestamp."""
-    # note (zhumengzhiren): The separator spans 15 frames between the two characters.
+def align_with_long_separator(language: str, tokens: list[int]) -> list[TranscriptWord]:
+    # note (zhumengzhiren): The separator after the first character spans 15 frames.
     token_per_frame = torch.tensor([0, 1] + [2] * 15 + [3, 4, 5])
     attention = -(torch.arange(7)[:, None] - token_per_frame).abs().float()
     with patch.object(word_timestamps, "alignment_matrices", return_value=[attention]):
@@ -249,17 +243,35 @@ def test_word_boundaries_ignore_standalone_whitespace(
             encoder_states=torch.zeros((20, 16)),
             tokenizer=WordTokenizer(),
             prompt_token_ids=[101],
-            hypotheses=[hypothesis([5, 6, separator_token, 7, 9, 100])],
+            hypotheses=[hypothesis(tokens)],
             language=language,
             audio_duration_s=0.4,
             alignment_heads=[[0, 1]],
             median_filter_width=3,
         )
-    assert finish_words(prepared) == [
-        [
-            {"word": "中", "start": 0.0, "end": 0.04},
-            {"word": second_word, "start": 0.34, "end": 0.36},
-        ]
+    return finish_words(prepared)[0]
+
+
+def test_punctuation_after_newline_keeps_its_own_start() -> None:
+    """The sentence stop inherited the 15 frames of the preceding newline."""
+    assert align_with_long_separator("zh", [5, 6, 8, 11, 7, 100]) == [
+        {"word": "中", "start": 0.0, "end": 0.04},
+        {"word": "\n。", "start": 0.34, "end": 0.36},
+        {"word": "文", "start": 0.36, "end": 0.38},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "separator_token", "second_word"),
+    [("zh", 9, " 文"), ("mandarin", 9, " 文"), ("zh", 8, "\n文")],
+)
+def test_word_boundaries_ignore_standalone_whitespace(
+    language: str, separator_token: int, second_word: str
+) -> None:
+    """A space made the next word start 300 ms early and trailing whitespace got its own timestamp."""
+    assert align_with_long_separator(language, [5, 6, separator_token, 7, 9, 100]) == [
+        {"word": "中", "start": 0.0, "end": 0.04},
+        {"word": second_word, "start": 0.34, "end": 0.36},
     ]
 
 

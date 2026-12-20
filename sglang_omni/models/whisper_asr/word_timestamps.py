@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from itertools import groupby
 
 import numpy as np
 import torch
@@ -194,7 +195,16 @@ class BeamWordAlignment:
                         probability=0.0,
                     )
                 )
-            merge_punctuations(timings, "\"'“¿([{-", "\"'.。,，!！?？:：”)]}、")
+            # note (zhumengzhiren): Merging punctuation into a standalone newline would give it the newline's start frame.
+            for is_separator, group in groupby(
+                timings, key=lambda timing: not timing.word.strip()
+            ):
+                if is_separator:
+                    continue
+                else:
+                    merge_punctuations(
+                        list(group), "\"'“¿([{-", "\"'.。,，!！?？:：”)]}、"
+                    )
             # note (zhumengzhiren): Preserve separators inside the transcript without giving whitespace its own timestamp.
             aligned_words: list[TranscriptWord] = []
             separator = ""
