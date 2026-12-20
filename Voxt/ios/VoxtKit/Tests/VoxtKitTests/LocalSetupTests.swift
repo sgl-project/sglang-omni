@@ -395,11 +395,12 @@ extension LocalEnginesTests {
 
     /// A download on disk is not a pending switch: after the switch, an install and the user's own choice of another
     /// engine, a 4B file gone from Models is fetched again on a relaunch and the engine stays theirs. A relaunch while a
-    /// first "Use Voxt on this iPhone" still waits for the ASR switches once it is ready.
+    /// first "Use Voxt on this iPhone" still waits for the ASR switches once it is ready, also when every file reached
+    /// Models before the ASR loaded (the relaunch loads it, or finds it ready); with no opt-in a full pack switches nothing.
     @MainActor @Test func onlyAPendingOptInSwitchesTheEngineAfterARelaunch() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
         let fixture = try makeModelsFixture(dir, files: sampleModels), asr = "qasr06am/model/weights.bin"
-        let roots = ["finished", "pending"].map { dir.appendingPathComponent($0) }
+        let roots = ["finished", "pending", "complete", "never"].map { dir.appendingPathComponent($0) }
         // the stand-in loader answers once a download's ASR is there
         LocalEngines.factory = { _ in
             guard roots.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent(fixture.catalog.version).appendingPathComponent(asr).path) })
@@ -460,6 +461,49 @@ extension LocalEnginesTests {
         await waitUntil(seconds: 10) { relaunched.settings.speech.engine == .local }
         #expect(relaunched.settings.speech.engine == .local)
         again.invalidate()
+
+        // the whole pack reached Models, the app ended before the ASR loaded: the relaunch loads it and switches, or
+        // switches at once when the ASR is already ready
+        LocalEngines.update { $0.asr = .notInstalled }
+        try fm.removeItem(at: roots[1])
+        let completeSettings = scratchDirectory()
+        let chooser = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: completeSettings,
+                               saveDelay: .zero, microphoneAllowed: { true })
+        chooser.settings.speech.engine = .remote
+        await chooser.waitForSave()
+        // "Use Voxt on this iPhone" as useLocalModels asks it; no app runs the load before the end
+        let full = makeDownloader(fixture, root: roots[2], reuseFolders: [models])
+        full.switchWhenReady(true)
+        full.start()
+        await waitFor(full) { $0.phase == .ready }
+        full.invalidate()
+        try fm.copyItem(at: full.readyFolder, to: models)
+        for path in sampleModels.keys { try fm.removeItem(at: full.readyFolder.appendingPathComponent(path)) }
+        #expect(fixture.catalog.isInstalled(in: models))
+        let readyRoot = dir.appendingPathComponent("complete-ready"), readySettings = scratchDirectory()
+        try fm.removeItem(at: readySettings)
+        try fm.copyItem(at: roots[2], to: readyRoot)
+        try fm.copyItem(at: completeSettings, to: readySettings)
+        let (loading, installed) = launch(roots[2], settings: completeSettings)
+        #expect(loading.wantsLocal, "the pending choice is restored with nothing to fetch")
+        await waitUntil(seconds: 10) { loading.settings.speech.engine == .local }
+        #expect(loading.settings.speech.engine == .local)
+        installed.invalidate()
+        #expect(LocalEngines.readiness.asr == .ready)
+        let (readyAtLaunch, readyDownload) = launch(readyRoot, settings: readySettings)
+        #expect(readyAtLaunch.settings.speech.engine == .local && !readyAtLaunch.wantsLocal, "already ready: switched in attach")
+        readyDownload.invalidate()
+
+        // control: the same full pack and a ready ASR, but no opt-in waits: the engine stays theirs
+        let neverSettings = scratchDirectory()
+        let (chosen, untouched) = launch(roots[3], settings: neverSettings)
+        chosen.settings.speech.engine = .remote
+        await chosen.waitForSave()
+        untouched.invalidate()
+        let (control, controlDownload) = launch(roots[3], settings: neverSettings)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(control.settings.speech.engine == .remote && !control.wantsLocal)
+        controlDownload.invalidate()
     }
 }
 

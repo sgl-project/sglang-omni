@@ -209,8 +209,11 @@ public final class AppModel: ObservableObject {
                 if arrived { LocalEngines.preload(self.preparedSpeech, busy: self.dictating) }
             }
         }
-        guard downloader.wasStarted, !modelsInstalled else { return }
+        // the user's pending choice, whether or not its files are all in Models: prepare them, switch if the ASR is ready
         wantsLocal = downloader.switchesWhenReady && settings.speech.engine != .local && !downloader.isPaused
+        if wantsLocal { LocalEngines.preload(preparedSpeech, busy: dictating) }
+        switchWhenReady()
+        guard downloader.wasStarted, !modelsInstalled else { return }
         // a paused download opens too, so the card can say how far it got and offer Resume
         downloader.start()
     }
