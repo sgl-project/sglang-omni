@@ -197,10 +197,10 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		case d.key == "" && input.KeySpaced:
 			state.Key.Warning = translator.T("The saved key has a space or line break in it, so the service refuses it. Paste the key again.")
 		}
-		if d.onKeySaved != nil {
+		if d.taskKeyOnly {
 			state.TaskKey = true
 			state.Subtitle = translator.T("Tasks · %s", harness.TaskModel)
-			state.What = translator.T("Paste your DeepSeek API key and save to return to your draft. You can review it before sending.")
+			state.What = translator.T("Save your DeepSeek key to return to your draft.")
 			if d.endpoint != "" {
 				state.What = translator.T("DeepSeek in Language models shares this key. Check its custom address before replacing the key.")
 			} else if d.exists {

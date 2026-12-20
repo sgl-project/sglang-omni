@@ -260,3 +260,4 @@ Offline migration with an encrypted preview and rollback	L	TestCLIReviewEncrypte
 Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSourceUntilLocalEdit	none
 Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
+Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
