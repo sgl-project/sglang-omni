@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from scripts.docs_review.matching import ReplayDefect
 from scripts.docs_review.replay import (
     ReplayCase,
-    ReplayDefect,
     dataset_fingerprint,
     load_cases,
     manifest_path,

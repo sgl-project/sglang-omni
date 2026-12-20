@@ -44,6 +44,7 @@ from scripts.docs_review.evaluate import (
     EvaluationThresholds,
     evaluate_samples,
 )
+from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, load_match_decisions
 from scripts.docs_review.mine import (
     GhClient,
     clean_case,
@@ -72,6 +73,10 @@ from scripts.docs_review.replay import (
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
 from scripts.docs_review.transport import HttpChatSender
+from scripts.docs_review.visibility import find_visibility_issues
+
+# Apart from 1 (an error) and 2 (bad arguments), so automation can tell them apart.
+NEEDS_HUMAN_EXIT_CODE = 3
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -150,8 +155,25 @@ def run_command(argv: list[str] | None) -> int:
         "served from cache.",
     )
     rescore_parser.add_argument("--output-directory", required=True, type=Path)
+    add_scoring_argument(rescore_parser)
+    rescore_parser.add_argument(
+        "--match-decisions",
+        type=Path,
+        action="append",
+        default=[],
+        help="A filled-in undecided.json of this or another run; repeat for more.",
+    )
     rescore_parser.add_argument("--precision-minimum", type=float, default=0.5)
     rescore_parser.add_argument("--recall-minimum", type=float, default=0.5)
+    visibility_parser = subcommands.add_parser("check-visibility")
+    visibility_parser.add_argument("--cases", required=True, type=Path)
+    visibility_parser.add_argument("--repository", required=True, type=Path)
+    visibility_parser.add_argument(
+        "--target-branch",
+        default="origin/main",
+        help="Branch the pull requests merge into, read as of each case's cutoff.",
+    )
+    visibility_parser.add_argument("--output", required=True, type=Path)
     split_parser = subcommands.add_parser("split")
     split_parser.add_argument("--cases", required=True, type=Path)
     split_parser.add_argument(
@@ -229,6 +251,14 @@ def run_command(argv: list[str] | None) -> int:
         return 0
     elif parsed.command == "rescore":
         return run_rescore_command(parsed)
+    elif parsed.command == "check-visibility":
+        issues = find_visibility_issues(
+            load_cases(parsed.cases), parsed.repository, parsed.target_branch
+        )
+        write_rows(parsed.output, issues)
+        label_count = len({(issue.sample_id, issue.defect_id) for issue in issues})
+        print(f"{label_count} labels to check written to {parsed.output}")
+        return NEEDS_HUMAN_EXIT_CODE if issues else 0
     elif parsed.command == "export-xlsx":
         from scripts.docs_review.export import export_workbook
 
@@ -306,11 +336,12 @@ def add_replay_arguments(replay_parser: argparse.ArgumentParser) -> None:
         help="Directory for one ledger per case; reuse it to serve unchanged "
         "reviews from cache.",
     )
+    add_scoring_argument(replay_parser)
     replay_parser.add_argument(
         "--require-rule",
         action="store_true",
-        help="Match a finding to a label only when it cites the labeled rule or "
-        "an accepted alternative, not just the same file and lines.",
+        help="With lines-v1, match a finding to a label only when it cites the "
+        "labeled rule or an accepted alternative, not just the same file and lines.",
     )
     replay_parser.add_argument(
         "--workers",
@@ -325,6 +356,16 @@ def add_replay_arguments(replay_parser: argparse.ArgumentParser) -> None:
         "--remote",
         default="origin",
         help="Remote to fetch refs/pull/<number>/head from when a revision is missing.",
+    )
+
+
+def add_scoring_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--scoring",
+        choices=(EVIDENCE_V2, LINES_V1),
+        default=EVIDENCE_V2,
+        help="How findings are matched to labels. lines-v1 credits any finding on a "
+        "label's lines and reproduces the figures published before evidence-v2.",
     )
 
 
@@ -486,6 +527,10 @@ def run_compare_command(parsed: argparse.Namespace) -> int:
 
 
 def run_replay_command(parsed: argparse.Namespace) -> int:
+    if parsed.require_rule and parsed.scoring != LINES_V1:
+        raise ValueError("--require-rule belongs to --scoring lines-v1")
+    else:
+        pass
     cases = load_cases(parsed.cases)
     thresholds = EvaluationThresholds(
         precision_minimum=parsed.precision_minimum,
@@ -521,6 +566,7 @@ def run_replay_command(parsed: argparse.Namespace) -> int:
         require_rule=parsed.require_rule,
         cases_path=parsed.cases,
         judge_model_name=judge_settings.model_name if judge_settings else None,
+        scoring=parsed.scoring,
     )
     print(parsed.output_directory / "replay.md")
     return 0
@@ -542,6 +588,8 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         ),
         latency_from=parsed.latency_from,
         cases_path=parsed.cases,
+        scoring=parsed.scoring,
+        decisions=load_match_decisions(parsed.match_decisions),
     )
     coverage = json.loads(
         (parsed.output_directory / "coverage.json").read_text(encoding="utf-8")
@@ -550,6 +598,11 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         f"{coverage['scored_case_count']} of {coverage['case_count']} cases rescored; "
         f"{len(coverage['without_output'])} have no output in the run"
     )
+    undecided: object = json.loads(
+        (parsed.output_directory / "undecided.json").read_text(encoding="utf-8")
+    )
+    assert isinstance(undecided, list)
+    print(f"{len(undecided)} findings need a person, in undecided.json")
     print(parsed.output_directory / "replay.md")
     return 0
 

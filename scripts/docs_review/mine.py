@@ -35,9 +35,9 @@ from pathlib import Path
 from typing import Protocol
 
 from scripts.docs_review.collect import is_documentation
+from scripts.docs_review.matching import ReplayDefect
 from scripts.docs_review.replay import (
     ReplayCase,
-    ReplayDefect,
     ReplayMaterial,
     Split,
     commit_is_present,

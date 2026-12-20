@@ -29,7 +29,6 @@ sender; nothing here runs code from a pull request or writes to GitHub.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 from dataclasses import dataclass, field
@@ -38,14 +37,17 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
-from scripts.docs_review.models import Finding
-from scripts.docs_review.replay import (
-    RULE_IDS,
+from scripts.docs_review.matching import (
+    MINIMUM_WORDING_OVERLAP,
     AnchorRange,
     DefectKind,
-    ReplayCase,
+    MatchRecord,
     ReplayDefect,
+    finding_key,
+    wording_overlap,
 )
+from scripts.docs_review.models import Finding
+from scripts.docs_review.replay import RULE_IDS, ReplayCase
 from scripts.docs_review.transport import ChatMessage, ReviewerError
 
 CRITERIA_PATH = Path(__file__).resolve().parent / "REPLAY_CASES.md"
@@ -440,11 +442,6 @@ def judge_finding(model: TextModel, case: ReplayCase, finding: Finding) -> Judge
         return Judgement(verdict="unjudged", reason="judge answer had no verdict")
 
 
-def finding_key(finding: Finding) -> str:
-    raw = f"{finding.file_path}:{finding.line_start}-{finding.line_end}:{finding.rule_id}:{finding.claim}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
-
-
 class FindingRow(BaseModel):
     """One unmatched reviewer finding, for a person to decide on."""
 
@@ -471,9 +468,47 @@ class FindingRow(BaseModel):
     duplicate_of: str | None = None
 
 
-def covered(case: ReplayCase, finding: Finding) -> bool:
-    """A finding on lines any label already covers needs no new decision."""
-    return any(label.accepts(finding) for label in case.labeled_defects)
+def needs_decision(
+    case: ReplayCase, finding: Finding, record: MatchRecord | None
+) -> bool:
+    """Whether no label settles this finding yet.
+
+    Sharing lines with a label is not enough when the run recorded its matches: a finding the matching rules or a person kept apart from that label is a new one. A skip label settles a finding only when it describes the same problem.
+    """
+    own_label_id = f"f{finding_key(finding)}"
+    if record is None:
+        return not any(label.accepts(finding) for label in case.labeled_defects)
+    elif any(
+        label.defect_id == own_label_id
+        or any(anchor.source == own_label_id for anchor in label.additional_anchors)
+        for label in case.labeled_defects
+    ):
+        return False
+    else:
+        return record.outcome == "false_positive" and not any(
+            label.kind == "skip"
+            and label.accepts(finding)
+            and wording_overlap(finding, label) >= MINIMUM_WORDING_OVERLAP
+            for label in case.labeled_defects
+        )
+
+
+def load_match_records(run_directory: Path) -> dict[str, dict[str, MatchRecord]]:
+    """The run's matches by sample id and finding id; empty for a run from before they were written."""
+    path = run_directory / "matches.json"
+    if not path.exists():
+        return {}
+    else:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+        assert isinstance(raw, dict)
+        records = {
+            str(sample_id): [MatchRecord.model_validate(entry) for entry in entries]
+            for sample_id, entries in raw.items()
+        }
+        return {
+            sample_id: {record.finding_id: record for record in of_case}
+            for sample_id, of_case in records.items()
+        }
 
 
 def export_findings(
@@ -488,6 +523,7 @@ def export_findings(
         (run_directory / "cases.json").read_text(encoding="utf-8")
     )
     assert isinstance(summary, list)
+    match_records = load_match_records(run_directory)
     for entry in summary:
         sample_id = str(entry["sample_id"])
         case = by_id.get(sample_id)
@@ -503,11 +539,14 @@ def export_findings(
                 finding = Finding.model_validate(raw)
             except ValidationError:
                 continue
-            if finding.rule_id in case.ignored_rule_ids or covered(case, finding):
+            key = finding_key(finding)
+            record = match_records.get(sample_id, {}).get(key)
+            if finding.rule_id in case.ignored_rule_ids or not needs_decision(
+                case, finding, record
+            ):
                 continue
             else:
                 pass
-            key = finding_key(finding)
             judgement = (judgements or {}).get(sample_id, {}).get(key)
             rows.append(
                 FindingRow(

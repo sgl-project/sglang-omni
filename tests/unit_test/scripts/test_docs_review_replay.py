@@ -25,6 +25,12 @@ from scripts.docs_review.adjudicate import (
 )
 from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST
 from scripts.docs_review.evaluate import EvaluationThresholds
+from scripts.docs_review.matching import (
+    LINES_V1,
+    ReplayDefect,
+    ScoringProtocol,
+    finding_key,
+)
 from scripts.docs_review.mine import (
     PullRequestRecord,
     ReviewComment,
@@ -42,7 +48,6 @@ from scripts.docs_review.models import BudgetConfig, Finding, ModelSettings
 from scripts.docs_review.replay import (
     RULE_IDS,
     ReplayCase,
-    ReplayDefect,
     ReplayMaterial,
     build_request,
     compare_runs,
@@ -53,7 +58,6 @@ from scripts.docs_review.replay import (
     load_cases,
     load_run,
     manifest_path,
-    match_findings,
     rescore_run,
     run_replay,
 )
@@ -230,6 +234,7 @@ def replay(
     cases: list[ReplayCase],
     reviewer: ScriptedReviewer,
     model_settings: ModelSettings | None = None,
+    scoring: ScoringProtocol = LINES_V1,
 ) -> tuple[Path, object]:
     output = tmp_path / "out"
     run = run_replay(
@@ -242,6 +247,7 @@ def replay(
         budget=sample_budget(),
         reviewer=reviewer,
         clock=FixedClock(),
+        scoring=scoring,
     )
     return output, run
 
@@ -339,18 +345,15 @@ def test_a_finding_on_a_nit_counts_neither_way_and_any_rule_matches() -> None:
     on_any = make_finding(CLAIMS_HAVE_EVIDENCE, 3, 3, "Install the wheel.")
     on_skip = make_finding(DOCS_MATCH_CODE, 1, 1, "# Guide cookbook")
 
-    predicted, matched, missed, extra, neutral, ignored = match_findings(
-        case, [on_nit, on_any, on_skip]
-    )
+    match = match_by_lines(case.labeled_defects, [on_nit, on_any, on_skip], [])
 
-    assert matched == ["any-rule"]
-    assert missed == []
-    assert [f.line_start for f in neutral] == [9]
-    assert [f.line_start for f in extra] == [1]
-    assert [d.defect_id for d in predicted] == ["any-rule", "unlabeled-1"]
-    assert predicted[0].rule_id == "ANY"
+    assert match.matched == ["any-rule"]
+    assert match.missed == []
+    assert [f.line_start for f in match.neutral] == [9]
+    assert [f.line_start for f in match.extra] == [1]
     assert case.defects == [any_rule]
-    assert ignored == []
+    assert any_rule.labeled().rule_id == "ANY"
+    assert match.ignored == []
 
 
 def test_unadjudicated_cases_are_refused_unless_asked_for(tmp_path: Path) -> None:
@@ -523,6 +526,7 @@ def test_require_rule_scores_a_finding_under_another_rule_as_a_miss(
         reviewer=reviewer,
         clock=FixedClock(),
         require_rule=True,
+        scoring=LINES_V1,
     )
 
     first, second = run.results
@@ -639,16 +643,13 @@ def test_match_findings_counts_one_defect_once() -> None:
     first = make_finding(COOKBOOK_RECIPE, 3, 3, "Install the wheel.")
     second = make_finding(DOCS_MATCH_CODE, 6, 6, "sgl-omni serve")
 
-    predicted, matched, missed, extra, neutral, ignored = match_findings(
-        case, [first, second]
-    )
+    match = match_by_lines(case.labeled_defects, [first, second], [])
 
-    assert [defect.defect_id for defect in predicted] == ["wheel-lacks-yaml"]
-    assert matched == ["wheel-lacks-yaml"]
-    assert missed == []
-    assert extra == []
-    assert neutral == []
-    assert ignored == []
+    assert match.matched == ["wheel-lacks-yaml"]
+    assert match.missed == []
+    assert match.extra == []
+    assert match.neutral == []
+    assert match.ignored == []
 
 
 def test_cases_reject_duplicate_ids_and_reversed_lines(tmp_path: Path) -> None:
@@ -810,6 +811,7 @@ def test_compare_sets_two_runs_side_by_side(tmp_path: Path) -> None:
             budget=sample_budget(),
             reviewer=ScriptedReviewer([response]),
             clock=FixedClock(),
+            scoring=LINES_V1,
         )
 
     comparison = compare_runs(
@@ -1707,6 +1709,7 @@ def test_every_round_of_one_pull_request_is_reviewed_in_parallel(
         reviewer=reviewer,
         clock=FixedClock(),
         workers=3,
+        scoring=LINES_V1,
     )
 
     assert [r.case.sample_id for r in run.results] == [c.sample_id for c in rounds]
@@ -1856,10 +1859,9 @@ def test_the_checked_in_dataset_matches_its_frozen_version() -> None:
 from scripts.docs_review.adjudicate import (  # noqa: E402
     AgreementRow,
     FindingRow,
-    finding_key,
     judge_agreement,
 )
-from scripts.docs_review.replay import AnchorRange  # noqa: E402
+from scripts.docs_review.matching import AnchorRange, match_by_lines  # noqa: E402
 
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
@@ -1880,36 +1882,37 @@ def anchored_defect() -> ReplayDefect:
 
 def test_a_finding_on_an_additional_anchor_catches_the_defect() -> None:
     case = make_case(BASE_SHA, HEAD_SHA, defects=[anchored_defect()])
-    _, matched, missed, extra, _, _ = match_findings(
-        case, [make_finding(DOCS_MATCH_CODE, 20, 20, "x")]
+    match = match_by_lines(
+        case.labeled_defects, [make_finding(DOCS_MATCH_CODE, 20, 20, "x")], []
     )
-    assert matched == ["c1"] and missed == [] and extra == []
+    assert match.matched == ["c1"] and match.missed == [] and match.extra == []
 
 
 def test_findings_on_the_primary_and_an_anchor_count_the_defect_once() -> None:
     case = make_case(BASE_SHA, HEAD_SHA, defects=[anchored_defect()])
-    predicted, matched, _, extra, neutral, _ = match_findings(
-        case,
+    match = match_by_lines(
+        case.labeled_defects,
         [
             make_finding(DOCS_MATCH_CODE, 4, 4, "a"),
             make_finding(DOCS_MATCH_CODE, 21, 21, "b"),
         ],
+        [],
     )
-    assert matched == ["c1"]
-    assert [p.defect_id for p in predicted] == ["c1"]
-    assert extra == [] and neutral == []
+    assert match.matched == ["c1"]
+    assert match.extra == [] and match.neutral == []
 
 
 def test_anchors_do_not_widen_matching_beyond_their_lines() -> None:
     case = make_case(BASE_SHA, HEAD_SHA, defects=[anchored_defect()])
-    _, matched, missed, extra, _, _ = match_findings(
-        case,
+    match = match_by_lines(
+        case.labeled_defects,
         [
             make_finding(DOCS_MATCH_CODE, 10, 19, "between"),
             make_finding(DOCS_MATCH_CODE, 22, 30, "after"),
         ],
+        [],
     )
-    assert matched == [] and missed == ["c1"] and len(extra) == 2
+    assert match.matched == [] and match.missed == ["c1"] and len(match.extra) == 2
 
 
 def test_an_anchor_in_another_file_matches_only_that_file() -> None:
@@ -1926,7 +1929,7 @@ def test_an_anchor_in_another_file_matches_only_that_file() -> None:
     finding = make_finding(DOCS_MATCH_CODE, 5, 5, "x").model_copy(
         update={"file_path": other}
     )
-    assert match_findings(case, [finding])[1] == ["c1"]
+    assert match_by_lines(case.labeled_defects, [finding], []).matched == ["c1"]
 
 
 def test_labels_without_extensions_serialize_as_in_v1() -> None:

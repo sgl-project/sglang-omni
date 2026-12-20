@@ -4,7 +4,7 @@
 A replay case pins a pull request to the revision a human reviewed, the
 materials that existed at the review cutoff, and the defects the human
 review found. The reviewer sees only those materials. Its findings are
-matched to the labeled defects by file, rule and line overlap, and the
+matched to the labeled defects by the matching module, and the
 result is scored with the evaluation module, in total and per split.
 
 A case belongs to the calibration or the held_out split. Figures
@@ -35,13 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import (
-    BaseModel,
-    Field,
-    SerializerFunctionWrapHandler,
-    model_serializer,
-    model_validator,
-)
+from pydantic import BaseModel, Field, model_validator
 
 from scripts.docs_review.evaluate import (
     EvaluationDefect,
@@ -50,6 +44,17 @@ from scripts.docs_review.evaluate import (
     EvaluationSample,
     EvaluationThresholds,
     evaluate_samples,
+)
+from scripts.docs_review.matching import (
+    EVIDENCE_V2,
+    LINES_V1,
+    MatchQuestion,
+    MatchRecord,
+    ReplayDefect,
+    ScoringProtocol,
+    finding_key,
+    match_by_evidence,
+    match_by_lines,
 )
 from scripts.docs_review.models import (
     BudgetConfig,
@@ -69,17 +74,7 @@ if TYPE_CHECKING:
 MaterialKind = Literal["pull_request", "comment", "evidence"]
 Split = Literal["calibration", "held_out"]
 SPLITS: tuple[Split, ...] = ("calibration", "held_out")
-DefectKind = Literal["defect", "nit", "skip", "unadjudicated"]
-LabelOrigin = Literal[
-    "human_review",
-    "automated_review",
-    "review_reply",
-    "adjudicated_finding",
-    "regression_probe",
-    "control_verification",
-    "integrity_review",
-]
-ANY_RULE = "ANY"
+LINES_AND_RULE_MATCHING = "file, lines and rule"
 # The rule ids the review skill lets a finding cite; a labeled defect names
 # one of them so a finding can be matched by rule.
 RULE_IDS = frozenset(
@@ -103,108 +98,6 @@ class ReplayMaterial(BaseModel):
     kind: MaterialKind
     available_at: datetime
     body: str
-
-
-class AnchorRange(BaseModel):
-    """Another place where the same defect is visible."""
-
-    file_path: str
-    line_start: int = Field(ge=1)
-    line_end: int = Field(ge=1)
-    source: str = ""
-
-    @model_validator(mode="after")
-    def check_line_order(self) -> AnchorRange:
-        if self.line_end < self.line_start:
-            raise ValueError("line_end must not precede line_start")
-        else:
-            return self
-
-    def overlaps(self, finding: Finding) -> bool:
-        return (
-            finding.file_path == self.file_path
-            and finding.line_start <= self.line_end
-            and finding.line_end >= self.line_start
-        )
-
-
-class ReplayDefect(BaseModel):
-    """A human review comment, anchored to lines of one file.
-
-    rule_id names the rule a matching finding should cite; None
-    accepts a finding under any rule on the same lines. kind is what
-    the adjudication decided the comment was. additional_anchors are
-    other places where the same defect shows: a finding on any of them
-    catches this label, and the label still counts once. origin says
-    where the label came from.
-    """
-
-    defect_id: str = Field(min_length=1, pattern=r"\S")
-    rule_id: str | None = None
-    file_path: str
-    line_start: int = Field(ge=1)
-    line_end: int = Field(ge=1)
-    accepted_rule_ids: list[str] = Field(default_factory=list)
-    kind: DefectKind = "defect"
-    note: str = ""
-    source: str = ""
-    additional_anchors: list[AnchorRange] = Field(default_factory=list)
-    origin: LabelOrigin | None = None
-
-    @model_serializer(mode="wrap")
-    def omit_unset_extensions(
-        self, handler: SerializerFunctionWrapHandler
-    ) -> dict[str, object]:
-        """Labels without anchors or origin serialize as they did in v1."""
-        data: dict[str, object] = handler(self)
-        if not data.get("additional_anchors"):
-            data.pop("additional_anchors", None)
-        else:
-            pass
-        if data.get("origin") is None:
-            data.pop("origin", None)
-        else:
-            pass
-        return data
-
-    @model_validator(mode="after")
-    def check_line_order(self) -> ReplayDefect:
-        if self.line_end < self.line_start:
-            raise ValueError("line_end must not precede line_start")
-        else:
-            return self
-
-    def accepts(self, finding: Finding, require_rule: bool = False) -> bool:
-        """A finding on this label's file and lines.
-
-        By default the rule is not required: labelers disagree on which rule
-        a defect falls under more often than reviewers miss the defect, so
-        requiring it measures the taxonomy rather than the review. Rule
-        agreement is reported separately; require_rule restores the
-        stricter match.
-        """
-        on_lines = (
-            finding.file_path == self.file_path
-            and finding.line_start <= self.line_end
-            and finding.line_end >= self.line_start
-        ) or any(anchor.overlaps(finding) for anchor in self.additional_anchors)
-        if require_rule and not self.rule_agrees(finding):
-            return False
-        else:
-            return on_lines
-
-    def rule_agrees(self, finding: Finding) -> bool:
-        return self.rule_id is None or finding.rule_id in {
-            self.rule_id,
-            *self.accepted_rule_ids,
-        }
-
-    def labeled(self) -> EvaluationDefect:
-        return EvaluationDefect(
-            defect_id=self.defect_id,
-            rule_id=self.rule_id or ANY_RULE,
-            file_path=self.file_path,
-        )
 
 
 class ReplayCase(BaseModel):
@@ -269,9 +162,14 @@ class CaseResult:
     ignored: list[Finding] = field(default_factory=list)
     latency_seconds: float = 0.0
     request_count: int | None = None
-    # Caught defects for which a matching finding cited the labeled rule
-    # (or an accepted alternative).
+    # Caught defects whose finding cited the labeled rule (or an accepted
+    # alternative).
     rule_agreed: list[str] = field(default_factory=list)
+    # Findings the matching rules leave to a person; also in extra until then.
+    undecided: list[Finding] = field(default_factory=list)
+    matched_if_credited_count: int = 0
+    extra_if_credited_count: int = 0
+    match_records: list[MatchRecord] = field(default_factory=list)
     # Judge verdicts on the extra findings, by finding key: same_defect
     # (with the defect id), real_defect (held for human review),
     # not_a_defect (a false positive) or unjudged (the judge failed).
@@ -344,6 +242,9 @@ class CaseResult:
             "extra_count": len(self.extra),
             "neutral_count": len(self.neutral),
             "ignored_count": len(self.ignored),
+            "undecided_count": len(self.undecided),
+            "matched_if_credited_count": self.matched_if_credited_count,
+            "extra_if_credited_count": self.extra_if_credited_count,
             "usage_cost_cents": self.report.usage_cost_cents,
             "latency_seconds": round(self.latency_seconds, 3),
             "request_count": self.request_count,
@@ -561,60 +462,57 @@ def ensure_commits(repository: Path, case: ReplayCase, remote: str) -> None:
         pass
 
 
-def match_findings(
-    case: ReplayCase, findings: list[Finding], require_rule: bool = False
-) -> tuple[
-    list[EvaluationDefect],
-    list[str],
-    list[str],
-    list[Finding],
-    list[Finding],
-    list[Finding],
-]:
-    """Map findings to labeled defects; unmatched findings become their own ids.
-
-    Returns the predicted defects, the matched and missed defect ids, the
-    extra findings (false positives), the neutral findings (on a nit) and
-    the ignored findings (under an ignored rule).
-    """
-    predicted: list[EvaluationDefect] = []
-    matched: list[str] = []
-    extra: list[Finding] = []
-    neutral: list[Finding] = []
-    ignored: list[Finding] = []
-    unlabeled_count = 0
-    for finding in findings:
-        if finding.rule_id in case.ignored_rule_ids:
-            ignored.append(finding)
-            continue
-        else:
-            pass
-        accepting = [
-            defect for defect in case.defects if defect.accepts(finding, require_rule)
-        ]
-        if accepting:
-            defect = accepting[0]
-            if defect.defect_id not in matched:
-                matched.append(defect.defect_id)
-                predicted.append(defect.labeled())
-            else:
-                pass
-        elif any(nit.accepts(finding, require_rule) for nit in case.nits):
-            neutral.append(finding)
-        else:
-            unlabeled_count += 1
-            extra.append(finding)
-            predicted.append(
+def score_report(
+    case: ReplayCase,
+    report: Report,
+    scoring: ScoringProtocol,
+    require_rule: bool = False,
+    decisions: dict[str, str] | None = None,
+) -> CaseResult:
+    """Match a report's findings to the case's labels; each unmatched finding becomes its own id."""
+    if scoring == LINES_V1:
+        match = match_by_lines(
+            case.labeled_defects, report.findings, case.ignored_rule_ids, require_rule
+        )
+    else:
+        match = match_by_evidence(
+            case.labeled_defects, report.findings, case.ignored_rule_ids, decisions
+        )
+    sample = EvaluationSample(
+        sample_id=case.sample_id,
+        review_cutoff_time=case.review_cutoff_time,
+        labeled_defects=[defect.labeled() for defect in case.defects],
+        predicted_defects=[
+            *(d.labeled() for d in case.defects if d.defect_id in match.matched),
+            *(
                 EvaluationDefect(
-                    defect_id=f"unlabeled-{unlabeled_count}",
+                    defect_id=f"unlabeled-{number}",
                     rule_id=finding.rule_id,
                     file_path=finding.file_path,
                 )
-            )
-    missed = [
-        defect.defect_id for defect in case.defects if defect.defect_id not in matched
-    ]
-    return predicted, matched, missed, extra, neutral, ignored
+                for number, finding in enumerate(match.extra, start=1)
+            ),
+        ],
+        materials=[
+            EvaluationMaterial(available_at=material.available_at, body=material.body)
+            for material in case.materials
+        ],
+    )
+    return CaseResult(
+        case=case,
+        report=report,
+        sample=sample,
+        matched=match.matched,
+        missed=match.missed,
+        extra=match.extra,
+        neutral=match.neutral,
+        ignored=match.ignored,
+        rule_agreed=match.rule_agreed,
+        undecided=match.undecided,
+        matched_if_credited_count=match.matched_if_credited_count,
+        extra_if_credited_count=match.extra_if_credited_count,
+        match_records=match.records,
+    )
 
 
 def build_request(
@@ -680,6 +578,7 @@ def replay_case(
     reviewer: DocumentationReviewer | None,
     clock: Clock,
     require_rule: bool = False,
+    scoring: ScoringProtocol = EVIDENCE_V2,
 ) -> CaseResult:
     request = build_request(case, repository, ledger_path, model_settings, budget)
     requests_before = request_count_of(reviewer)
@@ -691,47 +590,10 @@ def replay_case(
         request_count = None
     else:
         request_count = requests_after - requests_before
-    predicted, matched, missed, extra, neutral, ignored = match_findings(
-        case, report.findings, require_rule
-    )
-    rule_agreed = [
-        defect.defect_id
-        for defect in case.defects
-        if defect.defect_id in matched
-        and any(
-            defect.accepts(finding) and defect.rule_agrees(finding)
-            for finding in report.findings
-        )
-    ]
-    sample = EvaluationSample(
-        sample_id=case.sample_id,
-        review_cutoff_time=case.review_cutoff_time,
-        labeled_defects=[defect.labeled() for defect in case.defects],
-        predicted_defects=predicted,
-        materials=[
-            EvaluationMaterial(available_at=material.available_at, body=material.body)
-            for material in case.materials
-        ],
-    )
-    return CaseResult(
-        case=case,
-        report=report,
-        sample=sample,
-        matched=matched,
-        missed=missed,
-        extra=extra,
-        neutral=neutral,
-        ignored=ignored,
-        latency_seconds=latency,
-        request_count=request_count,
-        rule_agreed=rule_agreed,
-    )
-
-
-def finding_key(finding: Finding) -> str:
-    from scripts.docs_review.adjudicate import finding_key as key
-
-    return key(finding)
+    result = score_report(case, report, scoring, require_rule)
+    result.latency_seconds = latency
+    result.request_count = request_count
+    return result
 
 
 def judge_finding(
@@ -801,6 +663,7 @@ def run_replay(
     require_rule: bool = False,
     cases_path: Path | None = None,
     judge_model_name: str | None = None,
+    scoring: ScoringProtocol = EVIDENCE_V2,
 ) -> ReplayRun:
     """Replay every case and score it.
 
@@ -827,6 +690,7 @@ def run_replay(
                 reviewer,
                 clock,
                 require_rule,
+                scoring,
             )
         except (OSError, RuntimeError, ValueError) as error:
             # One case that cannot be collected (for example a command line
@@ -859,6 +723,7 @@ def run_replay(
         dataset=dataset_version(cases_path, cases),
         reviewer_commit=reviewer_commit_sha(),
         judge_model_name=judge_model_name,
+        scoring=scoring,
     )
 
 
@@ -873,6 +738,8 @@ def finish_run(
     dataset: dict[str, object] | None = None,
     reviewer_commit: str | None = None,
     judge_model_name: str | None = None,
+    scoring: ScoringProtocol = EVIDENCE_V2,
+    match_decisions_sha256: str | None = None,
 ) -> ReplayRun:
     """Score the results and write every output file of a run."""
     complete = [result for result in results if result.complete]
@@ -930,8 +797,17 @@ def finish_run(
         json.dumps([result.summary() for result in results], indent=2) + "\n",
         encoding="utf-8",
     )
+    write_match_files(complete, output_directory)
     baseline = describe_baseline(results, settings)
-    baseline["matching"] = "file, lines and rule" if require_rule else "file and lines"
+    if scoring == EVIDENCE_V2:
+        baseline["matching"] = "evidence-v2: file, lines and wording, one to one"
+    elif require_rule:
+        baseline["matching"] = LINES_AND_RULE_MATCHING
+    else:
+        baseline["matching"] = "file and lines"
+    baseline["undecided_count"] = sum(len(r.undecided) for r in complete)
+    baseline["match_decisions_sha256"] = match_decisions_sha256
+    baseline["scoring_code_sha256"] = scoring_code_sha256()
     baseline["reviewer_commit_sha"] = reviewer_commit
     baseline["judge_model_name"] = judge_model_name
     baseline["judge_is_reviewer_model"] = (
@@ -942,6 +818,7 @@ def finish_run(
         f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-"
         f"{str(baseline['model_config_sha256'])[:8]}"
     )
+    baseline["scoring_protocol"] = scoring
     baseline["call_cost_cents"] = call_cost_cents
     baseline["dataset"] = dataset or {"version": "unversioned"}
     (output_directory / "baseline.json").write_text(
@@ -971,6 +848,8 @@ def rescore_run(
     latency_from: Path | None = None,
     require_rule: bool | None = None,
     cases_path: Path | None = None,
+    scoring: ScoringProtocol = EVIDENCE_V2,
+    decisions: dict[tuple[str, str], dict[str, str]] | None = None,
 ) -> ReplayRun:
     """Score a finished run's reports against the current labels.
 
@@ -978,9 +857,14 @@ def rescore_run(
     person has reviewed the run's unmatched findings, so the same reviewer
     output is scored against the corrected ground truth. Latency and
     request counts come from the run, or from latency_from for cases
-    whose review there was not served from a cache. Matching follows the
-    run unless require_rule is given.
+    whose review there was not served from a cache. lines-v1 follows the
+    run on the rule unless require_rule is given. decisions are a person's
+    answers to the matches evidence-v2 left undecided.
     """
+    if decisions and scoring == LINES_V1:
+        raise ValueError("match decisions need the evidence-v2 scoring")
+    else:
+        pass
     from scripts.docs_review.adjudicate import Judgement
 
     baseline: object = json.loads(
@@ -994,7 +878,7 @@ def rescore_run(
     else:
         pass
     if require_rule is None:
-        require_rule = baseline.get("matching") == "file, lines and rule"
+        require_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
     else:
         pass
     earlier: dict[str, dict[str, object]] = {}
@@ -1031,9 +915,6 @@ def rescore_run(
             )
         else:
             pass
-        predicted, matched, missed, extra, neutral, ignored = match_findings(
-            case, report.findings, require_rule
-        )
         timing = earlier.get(case.sample_id, entry)
         if timing.get("execution") != "complete":
             timing = entry
@@ -1044,37 +925,15 @@ def rescore_run(
             for key, value in dict(entry.get("judgements") or {}).items()
         }
         judged = judged or bool(judgements)
-        sample = EvaluationSample(
-            sample_id=case.sample_id,
-            review_cutoff_time=case.review_cutoff_time,
-            labeled_defects=[defect.labeled() for defect in case.defects],
-            predicted_defects=predicted,
-            materials=[
-                EvaluationMaterial(available_at=m.available_at, body=m.body)
-                for m in case.materials
-            ],
+        result = score_report(
+            case,
+            report,
+            scoring,
+            require_rule,
+            (decisions or {}).get((case.sample_id, case.head_commit_sha)),
         )
-        result = CaseResult(
-            case=case,
-            report=report,
-            sample=sample,
-            matched=matched,
-            missed=missed,
-            extra=extra,
-            neutral=neutral,
-            ignored=ignored,
-            latency_seconds=float(str(timing.get("latency_seconds") or 0.0)),
-            request_count=timing.get("request_count"),  # type: ignore[arg-type]
-            rule_agreed=[
-                defect.defect_id
-                for defect in case.defects
-                if defect.defect_id in matched
-                and any(
-                    defect.accepts(f) and defect.rule_agrees(f) for f in report.findings
-                )
-            ],
-            judgements=judgements,
-        )
+        result.latency_seconds = float(str(timing.get("latency_seconds") or 0.0))
+        result.request_count = timing.get("request_count")  # type: ignore[assignment]
         result.judgements = {
             key: judgement
             for key, judgement in judgements.items()
@@ -1099,6 +958,20 @@ def rescore_run(
         reviewer_commit=reviewer_commit if isinstance(reviewer_commit, str) else None,
         judge_model_name=(
             judge_model_name if isinstance(judge_model_name, str) else None
+        ),
+        scoring=scoring,
+        match_decisions_sha256=(
+            hashlib.sha256(
+                json.dumps(
+                    sorted(
+                        [*case, *entry]
+                        for case, by_finding in decisions.items()
+                        for entry in by_finding.items()
+                    )
+                ).encode()
+            ).hexdigest()
+            if decisions
+            else None
         ),
     )
     known = {case.sample_id for case in cases}
@@ -1128,6 +1001,53 @@ def reviewer_commit_sha() -> str | None:
         return None
     else:
         return completed.stdout.strip() or None
+
+
+def scoring_code_sha256() -> str:
+    """A hash of the scoring modules, which a commit id alone misses when they were edited."""
+    directory = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for name in ("evaluate.py", "matching.py", "replay.py"):
+        text = (directory / name).read_text(encoding="utf-8")
+        digest.update(text.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def write_match_files(results: list[CaseResult], output_directory: Path) -> None:
+    """matches.json says what became of every finding; undecided.json asks a person about the rest."""
+    records = {
+        result.case.sample_id: [
+            record.model_dump(mode="json") for record in result.match_records
+        ]
+        for result in results
+    }
+    questions: list[dict[str, object]] = []
+    for result in results:
+        finding_by_id = {finding_key(f): f for f in result.undecided}
+        label_by_id = {d.defect_id: d for d in result.case.labeled_defects}
+        for record in result.match_records:
+            if record.ambiguity is None:
+                continue
+            else:
+                finding = finding_by_id[record.finding_id]
+            question = MatchQuestion(
+                sample_id=result.case.sample_id,
+                head_commit_sha=result.case.head_commit_sha,
+                finding_id=record.finding_id,
+                rule_id=finding.rule_id,
+                file_path=finding.file_path,
+                line_start=finding.line_start,
+                line_end=finding.line_end,
+                quote=finding.quote,
+                claim=finding.claim,
+                ambiguity=record.ambiguity,
+                labels=[label_by_id[c.defect_id] for c in record.candidates],
+            )
+            questions.append(question.model_dump(mode="json"))
+    for name, content in (("matches.json", records), ("undecided.json", questions)):
+        (output_directory / name).write_text(
+            json.dumps(content, indent=2) + "\n", encoding="utf-8"
+        )
 
 
 def model_config_fingerprint(settings: dict[str, object]) -> str:
@@ -1297,6 +1217,21 @@ def render_replay(
         "under the labeled rule or an accepted alternative."
     )
     lines.append("")
+    undecided_count = sum(len(r.undecided) for r in complete)
+    if undecided_count:
+        matched_count = sum(r.matched_if_credited_count for r in complete)
+        extra_count = sum(r.extra_if_credited_count for r in complete)
+        lines.append(
+            f"{undecided_count} findings are undecided: the matching rules cannot tell "
+            "which label they report, if any. They earn no credit here and count as "
+            f"false positives. If all went the reviewer's way, {matched_count} defects "
+            f"would be caught instead of {caught}, with {extra_count} false positives "
+            f"instead of {evaluation.false_positive_count}. A person decides them in "
+            "`undecided.json`."
+        )
+        lines.append("")
+    else:
+        pass
     lines.append(evaluation.limitation)
     lines.append("")
     lines.append("## Figures by split")
