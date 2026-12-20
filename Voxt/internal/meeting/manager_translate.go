@@ -14,7 +14,7 @@ func (m *Manager) initTranslator() {
 	if m.cfg.LLM == nil {
 		return
 	}
-	tr := &LiveTranslator{}
+	tr := &LiveTranslator{Terms: m.liveTerms}
 	tr.OnDone = func(gen uint64, segIdx int, text string) { m.applyTranslation(tr, gen, segIdx, text) }
 	m.translator = tr
 	tr.Reset()

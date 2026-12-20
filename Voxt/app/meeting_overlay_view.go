@@ -231,6 +231,7 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 		if state.Frame.W > 0 {
 			width = state.Frame.W
 		}
+		width = max(width, meetingOvHeadW(state))
 		body := meetingOverlayBodyHeight(state.Rows, width-2*layout.CardPadX-layout.CardInset)
 		if menu != meetingMenuNone && menu != meetingMenuEnd {
 			body = max(body, menuHeight(menu, state))
@@ -258,6 +259,36 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 		model.Layout.Width = max(model.Layout.Width, meetingOvEndBubbleW+int(meetingEndBubbleRight(model.ShowExpanded))+2*layout.Pad)
 	}
 	return model
+}
+
+// meetingOvHeadW is the width the card needs for its head's capsules to
+// show their words whole (meetingOverlayBar's row): Live translation's two
+// read "Li…" and "…" in the card's 520, beside the waves and the buttons.
+func meetingOvHeadW(state meetingOverlayViewState) int {
+	if !state.Live {
+		return 0
+	}
+	const gap = layout.CardHeadGap
+	// The icon, the time, the head's rule, and Pause, End, More and Collapse.
+	width := float32(2*layout.CardPadX + layout.IconSlot + gap + 1 + gap + meetingTimeW + gap + 4*layout.CardBtn + 3*meetingOvActionGap)
+	for _, label := range []string{state.ModeTitle, state.TargetTitle} {
+		if label == "" {
+			continue
+		}
+		// shortcut: guessText's estimate and a fifth, measure in the view (ovText) if a name still clips.
+		text, _ := guessText(capsuleText(label))
+		width += gap + min(1.2*text, layout.CardLangMaxW) + 2*10 + 6 + 10 // cardMenuCapsule's padding, gap and chevron
+	}
+	waves := float32(-8)
+	for _, shown := range []bool{state.ShowMicrophone, state.ShowSystem} {
+		if shown {
+			waves += 8 + 12 + 4 + 0.6*layout.WaveW // meetingWave: its icon and its bars at 0.6
+		}
+	}
+	if state.ShowMicrophone && state.ShowSystem {
+		waves += 1 + 8 // the rule between them
+	}
+	return int(math.Ceil(float64(width + gap + max(waves, 0))))
 }
 
 func meetingOverlayBodyHeight(rows []meetingOverlayTranscriptRow, textWidth int) int {
