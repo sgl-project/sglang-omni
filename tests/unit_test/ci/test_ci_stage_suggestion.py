@@ -1001,3 +1001,39 @@ def test_docs_only_change_does_not_create_a_comment_for_the_preview_hint(
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert recording_github.writes == []
+
+
+def test_workflow_change_adds_actions_policy_hint_to_the_notice(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=[".github/workflows/lint.yaml"],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "repository Actions Policies" in body
+    assert "`pull_request_target` workflows execute the base branch copy" in body
+
+
+def test_non_workflow_change_gets_no_actions_policy_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=[MINICPM_PATH],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "repository Actions Policies" not in recording_github.writes[0][2]
