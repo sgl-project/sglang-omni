@@ -171,11 +171,11 @@ public final class AppModel: ObservableObject {
     }
 
     /// The settings page's prepare, repair and try-again entry for the local models. A file gone from Models since
-    /// launch is downloaded again (the files still there are cloned, not fetched).
+    /// launch, or since this run downloaded it, is downloaded again (the files still there are cloned, not fetched).
     func retryLocalModels() {
-        if let downloader, let models, modelsInstalled, !downloader.catalog.isInstalled(in: models) {
+        if let downloader, let models, modelsInstalled || downloader.wasStarted, !downloader.catalog.isInstalled(in: models) {
             modelsInstalled = false
-            downloader.start()
+            downloader.repair()
         }
         LocalEngines.retry(preparedSpeech, busy: dictating)
     }

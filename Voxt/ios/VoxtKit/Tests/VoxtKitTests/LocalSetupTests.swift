@@ -290,20 +290,14 @@ extension LocalEnginesTests {
         laterDownload.invalidate()
     }
 
-    /// Models/manifest.json still lists the version but one installed file is gone: a relaunch fetches that file again
-    /// (the others are cloned from Models), and so does the retry entry when a file goes while the app runs.
+    /// Models/manifest.json still lists the version but one installed file is gone: Try again fetches that file again
+    /// (the others are cloned from Models) in the process that downloaded it, a relaunch does too, and so does the
+    /// retry entry when a file goes while the app runs.
     @MainActor @Test func aFileGoneFromModelsIsFetchedAgain() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
         defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil }
         LocalEngines.factory = fakeLoader(cleanup: nil)
         let fixture = try makeModelsFixture(dir, files: sampleModels), root = dir.appendingPathComponent("staging")
-        let first = makeDownloader(fixture, root: root, reuseFolders: [models])
-        first.start()
-        await waitFor(first) { $0.phase == .ready }
-        first.invalidate()
-        // the install moved every file into Models and left the downloader its manifest.json
-        try fm.copyItem(at: first.readyFolder, to: models)
-        for path in sampleModels.keys { try fm.removeItem(at: first.readyFolder.appendingPathComponent(path)) }
         func launch() -> (AppModel, ModelDownloader) {
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
                                saveDelay: .zero, microphoneAllowed: { true })
@@ -312,21 +306,45 @@ extension LocalEnginesTests {
             app.attach(downloader, models: models)
             return (app, downloader)
         }
+        /// What the install does: every file moves into Models, the downloader keeps its manifest.json.
+        func install(_ downloader: ModelDownloader) throws {
+            try fm.createDirectory(at: models, withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: models.appendingPathComponent("manifest.json").path) {
+                try fm.copyItem(at: downloader.readyFolder.appendingPathComponent("manifest.json"), to: models.appendingPathComponent("manifest.json"))
+            }
+            for path in sampleModels.keys {
+                let installed = models.appendingPathComponent(path)
+                try? fm.removeItem(at: installed)
+                try fm.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: downloader.readyFolder.appendingPathComponent(path), to: installed)
+            }
+        }
 
+        // the first download, installed, then a file gone in the same process: no relaunch needed
+        let (first, firstDownload) = launch()
+        first.perform(.prepare)
+        await waitFor(firstDownload) { $0.phase == .ready }
+        try install(firstDownload)
         let lost = "coreml-4b-am/dec.mlmodelc/weight.bin"
         try fm.removeItem(at: models.appendingPathComponent(lost))
         #expect(!fixture.catalog.isInstalled(in: models), "listed but not there")
         var requests = fixture.site.requests.count
+        first.perform(.retryModels)
+        await waitFor(firstDownload) { $0.phase == .ready }
+        #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(lost), "the same downloader fetches only the lost file")
+        #expect(try Data(contentsOf: firstDownload.readyFolder.appendingPathComponent(lost)) == sampleModels[lost])
+        firstDownload.invalidate()
+        try install(firstDownload)
+
+        try fm.removeItem(at: models.appendingPathComponent(lost))
+        requests = fixture.site.requests.count
         let (_, relaunched) = launch()
         await waitFor(relaunched) { $0.phase == .ready }
         #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(lost), "only the lost file")
         #expect(try Data(contentsOf: relaunched.readyFolder.appendingPathComponent(lost)) == sampleModels[lost])
         relaunched.invalidate()
 
-        for path in sampleModels.keys {  // installed again: the files move into Models
-            try? fm.removeItem(at: models.appendingPathComponent(path))
-            try fm.moveItem(at: relaunched.readyFolder.appendingPathComponent(path), to: models.appendingPathComponent(path))
-        }
+        try install(relaunched)  // installed again
         #expect(fixture.catalog.isInstalled(in: models))
         requests = fixture.site.requests.count
         let (app, running) = launch()

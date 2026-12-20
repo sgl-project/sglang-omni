@@ -178,6 +178,25 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Starts or continues the download; a user's pause stays until resume().
     public func start() { queue.async { self.begin() } }
 
+    /// Try again on the models: the staged and installed files may have changed since this run read them, so it forgets
+    /// what it knew of them, reads them again as a relaunch does (off the main thread) and fetches what is gone or damaged.
+    public func repair() {
+        queue.async {
+            guard self.started else { return self.begin() }
+            self.cancelTransfers()
+            self.completeFiles = []
+            self.appendedChunks = [:]
+            self.verifiedChunks = []
+            self.manifestParts = nil
+            switch self.current.phase {
+            case .ready, .failed: self.current.phase = .idle
+            default: break
+            }
+            do { try self.openStaging() } catch { return self.fail(error as? DownloadFailure ?? .storage(error.localizedDescription)) }
+            self.begin()
+        }
+    }
+
     /// Stops every transfer and stays paused, across network changes and relaunches, until resume().
     public func pause() {
         queue.async {
