@@ -49,7 +49,7 @@ DEFAULT_MAX_OPEN_SESSIONS = 1
 @dataclass(kw_only=True)
 class Speech:
     turn: int | None
-    # Note (Junnan Li): `audio` stays at the speech rate while `start` counts 16 kHz timeline samples.
+    # Note (Junnan Li): audio stays at the speech rate while start counts 16 kHz timeline samples.
     start: int
     audio: np.ndarray
 

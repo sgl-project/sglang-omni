@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """SGLang text-only thinker wrapper for Qwen3-Omni.
 
-The upstream SGLang Qwen3-Omni class builds ``thinker.audio_tower`` and
-``thinker.visual`` inside the thinker process. Our pipeline already owns those
+The upstream SGLang Qwen3-Omni class builds thinker.audio_tower and
+thinker.visual inside the thinker process. Our pipeline already owns those
 encoders as standalone stages and injects their embeddings before thinker
 prefill, so this wrapper keeps only the text model and LM head.
 """
@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -112,7 +112,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
     def __init__(
         self,
         config: PretrainedConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -139,7 +139,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 prefix=add_prefix("lm_head", prefix),
             )
         self.logits_processor = LogitsProcessor(self.config)
-        self.fused_rope_gate = install_thinker_fused_rope(self.model)
+        install_thinker_fused_rope(self.model)
         # note (ratish): a quantized MoE can share one activation scale across rows,
         # so a padded row's experts could change the live rows' rounding.
         self.decode_live_rows: DecodeLiveRows | None = None
@@ -261,10 +261,6 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             positions = forward_batch.mrope_positions
         else:
             pass
-        if self.fused_rope_gate is not None:
-            self.fused_rope_gate.evaluate(positions, forward_batch)
-        else:
-            pass
         # note (ratish): padded decode-graph rows write KV slot 0, which the allocator
         # never hands out; one row pads nothing, and other paths run self.model unmasked.
         marked_live_rows = self.decode_live_rows
@@ -379,7 +375,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             f"counts in {time.perf_counter() - start:.1f} s"
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load only thinker text/LM-head weights from the Omni checkpoint."""
         stacked_params_mapping = [
             (".qkv_proj", ".q_proj", "q"),

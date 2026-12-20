@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Capture helper for SGLANG_OMNI_COMM_TRACE events in tests.
 
-Consumers of ``sglang_omni.profiler.comm_trace`` bind ``emit`` via
-from-imports, so monkeypatching ``comm_trace.emit`` does not intercept their
+Consumers of sglang_omni.profiler.comm_trace bind emit via
+from-imports, so monkeypatching comm_trace.emit does not intercept their
 calls. Instead this enables the env gate and attaches a logging handler to the
-``sglang_omni.comm_trace`` logger, decoding each ``COMM_TRACE {json}`` line
+sglang_omni.comm_trace logger, decoding each COMM_TRACE {json} line
 back into a dict.
 """
 
@@ -32,7 +32,7 @@ class CommTraceHandler(logging.Handler):
 def capture_comm_trace(monkeypatch, *, enable: bool = True) -> Iterator[list[dict]]:
     """Yield the list of decoded trace events.
 
-    ``enable=False`` leaves the env gate unset and still attaches the handler,
+    enable=False leaves the env gate unset and still attaches the handler,
     so a test can assert that the layer emits nothing when tracing is off.
     """
     if enable:

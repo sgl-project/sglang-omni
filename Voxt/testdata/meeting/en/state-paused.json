@@ -43,6 +43,7 @@
       {
         "key": "segment-mic",
         "who": "You",
+        "speaker_id": "me",
         "text": "First part",
         "me": true,
         "live": false,
@@ -52,6 +53,7 @@
       {
         "key": "segment-system",
         "who": "Speaker 1",
+        "speaker_id": "s1",
         "text": "A complete answer.",
         "me": false,
         "live": false,
@@ -61,6 +63,7 @@
       {
         "key": "live/mic",
         "who": "You",
+        "speaker_id": "me",
         "text": "still listening",
         "me": true,
         "live": true,
@@ -70,6 +73,7 @@
       {
         "key": "live/system",
         "who": "Others",
+        "speaker_id": "",
         "text": "system live",
         "me": false,
         "live": true,
@@ -85,9 +89,15 @@
         "selected": true
       },
       {
-        "id": "subtitles",
+        "id": "translate",
+        "title": "Live translation",
+        "hint": "Each line with its translation",
+        "selected": false
+      },
+      {
+        "id": "captions",
         "title": "Subtitles",
-        "hint": "System audio only",
+        "hint": "Captions with their translation, as on a screen",
         "selected": false
       },
       {
@@ -98,12 +108,6 @@
       }
     ],
     "more_items": [
-      {
-        "id": "translate",
-        "label": "Live translation",
-        "selected": false,
-        "danger": false
-      },
       {
         "id": "copy",
         "label": "Copy transcript",

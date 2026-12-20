@@ -2,14 +2,23 @@
   "name": "meeting-settings-custom-style",
   "kind": "meeting-settings",
   "meeting_settings": {
+    "live_speakers": false,
+    "speaker_ready": true,
+    "speaker_downloading": false,
+    "speaker_progress": 0,
+    "speaker_failed": false,
     "capture_mode_options": [
       {
         "code": "",
         "label": "完整会议（麦克风与系统音频）"
       },
       {
-        "code": "subtitles",
-        "label": "字幕（仅系统音频）"
+        "code": "translate",
+        "label": "实时翻译（每句附上译文）"
+      },
+      {
+        "code": "captions",
+        "label": "字幕（字幕条，原文和译文）"
       },
       {
         "code": "recording",
@@ -223,19 +232,19 @@
           "label": "关：总结最快",
           "value": "off",
           "custom": false,
-          "note": "说话人标签需要 MOSS-Transcribe-Diarize。在语音识别模型里装上它才能打开。",
-          "short": "不分说话人",
+          "note": "会后分人需要 MOSS-Transcribe-Diarize。请在语音识别模型页下载。",
+          "short": "会后不分人",
           "effects": [
             "散会后：约 20 秒出总结（测试中 19–27 秒）。",
             "测试中识别错误比开说话人标签时少。",
-            "系统声音的行不标说话人 1–4。"
+            "实时说话人编号由单独的开关控制。"
           ]
         },
         {
-          "label": "开：标出说话人 1–4",
+          "label": "开：标出说话人",
           "value": "on",
           "custom": false,
-          "note": "MOSS-Transcribe-Diarize 要等散会后才识别系统声音，总结会晚一分钟左右。",
+          "note": "散会后，MOSS-Transcribe-Diarize 会为远端说话人编号。",
           "short": "说话人标签",
           "effects": [
             "散会后：约 85 秒才出总结。",

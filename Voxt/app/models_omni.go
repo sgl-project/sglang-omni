@@ -46,6 +46,22 @@ type omniState struct {
 	// omniCache holds the folders of links omniFolder makes ("": the
 	// system's temporary folder, in tests).
 	omniCache string
+	// runtimeKnown/runtimeOK are the startup probe's answer: the models
+	// page warns when this copy has no runtime (probeOmniRuntime).
+	runtimeKnown, runtimeOK bool
+}
+
+// probeOmniRuntime looks for the omni runtime off the main thread, so
+// the models page can say when this copy has none (its downloads and
+// Apply to are of no use then: modelsViewStateInput.NoRuntime).
+func (a *app) probeOmniRuntime() {
+	a.async(func() {
+		_, err := omniLocate()
+		a.post(func() {
+			a.runtimeKnown, a.runtimeOK = true, err == nil
+			a.modelViewKey = "" // rebuild the models page with the answer
+		})
+	})
 }
 
 // omniLocate finds the runtime (a test seam).
@@ -175,7 +191,13 @@ func (a *app) omniFolder(id, dir string) (string, error) {
 	have, _ := os.ReadDir(out)
 	same := len(have) == len(links)
 	for _, f := range have {
-		if target, err := os.Readlink(filepath.Join(out, f.Name())); err != nil || target != links[f.Name()] {
+		outPath, target := filepath.Join(out, f.Name()), links[f.Name()]
+		if linked, err := os.Readlink(outPath); err == nil && linked == target {
+			continue
+		}
+		outInfo, outErr := os.Stat(outPath)
+		targetInfo, targetErr := os.Stat(target)
+		if outErr != nil || targetErr != nil || !os.SameFile(outInfo, targetInfo) {
 			same = false
 		}
 	}
@@ -189,7 +211,14 @@ func (a *app) omniFolder(id, dir string) (string, error) {
 		return "", err
 	}
 	for name, target := range links {
-		if err := os.Symlink(target, filepath.Join(out, name)); err != nil {
+		outPath := filepath.Join(out, name)
+		if err := os.Symlink(target, outPath); err == nil {
+			continue
+		}
+		if err := os.Link(target, outPath); err == nil {
+			continue
+		}
+		if err := copyFile(target, outPath); err != nil {
 			return "", err
 		}
 	}
@@ -233,6 +262,7 @@ func (a *app) omniDraft(id string) string {
 }
 
 // omniMeetingHold keeps the meeting's local omni ASR and Silero VAD loaded.
+// It returns a no-op when meetings run on the Neural Engine (meeting_ane.go).
 func (a *app) omniMeetingHold() (release func()) {
 	a.omniMu.Lock()
 	defer a.omniMu.Unlock()
@@ -243,31 +273,24 @@ func (a *app) omniMeetingHold() (release func()) {
 	if err != nil {
 		return func() {}
 	}
-	asrID := a.prefs.Features.Meeting.ASR
-	dir := ""
-	if asrID != "" {
-		m, ok := models.Lookup(asrID)
-		if !ok || m.Runtime != models.Omni {
-			return func() {}
-		}
-		dir = a.models.Dir(asrID)
-	} else {
-		asrID, dir = a.firstOmniASR()
+	if a.meetingANE() != nil {
+		return func() {} // speech and Silero both run in voxtnew-ane
 	}
-	if dir == "" {
-		return func() {}
-	}
-	spec, ok := omni.Lookup(asrID)
+	var targets []omni.HoldTarget
+	t, ok := a.omniMeetingASR()
 	if !ok {
 		return func() {}
 	}
+	targets = append(targets, t)
 	ctx, cancel := context.WithTimeout(context.Background(), omni.DefaultStartTimeout+time.Second)
 	defer cancel()
-	targets := []omni.HoldTarget{{Spec: spec, Dir: dir, Draft: a.omniDraft(asrID)}}
 	if vadDir := a.models.Dir(models.VADSilero); vadDir != "" {
 		if vspec, ok := omni.Lookup(omni.VADSilero); ok {
 			targets = append(targets, omni.HoldTarget{Spec: vspec, Dir: vadDir})
 		}
+	}
+	if len(targets) == 0 {
+		return func() {}
 	}
 	rel, err := rt.Hold(ctx, targets...)
 	if err != nil {
@@ -275,6 +298,29 @@ func (a *app) omniMeetingHold() (release func()) {
 		return func() {}
 	}
 	return rel
+}
+
+// omniMeetingASR is the omni speech model a meeting holds, false for none.
+func (a *app) omniMeetingASR() (omni.HoldTarget, bool) {
+	asrID := a.prefs.Features.Meeting.ASR
+	dir := ""
+	if asrID != "" {
+		m, ok := models.Lookup(asrID)
+		if !ok || m.Runtime != models.Omni {
+			return omni.HoldTarget{}, false
+		}
+		dir = a.models.Dir(asrID)
+	} else {
+		asrID, dir = a.firstOmniASR()
+	}
+	if dir == "" {
+		return omni.HoldTarget{}, false
+	}
+	spec, ok := omni.Lookup(asrID)
+	if !ok {
+		return omni.HoldTarget{}, false
+	}
+	return omni.HoldTarget{Spec: spec, Dir: dir, Draft: a.omniDraft(asrID)}, true
 }
 
 // firstOmniASR is the speech model a meeting on Automatic uses: the

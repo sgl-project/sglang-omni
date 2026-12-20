@@ -45,13 +45,13 @@ from benchmarks.eval.benchmark_tts_generation_budget import (
     PROBE_CASES,
     run_generation_probe,
 )
-from benchmarks.eval.benchmark_tts_seedtts import (
-    TtsSeedttsBenchmarkConfig,
-    run_tts_seedtts_benchmark,
-)
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.performance import print_saved_tts_speed_summary
 from benchmarks.metrics.wer import print_wer_summary
+from benchmarks.tasks.tts_seedtts import (
+    TtsSeedttsBenchmarkConfig,
+    run_tts_seedtts_benchmark,
+)
 from sglang_omni.serve.protocol import CreateSpeechRequest, SpeechReference
 from tests.test_model.conftest import (
     TTS_STAGE_CONSISTENCY,
@@ -122,7 +122,6 @@ TTS_SIMILARITY_MAX_SAMPLES = 50
 # CI machines and compute the thresholds based on the results.
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-WER_MODULE = "benchmarks.eval.benchmark_tts_seedtts"
 
 
 def validate_speed_results_keys(speed_results: dict) -> None:
@@ -205,7 +204,7 @@ def run_wer_transcribe(
     device: str = "cuda:0",
 ) -> dict:
     """Transcribe saved audio and compute WER via Qwen3-ASR router."""
-    from benchmarks.eval.benchmark_tts_seedtts import (
+    from benchmarks.tasks.tts_seedtts import (
         TtsSeedttsBenchmarkConfig,
         run_tts_seedtts_transcribe,
     )
@@ -265,17 +264,17 @@ def run_similarity(
     """Compute SeedTTS speaker similarity in CI."""
     wait_for_gpu_memory_release()
 
+    # note (wilsonzheng0327): the dataset, sample cap and model come from the speed_results.json this pass saved.
     cmd = [
         sys.executable,
         "-m",
-        WER_MODULE,
-        "--similarity-only",
-        "--meta",
-        meta,
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        TTS_MODEL_PATH,
+        "--benchmark",
+        "tts/seedtts-en",
+        "--metrics",
+        "similarity",
         "--device",
         device,
     ]
@@ -345,14 +344,13 @@ def run_utmos(output_dir: str, *, device: str = "cuda:0") -> dict:
     cmd = [
         sys.executable,
         "-m",
-        WER_MODULE,
-        "--utmos-only",
-        "--meta",
-        DATASETS["seedtts-50"],
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        TTS_MODEL_PATH,
+        "--benchmark",
+        "tts/seedtts-en",
+        "--metrics",
+        "utmos",
         "--device",
         device,
     ]
