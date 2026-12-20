@@ -102,12 +102,12 @@ let sampleModels: [String: Data] = [
 ]
 
 func makeDownloader(_ fixture: ModelsFixture, root: URL, concurrency: Int = 3, backoff: ManualBackoff = ManualBackoff(),
-                    protectedVersions: Set<String> = [], reuseFolders: [URL] = [],
+                    reuseFolders: [URL] = [],
                     freeBytes: @escaping @Sendable (URL) -> Int64 = { _ in .max }) -> ModelDownloader {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ChunkServer.self]
     return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: root, configuration: configuration,
-                           maximumConcurrentChunks: concurrency, reserveBytes: 0, reuseFolders: reuseFolders, protectedVersions: protectedVersions,
+                           maximumConcurrentChunks: concurrency, reserveBytes: 0, reuseFolders: reuseFolders,
                            freeBytes: freeBytes, after: { delay, work in backoff.schedule(delay, work) })
 }
 
@@ -326,9 +326,9 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         await waitFor(downloader) { $0.phase == .ready }
     }
 
-    /// A new catalog fetches only the files that changed: the others come from the previous version's ready folder. The
-    /// version in use keeps its folder; an older one not in use is removed.
-    @Test func anUpgradeReusesUnchangedFilesAndKeepsTheVersionInUse() async throws {
+    /// A new catalog fetches only the files that changed: the others come from the previous version's ready folder. Once
+    /// it is ready, the folders of other versions are removed.
+    @Test func anUpgradeReusesUnchangedFilesAndDropsOtherVersions() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let root = dir.appendingPathComponent("staging")
@@ -342,12 +342,12 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         var changed = sampleModels
         changed["q4b.gguf"] = Data("GGUFvocab2".utf8)
         let new = try makeModelsFixture(dir.appendingPathComponent("new"), files: changed)
-        let second = makeDownloader(new, root: root, protectedVersions: [old.catalog.version])
+        let second = makeDownloader(new, root: root)
         second.start()
         await waitFor(second) { $0.phase == .ready }
         #expect(Set(new.site.requests) == Set(new.chunks("q4b.gguf")))
         #expect(try Data(contentsOf: second.readyFolder.appendingPathComponent("q4b.gguf")) == changed["q4b.gguf"])
-        #expect(FileManager.default.fileExists(atPath: first.readyFolder.appendingPathComponent("q4b.gguf").path))
+        #expect(!FileManager.default.fileExists(atPath: first.readyFolder.path))
         #expect(!FileManager.default.fileExists(atPath: stale.path))
     }
 }

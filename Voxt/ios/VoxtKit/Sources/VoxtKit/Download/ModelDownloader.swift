@@ -56,7 +56,6 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private let maximumConcurrentChunks: Int
     private let reserveBytes: Int64
     private let reuseFolders: [URL]
-    private let protectedVersions: Set<String>
     private let freeBytes: @Sendable (URL) -> Int64
     private let after: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
     private let queue = DispatchQueue(label: "voxt.model-download")
@@ -89,10 +88,9 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     /// - Parameters:
     ///   - reuseFolders: folders with a manifest.json (the installed Models) whose matching files are cloned instead of fetched.
-    ///   - protectedVersions: catalog versions in use, whose ready folders cleanup keeps.
     public init(catalog: ModelCatalog, baseURL: URL, root: URL, configuration: URLSessionConfiguration,
                 maximumConcurrentChunks: Int = 3, reserveBytes: Int64 = defaultReserveBytes,
-                reuseFolders: [URL] = [], protectedVersions: Set<String> = [],
+                reuseFolders: [URL] = [],
                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) },
                 after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, work in
                     DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: work)
@@ -108,7 +106,6 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         self.maximumConcurrentChunks = maximumConcurrentChunks
         self.reserveBytes = reserveBytes
         self.reuseFolders = reuseFolders
-        self.protectedVersions = protectedVersions
         self.freeBytes = freeBytes
         self.after = after
         super.init()
@@ -130,14 +127,14 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Create it once, at launch, so that it re-attaches to the session's tasks; root defaults to Application
     /// Support/ModelDownload, on the same volume as the Models folder.
     public static func background(catalog: ModelCatalog, baseURL: URL, root: URL? = nil,
-                                  reuseFolders: [URL] = [], protectedVersions: Set<String> = []) -> ModelDownloader {
+                                  reuseFolders: [URL] = []) -> ModelDownloader {
         let configuration = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "voxt") + ".models")
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL,
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
-                                         configuration: configuration, reuseFolders: reuseFolders, protectedVersions: protectedVersions)
+                                         configuration: configuration, reuseFolders: reuseFolders)
         downloader.monitorNetwork()
         return downloader
     }
@@ -529,7 +526,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         appendedChunks[file.path] = nil
     }
 
-    /// Every part is ready: drop the staging leftovers and the ready folders of versions not in use.
+    /// Every part is ready: drop the staging leftovers and the folders of other catalog versions.
     private func finish() throws {
         let files = FileManager.default
         try? files.removeItem(at: partialFolder)
@@ -538,9 +535,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         }
         verifiedChunks.removeAll()
         for name in try files.contentsOfDirectory(atPath: root.path) {
-            let isPartial = name.hasSuffix(".partial"), version = isPartial ? String(name.dropLast(".partial".count)) : name
-            // a version in use keeps its ready folder, never its partial one
-            if ModelCatalog.isHash(version), version != catalog.version, isPartial || !protectedVersions.contains(version) {
+            let version = name.hasSuffix(".partial") ? String(name.dropLast(".partial".count)) : name
+            if ModelCatalog.isHash(version), version != catalog.version {
                 try files.removeItem(at: root.appendingPathComponent(name))
             }
         }
