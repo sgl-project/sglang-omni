@@ -834,7 +834,7 @@ public final class KeyboardModel: ObservableObject {
         if saved != take { saved = take }
         switch state.phase {
         case .off: show(.off)
-        case .ready, .done: show(.ready)
+        case .ready, .idle, .done: show(.ready)
         case .recording: show(state.command < cancelledBefore ? .ready : .recording(state.level))  // not taken the cancel yet
         case .processing: show(.processing(translating: state.feature == .translate))
         case .failed: show(.failed(state.message))

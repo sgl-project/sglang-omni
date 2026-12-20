@@ -38,29 +38,52 @@ public struct DictationCommand: Codable, Equatable, Sendable {
     /// The dictation the command belongs to: a UUID string made at the press (start) or the retry and repeated by its
     /// stop and cancel. The answer names it (DictationState.resultFor) and the keyboard's receipt repeats it.
     public var request: String?
+    /// For a start that has to wake the app (idle or late beats): past it the keyboard gave up, so the app does not record.
+    public var deadline: Date?
 
-    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, request: String? = nil) {
+    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, request: String? = nil,
+                deadline: Date? = nil) {
         self.id = id
         self.action = action
         self.feature = feature
         self.take = take
         self.request = request
+        self.deadline = deadline
+    }
+
+    /// A start whose keyboard has given up waiting for it.
+    public func expired(at now: Date) -> Bool {
+        deadline.map { $0 <= now } ?? false
     }
 }
 
 /// What the app tells the keyboard.
 public struct DictationState: Codable, Equatable, Sendable {
     public enum Phase: String, Codable, Sendable {
-        /// No session: the keyboard opens the app to start one.
+        /// No session: the keyboard opens the app to start one (offReason says why).
         case off
         /// The app holds the microphone and waits for a command.
         case ready
+        /// The app let the microphone go after a while without use and still listens: a start takes it again in place.
+        case idle
         case recording
         /// Recognising the speech, then the language model's step.
         case processing
         /// result holds the answer to type.
         case done
         /// message says why.
+        case failed
+    }
+
+    /// Why the session is off.
+    public enum OffReason: String, Codable, Sendable {
+        /// The user turned it off: only the user turns it on again.
+        case user
+        /// No microphone permission.
+        case denied
+        /// iOS would not open the microphone in the background: only Voxt on screen can.
+        case refused
+        /// Another problem the message names.
         case failed
     }
 
@@ -90,15 +113,19 @@ public struct DictationState: Codable, Equatable, Sendable {
     /// The app's keyboard session: a new UUID string each time the app turns it on, so a keyboard can tell that its
     /// request went to a session that is gone (the app was relaunched or turned the session off and on).
     public var session: String?
+    /// For off.
+    public var offReason: OffReason?
+    /// The request whose audio the microphone is taking now: the keyboard says it listens only once this names its press.
+    public var listening: String?
 
     enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, session
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, session, offReason, listening
         case resultFor = "for"
     }
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
-                resultFor: String? = nil, session: String? = nil) {
+                resultFor: String? = nil, session: String? = nil, offReason: OffReason? = nil, listening: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -111,6 +138,8 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.partial = partial
         self.resultFor = resultFor
         self.session = session
+        self.offReason = offReason
+        self.listening = listening
     }
 
     /// Whether the app is there to answer a command at now.

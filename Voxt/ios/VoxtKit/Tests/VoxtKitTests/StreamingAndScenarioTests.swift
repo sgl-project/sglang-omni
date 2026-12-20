@@ -294,8 +294,8 @@ struct StreamingAndScenarioTests {
         host.handleCommand()
         #expect(await Self.waitUntil { channel.state()?.phase == .ready && channel.state()?.partial == nil })
 
-        // 2. Idle expiry calls end() and keeps partial nil on disk.
-        #expect(await Self.waitUntil { !host.active && channel.state()?.phase == .off })
+        // 2. Idle lets the microphone go and keeps partial nil on disk.
+        #expect(await Self.waitUntil { channel.state()?.phase == .idle })
         #expect(channel.state()?.partial == nil)
         #expect(channel.state()?.result == "")
     }

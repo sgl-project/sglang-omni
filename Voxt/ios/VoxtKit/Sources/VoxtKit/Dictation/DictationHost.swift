@@ -25,8 +25,8 @@ public final class DictationHost: ObservableObject {
     /// The app's message for a problem, in the app's language.
     private let describe: (SessionProblem) -> String
     /// How often the app tells the keyboard it is there, how long each beat
-    /// counts, how long an idle held session stays open, and how long an
-    /// unacknowledged answer stays on disk.
+    /// counts, how long an unused session holds the microphone before it lets
+    /// it go (idle), and how long an unacknowledged answer stays on disk.
     var beat: Duration = .seconds(2)
     private let beatLife: TimeInterval = 6
     var idleTimeout: Duration = .seconds(300)
@@ -88,7 +88,10 @@ public final class DictationHost: ObservableObject {
     /// for commands. The app opening and the keyboard's link can ask
     /// together: they share one turning on.
     public func activate() async {
-        guard !active else { return }
+        guard !active else {
+            if state.phase == .idle && pendingStart == nil { await wake() }
+            return
+        }
         if let existing = turningOn {
             await existing.value
             return
@@ -130,6 +133,7 @@ public final class DictationHost: ObservableObject {
         }
         active = true
         state.session = UUID().uuidString  // a keyboard's request to an earlier session is not this one's
+        state.offReason = nil
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }
         }
@@ -138,6 +142,33 @@ public final class DictationHost: ObservableObject {
         state.message = holding ? "" : describe(.microphoneUnavailable)
         publish()
         handleCommand()
+    }
+
+    /// Voxt opened again after an automatic idle: holds the microphone for the background again. lastCommand stays (the
+    /// same session), so a press still within its deadline runs once and an older start does not.
+    private func wake() async {
+        do {
+            try await holdMicrophone()
+        } catch {
+            reopenFailed(error)
+            return
+        }
+        guard active, state.phase == .idle else { return }
+        audioEvent("woke", [:])
+        state.phase = .ready
+        publish()
+        handleCommand()
+    }
+
+    /// Automatic idle: lets the microphone go (no audio kept alive) but keeps the session and its command entry, so a
+    /// press while iOS still runs the app takes the microphone again in place. Only end() turns the session off.
+    private func rest() {
+        holding = false
+        microphone.release()
+        audioEvent("idle", [:])
+        state.phase = .idle
+        state.level = 0
+        publish()
     }
 
     private func holdMicrophone() async throws {
@@ -214,6 +245,12 @@ public final class DictationHost: ObservableObject {
         state.result = ""
         resultPublishedAt = nil
         state.message = problem.map(describe) ?? "" // a last failure is not why it is off
+        state.offReason = switch problem {
+        case nil: .user
+        case .microphoneDenied: .denied
+        case .microphoneNeedsApp: .refused
+        default: .failed
+        }
         publish()
     }
 
@@ -269,8 +306,12 @@ public final class DictationHost: ObservableObject {
             return
         }
         switch command.action {
+        case .start where command.expired(at: Date()):
+            // The keyboard gave up on this press (and cancels it): recording now would be for nobody.
+            eventStream?.append("expired", id: command.id, ["request": command.request ?? NSNull(), "from": state.phase.rawValue])
         case .start:
-            eventStream?.append("work_started", id: command.id, ["app_state": appState(), "request": command.request ?? NSNull()])  // D7: id is the command id
+            eventStream?.append("work_started", id: command.id, ["app_state": appState(), "request": command.request ?? NSNull(),
+                                                                 "from": state.phase.rawValue])  // D7: id is the command id
             if !session.isBusy && pendingStart == nil {
                 session.feature = .transcribe // until the stop names it
                 work = command.request
@@ -294,6 +335,11 @@ public final class DictationHost: ObservableObject {
                         }
                     }
                     guard !Task.isCancelled else { return }
+                    guard !command.expired(at: Date()) else {
+                        self.eventStream?.append("expired", id: command.id, ["request": command.request ?? NSNull(), "from": "hold"])
+                        self.sessionChanged(self.session.state)  // ready, holding the microphone again
+                        return
+                    }
                     await self.session.start()
                     if self.pendingStopAfterStart {
                         self.pendingStopAfterStart = false
@@ -343,6 +389,7 @@ public final class DictationHost: ObservableObject {
     /// Mirrors the session into the keyboard's state.
     private func sessionChanged(_ new: SessionState) {
         guard active else { return }
+        state.listening = new == .recording ? work : nil
         switch new {
         case .idle:
             state.phase = .ready
@@ -403,6 +450,7 @@ public final class DictationHost: ObservableObject {
 
     private func fail(_ problem: SessionProblem) {
         state.phase = .off
+        state.offReason = problem == .microphoneDenied ? .denied : .failed
         state.message = describe(problem)
         publish()
     }
@@ -441,9 +489,8 @@ public final class DictationHost: ObservableObject {
                 if self.session.isBusy || self.lastCommand != seenCommand {
                     idleSince = clock.now
                     seenCommand = self.lastCommand
-                } else if idleSince.duration(to: clock.now) >= idleTimeout {
-                    self.end()
-                    return
+                } else if self.holding && idleSince.duration(to: clock.now) >= idleTimeout {
+                    self.rest()
                 }
                 if self.state.phase != .recording && self.state.partial != nil {
                     self.state.partial = nil

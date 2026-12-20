@@ -453,6 +453,7 @@ extension LocalEnginesTests {
         await waitUntil { !k.host.active }
         keyboard.refresh()
         #expect(keyboard.status == .failed("problem: microphoneNeedsApp") && k.recorder.started == 0)
+        #expect(k.channel.state()?.offReason == .refused)
         keyboard.press()
         #expect(opened.urls == [DictationChannel.startURL])
     }

@@ -594,16 +594,6 @@ import Testing
         s.session.cancel()
     }
 
-    @Test func anIdleSessionEndsAfterIdleTimeout() async throws {
-        let s = Setup()
-        s.host.beat = .milliseconds(10)
-        s.host.idleTimeout = .milliseconds(45)
-        await s.host.activate()
-        #expect(s.host.active)
-        await eventually { !s.host.active }
-        #expect(!s.host.active && s.state.phase == .off && s.harness.recorder.releases == 1)
-    }
-
     @Test func busySessionDoesNotTimeOutWhileIdleTimerRuns() async throws {
         let s = Setup()
         s.host.beat = .milliseconds(10)
