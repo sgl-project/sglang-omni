@@ -31,12 +31,8 @@ struct VoxtApp: App {
     /// The build's model catalog (catalog.json in the app) and download base URL (VoxtModelBaseURL, from the
     /// VOXT_MODEL_BASE_URL build setting); nil without both: the app says downloads are not available in this build.
     private static func modelDownloader(reuse models: URL) -> ModelDownloader? {
-        guard let base = (Bundle.main.object(forInfoDictionaryKey: "VoxtModelBaseURL") as? String).flatMap(URL.init(string:)),
-              base.scheme == "https",
-              let data = Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap({ try? Data(contentsOf: $0) }),
-              let catalog = try? ModelCatalog(data: data) else { return nil }
-        // the installed Models: after an install moved the files out, a relaunch clones them back instead of fetching
-        return ModelDownloader.background(catalog: catalog, baseURL: base, reuseFolders: [models])
+        ModelDownloader.forBuild(catalog: Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) },
+                                 baseURL: Bundle.main.object(forInfoDictionaryKey: "VoxtModelBaseURL") as? String, models: models)
     }
     #endif
 

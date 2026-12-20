@@ -126,6 +126,31 @@ extension ModelDownloaderTests {
         changed["q4b.gguf"] = Data("GGUFvocab2".utf8)
         #expect(!(try makeModelsFixture(dir.appendingPathComponent("new"), files: changed)).catalog.isInstalled(in: downloader.readyFolder))
     }
+
+    /// The app's downloader: none without a catalog and an HTTPS base; with them it takes the installed Models' files
+    /// instead of fetching them.
+    @Test func theBuildsDownloaderReusesTheInstalledModels() async throws {
+        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), base = fixture.base.absoluteString
+        #expect(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: nil, models: models) == nil)
+        #expect(ModelDownloader.forBuild(catalog: nil, baseURL: base, models: models) == nil)
+        #expect(ModelDownloader.forBuild(catalog: Data("{}".utf8), baseURL: base, models: models) == nil)
+        #expect(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: "http" + base.dropFirst(5), models: models) == nil)
+        for (path, content) in sampleModels {
+            let url = models.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: url)
+        }
+        try ModelCatalog.manifest(fixture.catalog.files).write(to: models.appendingPathComponent("manifest.json"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChunkServer.self]
+        let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: base, models: models,
+                                                               root: dir.appendingPathComponent("staging"), configuration: configuration))
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.snapshot.phase == .ready && fixture.site.requests.isEmpty, "every file came from Models")
+    }
 }
 
 extension LocalEnginesTests {
@@ -175,6 +200,11 @@ extension LocalEnginesTests {
         await waitFor(first) { $0.phase == .paused }
         #expect(remote.settings.speech.engine == .remote && remote.localSetup?.actions == [.resume], "the offer was taken once")
         #expect(fixture.site.requests.isEmpty)
+
+        let never = makeDownloader(fixture, root: dir.appendingPathComponent("never"))
+        app { $0.speech.engine = .local }.attach(never, models: models)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(never.snapshot.phase == .idle && fixture.site.requests.isEmpty, "local, never asked for: not started")
 
         let recognitionOnly = app { $0.speech.engine = .local; $0.speech.localCleanup = false }, second = makeDownloader(fixture, root: root)
         recognitionOnly.attach(second, models: models)
