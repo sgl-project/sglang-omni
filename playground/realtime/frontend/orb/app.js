@@ -646,7 +646,7 @@ setButtons();
 tick();
 requestAnimationFrame(render);
 settings.init().then(() => {
-  const model = window.DEMO_MODEL_NAME || settings.capabilities?.model;
+  const model = (window.DEMO_MODEL_NAME || settings.capabilities?.model || "").split("/").pop();
   if (model) {
     ui.brandName.textContent = model;
     document.title = `${model} Live`;
