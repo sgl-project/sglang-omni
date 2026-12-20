@@ -115,6 +115,7 @@ class Gateway:
         self.front_seq = 0
         self.front_delegate_ready = False
         self.delegate_call_id: str | None = None
+        self.confirm_declined = False
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
         self.speech: list[bytes] = []
@@ -216,7 +217,10 @@ class Gateway:
                     "desktop": DESKTOP,
                 }
             )
-            return await self.pending_confirm
+            approved = await self.pending_confirm
+            if not approved:
+                self.confirm_declined = True
+            return approved
         finally:
             self.pending_confirm = None
 
@@ -237,7 +241,7 @@ class Gateway:
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = None
-        self.delegate_call_id = None
+        cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.last_action_t = None
         # A spoken stop is itself the pending request.
         interrupted = [
@@ -259,6 +263,13 @@ class Gateway:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
             await self.front_send({"type": "response.cancel"})
+        if cancelled_call_id is not None and self.front:
+            outcome = (
+                "Task superseded by a new request."
+                if reason == "superseded"
+                else f"Task stopped ({reason})."
+            )
+            await self.send_delegate_output(cancelled_call_id, outcome)
         await self.broadcast(
             {
                 "type": "stopped",
@@ -304,10 +315,9 @@ class Gateway:
             self.run_delegated_task(call_id, task_text, received)
         )
 
-    async def report_delegate_output(self, call_id: str, output: str) -> None:
-        if self.front is None or self.delegate_call_id != call_id:
+    async def send_delegate_output(self, call_id: str, output: str) -> None:
+        if self.front is None:
             return
-        self.delegate_call_id = None
         cleaned = output.strip() or "Done."
         clipped = cleaned[:DELEGATE_OUTPUT_MAX_CHARS]
         await self.front_send(
@@ -321,12 +331,21 @@ class Gateway:
             }
         )
 
+    async def report_delegate_output(self, call_id: str, output: str) -> None:
+        if self.front is None or self.delegate_call_id != call_id:
+            return
+        self.delegate_call_id = None
+        await self.send_delegate_output(call_id, output)
+
     async def run_delegated_task(
         self, call_id: str, task_text: str, since: float
     ) -> None:
+        task_started = False
         try:
             await self.begin_task(task_text, since, vision=True)
             self.delegate_call_id = call_id
+            self.confirm_declined = False
+            task_started = True
             session = "\n".join(self.session_lines()) or "(nothing yet)"
             self.memory.record(EventKind.INSTRUCTION, task_text)
             await self.broadcast(
@@ -343,12 +362,26 @@ class Gateway:
                 f"(Delegated task; fix misheard names, for example {VOCABULARY}. "
                 "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
             )
-            if await self.executor.run(prompt) == IGNORED:
+            result = await self.executor.run(prompt)
+            if result == IGNORED:
                 await self.broadcast({"type": "ignored", "text": task_text})
                 await self.report_delegate_output(
                     call_id, "No screen action was needed."
                 )
+            elif self.delegate_call_id == call_id:
+                outcome = (
+                    "Action was declined by the user."
+                    if self.confirm_declined
+                    else "Task ended without completing."
+                )
+                await self.report_delegate_output(call_id, outcome)
         except asyncio.CancelledError:
+            if self.delegate_call_id == call_id:
+                await self.report_delegate_output(call_id, "Task was cancelled.")
+            elif not task_started:
+                await self.send_delegate_output(
+                    call_id, "Task was cancelled before starting."
+                )
             raise
         except Exception as exc:
             await self.broadcast(
@@ -426,6 +459,8 @@ class Gateway:
             if approved or NO_WORDS.search(text):
                 return
         if not await self.dictate(text, since, final):
+            if self.front_delegate_ready and self.front is not None:
+                return
             started = time.perf_counter()
             route = await route_request(
                 self.http,
@@ -555,14 +590,6 @@ class Gateway:
             )
             self.front_seq += 1
         self.mic_ms += seconds * 1000
-        # When the realtime front owns task routing via delegate, skip the duplicate local VAD/ASR pass unless dictation or confirmation needs local speech.
-        if (
-            self.front_delegate_ready
-            and self.front is not None
-            and not self.dictating
-            and not (self.pending_confirm and not self.pending_confirm.done())
-        ):
-            return
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
         if rms >= VAD_RMS:
@@ -586,8 +613,19 @@ class Gateway:
             self.speech.append(pcm)
             self.silence_s += seconds
             spoken_s = len(self.speech) * seconds - self.silence_s
+            needs_local_asr = (
+                not (self.front_delegate_ready and self.front is not None)
+                or self.dictating
+                or bool(self.pending_confirm and not self.pending_confirm.done())
+                or bool(self.task and not self.task.done())
+            )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
+            if (
+                needs_local_asr
+                and self.silence_s >= VAD_EARLY_S
+                and not self.pending
+                and spoken_s >= 0.1
+            ):
                 self.utterance_final = asyncio.Event()
                 # Latencies are measured from the true end of speech, not from the end of the silence.
                 self.pending = asyncio.create_task(
@@ -614,6 +652,7 @@ class Gateway:
         except Exception as exc:
             self.front = None
             self.front_delegate_ready = False
+            self.delegate_call_id = None
             await self.broadcast({"type": "error", "message": f"front closed: {exc}"})
 
     async def close_front(self) -> None:
@@ -671,7 +710,8 @@ class Gateway:
                                 {"type": "front_text", "text": event["delta"]}
                             )
                         elif kind == "response.function_call_arguments.done":
-                            self.handle_front_function_call(event)
+                            if self.front_delegate_ready:
+                                self.handle_front_function_call(event)
                         elif kind == "error" or kind.startswith("session.c"):
                             await self.broadcast(
                                 {"type": "front_event", "event": event}
@@ -683,12 +723,13 @@ class Gateway:
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
             self.front = None
             self.front_delegate_ready = False
+            self.delegate_call_id = None
             self.front_seq = 0
             self.mic_ms = 0.0
             await asyncio.sleep(1)
 
     def handle_front_function_call(self, event: dict) -> None:
-        if event.get("name") != DELEGATE_FUNCTION_NAME:
+        if not self.front_delegate_ready or event.get("name") != DELEGATE_FUNCTION_NAME:
             return
         call_id = event.get("call_id")
         if not isinstance(call_id, str) or not call_id.strip():

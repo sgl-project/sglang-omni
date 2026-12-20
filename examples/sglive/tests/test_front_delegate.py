@@ -106,6 +106,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.gateway.delegate_call_id)
 
     async def test_malformed_or_unknown_function_call_is_ignored(self) -> None:
+        self.gateway.front_delegate_ready = True
         for event in (
             {
                 "type": "response.function_call_arguments.done",
@@ -135,10 +136,25 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             self.gateway.handle_front_function_call(event)
             self.assertIsNone(self.gateway.pending)
 
-    async def test_stop_prevents_stale_delegate_output(self) -> None:
+    async def test_delegate_ignored_when_front_delegate_not_ready(self) -> None:
+        self.gateway.front_delegate_ready = False
+        self.gateway.handle_front_function_call(
+            {
+                "type": "response.function_call_arguments.done",
+                "call_id": "c-disabled",
+                "name": "delegate",
+                "arguments": '{"task":"Open settings"}',
+            }
+        )
+        self.assertIsNone(self.gateway.pending)
+
+    async def test_stop_reports_outcome_and_prevents_stale_delegate_output(
+        self,
+    ) -> None:
         started = asyncio.Event()
         release = asyncio.Event()
         self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
 
         async def blocked_run(executor_self: object, prompt: str) -> str:
             started.set()
@@ -154,22 +170,130 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
 
         self.assertIsNone(self.gateway.delegate_call_id)
-        sent_types = [
-            json.loads(call.args[0])["type"]
-            for call in self.gateway.front.send.call_args_list
+        sent_events = [
+            json.loads(call.args[0]) for call in self.gateway.front.send.call_args_list
         ]
+        sent_types = [ev["type"] for ev in sent_events]
         self.assertIn("response.cancel", sent_types)
-        self.assertNotIn("conversation.item.create", sent_types)
+        outputs = [
+            ev["item"] for ev in sent_events if ev["type"] == "conversation.item.create"
+        ]
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(outputs[0]["call_id"], "call-cancel")
+        self.assertIn("stopped", outputs[0]["output"].lower())
+        self.assertNotIn("Too late.", outputs[0]["output"])
 
-    async def test_on_mic_skips_local_vad_when_front_delegate_is_ready(self) -> None:
+    async def test_superseded_declined_and_step_cap_report_outcomes(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+
+        # 1. Step cap / no-done exit reports an outcome.
+        async def step_cap_run(executor_self: object, prompt: str) -> None:
+            return None
+
+        with patch.object(server.Executor, "run", step_cap_run):
+            self.gateway.start_delegated_task("call-cap", "Scroll page", 0.0)
+            await self.gateway.pending
+
+        # 2. Declined confirmation reports an outcome.
+        async def declined_run(executor_self: object, prompt: str) -> None:
+            confirm_task = asyncio.create_task(
+                self.gateway.ask_confirm({"action": "click", "target": "Delete"})
+            )
+            await asyncio.sleep(0)
+            self.gateway.pending_confirm.set_result(False)
+            await confirm_task
+            return None
+
+        with patch.object(server.Executor, "run", declined_run):
+            self.gateway.start_delegated_task("call-decline", "Delete file", 0.0)
+            await self.gateway.pending
+
+        # 3. Superseded task reports an outcome for the first call and the second.
+        first_started = asyncio.Event()
+        first_gate = asyncio.Event()
+
+        async def slow_then_fast(executor_self: object, prompt: str) -> None:
+            if 'asks: "First task"' in prompt:
+                first_started.set()
+                await first_gate.wait()
+            else:
+                await executor_self.emit({"type": "done", "answer": "Second done."})
+            return None
+
+        with patch.object(server.Executor, "run", slow_then_fast):
+            self.gateway.start_delegated_task("call-first", "First task", 0.0)
+            await asyncio.wait_for(first_started.wait(), timeout=5)
+            self.gateway.start_delegated_task("call-second", "Second task", 0.0)
+            await self.gateway.pending
+
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-cap", by_id)
+        self.assertIn("declined", by_id["call-decline"].lower())
+        self.assertIn("superseded", by_id["call-first"].lower())
+        self.assertEqual(by_id["call-second"], "Second done.")
+
+    async def test_on_mic_skips_idle_asr_but_holds_and_catches_stop_during_task(
+        self,
+    ) -> None:
         self.gateway.front = AsyncMock()
         self.gateway.front_delegate_ready = True
         loud_pcm = array("h", [2000] * 2048).tobytes()
-        await self.gateway.on_mic(loud_pcm)
-        self.assertEqual(self.gateway.speech, [])
-        self.gateway.front.send.assert_awaited_once()
-        sent = json.loads(self.gateway.front.send.call_args.args[0])
-        self.assertEqual(sent["type"], "input_audio_buffer.append")
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        # Idle: local VAD runs without invoking ASR or router.
+        with (
+            patch.object(
+                self.gateway,
+                "transcribe",
+                AsyncMock(side_effect=AssertionError("idle ASR should not run")),
+            ),
+            patch.object(
+                server,
+                "route_request",
+                AsyncMock(side_effect=AssertionError("router should not run")),
+            ),
+        ):
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0)
+            self.assertEqual(self.gateway.speech, [])
+
+        # Active task: speech immediately holds executor, and spoken stop cancels task.
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def blocked_run(executor_self: object, prompt: str) -> None:
+            started.set()
+            await gate.wait()
+            return None
+
+        with (
+            patch.object(server.Executor, "run", blocked_run),
+            patch.object(self.gateway, "transcribe", AsyncMock(return_value="停")),
+            patch.object(
+                server,
+                "route_request",
+                AsyncMock(side_effect=AssertionError("router should not run")),
+            ),
+        ):
+            self.gateway.start_delegated_task("call-run", "Run long task", 0.0)
+            await asyncio.wait_for(started.wait(), timeout=5)
+            self.assertTrue(self.gateway.executor.may_act.is_set())
+
+            await self.gateway.on_mic(loud_pcm)
+            self.assertFalse(self.gateway.executor.may_act.is_set())
+            for _ in range(4):
+                await self.gateway.on_mic(silent_pcm)
+            if self.gateway.pending:
+                await self.gateway.pending
+            self.assertIsNone(self.gateway.task)
 
     async def test_on_mic_keeps_local_vad_for_pending_confirmation(self) -> None:
         self.gateway.front = AsyncMock()
@@ -179,3 +303,13 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.on_mic(loud_pcm)
         self.assertEqual(len(self.gateway.speech), 1)
         self.gateway.pending_confirm.cancel()
+
+    async def test_front_disconnect_clears_delegate_call_id(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front.send = AsyncMock(side_effect=RuntimeError("dropped"))
+        self.gateway.front_delegate_ready = True
+        self.gateway.delegate_call_id = "call-stale"
+        await self.gateway.front_send({"type": "ping"})
+        self.assertIsNone(self.gateway.front)
+        self.assertFalse(self.gateway.front_delegate_ready)
+        self.assertIsNone(self.gateway.delegate_call_id)
