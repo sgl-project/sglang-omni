@@ -4,6 +4,7 @@ import asyncio
 import json
 import unittest
 from array import array
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -120,6 +121,35 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.gateway.pending)
         self.assertEqual(self.gateway.broadcast.await_args.args[0]["type"], "stopped")
         self.page.keyboard.press.assert_not_awaited()
+
+    async def test_stop_drops_in_flight_audio(self) -> None:
+        """Audio already sent by the front could restart playback after a stop."""
+        self.gateway.clients.add(AsyncMock())
+
+        async def messages() -> AsyncIterator[str]:
+            yield '{"type":"session.updated"}'
+            yield '{"type":"response.created","response":{"id":"A"}}'
+            yield '{"type":"response.output_audio.delta","response_id":"A","delta":"first"}'
+            yield '{"type":"response.done","response":{"id":"previous"}}'
+            await self.gateway.stop("voice")
+            yield '{"type":"response.output_audio.delta","response_id":"A","delta":"late"}'
+            yield '{"type":"response.done","response":{"id":"A","status":"cancelled"}}'
+            yield '{"type":"response.created","response":{"id":"B"}}'
+            yield '{"type":"response.output_audio.delta","response_id":"B","delta":"next"}'
+            yield '{"type":"response.output_audio.delta","delta":"untagged"}'
+            raise asyncio.CancelledError
+
+        with patch.object(server.websockets, "connect") as connect:
+            front = connect.return_value.__aenter__.return_value
+            front.__aiter__.side_effect = messages
+            with self.assertRaises(asyncio.CancelledError):
+                await self.gateway.front_loop()
+
+        events = [call.args[0] for call in self.gateway.broadcast.await_args_list]
+        self.assertEqual(
+            [event["pcm"] for event in events if event["type"] == "front_audio"],
+            ["first", "next", "untagged"],
+        )
 
     async def test_stop_during_partial_route(self) -> None:
         """A transport may deliver its reply even after receiving cancellation."""

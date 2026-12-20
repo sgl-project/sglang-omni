@@ -107,6 +107,8 @@ class Gateway:
         self.pending_confirm: asyncio.Future | None = None
         self.front = None
         self.front_task = None
+        self.front_response_id: str | None = None
+        self.stopped_response_id: str | None = None
         self.front_seq = 0
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
@@ -214,6 +216,7 @@ class Gateway:
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
+        self.stopped_response_id = self.front_response_id
         if reason == "superseded":
             pending = None
         else:
@@ -544,6 +547,7 @@ class Gateway:
                 continue
             try:
                 async with websockets.connect(FRONT_WS, max_size=None) as front:
+                    self.front_response_id = self.stopped_response_id = None
                     await front.send(
                         json.dumps(
                             {
@@ -562,7 +566,18 @@ class Gateway:
                         if kind == "session.updated":
                             self.front = front
                             await self.broadcast({"type": "front_ready"})
-                        elif kind == "response.output_audio.delta":
+                        elif kind == "response.created":
+                            self.front_response_id = event.get("response", {}).get("id")
+                        elif (
+                            kind == "response.done"
+                            and event.get("response", {}).get("id")
+                            == self.front_response_id
+                        ):
+                            self.front_response_id = None
+                        elif kind == "response.output_audio.delta" and (
+                            self.stopped_response_id is None
+                            or event.get("response_id") != self.stopped_response_id
+                        ):
                             await self.broadcast(
                                 {"type": "front_audio", "pcm": event["delta"]}
                             )
