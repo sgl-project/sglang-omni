@@ -34,9 +34,7 @@ targets:
     postBuildScripts:
       - name: Bundle the model catalog
         # VOXT_MODEL_CATALOG: the catalog.json pack_beta.py wrote for the models at VOXT_MODEL_BASE_URL (before signing)
-        script: |
-          [ -n "$VOXT_MODEL_CATALOG" ] || exit 0
-          cp "$VOXT_MODEL_CATALOG" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/catalog.json"
+        script: exec "$SRCROOT/../scripts/bundle-model-catalog.sh"
         basedOnDependencyAnalysis: false
     settings:
       base:

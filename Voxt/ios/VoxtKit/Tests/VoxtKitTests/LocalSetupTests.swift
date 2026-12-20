@@ -151,6 +151,45 @@ extension ModelDownloaderTests {
         await waitFor(downloader) { $0.phase == .ready }
         #expect(downloader.snapshot.phase == .ready && fixture.site.requests.isEmpty, "every file came from Models")
     }
+
+    #if os(macOS)
+    /// project.local.yml's build step, run against one build folder as incremental builds reuse it: the catalog of the
+    /// last build only, none when unset, and a base URL or a catalog alone fails the build before signing.
+    @Test func theBuildBundlesOnlyTheCatalogItIsGiven() throws {
+        let dir = scratchDirectory(), fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..").standardized
+        let step = ios.appendingPathComponent("scripts/bundle-model-catalog.sh")
+        let project = try String(contentsOf: ios.appendingPathComponent("App/project.local.yml"), encoding: .utf8)
+        #expect(project.contains("script: exec \"$SRCROOT/../scripts/bundle-model-catalog.sh\""))
+        let resources = dir.appendingPathComponent("Voxt.app"), bundled = resources.appendingPathComponent("catalog.json")
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        let a = dir.appendingPathComponent("a.json"), b = dir.appendingPathComponent("b.json")
+        try Data("A".utf8).write(to: a)
+        try Data("B".utf8).write(to: b)
+        func build(base: String, catalog: String) throws -> Int32 {
+            let process = Process()
+            process.executableURL = step
+            process.environment = ["PATH": "/usr/bin:/bin", "TARGET_BUILD_DIR": dir.path,
+                                   "UNLOCALIZED_RESOURCES_FOLDER_PATH": "Voxt.app",
+                                   "VOXT_MODEL_BASE_URL": base, "VOXT_MODEL_CATALOG": catalog]
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+        let host = "https://models.example/releases/v1"
+        #expect(try build(base: host, catalog: a.path) == 0 && (try Data(contentsOf: bundled)) == Data("A".utf8))
+        #expect(try build(base: "", catalog: "") == 0 && !fm.fileExists(atPath: bundled.path), "A -> unset: removed")
+        #expect(try build(base: host, catalog: a.path) == 0)
+        #expect(try build(base: host, catalog: b.path) == 0 && (try Data(contentsOf: bundled)) == Data("B".utf8), "A -> B")
+        for (base, catalog) in [(host, ""), ("", b.path), (host, dir.appendingPathComponent("gone.json").path)] {
+            #expect(try build(base: base, catalog: catalog) != 0, "incomplete: \(base) \(catalog)")
+            #expect(!fm.fileExists(atPath: bundled.path), "no catalog left from the build before")
+            #expect(try build(base: host, catalog: b.path) == 0)
+        }
+    }
+    #endif
 }
 
 extension LocalEnginesTests {
