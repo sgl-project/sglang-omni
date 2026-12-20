@@ -141,9 +141,11 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     let models: LocalModels
     /// The take may use the clean-up: off, no early draft or part clean-up runs.
     let cleanup: Bool
-    private let live: LiveASRSession
+    let live: LiveASRSession
     private let lock = NSLock()
     private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
+    /// A chunk the live session refused (out of order, or after the end): the take's transcript is not whole.
+    private var lost: Error?
     private var id = 0  // the models' recording number, set on the queue before any other work of this stream
 
     init(models: LocalModels, cleanup: Bool) {
@@ -201,13 +203,16 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
 
     func append(_ samples: ArraySlice<Float>) async throws {
         let chunk = Array(samples)
-        let (s, early) = lock.withLock { () -> (Int, Bool) in
-            defer { seq += 1 }
-            let early = !earlyQueued
-            earlyQueued = true
-            return (seq, early)
+        let early = lock.withLock { () -> Bool in
+            // queued under the lock, so the queue gets the chunks in seq order
+            let s = seq
+            seq += 1
+            models.queue.async { [self] in
+                do { try live.append(chunk, seq: s) } catch { lock.withLock { lost = lost ?? error } }
+            }
+            defer { earlyQueued = true }
+            return !earlyQueued
         }
-        models.queue.async { [live] in try? live.append(chunk, seq: s) }
         guard early else { return }
         models.queue.async { [self] in
             lock.withLock { earlyQueued = false }
@@ -223,7 +228,10 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     func finish() async throws -> String {
         lock.withLock { finishing = true }
         let live = self.live
-        let r = try await models.run { try live.finish() }
+        let r = try await models.run { [self] in
+            if let lost = lock.withLock({ lost }), !isCancelled { throw lost }
+            return try live.finish()
+        }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
         return r.text
     }

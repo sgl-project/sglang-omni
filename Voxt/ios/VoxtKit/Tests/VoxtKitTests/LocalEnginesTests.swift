@@ -848,6 +848,21 @@ struct NegatedChangeTests {
         #expect(LocalEngines.readiness.refusedUpdate == nil)
     }
 
+    /// Appends that overlap (the stream task's and finishLiveStream's) reach the recognition in the order they were
+    /// numbered: no chunk is dropped as out of order (real ASR).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func overlappingAppendsKeepEveryChunk() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let models = try LocalModels(asr: folder.appendingPathComponent("qasr06am"), clean: nil, vocab: folder.appendingPathComponent("q4b.gguf").path)
+        let stream = LocalStream(models: models, cleanup: false)
+        let n = 2000
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<n { group.addTask { try? await stream.append([Float(i)][...]) } }
+        }
+        let heard = try await models.run { stream.live.samples }
+        #expect(heard.sorted() == (0..<n).map(Float.init), "\(n - heard.count) chunks dropped as out of order")
+    }
+
     /// M2 items 2 and 3 on real models: a memory warning while the first 4B still loads lets it go; Try again while it
     /// runs starts no second load (one copy is near the memory limit). The first ends late and is dropped; the next
     /// request loads the 4B and it attaches. A second warning inside the backoff keeps the 4B out (recognition only).
