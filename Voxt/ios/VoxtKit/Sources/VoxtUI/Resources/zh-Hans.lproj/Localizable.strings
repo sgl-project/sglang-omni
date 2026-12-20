@@ -132,7 +132,6 @@
 "Recognition and cleanup ready" = "识别和润色都可用";
 "Recognition only: the cleanup model is missing or incomplete" = "仅识别可用：润色模型缺失或不完整";
 "Recognition ready" = "识别可用";
-"Keep questions and doubts the cleanup drops" = "润色删掉问句或“不确定”时保留原话";
 "Recognition ready; preparing cleanup… the first time after an install takes a few minutes" = "识别可用，正在准备润色…安装后第一次需要几分钟";
 "Recognition only: the cleanup model failed to load" = "仅识别可用：润色模型加载失败";
 "Try loading again" = "重新加载";

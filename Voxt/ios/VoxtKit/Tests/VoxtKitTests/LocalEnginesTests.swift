@@ -390,7 +390,7 @@ struct NamedSpeech: SpeechEngine {
         let dir = scratchDirectory()
         try Data(#"{"speech": {"engine": "remote"}}"#.utf8).write(to: dir.appendingPathComponent("settings.json"))
         let s = SettingsStore(directory: dir).load()
-        #expect(s.speech.engine == .remote && s.speech.localCleanup && s.speech.localKeepMeaning)
+        #expect(s.speech.engine == .remote && s.speech.localCleanup)
     }
 }
 

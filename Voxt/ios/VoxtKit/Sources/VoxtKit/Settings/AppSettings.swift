@@ -93,10 +93,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var appID = ""
         /// Engine .local: the local 4B cleans up the text; off types what was recognised.
         public var localCleanup = true
-        /// Engine .local with cleanup: before typing, refuse a cleaned-up part that dropped a question or a "not sure"
-        /// (Dictation.keepMeaning); the part then goes in as recognised. Read when the models load, so a change
-        /// applies from the next recording.
-        public var localKeepMeaning = true  // on since 12-19: the north-star sentence lost its question to cleanup
     }
 
     /// The Voxt keyboard (iOS only).

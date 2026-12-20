@@ -229,13 +229,12 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
 /// The 4B as the product's local language model: one system and one user
 /// message, greedy, at most maxTokens. Each answer goes through the
 /// research path's release rules (Dictation.insertText: empty, digits
-/// changed, a number nobody said; with keepMeaning also a dropped question
+/// changed, a number nobody said, a dropped question
 /// or "not sure"); a refused answer is a failed part, which the Go core
 /// keeps as recognised.
 public struct LocalCleanupModel: LocalLanguageModel {
     public let models: LocalModels
     public var maxTokens = 512
-    public var keepMeaning = false
 
     public init(models: LocalModels) { self.models = models }
 
@@ -243,13 +242,13 @@ public struct LocalCleanupModel: LocalLanguageModel {
         guard messages.count == 2, messages[0].role == "system", messages[1].role == "user" else {
             return .failed("the local model takes one system and one user message, got \(messages.map(\.role))")
         }
-        let models = self.models, maxTokens = self.maxTokens, keepMeaning = self.keepMeaning
+        let models = self.models, maxTokens = self.maxTokens
         do {
             let answer = try await models.run { () -> LocalAnswer in
                 let r = try models.clean(messages, maxTokens: maxTokens, early: false, cancelled: { false })
                 let a = LocalAnswer(text: r.text, finishReason: r.stop == .eos ? "stop" : "length",
                                     promptTokens: r.promptTokens, completionTokens: r.outTokens)
-                let out = Self.release(a, user: messages[1].content, keepMeaning: keepMeaning, system: messages[0].content)
+                let out = Self.release(a, user: messages[1].content, keepMeaning: true, system: messages[0].content)
                 CoreMLDecoder.trace?(Self.outcome(out, user: messages[1].content))
                 return out
             }

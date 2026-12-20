@@ -132,7 +132,6 @@
 "Recognition and cleanup ready" = "Recognition and cleanup ready";
 "Recognition only: the cleanup model is missing or incomplete" = "Recognition only: the cleanup model is missing or incomplete";
 "Recognition ready" = "Recognition ready";
-"Keep questions and doubts the cleanup drops" = "Keep questions and doubts the cleanup drops";
 "Recognition ready; preparing cleanup… the first time after an install takes a few minutes" = "Recognition ready; preparing cleanup… the first time after an install takes a few minutes";
 "Recognition only: the cleanup model failed to load" = "Recognition only: the cleanup model failed to load";
 "Try loading again" = "Try loading again";

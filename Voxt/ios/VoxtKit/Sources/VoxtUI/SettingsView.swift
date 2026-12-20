@@ -208,10 +208,6 @@ struct SpeechSettings: View {
                 Section {
                     Toggle(L("Clean up with the 4B model"), isOn: speech.localCleanup)
                         .accessibilityIdentifier("speech.localCleanup")
-                    if model.settings.speech.localCleanup {
-                        Toggle(L("Keep questions and doubts the cleanup drops"), isOn: speech.localKeepMeaning)
-                            .accessibilityIdentifier("speech.localKeepMeaning")
-                    }
                     TimelineView(.periodic(from: .now, by: 1)) { _ in  // the load runs in the background
                         LabeledContent(L("Models"), value: Self.text(LocalEngines.loadState, cleanup: model.settings.speech.localCleanup, phase: LocalEngines.cleanupPhase,
                                                                      installing: LocalEngines.preparing?()))
