@@ -373,8 +373,8 @@ public final class DictationHost: ObservableObject {
                     }
                     guard !Task.isCancelled else {
                         // Cancelled while the microphone opened: the state already says idle (or off), so let it go
-                        // again, unless a newer press is opening it.
-                        if reopens && self.pendingStart == nil {
+                        // again, unless a newer press is opening it or Voxt woke meanwhile and holds it (ready).
+                        if reopens && self.pendingStart == nil && self.state.phase != .ready {
                             self.holding = false
                             self.microphone.release()
                         }

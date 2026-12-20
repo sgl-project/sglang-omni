@@ -98,6 +98,27 @@ import Testing
         #expect(s.state.phase == .done && s.state.resultFor == "r3" && s.session.state != .recording)
     }
 
+    /// A press cancelled while the microphone reopens, then Voxt comes to the foreground and wakes, holding it again
+    /// (ready) before the cancelled press's hold ends: that press must not let go of the microphone the wake holds.
+    @Test func aCancelledStartKeepsTheMicrophoneAWakeHolds() async throws {
+        let s = Setup()
+        await s.host.activate()
+        defer { s.host.end() }
+        s.harness.recorder.loseMicrophone()
+        await eventually { s.state.phase == .failed }
+        s.harness.recorder.gatesHold = true
+        try s.command(1, .start)
+        await eventually { s.harness.recorder.waitingHolds == 1 }
+        try s.command(2, .cancel)
+        s.harness.recorder.gatesHold = false
+        await s.host.activate()  // the wake's own hold completes at once
+        #expect(s.state.phase == .ready && s.harness.recorder.heldCount == 2)
+        s.harness.recorder.openHold()  // the cancelled press's hold ends last
+        await eventually { s.harness.recorder.heldCount == 3 }
+        await waitUntil { false }  // yields until the cancelled press's task has ended on the main actor
+        #expect(s.state.phase == .ready && s.harness.recorder.releases == 0, "ready with the microphone let go")
+    }
+
     /// Voxt opened again after idle (its Open button, or the app's own foreground): it holds the microphone again and
     /// runs the press still within its deadline once, not a start the keyboard gave up on.
     @Test func openingVoxtAfterIdleHoldsTheMicrophoneAndRunsTheStillValidPress() async throws {
