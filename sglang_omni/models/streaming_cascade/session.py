@@ -294,9 +294,9 @@ class ComponentHooks(SessionHooks):
         )
         try:
             future.result(self.timeout_s)
-        except FutureTimeout:
+        except FutureTimeout as exc:
             future.cancel()
-            raise TimeoutError(f"component {self.name!r} append timed out")
+            raise TimeoutError(f"component {self.name!r} append timed out") from exc
         payload.data = {"accepted": True}
         return payload
 
