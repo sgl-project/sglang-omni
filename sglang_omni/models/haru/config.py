@@ -59,6 +59,7 @@ class HaruPipelineConfig(PipelineConfig):
     stages: list[StageConfig] = Field(default_factory=stages)
     max_sessions: int = Field(default=1, ge=1)
     codec_backend: Literal["torch", "triton", "auto"] = "auto"
+    reference_cache_bytes: int = Field(default=64 * 1024 * 1024, ge=0)
     instructions: str = ""
     sampling: HaruSampling = Field(default_factory=HaruSampling)
 
@@ -69,6 +70,7 @@ class HaruPipelineConfig(PipelineConfig):
         return {
             "max_sessions": self.max_sessions,
             "codec_backend": self.codec_backend,
+            "reference_cache_bytes": self.reference_cache_bytes,
         }
 
 

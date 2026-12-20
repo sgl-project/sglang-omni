@@ -107,6 +107,7 @@ Server-side pipeline settings are passed as CLI flags to `sgl-omni serve` or set
 | Flag | Default | Usage |
 |---|---|---|
 | `--max_sessions` | `1` | Maximum concurrent conversations. Extra connections receive HTTP 503. Warmup exercises every batch size up to this value. |
+| `--reference_cache_bytes` | `67108864` (64 MiB) | Per-rank LRU budget for prepared voice waveforms and deterministic codec means, keyed by WAV SHA-256. Includes CPU waveform and device tensor bytes; oversized entries are not retained. Set `0` to disable retention. Noise is sampled separately for each session. |
 | `--codec_backend` | `auto` | VibeVoice codec backend: `auto`, `triton`, or `torch`. |
 | `--instructions` | `""` | Default character card when a session omits `instructions`. |
 | `--haru.engine.mem_fraction_static` | auto on CUDA (`0.85` in `session_122b_h100.yaml`); `0.85` on XPU | Static GPU memory fraction for the `haru` stage (`--mem-fraction-static` also sets it). |

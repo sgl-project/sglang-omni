@@ -9,10 +9,9 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import torch
-from haru.audio import decode_audio, prepare_reference
 from haru.models.loaders import load_tokenizer
 from haru.models.vibevoice_codec import open_stream
-from haru.prompt import Prompt, build_prompt
+from haru.prompt import Prompt
 from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
@@ -30,11 +29,13 @@ from sglang_omni.model_runner.prefill_inputs import (
     attach_omni_prefill_inputs,
 )
 from sglang_omni.models.haru.config import HaruSampling
+from sglang_omni.models.haru.prompt import build_prompt
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from sglang_omni.serve.realtime.types import MS_PER_SECOND
 
@@ -282,11 +283,15 @@ class HaruSessionAdapter(ARSessionAdapter):
         context_length: int,
         codec_backend: Literal["torch", "triton", "auto"],
         max_sessions: int,
+        reference_cache_bytes: int,
     ) -> None:
         self.model = runner.model
         self.tokenizer = load_tokenizer(model_path)
         self.context_length = context_length
         self.states: dict[SessionIdentity, HaruSessionState] = {}
+        self.reference_cache: StageOutputCache[tuple[torch.Tensor, torch.Tensor]] = (
+            StageOutputCache(max_bytes=reference_cache_bytes)
+        )
         # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
         self.codec_streams: list[CodecStream] = [
             open_stream(self.model.codec, backend=codec_backend)
@@ -331,24 +336,15 @@ class HaruSessionAdapter(ARSessionAdapter):
 
         @torch.no_grad()
         def prepare_prompt() -> tuple[Prompt, torch.cuda.Event | None]:
-            reference = (
-                torch.from_numpy(
-                    prepare_reference(
-                        decode_audio(reference_wav, config.sample_rate),
-                        sample_rate=config.sample_rate,
-                    )
-                )
-                if reference_wav is not None
-                else None
-            )
             prompt = build_prompt(
                 config,
                 self.model.codec,
                 self.tokenizer,
                 instructions,
-                reference,
+                reference_wav,
                 sampling.speak_first,
                 generator,
+                self.reference_cache,
             )
             # Note (Junnan Li): This thread only enqueues the work that fills the prompt, and the scheduler's stream waits for this event before it reads the prompt.
             return (
