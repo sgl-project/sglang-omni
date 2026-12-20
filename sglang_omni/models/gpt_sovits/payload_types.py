@@ -15,6 +15,32 @@ from sglang_omni.models.gpt_sovits.sovits.config import (
 )
 from sglang_omni.scheduling.message import StreamSentCallback
 
+# note (XXXXRT666): far more than the requests one stage can hold between recording a handoff and its consumer waiting on it.
+HANDOFF_EVENT_COUNT = 1024
+
+
+class HandoffEvents:
+    """Record stage handoffs on a fixed ring of CUDA events per stream, so no event is created or destroyed per request.
+
+    A consumer that waits on a slot recorded again later on the same stream waits for more of that stream's work, never less.
+    """
+
+    def __init__(self) -> None:
+        self.events: dict[int, list[torch.cuda.Event]] = {}
+        self.next_slots: dict[int, int] = {}
+
+    def record(self, stream: torch.cuda.Stream) -> torch.cuda.Event:
+        events = self.events.setdefault(stream.cuda_stream, [])
+        slot = self.next_slots.get(stream.cuda_stream, 0)
+        if slot == len(events):
+            events.append(torch.cuda.Event())
+        else:
+            pass
+        self.next_slots[stream.cuda_stream] = (slot + 1) % HANDOFF_EVENT_COUNT
+        event = events[slot]
+        event.record(stream)
+        return event
+
 
 @dataclass
 class SentenceStream:

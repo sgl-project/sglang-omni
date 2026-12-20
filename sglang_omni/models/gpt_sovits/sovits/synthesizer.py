@@ -40,8 +40,11 @@ SPEAKER_EMBEDDING_CHANNELS = 20480
 STYLE_FREQUENCY_BINS = 704
 # note (XXXXRT666): a v2ProPlus voice stores about 28 KiB of projected conditioning.
 TIMBRE_CACHE_BYTES = 1024 * 1024
-# note (XXXXRT666): 50 Hz latent frames for short utterances up to about nine seconds.
-WAVEFORM_FRAME_CAPACITIES = (192, 320, 448)
+# note (XXXXRT666): Finer buckets avoid running the 640x upsampler over long padded tails.
+WAVEFORM_FRAME_CAPACITIES = (128, 192, 256, 320, 384, 448, 544)
+PRIOR_FRAME_CAPACITIES = (192, 320, 448, 544)
+# note (XXXXRT666): Bound the graph pool to the small V2 batches with high host launch cost.
+MAX_WAVEFORM_GRAPH_ROWS = 8
 
 
 @dataclass(kw_only=True)
@@ -223,6 +226,7 @@ class SoVITSSynthesizer(SemanticCodec):
         *,
         device: torch.device,
         dtype: torch.dtype,
+        max_batch_size: int,
     ) -> SoVITSSynthesizer:
         """Load the sovits/ weights export_sovits_checkpoint wrote into a checkpoint directory; dtype is the waveform generator's."""
         with torch.device("meta"):
@@ -239,16 +243,24 @@ class SoVITSSynthesizer(SemanticCodec):
                 dtype == torch.float16
                 and torch.cuda.get_device_capability(device)[0] >= 8
             ):
-                model.dec.capture_waveforms(WAVEFORM_FRAME_CAPACITIES)
+                model.dec.capture_waveforms(
+                    WAVEFORM_FRAME_CAPACITIES,
+                    max_batch_size=(
+                        min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS)
+                        if config.uses_speaker_embedding
+                        else 1
+                    ),
+                )
                 if config.uses_speaker_embedding:
                     stream = torch.cuda.Stream(device=device)
                     stream.wait_stream(torch.cuda.current_stream(device))
                     pool = torch.cuda.graph_pool_handle()
                     model.prior_graphs = [
                         PriorGraph(model, rows, frames, stream, pool)
-                        for rows in (1, 4, 8, 16)
-                        for frames in WAVEFORM_FRAME_CAPACITIES
+                        for rows in (16, 8, 4, 1)
+                        for frames in reversed(PRIOR_FRAME_CAPACITIES)
                     ]
+                    model.prior_graphs.reverse()
                 else:
                     pass
             else:
