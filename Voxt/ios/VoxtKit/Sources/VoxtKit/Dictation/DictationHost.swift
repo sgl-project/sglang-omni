@@ -150,19 +150,17 @@ public final class DictationHost: ObservableObject {
             : VoiceSession.microphoneTaken(error) ? .microphoneInUse : .microphoneUnavailable
     }
 
-    /// The held microphone could not open again. APP-03: a call taking it says so and ends; AU2: any other loss leaves
-    /// the ready state for the retry prompt (a recording or answer in progress finishes first; the next start reopens).
+    /// The held microphone could not open again: the session stays on with the retry prompt (a recording or answer in
+    /// progress finishes first) and the next start reopens it. APP-03: a call says so; once it ends, the next start
+    /// records without opening Voxt.
     private func lost(_ error: Error?) {
         holding = false
-        if VoiceSession.microphoneTaken(error) {
-            end(because: .microphoneInUse)
-            return
-        }
+        let problem: SessionProblem = VoiceSession.microphoneTaken(error) ? .microphoneInUse : .microphoneUnavailable
         guard active, !session.isBusy else { return }
-        audioEvent("mic_prompt", ["problem": "unavailable", "from": "lost"])
+        audioEvent("mic_prompt", ["problem": problem == .microphoneInUse ? "in_use" : "unavailable", "from": "lost"])
         state.phase = .failed
         state.take = nil
-        state.message = describe(.microphoneUnavailable)
+        state.message = describe(problem)
         publish()
     }
 
@@ -171,7 +169,14 @@ public final class DictationHost: ObservableObject {
     private func reopenFailed(_ error: Error) {
         let problem = Self.problem(error)
         audioEvent("mic_prompt", ["problem": problem == .microphoneUnavailable ? "needs_app" : "\(problem)", "from": "start"])
-        end(because: problem == .microphoneUnavailable ? .microphoneNeedsApp : problem)
+        guard problem == .microphoneInUse else {
+            end(because: problem == .microphoneUnavailable ? .microphoneNeedsApp : problem)
+            return
+        }
+        // APP-03: a call still holds the microphone; the session stays on so the first start after it records.
+        state.phase = .failed
+        state.message = describe(problem)
+        publish()
     }
 
     /// AU2: an audio diagnostics line (MicRecorder.trace) in this process's event file, under the current command.

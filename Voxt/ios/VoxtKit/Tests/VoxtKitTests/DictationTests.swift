@@ -387,12 +387,12 @@ import Testing
     }
 
     @Test func aCallTakingTheReadyMicrophoneSaysSo() async throws {
-        // APP-03: the held microphone lost to a call ends the session with the microphone-in-use message.
+        // APP-03: the held microphone lost to a call says so with the microphone-in-use message and stays on.
         let s = Setup()
         await s.host.activate()
         s.harness.recorder.loseMicrophone(NSError(domain: NSOSStatusErrorDomain, code: 561_017_449))
-        await waitUntil { !s.host.active && s.state.message != "" }
-        #expect(!s.host.active && s.state.message == "problem: microphoneInUse")
+        await waitUntil { s.state.phase == .failed }
+        #expect(s.host.active && s.state.message == "problem: microphoneInUse")
         // AU2: any other loss shows the retry prompt
         let t = Setup()
         await t.host.activate()

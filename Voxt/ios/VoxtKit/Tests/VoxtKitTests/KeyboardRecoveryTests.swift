@@ -366,6 +366,37 @@ extension LocalEnginesTests {
         #expect(k.input.typed.count == 1 && opened.urls.isEmpty)
     }
 
+    /// APP-03, a call: it takes the ready microphone and a press during it says so; neither turns the session off,
+    /// so the first press after the call records without opening Voxt and types once.
+    @Test func theFirstDictationAfterACallRecordsWithoutOpeningVoxt() async {
+        let k = await KeyboardAndHost()
+        let opened = Opened()
+        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let call = NSError(domain: NSOSStatusErrorDomain, code: 561_017_449)
+        k.recorder.loseMicrophone(call)
+        await waitUntil { k.channel.state()?.phase == .failed }
+        keyboard.refresh()
+        #expect(keyboard.status == .failed("problem: microphoneInUse"))
+        k.recorder.holdError = call
+        keyboard.press()
+        k.host.handleCommand()
+        await waitUntil { k.channel.state()?.phase == .failed }
+        keyboard.refresh()
+        #expect(k.host.active && keyboard.status == .failed("problem: microphoneInUse") && k.recorder.started == 0)
+        k.recorder.holdError = nil  // the call ended
+        k.core.answer = ProcessResult(text: "After the call.", latencyMillis: 1)
+        keyboard.press()
+        k.host.handleCommand()
+        await waitUntil { k.session.state == .recording }
+        keyboard.refresh()
+        keyboard.release()
+        keyboard.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        keyboard.refresh()
+        #expect(k.input.typed == ["After the call."] && opened.urls.isEmpty)
+    }
+
     @Test func aStartThatFailsShowsThePromptNotTheSystemError() async {
         let k = await KeyboardAndHost()
         let error = NSError(domain: "com.apple.coreaudio.avfaudio", code: -10868)
