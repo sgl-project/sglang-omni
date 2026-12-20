@@ -50,6 +50,16 @@ Environment:
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server).
 
+## Repeated dialogue clicks in browser mode
+
+Set `SGLIVE_DIALOGUE_GUARD=1` before starting the gateway to try this experimental check. It is off by default. Consecutive clicks within eight pixels on both axes in one batch require a fresh observation before another attempt. A double-click remains a single action.
+
+After a click, the executor looks for two long horizontal edges bracketing the point in the previous screenshot. If both edges remain, it checks the interior for progress instead of relying on unrelated motion elsewhere. With no clear panel it uses the existing whole-screen comparison. If both edges change substantially, it declines a repeat at that point on the next observation and asks for review. A new request starts fresh.
+
+This heuristic assumes a stationary bordered panel at the default browser viewport. It can miss borderless targets and mistake a theme change or scrolling for a lost panel. It does not verify task success or cover changes after the decision screenshot.
+
+From this directory run `python -m bench.dialogue_replay` with Playwright Chromium installed, or add `--channel chrome` to use installed Chrome. The replay compares both settings on local pages with scripted model output. Each JSON line reports a separate request, including actual click locations, page progress and the executor's final message.
+
 ## Desktop setup
 
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.

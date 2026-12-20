@@ -19,6 +19,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
+from gateway.dialogue import PanelChange, compare_panel, repeats
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -91,6 +92,7 @@ IGNORED = "ignored"
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
+DIALOGUE_GUARD = os.environ.get("SGLIVE_DIALOGUE_GUARD") == "1"
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -777,6 +779,7 @@ class Executor:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
         previous_shot = None
+        last_click = None
         outcome = ""
         async with httpx.AsyncClient(timeout=60) as client:
             clicked = False
@@ -799,12 +802,22 @@ class Executor:
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
-                if (
-                    previous_shot
-                    and history
-                    and "   " not in history[-1]
-                    and looks_same(shot, previous_shot)
-                ):
+                lost_target = None
+                unchanged = False
+                if previous_shot and history and "   " not in history[-1]:
+                    change = (
+                        compare_panel(previous_shot, shot, last_click)
+                        if last_click is not None
+                        else None
+                    )
+                    if change is PanelChange.LOST:
+                        lost_target = last_click
+                    elif change is None:
+                        unchanged = looks_same(shot, previous_shot)
+                    else:
+                        unchanged = change is PanelChange.UNCHANGED
+                last_click = None
+                if unchanged:
                     note = (
                         "NOTHING HAPPENED: it is your move"
                         if history[-1] == "wait"
@@ -890,6 +903,23 @@ class Executor:
                             )
                             results.append(history[-1])
                             break
+                        point = None
+                        if (
+                            DIALOGUE_GUARD
+                            and not DESKTOP
+                            and action["action"] in ("click", "double_click")
+                        ):
+                            point = self.pixel(action)
+                            if lost_target is not None and repeats(point, lost_target):
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "answer": "Target changed. Review before retrying.",
+                                    }
+                                )
+                                return None
+                            if last_click is not None and repeats(point, last_click):
+                                break
                         if not await self.allowed(action, fence, focus):
                             return None
                         started = time.perf_counter()
@@ -902,6 +932,7 @@ class Executor:
                                     focus = self.page.focus(fence)
                             else:
                                 await self.execute(action)
+                            last_click = point
                             history.append(line)
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:

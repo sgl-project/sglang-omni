@@ -1,0 +1,69 @@
+"""Optional browser check for repeated clicks on bordered dialogue panels."""
+
+from __future__ import annotations
+
+import io
+from enum import Enum
+
+from PIL import Image, ImageChops, ImageStat
+
+# Measured in screenshot pixels on the 1280 x 800 browser viewport.
+HALF_WIDTH = 120
+MIN_DISTANCE = 16
+SEARCH_HEIGHT = 120
+MIN_CONTRAST = 50
+REPEAT_RADIUS = 8
+
+
+class PanelChange(Enum):
+    UNCHANGED = "unchanged"
+    CHANGED = "changed"
+    LOST = "lost"
+
+
+def repeats(point: tuple[float, float], previous: tuple[float, float]) -> bool:
+    return max(abs(a - b) for a, b in zip(point, previous)) <= REPEAT_RADIUS
+
+
+def compare_panel(
+    before: bytes, after: bytes, point: tuple[float, float]
+) -> PanelChange | None:
+    """Compare the text band only when two long horizontal edges bracket the click."""
+    x, y = map(round, point)
+    left, right = x - HALF_WIDTH, x + HALF_WIDTH
+    with Image.open(io.BytesIO(before)) as image:
+        if left < 0 or right > image.width or not 0 <= y < image.height:
+            return None
+        size = image.size
+        band = image.crop((left, 0, right, image.height)).convert("L")
+    rows = band.resize((1, band.height), Image.Resampling.BOX).tobytes()
+    edges = []
+    for direction in (-1, 1):
+        for offset in range(MIN_DISTANCE, SEARCH_HEIGHT):
+            row = y + direction * offset
+            if not 0 <= row < band.height:
+                break
+            if abs(rows[row] - rows[row - direction]) >= MIN_CONTRAST:
+                edges.append(row)
+                break
+    if len(edges) != 2:
+        return None
+    top, bottom = edges
+    with Image.open(io.BytesIO(after)) as image:
+        if image.size != size:
+            return None
+        current = image.crop((left, top, right, bottom + 1)).convert("L")
+    previous = band.crop((0, top, band.width, bottom + 1))
+    delta = ImageChops.difference(current, previous)
+    edge_changes = [
+        ImageStat.Stat(delta.crop((0, row, delta.width, row + 1))).mean[0]
+        for row in (0, delta.height - 1)
+    ]
+    if min(edge_changes) >= MIN_CONTRAST:
+        return PanelChange.LOST
+    if max(edge_changes) >= MIN_CONTRAST:
+        return None
+    interior = delta.crop((0, 2, delta.width, delta.height - 2))
+    if ImageStat.Stat(interior).mean[0] < 0.5:
+        return PanelChange.UNCHANGED
+    return PanelChange.CHANGED
