@@ -32,13 +32,14 @@ enum Dictation {
         let extra = AddedNumbers.added(input: input, answer: s)
         if !extra.isEmpty { return (nil, "number nobody said: \(extra.joined(separator: ","))") }
         if let why = Correction.swapped(input: input, answer: s) { return (nil, why) }
+        if let x = Meaning.designators(s).first(where: { !Meaning.says(input, $0.0) }) { return (nil, "value changed: \(x.0)") }
         // QUAL-01: a translation is refused whatever keepMeaning says; the part is then kept as recognised.
         if let why = Meaning.translation(input: input, answer: s) { return (nil, why) }
         if let why = Meaning.termChanged(input: input, answer: s, known: known) { return (nil, why) }
         if let name = Meaning.droppedName(input: input, answer: s) { return (nil, "name dropped: \(name)") }
         if Meaning.personFlipped(input: input, answer: s) { return (nil, "person flipped") }
         if Meaning.keptTakenBack(input: input, answer: s) { return (nil, "taken-back words kept") }
-        if keepMeaning, let why = Meaning.lost(input: input, answer: s) { return (nil, why) }
+        if keepMeaning, let why = Meaning.lost(input: input, answer: s, known: known) { return (nil, why) }
         return (s, nil)
     }
 
@@ -216,7 +217,7 @@ enum Meaning {
         return r.numberOfMatches(in: t, range: NSRange(t.startIndex..., in: t))
     }
 
-    static func lost(input: String, answer: String) -> String? {
+    static func lost(input: String, answer: String, known: String = "") -> String? {
         if let why = translation(input: input, answer: answer) { return why }
         if questions(input) > 0 && !answer.contains("?") && !answer.contains("？") { return "question dropped" }
         if has(unsure, input) && !has(unsure, answer) { return "uncertainty dropped" }
@@ -227,7 +228,8 @@ enum Meaning {
         if count(negatedChange, answer) > count(negatedChange, input) { return "negation added" }
         if has(hedge, input) && !has(hedge, answer) { return "hedge dropped" }
         if let r = Correction.reversed(input: input, answer: answer) { return r }
-        if let x = excluded(input).subtracting(ruledOut(answer)).first { return "exclusion dropped: \(x)" }
+        if let x = excluded(input, terms: terms(input, known: known)).subtracting(ruledOut(answer)).first { return "exclusion dropped: \(x)" }
+        if let x = designators(input).first(where: { !$0.1 && !says(answer, $0.0) }) { return "designator dropped: \(x.0)" }
         return cut(input: input, answer: answer)
     }
 
@@ -237,23 +239,51 @@ enum Meaning {
     /// before the cue and now takes back ("三点，不对，不是三点，是四点"), a bare cue ("三点，不，改成四点"), an A-not-A
     /// question (是不是 X), either-or (不是 X 就是 Y). After an English cue only a value or a word with a capital or
     /// digit counts ("not sure" is no term).
-    /// shortcut: a lower-case English term ("instead of redis") is not read; add the glossary if answers drop one.
+    /// A lower-case word after "instead of" / "rather than" counts only when it is a term: in the glossary or written
+    /// with a capital elsewhere in the take ("Redis … instead of redis"), not "instead of waiting".
     static let exclusion = AddedNumbers.re(#"(?<![是要])(?:不是|不要|不用|而非)\s*(?:用|选|走)?\s*((?:"# + Correction.value.pattern
         + #")|[A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])(?!\s*[就便])|\b(?:not|instead of|rather than)\s+((?-i:"# + Correction.value.pattern
-        + #"|[A-Z][a-z]+[A-Za-z0-9]*|[a-z]+[A-Z0-9][A-Za-z0-9]*))(?![A-Za-z0-9])"#, [.caseInsensitive])
+        + #"|[A-Z][a-z]+[A-Za-z0-9]*|[a-z]+[A-Z0-9][A-Za-z0-9]*))(?![A-Za-z0-9])|\b(?:instead of|rather than)\s+((?-i:[a-z][a-z0-9]*))(?![A-Za-z0-9])"#, [.caseInsensitive])
     /// The values and terms s rules out, each as Correction.norm writes it, lower-cased; one also said before its cue is
-    /// taken back, not ruled out.
-    static func excluded(_ s: String) -> Set<String> {
+    /// taken back, not ruled out. A lower-case word after "instead of" counts when `terms` holds it (nil: always).
+    static func excluded(_ s: String, terms: Set<String>? = nil) -> Set<String> {
         let ns = s as NSString
         var out = Set<String>()
         for m in exclusion.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
-            let r = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+            guard let r = (1...3).map({ m.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { continue }
+            if r == m.range(at: 3), let t = terms, !t.contains(ns.substring(with: r)) { continue }
             let x = Correction.norm(ns.substring(with: r)).lowercased(), before = ns.substring(to: m.range.location)
             let said = AddedNumbers.all(Correction.value, before) + AddedNumbers.all(latinWord, before)
             if !said.contains(where: { Correction.norm($0).lowercased() == x }) { out.insert(x) }
         }
         return out
     }
+    /// Glossary entries (the "- GitHub" lines of `known`) and the words the take writes with a capital, lower-cased.
+    static func terms(_ input: String, known: String) -> Set<String> {
+        let glossary = AddedNumbers.all(AddedNumbers.re(#"(?m)^-[ \t]*[A-Za-z][A-Za-z0-9.+#-]*[ \t]*$"#), known)
+        return Set((glossary.map { String($0.dropFirst()) } + AddedNumbers.all(latinWord, input).filter { $0 != $0.lowercased() })
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+    }
+
+    /// TEXT 3, sentence 2: a single letter or digit that names a place ("会议室 B", "B 座", "Gate 3") is a value. The
+    /// answer may not write one nobody said (insertText) nor, with keepMeaning, drop one the speaker did not take back:
+    /// a correction cue within Correction.gap characters after it takes it back ("会议室B，不对，C"). Not counted: a
+    /// letter with no place word ("a", "I"), a letter run into a number ("5G 区", "单号P五三二…"), a lower-case letter after an English word.
+    static let designator = AddedNumbers.re(#"(?:会议室|房间|楼|门|号|区|座|栋|单元|厅|室|登机口)\s*([A-Za-z]|\d)(?![A-Za-z0-9零一二两三四五六七八九十幺])|(?<![A-Za-z0-9])([A-Za-z])\s*(?:座|栋|区|楼|门|口|厅|单元|号)|\b(?:Gate|Room|Building|Terminal|Hall|Block|Zone|Wing|Door|Floor|Level|Platform|Section)\s+([A-Z]|\d)(?![A-Za-z0-9])"#)
+    /// Each designator of s, upper-cased, and whether a correction cue right after it takes it back.
+    static func designators(_ s: String) -> [(String, Bool)] {
+        let ns = s as NSString
+        return designator.matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            guard let r = (1...3).map({ m.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { return nil }
+            let after = NSRange(location: NSMaxRange(r), length: min(Correction.gap, ns.length - NSMaxRange(r)))
+            return (ns.substring(with: r).uppercased(), Correction.forward.firstMatch(in: s, range: after) != nil)
+        }
+    }
+    /// s holds the letter or digit x on its own (a digit also as a spoken numeral, "三号门").
+    static func says(_ s: String, _ x: String) -> Bool {
+        AddedNumbers.has(#"(?<![A-Za-z0-9])"# + x + #"(?![A-Za-z0-9])"#, s) || Int(x).map { AddedNumbers.values(s).contains($0) } == true
+    }
+
     /// The answer may rule a value out in its own words ("PUT不行", "不要PUT", "而非PUT"): any value or term in a clause
     /// that holds a negation or an exclusion.
     static func ruledOut(_ answer: String) -> Set<String> {

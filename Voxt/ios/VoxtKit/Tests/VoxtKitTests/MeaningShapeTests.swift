@@ -34,6 +34,12 @@ struct MeaningShapeTests {
         ("预算定八十万，不是六十万。", "预算定80万。", "exclusion dropped: 600000"),
         ("Use Postgres for the cache, not Redis.", "Use Postgres for the cache.", "exclusion dropped: redis"),
         ("Ship it on v3 instead of v2.", "Ship it on v3.", "exclusion dropped: v2"),
+        // A letter or digit that names a place is a value: not swapped, not dropped.
+        ("明天下午三点，不，改成四点，会议室 B。", "明天下午4点，会议室C。", "value changed: C"),
+        ("明天下午三点，不，改成四点，会议室 B。", "明天下午4点。", "designator dropped: B"),
+        ("在 B 座三楼开会。", "在三楼开会。", "designator dropped: B"),
+        ("Meet me at Gate B after lunch.", "Meet me at Gate D after lunch.", "value changed: D"),
+        ("Meet me at Gate 5 after lunch.", "Meet me after lunch.", "designator dropped: 5"),
         ("能不能把会议改到周四。", "把会议改到周四。", "question dropped"),
         ("这个接口是不是已经废弃了。", "这个接口已经废弃了。", "question dropped"),
         ("can you send me the file by Friday.", "Send the file by Friday.", "question dropped"),
@@ -61,6 +67,8 @@ struct MeaningShapeTests {
         ("明天下午三点，不对，不是三点，是四点，会议室 B。", "明天下午4点，会议室B。"),
         ("不是 PUT 就是 POST，你定。", "PUT或POST，你定。"),
         ("Let's do it now, not later.", "Let's do it now."),
+        // A place letter the speaker took back may go.
+        ("会议室 B，不对，会议室 C，下午开会。", "会议室C，下午开会。"),
         ("能不能帮我把会议改到周四。", "请帮我把会议改到周四。"),
         ("那个怎么说呢，这个方案有点复杂。", "这个方案有点复杂。"),
         ("嗯那个就是我们这个版本呢先不发吧，然后周五的时候再看一下。", "这个版本先不发，周五再看一下。"),
@@ -80,6 +88,21 @@ struct MeaningShapeTests {
     ])
     func kept(_ input: String, _ answer: String) {
         #expect(Self.why(input, answer) == nil)
+    }
+
+    @Test func onlyAPlaceLetterIsADesignator() {
+        #expect(Meaning.designators("I booked a room, a desk and Room a in the 5G 区.").isEmpty)
+        #expect(Meaning.designators("会议室 B，B 座，Gate 3").map(\.0) == ["B", "B", "3"])
+    }
+
+    /// A lower-case word after "instead of" is a term only when the glossary or the take writes it as one.
+    @Test(arguments: [
+        ("Ship it with Postgres instead of mysql.", "Ship it with Postgres.", "术语表：\n- MySQL\n", "exclusion dropped: mysql"),
+        ("Use Postgres instead of redis, Redis costs too much.", "Use Postgres, Redis costs too much.", "", "exclusion dropped: redis"),
+        ("Ship it now instead of waiting.", "Ship it now.", "术语表：\n- MySQL\n", nil),
+    ])
+    func lowerCaseTermsAfterInsteadOf(_ input: String, _ answer: String, _ known: String, _ reason: String?) {
+        #expect(Dictation.insertText("<output>\(answer)</output>", input: input, keepMeaning: true, known: known).1 == reason)
     }
 }
 #endif

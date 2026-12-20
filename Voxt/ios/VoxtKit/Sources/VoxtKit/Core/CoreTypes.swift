@@ -180,7 +180,7 @@ extension CleanupSkip.Guard {
         else if has("term changed") { self = .term }
         else if has("name dropped") { self = .name }
         else if has("correction reversed", "taken-back") { self = .correction }
-        else if has("question dropped", "uncertainty dropped", "negation dropped", "negation added", "exclusion dropped", "hedge dropped", "person flipped") { self = .meaning }
+        else if has("question dropped", "uncertainty dropped", "negation dropped", "negation added", "exclusion dropped", "designator dropped", "hedge dropped", "person flipped") { self = .meaning }
         else if has("too short", "sentence dropped") { self = .omission }
         else { return nil }
     }
