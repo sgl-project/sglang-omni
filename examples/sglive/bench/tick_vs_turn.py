@@ -5,8 +5,8 @@ and 5.5 s. call: a call rings and must be answered while its card is on screen. 
 sign-in code to enter; the code stays valid after the message is gone, so seeing it once is enough. Each seed plays
 the page twice at the same moment, in two browsers: once with the tick policy of gateway.tick, once with the
 executor's turn-based line style (screenshot, reply, act, look again) on any vision model, given the cheapest
-screenshot (one device pixel per CSS pixel) and a wait of --turn-wait seconds when it chooses to wait. Both get the
-same request and the same time budget; the page's own check scores them, and an executor that navigated away from the
+screenshot (one device pixel per CSS pixel), a wait of --turn-wait seconds when it chooses to wait, and the request
+again whenever it ends a run with the page unsolved. Both get the same request and the same time budget; the page's own check scores them, and an executor that navigated away from the
 page missed. One unrecorded pair warms both servers up first. --video keeps each run's recording and puts the first
 seed, shortest --show first, that the tick policy solved and the turn-based executor did not side by side in
 OUT/side_by_side.mp4 (needs ffmpeg).
@@ -38,6 +38,7 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from playwright.async_api import async_playwright  # noqa: E402
 
 TESTPAGE = Path(__file__).resolve().parent.parent / "testpage"
+SOLVED = "typeof window.getTaskResult === 'function' && window.getTaskResult()"
 PAGES = {
     "call": (
         TESTPAGE / "call.html",
@@ -75,9 +76,7 @@ async def open_page(browser, context_args: dict, url: str, video: Path | None):
 async def finish(context, page, started: float, args, video: Path | None) -> dict:
     """Scores the page as the executor left it; a recording runs on to the end of the budget."""
     record = {
-        "solved": await page.evaluate(
-            "typeof window.getTaskResult === 'function' && window.getTaskResult()"
-        ),
+        "solved": await page.evaluate(SOLVED),
         "url": page.url,
         "seconds": time.monotonic() - started,
     }
@@ -122,15 +121,22 @@ async def play_turn(browser, url: str, args, video: Path | None) -> dict:
     agent.image_size = PHONE_VIEWPORT
     agent.wait_still = lambda: asyncio.sleep(args.turn_wait)
     agent.may_act.set()
-    try:
-        await asyncio.wait_for(agent.run(PAGES[args.page][1]), args.budget)
-    except asyncio.TimeoutError:
-        events.append({"type": "budget", "at": args.budget})
-    except ValueError as exc:
-        # note (luojiaxuan): a reply the executor cannot parse ends the run as a miss.
-        events.append(
-            {"type": "error", "message": str(exc), "at": time.monotonic() - started}
-        )
+    deadline = started + args.budget
+    # note (luojiaxuan): the executor may end a run before anything has happened, judging the request not meant for
+    # it or done on a screen that is still waiting; the request is given again, as a user would repeat it.
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            await asyncio.wait_for(agent.run(PAGES[args.page][1]), left)
+        except asyncio.TimeoutError:
+            events.append({"type": "budget", "at": args.budget})
+            break
+        except ValueError as exc:
+            events.append(
+                {"type": "error", "message": str(exc), "at": time.monotonic() - started}
+            )
+        if await page.evaluate(SOLVED):
+            break
+        events.append({"type": "repeat", "at": time.monotonic() - started})
     return {
         **await finish(context, page, started, args, video),
         "load_s": load_s,
