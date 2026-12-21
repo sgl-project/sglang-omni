@@ -151,7 +151,7 @@ extension LocalEnginesTests {
 
     /// The ASR ready and the 4B let go for low memory, the keyboard appears once inside the 4B's backoff and stays: the
     /// 4B comes back when the backoff ends, with no press or other appearance, and never before. A remote engine chosen
-    /// meanwhile restores nothing.
+    /// meanwhile restores nothing, and neither does a backoff that ends after the host's restore window.
     @MainActor @Test func anAppearanceInsideThe4BBackoffRestoresItWhenTheBackoffEnds() async throws {
         final class Count: @unchecked Sendable { let lock = NSLock(); var early = 0, loads = 0 }
         let count = Count()
@@ -185,6 +185,13 @@ extension LocalEnginesTests {
         snapshot.current = settings(.remote)
         try await Task.sleep(for: .milliseconds(600))
         #expect(LocalEngines.readiness.cleanup == .released(.memory) && count.lock.withLock { count.loads } == 1, "remote chosen: nothing")
+
+        snapshot.current = settings(.local)
+        k.host.restoreWindow = 0.1  // the backoff ends after the window: the keyboard may be long gone by then
+        letGo()
+        appear(k)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(LocalEngines.readiness.cleanup == .released(.memory) && count.lock.withLock { count.loads } == 1, "long backoff: no timer")
     }
 
     /// A remote choice restores nothing; recognition only restores the ASR and never the 4B.

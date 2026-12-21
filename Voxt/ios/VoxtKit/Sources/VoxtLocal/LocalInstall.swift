@@ -408,7 +408,8 @@ public enum LocalInstall {
         private var cleanupFailure: (at: Date, count: Int)?
         var now: @Sendable () -> Date = { Date() }
         /// Seconds to wait after `failures` failures in a row: the next request retries once at once, then 15 s doubling
-        /// to 10 min. Retries come only from requests, never a timer, so nothing loops.
+        /// to 10 min. Retries come from requests, and from one host timer when a keyboard appearance meets a backoff that
+        /// ends within DictationHost.restoreWindow; nothing loops.
         static func backoff(_ failures: Int) -> TimeInterval { failures <= 1 ? 0 : min(LocalEngines.memoryBackoff * pow(2, Double(failures - 2)), 600) }
         private func waiting(_ at: Date, _ count: Int) -> Bool { now() < at + Cache.backoff(count) }
         /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once.

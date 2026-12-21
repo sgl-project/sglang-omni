@@ -37,6 +37,9 @@ public final class DictationHost: ObservableObject {
     private let beatLife: TimeInterval = 6
     var idleTimeout: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
+    /// How soon a 4B memory backoff must end for an appearance to restore the 4B then: the host never learns that the
+    /// keyboard left, so a longer wait could load the 4B in the background with no keyboard up.
+    var restoreWindow: TimeInterval = 30
     /// Hard upper bound on a single background keyboard recording so the host
     /// microphone cannot stay hot indefinitely if the keyboard extension is killed
     /// by iOS while dismissed.
@@ -514,8 +517,9 @@ public final class DictationHost: ObservableObject {
             restoreAskedAt = a.at
         } else {
             a.fields["why"] = [("asr", now.asr), ("cleanup", now.cleanup)].filter { $0.1 != .ready }.map { "\($0.0) \($0.1.logKey)" }.joined(separator: ", ")
-            if now.cleanup == .released(.memory), let retry = now.cleanupRetryAt, retry > Date() {
-                // the 4B waits out its memory backoff; the keyboard may stay on screen with no other trigger, so ask
+            if now.cleanup == .released(.memory), let retry = now.cleanupRetryAt, retry > Date(),
+               retry.timeIntervalSinceNow <= restoreWindow {
+                // the 4B waits out a short memory backoff; the keyboard may stay on screen with no other trigger, so ask
                 // once more when the backoff ends (that appearance rechecks the engine, the choice and a take)
                 pendingRestore = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(retry.timeIntervalSinceNow))
