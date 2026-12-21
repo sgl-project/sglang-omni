@@ -4,6 +4,8 @@ config_cls: Qwen3OmniSpeechColocatedPipelineConfig
 name: qwen3-omni-colocated-h100-bf16
 model_path: Qwen/Qwen3-Omni-30B-A3B-Instruct
 
+mps: auto  # Note (ericligit05): measured on H100; the thinker runs at below-normal MPS client priority.
+
 stages:
   image_encoder:
     gpu_memory_fraction: 0.02

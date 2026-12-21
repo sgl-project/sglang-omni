@@ -342,6 +342,23 @@ At runtime prep, each fused group adds a process-colocation constraint, and
 ordinary Stage routing can then use process-local dispatch for eligible hops.
 A group must be adjacent, linear, non-TP, and fit on at most one GPU.
 
+### Deployment-Level Cache Environment
+
+Setting `SGLANG_CACHE_DIR` in the launching process environment is an opt-in,
+deployment-level cache configuration. When `sgl-omni` starts with
+`SGLANG_CACHE_DIR` set and `SGLANG_JIT_CACHE_DIR` unset or empty,
+`sglang_omni.cli` populates `SGLANG_JIT_CACHE_DIR=<SGLANG_CACHE_DIR>/jit` in
+`os.environ` before CLI submodule and `sglang` imports. Because stage-level
+YAML `env_defaults` and `stages[].env` only fill keys absent from `os.environ`,
+that deployment-level `SGLANG_CACHE_DIR` and its derived `SGLANG_JIT_CACHE_DIR`
+take precedence over stage-level YAML cache settings. External
+`services[].env` entries in `launch.yaml` still override `os.environ`; when a
+service sets a different `SGLANG_CACHE_DIR`, `ServiceProcesses` recomputes
+`SGLANG_JIT_CACHE_DIR` only if the parent value was Omni's derived default,
+preserving explicit parent `SGLANG_JIT_CACHE_DIR` overrides. When
+`SGLANG_CACHE_DIR` is unset at launch, `sglang_omni.cli` does not set
+`SGLANG_JIT_CACHE_DIR`, and stage-level YAML cache settings apply normally.
+
 ## How Values Reach a Factory
 
 Two channels feed a stage factory, resolved in the parent process and applied

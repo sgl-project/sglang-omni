@@ -20,6 +20,7 @@ class IncomingMessage:
     request_id: str
     type: IncomingMessageType
     data: object = None
+    generation: int = 0
 
 
 class StreamSentCallback(Protocol):

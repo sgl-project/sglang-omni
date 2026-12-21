@@ -65,6 +65,18 @@ func (a *app) waitIdle(t *testing.T, events <-chan resident.Event, ids ...string
 	}
 }
 
+// Delivery can end while the helper still holds the clipboard.
+func (a *app) waitPasteReleased(t *testing.T) famruntime.File {
+	t.Helper()
+	var file famruntime.File
+	waitFor(t, func() {}, func() bool {
+		var ok bool
+		file, ok = a.runtimeFile(t)
+		return ok && !file.Pasting
+	})
+	return file
+}
+
 // TestFamilyRuntimeOmni: across a Transcribe session on the fake Omni
 // server the runtime file says the speech model and Silero loaded (their
 // repos, commits, sizes, worker "omni"), the speech model busy while it
@@ -114,7 +126,7 @@ func TestFamilyRuntimeOmni(t *testing.T) {
 			t.Errorf("%s: %+v (revision %q, size %d)", id, l, rev, m.Size())
 		}
 	}
-	if f, _ := a.runtimeFile(t); f.Pasting || f.BudgetBytes <= 0 {
+	if f := a.waitPasteReleased(t); f.BudgetBytes <= 0 {
 		t.Errorf("file %+v", f)
 	}
 
@@ -191,6 +203,33 @@ func TestFamilyPaste(t *testing.T) {
 	if f, ok := a.runtimeFile(t); !ok || f.Pasting {
 		t.Errorf("after the pastes: %+v", f)
 	}
+}
+
+// A verified paste can return before the helper releases the clipboard.
+func TestFamilyPendingRestore(t *testing.T) {
+	a, fs, _ := newTestApp(t)
+	waiting, release := make(chan struct{}), make(chan struct{})
+	fs.handlers[proto.MethodTextPaste] = func(json.RawMessage) (any, error) {
+		return proto.PasteResult{Posted: true, RestorePending: true, Check: proto.CheckUnknown}, nil
+	}
+	fs.handlers[proto.MethodTextWaitForRestore] = func(json.RawMessage) (any, error) {
+		close(waiting)
+		<-release
+		return proto.Empty{}, nil
+	}
+	result, err := a.textIO().Paste(t.Context(), proto.PasteParams{Text: "dictation", VerifyMS: deliver.DefaultVerifyMS})
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("no request to wait for the pending paste")
+	}
+	file, _ := a.runtimeFile(t)
+	close(release)
+	if err != nil || !result.RestorePending || !file.Pasting {
+		t.Fatalf("pending paste %+v, err %v, family pasting %v", result, err, file.Pasting)
+	}
+	a.waitPasteReleased(t)
 }
 
 // TestFamilyPasteAfterMute: the output's mute and the family's paste

@@ -59,6 +59,8 @@ type meetingSummaryDraft struct {
 type meetingWork struct {
 	Doing string    `json:"doing"` // "finishing" the recording or writing its "summary"
 	Since time.Time `json:"since,omitzero"`
+	// Percent: how far the final pass is, shown from 1.
+	Percent int `json:"percent,omitempty"`
 }
 
 // meetingTextPart is a run of summary text; Speaker is set on a name.
@@ -95,28 +97,30 @@ type meetingPlaybackViewState struct {
 const meetingLiveSegmentCap = 200
 
 type meetingDetailViewState struct {
-	ID             string                    `json:"id"`
-	Title          string                    `json:"title"`
-	Meta           string                    `json:"meta"`
-	Loading        bool                      `json:"loading"`
-	Error          string                    `json:"error"`
-	Correcting     bool                      `json:"correcting"`
-	Working        *meetingWork              `json:"working,omitempty"`
-	Answering      bool                      `json:"answering"`
-	CanUseLLM      bool                      `json:"can_use_llm"`
-	ShowMore       bool                      `json:"show_more"`
-	CanReprocess   bool                      `json:"can_reprocess"`
-	CanCorrect     bool                      `json:"can_correct"`
-	CanRevealAudio bool                      `json:"can_reveal_audio"`
-	CanContinue    bool                      `json:"can_continue"`
-	DeleteDisabled bool                      `json:"delete_disabled"`
-	HasTranscript  bool                      `json:"has_transcript"`
-	SpeakerHelp    bool                      `json:"speaker_help,omitempty"`
-	ReadingFont    string                    `json:"reading_font,omitempty"`
-	Summary        meetingSummaryViewState   `json:"summary"`
-	Chat           []meetingChatViewState    `json:"chat"`
-	Segments       []meetingSegmentViewState `json:"segments"`
-	Playback       meetingPlaybackViewState  `json:"playback"`
+	ID                 string                    `json:"id"`
+	Title              string                    `json:"title"`
+	Meta               string                    `json:"meta"`
+	Loading            bool                      `json:"loading"`
+	Error              string                    `json:"error"`
+	Correcting         bool                      `json:"correcting"`
+	Working            *meetingWork              `json:"working,omitempty"`
+	DraftAnswer        string                    `json:"draft_answer,omitempty"`
+	Answering          bool                      `json:"answering"`
+	CanUseLLM          bool                      `json:"can_use_llm"`
+	ShowMore           bool                      `json:"show_more"`
+	CanReprocess       bool                      `json:"can_reprocess"`
+	CanReprocessSpeech bool                      `json:"can_reprocess_speech,omitempty"`
+	CanCorrect         bool                      `json:"can_correct"`
+	CanRevealAudio     bool                      `json:"can_reveal_audio"`
+	CanContinue        bool                      `json:"can_continue"`
+	DeleteDisabled     bool                      `json:"delete_disabled"`
+	HasTranscript      bool                      `json:"has_transcript"`
+	SpeakerHelp        bool                      `json:"speaker_help,omitempty"`
+	ReadingFont        string                    `json:"reading_font,omitempty"`
+	Summary            meetingSummaryViewState   `json:"summary"`
+	Chat               []meetingChatViewState    `json:"chat"`
+	Segments           []meetingSegmentViewState `json:"segments"`
+	Playback           meetingPlaybackViewState  `json:"playback"`
 	// Voices are the numbered voices of the other side, for naming them.
 	Voices []meetingVoiceViewState `json:"voices,omitempty"`
 }
@@ -161,9 +165,14 @@ type meetingDetailStateInput struct {
 	MeetingActive bool
 	// FinishingSince: when this meeting began finishing, while it does.
 	FinishingSince time.Time
-	AudioReady     bool
-	MTDInstalled   bool // MOSS labels remote speakers after the meeting.
-	ReadingFont    string
+	// FinishingPercent: how far its final pass is, 0 to 100.
+	FinishingPercent int
+	AudioReady       bool
+	MTDInstalled     bool // MOSS labels remote speakers after the meeting.
+	ReadingFont      string
+	// OnNeuralEngine: meetings use the Neural Engine. Reprocess uses it too,
+	// and Reprocess with the speech model is offered (meeting_ane.go).
+	OnNeuralEngine bool
 	Playback       meetingPlaybackStateInput
 }
 
@@ -191,6 +200,10 @@ func buildMeetingsViewState(translator *i18n.Translator, input meetingsViewState
 	lastGroup := ""
 	for index := range input.List {
 		stored := input.List[index]
+		if stored.ID == input.Live.ID && input.Live.State.Active() && input.Live.Mode != "" {
+			// The row keeps the mode the meeting started in until it ends: show the one recording now.
+			stored.Mode = meeting.StoreMode(input.Live.Mode)
+		}
 		group := meetingGroup(translator, stored.CreatedAt, input.Now)
 		if group != lastGroup {
 			state.Items = append(state.Items, meetingItemViewState{Key: "head/" + group, Heading: group})
@@ -233,7 +246,8 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		CanReprocess:   stored.Status == store.MeetingDone && stored.Audio != "",
 		CanCorrect:     stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
 		CanRevealAudio: stored.Audio != "",
-		CanContinue:    stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing,
+		// Not while the pass runs: the row above the button says so.
+		CanContinue:    (stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing) && input.FinishingSince.IsZero(),
 		DeleteDisabled: input.MeetingActive && stored.Status == store.MeetingRecording,
 		HasTranscript:  len(input.Segments) > 0,
 		ReadingFont:    input.ReadingFont,
@@ -241,10 +255,11 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
 		},
 	}
+	state.CanReprocessSpeech = state.CanReprocess && input.OnNeuralEngine
 	// The menu shows only with something in it.
 	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
 	if !input.FinishingSince.IsZero() {
-		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince}
+		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince, Percent: input.FinishingPercent}
 	}
 	if input.Playback.Position > 0 || input.Playback.Playing {
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)

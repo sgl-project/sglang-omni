@@ -197,27 +197,21 @@ class GraphedLayerStack(nn.Module):
         return (hidden_states,)
 
 
-class Qwen3OmniAudioEncoder(nn.Module):
-    """Audio tower extracted from the HF thinker."""
+class PackedAudioEncoder(nn.Module):
+    """Run a packed audio tower. Callers keeping graph padding must trim the projected rows."""
 
     def __init__(
         self,
-        model_path: str,
+        audio_tower: nn.Module,
         *,
-        device: str = "cuda",
-        dtype: str | torch.dtype | None = None,
-        enable_layer_cuda_graph: bool = False,
+        device: str,
+        torch_dtype: torch.dtype | None,
+        enable_layer_cuda_graph: bool,
+        keep_output_padding: bool = False,
     ) -> None:
         super().__init__()
-        torch_dtype = resolve_dtype(dtype)
-        thinker_cfg = load_thinker_config(model_path)
         self.device = torch.device(device)
-        self.audio_tower = build_audio_tower(
-            model_path,
-            thinker_cfg=thinker_cfg,
-            torch_dtype=torch_dtype,
-            device=device,
-        )
+        self.audio_tower = audio_tower
         self.downsample_lengths = (
             hf_modeling._get_feat_extract_output_lengths
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -234,6 +228,7 @@ class Qwen3OmniAudioEncoder(nn.Module):
         share_segment_splits(
             self.audio_tower, self.segment_splits, self.packed_attention
         )
+        self.keep_output_padding = keep_output_padding
         self.layer_graph_runner = None
         if enable_layer_cuda_graph and self.packed_attention is not None:
             self.enable_layer_cuda_graph()
@@ -257,6 +252,7 @@ class Qwen3OmniAudioEncoder(nn.Module):
             device=self.device,
             window=window,
             packed_attention=self.packed_attention,
+            keep_output_padding=self.keep_output_padding,
         )
         runner.capture_all()
         if not runner.has_graphs:
@@ -306,6 +302,30 @@ class Qwen3OmniAudioEncoder(nn.Module):
             tower.n_window_infer,
             tower.n_window,
         )
+        audio_embeds = self.encode_chunks(
+            padded_feature=padded_feature,
+            chunk_lengths=chunk_lengths,
+            valid_indices=valid_indices,
+            cu_seqlens=cu_seqlens,
+        )
+        audio_output_lengths = self.downsample_lengths(
+            audio_feature_lengths, tower.n_window
+        )
+        return {
+            "audio_embeds": audio_embeds,
+            "audio_feature_lengths": audio_feature_lengths,
+            "audio_output_lengths": audio_output_lengths,
+        }
+
+    def encode_chunks(
+        self,
+        *,
+        padded_feature: torch.Tensor,
+        chunk_lengths: torch.Tensor,
+        valid_indices: torch.Tensor,
+        cu_seqlens: torch.Tensor,
+    ) -> torch.Tensor:
+        """Run prepared CNN chunks with CPU attention boundaries."""
         self.segment_splits.value = (cu_seqlens[1:] - cu_seqlens[:-1]).tolist()
         max_sequence_length = max(self.segment_splits.value)
         valid_indices = valid_indices.to(self.device, non_blocking=True)
@@ -318,9 +338,7 @@ class Qwen3OmniAudioEncoder(nn.Module):
             else None
         )
         try:
-            outputs = tower(
-                input_features,
-                feature_lens=audio_feature_lengths,
+            outputs = self.audio_tower(
                 padded_feature=padded_feature,
                 chunk_lengths=chunk_lengths,
                 valid_indices=valid_indices,
@@ -330,12 +348,31 @@ class Qwen3OmniAudioEncoder(nn.Module):
         finally:
             self.segment_splits.value = None
             self.segment_splits.attention_metadata = None
-        audio_embeds = outputs.last_hidden_state
-        audio_output_lengths = self.downsample_lengths(
-            audio_feature_lengths, tower.n_window
+        return outputs.last_hidden_state
+
+
+class Qwen3OmniAudioEncoder(PackedAudioEncoder):
+    """Audio tower extracted from the HF thinker."""
+
+    def __init__(
+        self,
+        model_path: str,
+        *,
+        device: str = "cuda",
+        dtype: str | torch.dtype | None = None,
+        enable_layer_cuda_graph: bool = False,
+    ) -> None:
+        torch_dtype = resolve_dtype(dtype)
+        thinker_cfg = load_thinker_config(model_path)
+        audio_tower = build_audio_tower(
+            model_path,
+            thinker_cfg=thinker_cfg,
+            torch_dtype=torch_dtype,
+            device=device,
         )
-        return {
-            "audio_embeds": audio_embeds,
-            "audio_feature_lengths": audio_feature_lengths,
-            "audio_output_lengths": audio_output_lengths,
-        }
+        super().__init__(
+            audio_tower,
+            device=device,
+            torch_dtype=torch_dtype,
+            enable_layer_cuda_graph=enable_layer_cuda_graph,
+        )
