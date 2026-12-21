@@ -93,6 +93,32 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         bearer = "Bearer test-token"
         self.assertEqual(headers, [bearer, None, bearer, bearer, None])
 
+    async def test_vision_reasoning_turns_thinking_on(self) -> None:
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            _ = [part async for part in agent.deltas(client, "image", "test")]
+            with patch.object(executor, "VISION_REASONING", "low"):
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        default, reasoning = bodies
+        self.assertEqual(default["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual((default["max_tokens"], default["temperature"]), (300, 0))
+        self.assertEqual(reasoning["reasoning_effort"], "low")
+        self.assertEqual(reasoning["max_tokens"], 8000)
+        self.assertNotIn("chat_template_kwargs", reasoning)
+        self.assertNotIn("temperature", reasoning)
+
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
         call = {
