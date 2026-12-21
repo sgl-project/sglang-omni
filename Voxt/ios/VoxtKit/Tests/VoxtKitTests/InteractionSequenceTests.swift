@@ -56,6 +56,10 @@ enum SeqStep: Hashable, CustomStringConvertible {
     case advance(Int)
     /// The app is left alone for s seconds between two beats.
     case idle(Int)
+    /// iOS suspends the app for s seconds: no beat, its heartbeat goes stale while the keyboard on screen polls.
+    case suspend(Int)
+    /// The app the keyboard types into is relaunched: its fields come back under new document ids, the keyboard rebuilt.
+    case hostRelaunch
     /// The recorder's next start waits (startedLate), and lets go.
     case holdStart, finishStart
     /// The model answers the oldest waiting request.
@@ -98,6 +102,8 @@ enum SeqStep: Hashable, CustomStringConvertible {
         case .refresh: "refresh"
         case .advance(let ms): "+\(ms)ms"
         case .idle(let s): "idle\(s)s"
+        case .suspend(let s): "suspend\(s)s"
+        case .hostRelaunch: "hostRelaunch"
         case .holdStart: "holdStart"
         case .finishStart: "finishStart"
         case .answer: "answer"
@@ -210,6 +216,12 @@ final class SeqFields: TextInput {
         inserts.append((current, text))
     }
 
+    /// The app is relaunched: each field keeps its text under a new document id.
+    func relaunch(_ ids: [UUID: UUID]) {
+        fields = Dictionary(uniqueKeysWithValues: fields.map { (ids[$0.key] ?? $0.key, $0.value) })
+        current = ids[current] ?? current
+    }
+
     func deleteBackward() {
         var f = fields[current]!
         let range = f.selection ?? max(0, f.caret - 1)..<f.caret
@@ -227,7 +239,10 @@ final class SequenceWorld {
     let core: GatedCore
     var now: Date
     var up: ContinuousClock.Instant
-    let fieldA = UUID(), fieldB = UUID(), fieldC = UUID()
+    var fieldA = UUID(), fieldB = UUID()
+    /// The main app's document ids before each hostRelaunch.
+    var relaunchedFields: [UUID] = []
+    let fieldC = UUID()
     let main: SeqFields
     let otherFields: SeqFields
     var keyboard: KeyboardModel
@@ -410,7 +425,7 @@ final class SequenceWorld {
 
     func apply(_ step: SeqStep) async {
         let mainSteps: [SeqStep] = [.press, .release, .finish, .cancel, .cancelProcessing, .openVoxt, .switchField, .rebuild(ghost: false),
-                                    .rebuild(ghost: true), .refresh, .disappear, .appear, .detach, .attach, .translate(true), .translate(false)]
+                                    .rebuild(ghost: true), .hostRelaunch, .refresh, .disappear, .appear, .detach, .attach, .translate(true), .translate(false)]
         let onScreenOnly: [SeqStep] = [.press, .release, .finish, .cancel, .cancelProcessing, .openVoxt, .refresh, .translate(true), .translate(false)]
         if onScreenOnly.contains(step) && !mainOnScreen { return }  // the keyboard is not on screen: nothing to tap or read
         if mainSteps.contains(step) && front != "main" || [.otherPress, .otherRelease, .otherFinish, .otherCancel, .otherRefresh].contains(step) && front != "other" {
@@ -429,6 +444,15 @@ final class SequenceWorld {
             keyboard.fieldChanged()
         case .rebuild(let keep):
             ghost = keep ? keyboard : nil
+            keyboard = makeKeyboard()
+            noteCommand(by: "main", field: main.current, user: false)
+            if mainOnScreen { show(keyboard, "main") } else { read(keyboard) }
+        case .hostRelaunch:
+            let a = UUID(), b = UUID()
+            main.relaunch([fieldA: a, fieldB: b])
+            relaunchedFields += [fieldA, fieldB]
+            (fieldA, fieldB) = (a, b)
+            ghost = nil
             keyboard = makeKeyboard()
             noteCommand(by: "main", field: main.current, user: false)
             if mainOnScreen { show(keyboard, "main") } else { read(keyboard) }
@@ -476,6 +500,13 @@ final class SequenceWorld {
                 if t % 30 == 0 { await settle() }
             }
             live = false
+        case .suspend(let s):
+            for t in 1...s {
+                move(ms: 1000)
+                if front == "main" && mainOnScreen { read(keyboard); noteCommand(by: "main", field: main.current) }
+                if front == "other" { read(other); noteCommand(by: "other", field: fieldC) }
+                if t % 30 == 0 { await settle() }
+            }
         case .holdStart:
             k.recorder.holds = true
         case .finishStart:
@@ -607,7 +638,7 @@ final class SequenceWorld {
                 continue
             }
             if fields.count > 1 { fail("\(word) typed \(fields.count) times") }
-            let home = take.keyboard == "other" ? [fieldC] : [fieldA, fieldB]
+            let home = take.keyboard == "other" ? [fieldC] : [fieldA, fieldB] + relaunchedFields
             if fields.contains(where: { typedIn in take.field.map { typedIn != $0 } ?? !home.contains(typedIn) }) { fail("\(word) typed into another field") }
             if take.cancelled && insertIndex[word]! >= take.cancelledAt { fail("\(word) typed for a cancelled take") }
         }
@@ -623,6 +654,7 @@ final class SequenceWorld {
         await apply(.refresh)
         if keyboard.status == .off {  // Open Voxt shows (a press nobody took): the user opens Voxt
             await apply(.openVoxt)
+            await apply(.beat)  // Voxt on screen beats again (its heartbeat's sleep ran out while it was suspended)
             await apply(.refresh)
         }
         await apply(.press)
@@ -659,12 +691,13 @@ final class SequenceWorld {
             (2, { .disappear }), (2, { .appear }), (1, { .detach }), (1, { .attach }), (1, { .translate(true) }),
             (1, { .translate(false) }), (1, { .voxtOpened }), (1, { .relaunch }), (1, { .interruption }), (1, { .micLost }),
             (1, { .micRefused(true) }), (1, { .micRefused(false) }), (1, { .startFails(true) }), (1, { .startFails(false) }),
+            (1, { .hostRelaunch }),
         ]
         // each side's configured time, a moment before, at and after: warmQuiet, keptNotice, the handshake and a beat's
         // life, the answer's retention, staleGrace; idle: idleTimeout and the recording limit
         let times = [299, 300, 301, 3999, 4000, 4001, 5999, 6000, 6001, 14999, 15000, 15001, 29999, 30000, 30001, 1000]
-        let idles = [299, 300, 301, 599, 600, 601]
-        let total = weighted.reduce(0) { $0 + $1.0 } + 5 + 1
+        let idles = [299, 300, 301, 330, 599, 600, 601]
+        let total = weighted.reduce(0) { $0 + $1.0 } + 5 + 1 + 1
         var steps: [SeqStep] = []
         for _ in 0..<Int.random(in: 6...24, using: &rng) {
             var pick = Int.random(in: 0..<total, using: &rng)
@@ -678,6 +711,11 @@ final class SequenceWorld {
                 continue
             }
             pick -= 1
+            if pick < 1 {
+                steps.append(.suspend(idles.randomElement(using: &rng)!))
+                continue
+            }
+            pick -= 1
             for (w, make) in weighted {
                 if pick < w { steps.append(make()); break }
                 pick -= w
@@ -687,7 +725,8 @@ final class SequenceWorld {
     }
 
     /// Runs steps in a fresh world; the first problem, or nil.
-    static func run(_ steps: [SeqStep], seed: UInt64) async -> String? {
+    /// probeFirst: the fresh take comes right after the steps, before the user and time carry the earlier takes to their end.
+    static func run(_ steps: [SeqStep], seed: UInt64, probeFirst: Bool = false) async -> String? {
         var rng = SeededGenerator(state: ~seed)  // the fields' first text: from the seed, so a shrunk sequence keeps them
         let world = await SequenceWorld(rng: &rng)
         defer { world.k.host.end(); world.core.openAll(); world.k.recorder.finishStart() }
@@ -697,6 +736,10 @@ final class SequenceWorld {
             if let first = world.problems.first { return first }
         }
         world.stepIndex = steps.count
+        if probeFirst {
+            await world.probe()
+            if let first = world.problems.first { return "first take: \(first)" }
+        }
         await world.drain()
         world.checkEnd()
         if world.problems.isEmpty { await world.probe() }
@@ -786,13 +829,37 @@ extension InteractionSequenceTests {
                               .hostRead, .beat, .refresh, .holdStart, .finishStart, .answer, .staleStop, .staleCancel, .silence(true),
                               .silence(false), .emptyAnswer(true), .emptyAnswer(false), .hostClears, .disappear, .appear, .detach, .attach,
                               .translate(true), .translate(false), .voxtOpened, .relaunch, .interruption, .micLost, .switchApp,
-                              .micRefused(true), .micRefused(false), .startFails(true), .startFails(false)]
+                              .micRefused(true), .micRefused(false), .startFails(true), .startFails(false), .hostRelaunch]
         let steps = text.split(separator: " ").map { word -> SeqStep in
             if word.hasPrefix("+"), word.hasSuffix("ms") { return .advance(Int(word.dropFirst().dropLast(2))!) }
             if word.hasPrefix("idle") { return .idle(Int(word.dropFirst(4).dropLast())!) }
+            if word.hasPrefix("suspend") { return .suspend(Int(word.dropFirst(7).dropLast())!) }
             return all.first { $0.description == word }!
         }
         let problem = await SequenceWorld.run(steps, seed: env["VOXT_SEQ_SEED"].flatMap(UInt64.init) ?? 0)
         #expect(problem == nil, "\(problem ?? "")")
+    }
+}
+
+extension InteractionSequenceTests {
+    /// Phone run 12-21: with Voxt in the background 330 s and the other app in front, its field showed the system
+    /// keyboard. Each way back from such an idle (the keyboard rebuilt, Voxt suspended, the field's focus lost, the
+    /// keyboard switched away, the other app or Voxt relaunched), with or without a take before it: the first take after
+    /// it records, is typed once into the field on screen, and nothing is typed anywhere else.
+    @Test func theFirstTakeAfterAnIdleTypesOnceInItsField() async {
+        let take: [SeqStep] = [.press, .hostRead, .refresh, .release, .finish, .hostRead, .answer, .refresh]
+        let ways: [[SeqStep]] = [[], [.rebuild(ghost: false)], [.rebuild(ghost: true), .ghostRefresh], [.suspend(330)],
+                                 [.detach, .refresh, .attach], [.disappear, .appear], [.switchApp, .switchApp], [.hostRelaunch],
+                                 [.relaunch], [.voxtOpened], [.disappear, .rebuild(ghost: false), .appear],
+                                 [.suspend(330), .rebuild(ghost: false)], [.disappear, .hostRelaunch, .appear]]
+        for before in [[], take] {
+            for idle in [SeqStep.idle(330), .suspend(330), .idle(601)] {
+                for way in ways {
+                    let steps = before + [idle] + way
+                    let problem = await SequenceWorld.run(steps, seed: 202_612_210_330, probeFirst: true)
+                    #expect(problem == nil, "\(steps.map(\.description).joined(separator: " ")): \(problem ?? "")")
+                }
+            }
+        }
     }
 }
