@@ -523,11 +523,15 @@ async def test_incremental_alignment_streams_pcm_with_or_without_word_times(
             (
                 (0, 960 if is_final else 1920),
                 (960 if is_final else 1920, 7600),
-                (7600, duration_samples),
+                (7600, 7600 if duration_samples == 11520 else duration_samples),
             )
         ):
             boundary = {"text_end_chars": index + 1, "audio_end_samples": end_samples}
-            if scenario != "missing" and not (scenario == "mixed" and index == 1):
+            if (
+                scenario != "missing"
+                and not (scenario == "mixed" and index == 1)
+                and (is_final or index != 2)
+            ):
                 boundary.update(
                     text_start_chars=index, audio_start_samples=start_samples
                 )

@@ -44,7 +44,18 @@ async def incremental_alignment(
             elif received_samples >= next_probe_samples:
                 next_probe_samples = received_samples + ALIGNMENT_PROBE_STRIDE_SAMPLES
                 waveform = np.concatenate(buffered)
-                boundaries = await align(waveform)
+                # Unspoken words can repeat the last end or clip to the prefix.
+                prefix = await align(waveform)
+                boundaries = [
+                    boundary
+                    for index, boundary in enumerate(prefix)
+                    if boundary.audio_end_samples < received_samples
+                    and (
+                        index == 0
+                        or boundary.audio_end_samples
+                        > prefix[index - 1].audio_end_samples
+                    )
+                ]
                 if not boundaries or any(
                     boundary.text_start_chars is None
                     or boundary.audio_start_samples is None
