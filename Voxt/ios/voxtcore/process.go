@@ -227,10 +227,10 @@ var httpVerb = regexp.MustCompile(`(?i)(改成|换成)?\s*\b(get|post|put|patch|
 // a request word after it ("用get请求") or 改成 or 换成 before it. The other
 // verbs that stand bare in the same clause get capitals too ("get和post请求"),
 // as do the items of a list that ends in that clause ("get、post、put请求"),
-// and so does a bare verb set against it with 是 or 不是 in the same sentence
-// ("不是put，改成post"). Elsewhere, or with Chinese right after them, the
-// words are loan words ("我get了", "发了个post", "delete掉", "我没get，然后
-// 改成post").
+// and so does a bare verb set against it with 不是, or 是 opening its clause,
+// in the same sentence ("不是put，改成post"). Elsewhere, or with Chinese right
+// after them, the words are loan words ("我get了", "发了个post", "delete掉",
+// "我没get，然后改成post", "我还是get，用post请求").
 func httpVerbs(text string) string {
 	ms := httpVerb.FindAllStringSubmatchIndex(text, -1)
 	// a verb's clause; a list item followed only by a separator and the next verb is in the next verb's clause
@@ -252,7 +252,8 @@ func httpVerbs(text string) string {
 	}
 	b := []byte(text)
 	for i, m := range ms {
-		contrast := strings.HasSuffix(strings.TrimRight(text[:m[4]], " "), "是")
+		before := strings.TrimSpace(text[breakBefore(text, m[4], clauseEnds):m[4]])
+		contrast := before == "是" || strings.HasSuffix(before, "不是")
 		if m[2] >= 0 || m[6] >= 0 || bare(text[m[5]:]) &&
 			(clause[in[i]] || contrast && sentence[breakBefore(text, m[4], sentenceEnds)]) {
 			copy(b[m[4]:m[5]], strings.ToUpper(text[m[4]:m[5]]))
