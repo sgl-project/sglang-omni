@@ -428,6 +428,9 @@ public final class DictationHost: ObservableObject {
                     }
                 }
             }
+        case .stop where command.request != nil && work != nil && command.request != work:
+            // A stale keyboard's Finish for an earlier take: the take under way is another request's.
+            eventStream?.append("stop_stale", id: command.id, ["request": command.request ?? NSNull(), "work": work ?? NSNull()])
         case .stop:
             // The session reads the feature once the recording is recognised;
             // a stop before the recording runs stops it as soon as it does.
