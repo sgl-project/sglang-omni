@@ -323,24 +323,25 @@ One `run_stress` run measures one load. `stream_stress.sweep` answers how much l
 ```bash
 python -m benchmarks.tts_serving.stream_stress.sweep \
     --qpm-steps 30,60,120,240,480 --sweep-dir sweep_results/my_model \
-    --max-ttfa-p95-s 1.5 \
     --port 8000 --text-jsonl stress_corpus/corpus.jsonl --ref-format references \
     --arrival-mode poisson --warmup 10 --total-requests 200 --max-concurrency 0 \
     --tag model=qwen3-tts-0.6b-customvoice --tag gpu=h100
 ```
 
-Use at least 200 requests per step: with 100, the default broken-rate line of 0.01 allows one broken stream, so a single unlucky request decides the step. Pass `--max-concurrency 0`: the client's default cap of 32 in-flight requests can hold a failing step's load below its target, so the sweep would measure the client, not the server. `--tag` labels are written to every step's records and to the head of `summary.md`, so record the model and server config there when you share a result.
+Use at least 200 requests per step: the more requests a step sends, the more likely it is to show a stall that happens only now and then. Pass `--max-concurrency 0`: the client's default cap of 32 in-flight requests can hold a failing step's load below its target, so the sweep would measure the client, not the server. `--tag` labels are written to every step's records and to the head of `summary.md`, so record the model and server config there when you share a result.
 
 A step passes when all of these hold:
 
 | Check | Flag | Default |
 | --- | --- | --- |
-| Share of broken streams | `--max-broken-rate` | 0.01 |
-| Share of successful requests | `--min-success-rate` | 0.99 |
-| p95 time to first audio | `--max-ttfa-p95-s` | off |
-| p99 of each request's longest playback underrun | `--max-underrun-p99-s` | off |
+| Share of broken streams | `--max-broken-rate` | 0 |
+| Share of successful requests | `--min-success-rate` | 1 |
+| p95 time to first audio | `--max-ttfa-p95-s` | 0.35 s |
+| Longest playback underrun of any request in the step | `--max-underrun-s` | 0 s |
 | Achieved QPM as a share of the step's planned QPM | `--min-delivered-ratio` | 0.9 |
 | The load generator kept to its schedule | `--allow-lagged` turns it off | on |
+
+The defaults are the production rule the maintainers set ([discussion](https://github.com/sgl-project/sglang-omni/pull/5272#issuecomment-7880045007)): a stall is unacceptable in a production service, so every request must succeed and no stream may stall at all, not even for a few milliseconds. The underrun check reads the longest stall of every request in the step, so it fails a step on a stall far shorter than the 200 ms that run_stress needs before it counts a stream as broken. Keep the defaults for results you share, so they stay comparable across models and GPUs.
 
 The last two checks catch a step that never delivered its load, for example because `--max-concurrency` capped the client; such a step says nothing about the server. The planned QPM comes from the step's own arrival plan, so Poisson spacing does not fail a step. Every step reuses one `--arrival-seed`, so a Poisson schedule runs above or below the target QPM by the same factor at every step; `summary.md` shows that planned QPM next to the target and the achieved QPM. The max sustainable QPM is the highest step of the unbroken run of passing steps from the lowest QPM; a pass above the first failure does not count.
 

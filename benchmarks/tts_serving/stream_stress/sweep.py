@@ -45,8 +45,8 @@ class PassRule:
 
     max_broken_rate: float
     min_success_rate: float
-    max_ttfa_p95_s: float | None
-    max_underrun_p99_s: float | None
+    max_ttfa_p95_s: float
+    max_underrun_s: float
     min_delivered_ratio: float
     allow_lagged: bool
 
@@ -64,7 +64,7 @@ class StepMetrics:
     planned_qpm: float | None
     ttfa_p50_s: float | None
     ttfa_p95_s: float | None
-    underrun_p99_s: float | None
+    max_underrun_s: float | None
     rtf_p50: float | None
     broken_reasons: dict[str, int]
     load_generator_lagged: bool
@@ -151,30 +151,31 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="validate every step and print each plan without sending requests",
     )
 
+    # The defaults are the maintainers' production rule: no request fails and no stream ever stalls.
     rule = parser.add_argument_group("pass rule")
     rule.add_argument(
         "--max-broken-rate",
         type=float,
-        default=0.01,
+        default=0.0,
         help="highest share of broken streams a passing step may have",
     )
     rule.add_argument(
         "--min-success-rate",
         type=float,
-        default=0.99,
+        default=1.0,
         help="lowest share of successful requests a passing step may have",
     )
     rule.add_argument(
         "--max-ttfa-p95-s",
         type=float,
-        default=None,
+        default=0.35,
         help="fail a step whose p95 time to first audio exceeds this",
     )
     rule.add_argument(
-        "--max-underrun-p99-s",
+        "--max-underrun-s",
         type=float,
-        default=None,
-        help="fail a step whose p99 max playback underrun exceeds this",
+        default=0.0,
+        help="fail a step in which any request's playback stalls for longer than this",
     )
     rule.add_argument(
         "--min-delivered-ratio",
@@ -286,8 +287,8 @@ def metrics_from_summary(payload: dict[str, object]) -> StepMetrics:
         planned_qpm=planned_qpm,
         ttfa_p50_s=json_number(json_section(metrics, "ttfa_s"), "p50"),
         ttfa_p95_s=json_number(json_section(metrics, "ttfa_s"), "p95"),
-        underrun_p99_s=json_number(
-            json_section(metrics, "max_playback_underrun_s"), "p99"
+        max_underrun_s=json_number(
+            json_section(metrics, "max_playback_underrun_s"), "max"
         ),
         rtf_p50=json_number(json_section(metrics, "rtf"), "p50"),
         broken_reasons={
@@ -314,17 +315,12 @@ def evaluate(metrics: StepMetrics, rule: PassRule) -> list[str]:
         reasons.append("success_rate")
     else:
         pass
-    if rule.max_ttfa_p95_s is not None and (
-        metrics.ttfa_p95_s is None or metrics.ttfa_p95_s > rule.max_ttfa_p95_s
-    ):
+    if metrics.ttfa_p95_s is None or metrics.ttfa_p95_s > rule.max_ttfa_p95_s:
         reasons.append("ttfa_p95")
     else:
         pass
-    if rule.max_underrun_p99_s is not None and (
-        metrics.underrun_p99_s is None
-        or metrics.underrun_p99_s > rule.max_underrun_p99_s
-    ):
-        reasons.append("underrun_p99")
+    if metrics.max_underrun_s is None or metrics.max_underrun_s > rule.max_underrun_s:
+        reasons.append("underrun")
     else:
         pass
     if metrics.load_generator_lagged and not rule.allow_lagged:
@@ -425,13 +421,13 @@ def render_markdown(report: SweepReport) -> str:
         f"- GPU: {report.environment['gpu']}",
         f"- pass rule: broken rate <= {rule.max_broken_rate}, success rate >= "
         f"{rule.min_success_rate}, TTFA p95 <= {cell(rule.max_ttfa_p95_s)} s, "
-        f"underrun p99 <= {cell(rule.max_underrun_p99_s)} s, achieved >= "
+        f"longest underrun <= {cell(rule.max_underrun_s)} s, achieved >= "
         f"{rule.min_delivered_ratio} x planned QPM",
         f"- labels: {labels or '(none)'}",
         f"- run_stress flags: {' '.join(report.passthrough) or '(none)'}",
         "",
         "| QPM | planned QPM | achieved QPM | ok / sent | broken / sent "
-        "| TTFA p50 (s) | TTFA p95 (s) | underrun p99 (s) | RTF p50 | result |",
+        "| TTFA p50 (s) | TTFA p95 (s) | max underrun (s) | RTF p50 | result |",
         "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for step in report.steps:
@@ -449,7 +445,7 @@ def render_markdown(report: SweepReport) -> str:
                 f"| {metrics.succeeded} / {metrics.dispatched} "
                 f"| {metrics.broken_streams} / {metrics.dispatched} "
                 f"| {cell(metrics.ttfa_p50_s)} "
-                f"| {cell(metrics.ttfa_p95_s)} | {cell(metrics.underrun_p99_s)} "
+                f"| {cell(metrics.ttfa_p95_s)} | {cell(metrics.max_underrun_s)} "
                 f"| {cell(metrics.rtf_p50)} | {verdict} |"
             )
     lines += [
@@ -495,7 +491,7 @@ def main(
         max_broken_rate=options.max_broken_rate,
         min_success_rate=options.min_success_rate,
         max_ttfa_p95_s=options.max_ttfa_p95_s,
-        max_underrun_p99_s=options.max_underrun_p99_s,
+        max_underrun_s=options.max_underrun_s,
         min_delivered_ratio=options.min_delivered_ratio,
         allow_lagged=options.allow_lagged,
     )

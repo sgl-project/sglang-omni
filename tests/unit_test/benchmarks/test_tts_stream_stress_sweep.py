@@ -20,13 +20,15 @@ from benchmarks.tts_serving.stream_stress.sweep import (
 )
 
 DEFAULT_RULE = PassRule(
-    max_broken_rate=0.01,
-    min_success_rate=0.99,
-    max_ttfa_p95_s=1.0,
-    max_underrun_p99_s=0.2,
+    max_broken_rate=0.0,
+    min_success_rate=1.0,
+    max_ttfa_p95_s=0.35,
+    max_underrun_s=0.0,
     min_delivered_ratio=0.9,
     allow_lagged=False,
 )
+# run_stress counts a stream as broken only past its 200 ms underrun line.
+BROKEN_UNDERRUN_S = 0.2
 HEALTHY = StepMetrics(
     dispatched=100,
     succeeded=100,
@@ -35,9 +37,9 @@ HEALTHY = StepMetrics(
     broken_rate=0.0,
     achieved_qpm=60.0,
     planned_qpm=60.0,
-    ttfa_p50_s=0.3,
-    ttfa_p95_s=0.6,
-    underrun_p99_s=0.05,
+    ttfa_p50_s=0.1,
+    ttfa_p95_s=0.2,
+    max_underrun_s=0.0,
     rtf_p50=0.4,
     broken_reasons={},
     load_generator_lagged=False,
@@ -47,12 +49,13 @@ HEALTHY = StepMetrics(
 
 def summary_payload(
     *,
-    broken_rate: float = 0.0,
+    max_underrun_s: float = 0.0,
     achieved_qpm: float = 60.0,
     planned_wall_clock_s: float = 99.0,
     total_requests: int = 100,
 ) -> dict[str, object]:
     """A summary.json in the shape run_stress --summary-json writes."""
+    broken_rate = 0.05 if max_underrun_s > BROKEN_UNDERRUN_S else 0.0
     return {
         "config": {
             "load": {
@@ -70,8 +73,8 @@ def summary_payload(
                 "achieved_qpm": achieved_qpm,
             },
             "metrics": {
-                "ttfa_s": {"p50": 0.3, "p95": 0.6},
-                "max_playback_underrun_s": {"p99": 0.05},
+                "ttfa_s": {"p50": 0.1, "p95": 0.2},
+                "max_playback_underrun_s": {"max": max_underrun_s},
                 "rtf": {"p50": 0.4},
             },
             "health": {"broken_reasons": {"underrun": 1} if broken_rate else {}},
@@ -83,8 +86,8 @@ def summary_payload(
 class FakeStress:
     """Stands in for run_stress.main: writes the step's summary.json and records its argv."""
 
-    def __init__(self, broken_rate_by_qpm: dict[float, float]) -> None:
-        self.broken_rate_by_qpm = broken_rate_by_qpm
+    def __init__(self, max_underrun_s_by_qpm: dict[float, float]) -> None:
+        self.max_underrun_s_by_qpm = max_underrun_s_by_qpm
         self.calls: list[list[str]] = []
 
     def __call__(self, argv: Sequence[str] | None = None) -> int:
@@ -97,7 +100,7 @@ class FakeStress:
         summary_path.write_text(
             json.dumps(
                 summary_payload(
-                    broken_rate=self.broken_rate_by_qpm[qpm],
+                    max_underrun_s=self.max_underrun_s_by_qpm[qpm],
                     achieved_qpm=qpm,
                     planned_wall_clock_s=99 / qpm * 60,
                 )
@@ -117,11 +120,12 @@ def write_corpus(tmp_path: Path) -> Path:
     ("change", "expected"),
     [
         ({}, []),
-        ({"broken_rate": 0.02}, ["broken_rate"]),
-        ({"success_rate": 0.95}, ["success_rate"]),
-        ({"ttfa_p95_s": 1.5}, ["ttfa_p95"]),
+        ({"broken_rate": 0.005}, ["broken_rate"]),
+        ({"success_rate": 0.995}, ["success_rate"]),
+        ({"ttfa_p95_s": 0.36}, ["ttfa_p95"]),
         ({"ttfa_p95_s": None}, ["ttfa_p95"]),
-        ({"underrun_p99_s": 0.3}, ["underrun_p99"]),
+        ({"max_underrun_s": 0.005}, ["underrun"]),
+        ({"max_underrun_s": None}, ["underrun"]),
         ({"load_generator_lagged": True}, ["load_generator_lagged"]),
         ({"achieved_qpm": 50.0}, ["load_not_delivered"]),
         ({"dispatched": 0, "broken_rate": 1.0}, ["no_requests"]),
@@ -175,7 +179,7 @@ def test_parse_qpm_steps_sorts_dedupes_and_rejects_bad_values() -> None:
 def test_sweep_stops_at_first_failure_and_writes_reports(tmp_path: Path) -> None:
     corpus = write_corpus(tmp_path)
     sweep_dir = tmp_path / "sweep"
-    fake = FakeStress({30.0: 0.0, 60.0: 0.0, 120.0: 0.05, 240.0: 0.0})
+    fake = FakeStress({30.0: 0.0, 60.0: 0.0, 120.0: 0.3, 240.0: 0.0})
 
     exit_code = main(
         [
@@ -213,7 +217,7 @@ def test_sweep_stops_at_first_failure_and_writes_reports(tmp_path: Path) -> None
     assert report["max_sustainable_qpm"] == 60.0
     assert report["skipped_qpm"] == [240.0]
     assert [step["passed"] for step in report["steps"]] == [True, True, False]
-    assert report["steps"][2]["reasons"] == ["broken_rate"]
+    assert report["steps"][2]["reasons"] == ["broken_rate", "underrun"]
     assert report["labels"] == {"model": "tiny"}
     assert [call[call.index("--text-offset") + 1] for call in fake.calls] == [
         "0",
@@ -225,6 +229,29 @@ def test_sweep_stops_at_first_failure_and_writes_reports(tmp_path: Path) -> None
     assert "Max sustainable QPM: 60" in summary_markdown
     assert "- labels: model=tiny" in summary_markdown
     assert "| 120 | 120.0 | 120.0 | 100 / 100 | 5 / 100 |" in summary_markdown
+
+
+def test_default_rule_fails_a_step_with_one_short_stall(tmp_path: Path) -> None:
+    """With no rule flags, one 5 ms stall fails a step, though run_stress does not count it as a broken stream."""
+    sweep_dir = tmp_path / "sweep"
+    exit_code = main(
+        [
+            "--qpm-steps",
+            "30,60",
+            "--sweep-dir",
+            str(sweep_dir),
+            "--cooldown-s",
+            "0",
+            "--text-jsonl",
+            str(write_corpus(tmp_path)),
+        ],
+        runner=FakeStress({30.0: 0.0, 60.0: 0.005}),
+    )
+    assert exit_code == 0
+    report = json.loads((sweep_dir / "sweep.json").read_text(encoding="utf-8"))
+    assert report["max_sustainable_qpm"] == 30.0
+    assert report["steps"][1]["reasons"] == ["underrun"]
+    assert report["steps"][1]["metrics"]["broken_rate"] == 0.0
 
 
 @pytest.mark.parametrize(
