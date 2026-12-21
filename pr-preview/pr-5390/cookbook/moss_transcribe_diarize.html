@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 20, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5390 at commit 97802ef9720c. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5390 at commit 27641234c148. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -1050,12 +1050,24 @@ ready without it.</p>
 <td><p>unset</p></td>
 <td><p>Optional instruction override; omit to use the built-in transcribe+diarize prompt</p></td>
 </tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">keyterms</span></code></p></td>
+<td><p>JSON string array</p></td>
+<td><p>unset</p></td>
+<td><p>Hotwords such as names and product terms, at most 20 of at most 30 characters each; more, or malformed JSON, returns HTTP 400. Repeated <code class="docutils literal notranslate"><span class="pre">keyterms[]</span></code> fields, which the OpenAI SDK sends for <code class="docutils literal notranslate"><span class="pre">extra_body={&quot;keyterms&quot;:</span> <span class="pre">[...]}</span></code>, work too; a request may not send both forms. The server appends them to the instruction (<code class="docutils literal notranslate"><span class="pre">prompt</span></code>, or the built-in one) as <code class="docutils literal notranslate"><span class="pre">热词提示：a,</span> <span class="pre">b</span></code> when the instruction has Chinese characters, otherwise <code class="docutils literal notranslate"> <span class="pre">Hotwords:</span> <span class="pre">a,</span> <span class="pre">b</span></code>. <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses then report <code class="docutils literal notranslate"><span class="pre">applied_keyterms</span></code>, the number of terms applied</p></td>
+</tr>
 </tbody>
 </table>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> parses the model markup into OpenAI-style <code class="docutils literal notranslate"><span class="pre">segments</span></code> with
 <code class="docutils literal notranslate"><span class="pre">start</span></code>, <code class="docutils literal notranslate"><span class="pre">end</span></code>, and speaker-prefixed <code class="docutils literal notranslate"><span class="pre">text</span></code> (for example <code class="docutils literal notranslate"><span class="pre">[S01]...</span></code>).
 <code class="docutils literal notranslate"><span class="pre">json</span></code> / <code class="docutils literal notranslate"><span class="pre">text</span></code> return the full transcript string without segment parsing.</p>
+<p>Pass hotwords with <code class="docutils literal notranslate"><span class="pre">keyterms</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@docs/_static/audio/gaokao-listening.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="s1">'keyterms=["David", "photosynthesis"]'</span>
+</pre></div>
+</div>
 </section>
 <section id="speculative-decoding">
 <h3>Speculative Decoding<a class="headerlink" href="#speculative-decoding" title="Link to this heading">#</a></h3>
@@ -1435,7 +1447,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 20, 2026.
+  Last updated on Dec 21, 2026.
   <br/>
 </p>
   </div>
