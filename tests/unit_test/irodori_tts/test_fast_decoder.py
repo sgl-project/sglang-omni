@@ -207,6 +207,24 @@ def test_packed_clips_decode_as_each_clip_alone_through_the_original_formulation
         torch.testing.assert_close(actual, reference, atol=1e-5, rtol=1e-4)
 
 
+def test_warmed_lengths_pad_like_graphs_and_decode_as_each_clip_alone() -> None:
+    decoder = FastDecoder.from_payload(tiny_payload())
+    torch.manual_seed(2)
+    batches = [
+        [torch.randn(frames, 8) for frames in counts]
+        for counts in ((5,), (7, 3, 9), (20, 25), (60,))
+    ]
+    with torch.inference_mode():
+        decoder.warm_up_lengths((64, 128))
+        assert decoder.pack([5]).indices.shape[1] == 64
+        for clips in batches:
+            packed = decoder.decode_clips(clips)
+            for actual, clip in zip(packed, clips, strict=True):
+                torch.testing.assert_close(
+                    actual, dense_reference(decoder, clip), atol=1e-5, rtol=1e-4
+                )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")
 def test_graph_replays_and_the_eager_fallback_decode_as_each_clip_alone() -> None:
     decoder = FastDecoder.from_payload(tiny_payload()).cuda()
