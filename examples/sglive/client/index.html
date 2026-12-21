@@ -104,7 +104,7 @@ ws.onmessage = (message) => {
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
+    $("confirmText").textContent = (e.action.again ? "这一步已经做过一次，" : "") + (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
   }
   if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }

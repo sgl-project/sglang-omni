@@ -77,8 +77,10 @@ def one_line(text: str) -> str:
 
 def describe(action: dict) -> str:
     # Note (Yanchuan Tang): coordinates mean nothing to the person watching, and a confirmation names its control twice.
-    words = [str(value) for name, value in action.items() if name not in ("x", "y")]
-    return " ".join(dict.fromkeys(words))
+    words = [
+        str(value) for name, value in action.items() if name not in ("x", "y", "again")
+    ]
+    return ("Again: " if action.get("again") else "") + " ".join(dict.fromkeys(words))
 
 
 class Bar:
