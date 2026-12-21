@@ -122,7 +122,8 @@ public enum LocalInstall {
         guard let h = try? FileHandle(forReadingFrom: file) else { return false }
         defer { try? h.close() }
         var sha = SHA256()
-        while let b = try? h.read(upToCount: 8 << 20), !b.isEmpty { sha.update(data: b) }
+        // each chunk is autoreleased: without a pool per read, a file stays in memory until the install thread ends
+        while let b = autoreleasepool(invoking: { try? h.read(upToCount: 8 << 20) }), !b.isEmpty { sha.update(data: b) }
         guard sha.finalize().map({ String(format: "%02x", $0) }).joined() == want.1 else { return false }
         ok.insert(line)
         try? ok.sorted().joined(separator: "\n").write(to: folder.appendingPathComponent(".\(part).verified"), atomically: true, encoding: .utf8)

@@ -64,6 +64,33 @@ extension LocalEnginesTests {
 
     /// MEM-04: a bad package fails the recording with the manifest's reason, and the ASR reads damaged before and after;
     /// no model load is tried (that would fail on the stand-in files with a Core ML error instead).
+    /// An install hashes each file in chunks and lets each chunk go: on the phone every hashed 4B file stayed in memory
+    /// until the install ended, and the app came within 46 MB of its memory limit. A 512 MiB file must install
+    /// without the app's footprint growing by anything near its size.
+    @Test func anInstallDoesNotKeepTheFilesItHashesInMemory() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), source = dir.appendingPathComponent("Import")
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        let size = 512 << 20, file = source.appendingPathComponent("q4b.gguf")
+        fm.createFile(atPath: file.path, contents: nil)
+        let h = try FileHandle(forWritingTo: file)
+        try h.truncate(atOffset: UInt64(size))  // sparse: zeros, no disk used
+        try h.close()
+        let zeros = "9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767"  // sha256 of 512 MiB of zeros
+        try JSONSerialization.data(withJSONObject: ["q4b.gguf": [size, zeros]]).write(to: source.appendingPathComponent("manifest.json"))
+        func footprintMB() -> Int {
+            var info = task_vm_info_data_t()
+            var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+            return Int(info.phys_footprint) >> 20
+        }
+        let before = footprintMB()
+        let left = try LocalInstall.prepare(from: source, to: dir.appendingPathComponent("Models"), only: ["q4b.gguf"])
+        let grew = footprintMB() - before
+        #expect(left.isEmpty && fm.fileExists(atPath: dir.appendingPathComponent("Models/q4b.gguf").path))
+        #expect(grew < 128, "footprint grew \(grew) MB hashing a 512 MB file")
+    }
+
     @Test func aBadPackageFailsWithItsReasonBeforeAnyLoad() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), asr = dir.appendingPathComponent("qasr06am")
         defer { try? fm.removeItem(at: dir) }
