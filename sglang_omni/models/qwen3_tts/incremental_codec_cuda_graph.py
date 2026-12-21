@@ -9,6 +9,7 @@ import os
 import threading
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
@@ -26,6 +27,7 @@ from sglang_omni.platforms.device_graph import (
     DeviceGraphPool,
     ReplayableGraph,
     batch_capture,
+    freeze_gc_for_capture,
 )
 from sglang_omni.utils.device import device_guard, has_device_streams
 from sglang_omni.utils.gpu_memory import format_bytes_gib
@@ -212,7 +214,7 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         self.graph_pool.runners.append(self)
 
     def capture(self) -> None:
-        """Capture all shapes, reusing the scheduler's GC freeze when present."""
+        """Capture all shapes, reusing the scheduler's GC guard when present."""
         if not self.configured or self.capture_complete:
             return
         else:
@@ -225,7 +227,13 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         ]
         temporary: dict[IncrementalCodecGraphKey, CapturedIncrementalCodecGraph] = {}
         try:
-            with device_guard(self.device):
+            is_cuda = current_platform.is_cuda()
+            collection_guard = freeze_gc_for_capture() if is_cuda else nullcontext()
+            with device_guard(self.device), collection_guard:
+                if not is_cuda:
+                    gc.collect()
+                else:
+                    pass
                 before = self.memory_snapshot()
                 self.memory_stats["before"] = before
                 self.require_headroom(before["free_bytes"])
@@ -235,7 +243,6 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                     )
                 else:
                     pass
-                is_cuda = current_platform.is_cuda()
                 with batch_capture(
                     self.graph_backend,
                     device=self.device,
@@ -243,7 +250,7 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                     stream=self.graph_pool.capture_stream,
                     thread_local_errors=True,
                     reclaim_memory=not is_cuda,
-                    freeze_gc=is_cuda,
+                    freeze_gc=False,
                 ) as capture_batch:
                     self.graph_pool.handle = capture_batch.pool
                     for key in sorted(

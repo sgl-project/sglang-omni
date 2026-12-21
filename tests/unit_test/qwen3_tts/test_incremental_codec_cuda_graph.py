@@ -390,7 +390,7 @@ def make_capture_runner(
 def test_incremental_codec_capture_preserves_gc_and_headroom(
     monkeypatch: pytest.MonkeyPatch, cuda: bool, low_memory: bool
 ) -> None:
-    """CUDA capture must keep finalizers out and restore GC even on a post-capture memory failure."""
+    """Collect before the first memory check and restore GC even on a headroom failure."""
     captures: list[tuple[bool, bool]] = []
     runner = make_capture_runner(monkeypatch, captures, batch_sizes=(1, 2))
     runner.device = torch.device("meta")
@@ -407,10 +407,14 @@ def test_incremental_codec_capture_preserves_gc_and_headroom(
         "current_platform",
         SimpleNamespace(is_cuda=lambda: cuda),
     )
-    if low_memory:
-        runner.device_module.mem_get_info = Mock(
-            side_effect=[(4 << 30, 8 << 30), (2 << 30, 8 << 30)]
-        )
+    events.collect.side_effect = gc.collect
+    monkeypatch.setattr(gc, "collect", events.collect)
+    events.mem_get_info.side_effect = (
+        [(4 << 30, 8 << 30), (2 << 30, 8 << 30)]
+        if low_memory
+        else runner.device_module.mem_get_info
+    )
+    runner.device_module.mem_get_info = events.mem_get_info
 
     was_enabled = gc.isenabled()
     runner.capture()
@@ -419,6 +423,9 @@ def test_incremental_codec_capture_preserves_gc_and_headroom(
     capture_stream.wait_stream.assert_called_once_with(caller_stream)
     caller_stream.wait_stream.assert_called_once_with(capture_stream)
     assert gc.isenabled() == was_enabled
+    operations = [event[0] for event in events.mock_calls]
+    entry = ["collect", "mem_get_info"] if was_enabled or not cuda else ["mem_get_info"]
+    assert operations[: len(entry)] == entry
     expected = (False, False) if cuda else (was_enabled, True)
     if low_memory:
         assert captures == [expected]
@@ -428,8 +435,9 @@ def test_incremental_codec_capture_preserves_gc_and_headroom(
     else:
         assert captures == [expected, expected]
         warmup = ["synchronize", "empty_cache"] if cuda else ["synchronize"]
-        per_shape = [*warmup, "capture", "synchronize", "empty_cache"]
-        assert [event[0] for event in events.mock_calls] == per_shape * 2
+        per_shape = [*warmup, "capture", "synchronize", "empty_cache", "mem_get_info"]
+        cleanup = ["collect"] if cuda and was_enabled else []
+        assert operations == [*entry, *per_shape, *per_shape, "mem_get_info", *cleanup]
         assert set(runner.available_batch_sizes(8)) == {1, 2}
 
 
@@ -545,6 +553,8 @@ def test_incremental_codec_warmup_shares_one_gc_freeze(
     runners = [make_capture_runner(monkeypatch, captures) for _ in range(5)]
     freeze = Mock(wraps=streaming_vocoder.freeze_gc_for_capture)
     monkeypatch.setattr(streaming_vocoder, "freeze_gc_for_capture", freeze)
+    collect = Mock(wraps=gc.collect)
+    monkeypatch.setattr(gc, "collect", collect)
     platform = SimpleNamespace(is_cuda=lambda: True)
     for module in (streaming_vocoder, incremental_codec_cuda_graph):
         monkeypatch.setattr(module, "current_platform", platform)
@@ -577,6 +587,7 @@ def test_incremental_codec_warmup_shares_one_gc_freeze(
         scheduler.warmup_now()
     assert gc.isenabled() == was_enabled
     freeze.assert_called_once_with()
+    assert collect.call_count == (2 if was_enabled else 0)
     assert captures == [(False, False)] * len(runners)
 
 
