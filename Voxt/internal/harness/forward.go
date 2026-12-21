@@ -37,6 +37,33 @@ func (s *Session) Forward(text string, done func(bool)) bool {
 	return true
 }
 
+// Answer answers an ask with Questions: by question id, an option's
+// label or the user's own words. nil sets the questions aside.
+func (s *Session) Answer(ask string, answers map[string]string) error {
+	return s.ForwardAnswer(ask, answers, nil)
+}
+
+// ForwardAnswer reports the result of writing the answer to the SDK.
+func (s *Session) ForwardAnswer(ask string, answers map[string]string, done func(bool)) error {
+	return s.settle(ask, done, func(a Ask) any {
+		if answers == nil {
+			return map[string]any{"cancelled": true}
+		}
+		var items []map[string]any
+		for _, q := range a.Questions {
+			item := map[string]any{"id": q.ID, "selected": []string{}}
+			answer := answers[q.ID]
+			if slices.ContainsFunc(q.Options, func(o Option) bool { return o.Label == answer }) {
+				item["selected"] = []string{answer}
+			} else if answer != "" {
+				item["custom"] = answer
+			}
+			items = append(items, item)
+		}
+		return map[string]any{"answers": items}
+	})
+}
+
 // tell gives dsh the words the user says while it works.
 func (s *Session) tell(d delivery) {
 	if d.done == nil {
