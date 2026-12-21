@@ -8,11 +8,11 @@ Voxt now spans macOS, Windows (#3861), and iOS, and already has a strong transfe
 
 1. **Fail-closed validation blocks mixed-version and mobile peers (`Voxt/internal/transfer/format.go:133-193`).** `Document.validate()` rejects `SourcePlatform == "ios"`, `DatabaseVersion > 13`, `SettingsVersion > 8`, and any unknown section, item kind, option ID, or JSON field. Whenever one platform ships a new setting or feature domain, older desktop or mobile builds reject the entire sync payload.
 2. **No general boundary between portable config and device-local state (`Voxt/internal/transfer/plan.go:401-403`).** Today `builder.option()` handles cross-OS differences with an ad-hoc Windows `if` branch (`platform == "windows" && ns == "asr" && mapped != "asr.accurate"`). Encoding platform differences (local runtimes, OS-specific shortcuts, hardware flags, microphones) as hardcoded branches couples every platform team to `transfer`.
-3. **Loopback addresses leak into portable exports (`Voxt/internal/transfer/validate.go:171-176`).** `safeEndpoint()` still permits `http`/`ws` on `localhost`, `127.0.0.1`, and `::1` during cross-device provider export, allowing one machine's local address to pollute another device.
+3. **Loopback addresses leak into continuous cross-device sync (`Voxt/internal/transfer/validate.go:171-176`).** `safeEndpoint()` permits loopback hosts (`localhost`, `127.0.0.1`, `::1`). Keeping loopback is useful for one-shot same-machine `.voxtsettings`/`.voxtlibrary` backup and restore (already guarded across machines by `confirm-endpoint`), but continuous `.voxtsync` snapshots should not emit machine-local loopback providers across devices.
 4. **Dictionary `updated_at` is lost during transfer (`Voxt/internal/transfer/export.go:16-21`).** `word` omits `updated_at`, so imports stamp arrival time instead of edit time—breaking consistent `updated_at DESC` ordering across devices (`#5388` Finding #10).
 5. **Multi-account providers and OAuth sign-in lack an explicit credential policy.** `settings.Provider` (`Voxt/internal/settings/providers.go`) carries no account `label`, `capabilities`, or `credential_ref`, while rotating OAuth sessions (`internal/codexauth`, `Preset.SignIn == true`) must stay device-local even when static API keys opt in via `#5313` (`keys:portable`).
 
-**Goal:** Establish one transport-agnostic contract on top of `Voxt/internal/transfer` that works identically across desktop file/folder sync (`voxt-sync`, `.voxtsettings`, `.voxtsync`), `.voxtlibrary` (#5252), and mobile transports (iOS iCloud KVS / CloudKit via `Voxt/ios/voxtcore`), while keeping domain packages (`internal/settings`, `internal/store`, `internal/providers`, `internal/dict`, `internal/snippet`, `internal/appctx`) completely zero-sync.
+**Goal:** Establish one transport-agnostic contract on top of `Voxt/internal/transfer` that works identically across desktop file/folder sync (`voxt-sync`, `.voxtsettings`, `.voxtsync`), `.voxtlibrary` (selective import on `main`; portable handoff in open PR `#5252`), and mobile transports (**CloudKit** or an **iCloud Drive app container `.voxtsync` file** via `Voxt/ios/voxtcore`, reserving iCloud KVS strictly for small flags because KVS is capped at 1 MB total while `transfer` allows up to 2 MB per item / 32 MB per document). Domain packages (`internal/settings`, `internal/store`, `internal/providers`, `internal/dict`, `internal/snippet`, `internal/appctx`) stay completely zero-sync.
 
 ## 2. Options Considered and Rationale
 
@@ -24,13 +24,16 @@ Voxt now spans macOS, Windows (#3861), and iOS, and already has a strong transfe
 
 ## 3. Protocol Specification (Five Minimal Primitives)
 
-### 3.1 Primitive 1 — Domain-Isolated Envelope & Field-Level Causality
+### 3.1 Primitive 1 — Domain-Isolated Envelope & Causality
 
 Keep `#5305`'s fine-grained `Item` model (independent records per option, term, rule, snippet, and provider rather than one monolithic JSON blob) and add three additive capabilities:
 
 - **Namespace isolation (`ns` / `section`):** Shared domains (`prompts`, `preferences`, `dictionary`, `rules`, `snippets`, `services`, `models`, and future shared domains) sit alongside optional platform-scoped namespaces (`platform.macos.*`, `platform.windows.*`, `platform.ios.*`) so OS-specific features (global hotkeys, window rules, iOS keyboard settings) sync cleanly among same-OS devices without colliding on other platforms.
-- **Per-field causality on structured records:** Preserve `#5305`'s per-record vector clocks (`clock map[string]uint64` in `transfer/sync_types.go`), explicit `Deleted` tombstones, and interactive `Conflict` review for high-stakes prose fields (prompts, app rules). Allow optional per-field causal metadata (`field_clocks`) on structured records so independent edits to different fields of the same entity (e.g., iOS renames a provider `label` while desktop updates its `model`) merge without spurious conflicts.
-- **Preserve dictionary edit timestamps (`#5388` Finding #10):** Add optional `updated_at` (Unix ms) to `word` in `Voxt/internal/transfer/export.go:16-21` and preserve it on import so `ORDER BY updated_at DESC, id DESC` stays identical across devices.
+- **Per-record vector clocks for v1:** Keep `#5305`'s per-record vector clocks (`clock map[string]uint64` in `transfer/sync_types.go`), explicit `Deleted` tombstones, 3-way `mergeWord` for concurrent dictionary edits, and interactive `Conflict` review for high-stakes prose/provider edits. Per-field clocks (`field_clocks`) are explicitly deferred from v1 and will only be added if real conflict reports justify the extra complexity.
+- **Preserve dictionary edit timestamps (`#5388` Finding #10) without sync ping-pong:** Carry optional `updated_at` (Unix ms, `>= 0`) on `word` in `Voxt/internal/transfer/export.go:16-21`, with three strict invariants:
+  1. **Excluded from `content()` hashing (`sync_merge.go`):** `updated_at` does not participate in local-edit change detection, so importing a term never triggers a false local edit or ping-pong loop.
+  2. **Preserved verbatim on import (`records.go`):** When incoming `updated_at > 0`, import writes the received timestamp unchanged (including when only `updated_at` differs); legacy peers omitting `updated_at` (`<= 0`) fall back to local arrival time.
+  3. **Commutative merge in `mergeWord()`:** Concurrent edits to the same term keep `max(a.updated_at, b.updated_at)` so both peers derive identical merged payloads under `joinClock` and never hit `ErrFork`.
 - **Transport metadata stays out of the envelope:** Sync cursors, folder file hashes, `.voxt-sync` undo points, HTTP ETags, and CloudKit `systemFields` live strictly in local adapter state (`.voxt-sync/` or app-local storage), never inside `Document` or SQLite schema migrations.
 
 ### 3.2 Primitive 2 — Three-Tier Ownership Boundary
@@ -39,16 +42,16 @@ Every piece of state in Voxt belongs to exactly one tier:
 
 | Tier | Sync Scope | Examples | Invariant |
 |---|---|---|---|
-| **Tier A: Portable Domain** | Synced across all platforms | Prompts, writing/cleanup preferences, dictionary terms + `updated_at`, snippets, rules, remote provider accounts (`label`, `endpoint`, `model`, multi-slot `custom-N`), future portable feature configs | Zero plaintext secrets, zero filesystem paths, zero loopback URLs (`localhost`, `127.0.0.1`, `::1` rejected by `portableProvider()`). |
-| **Tier B: Device-Local Binding** | Never synced; never overwrites a peer | Per-machine active-model override, local model files/weights (e.g., macOS MLX, Windows MLX CUDA `#5470`, iOS Apple Speech / ANE), microphone UID, hardware acceleration flags | Overrides Tier A locally at runtime without mutating synced records. |
-| **Tier C: Secret Vault Ref** | Pointer synced; secret governed by policy | `CredentialRef { cred_id, kind, sync_policy }` | Never stored inline in Tier A JSON. |
+| **Tier A: Portable Domain** | Synced across all platforms | Prompts, writing/cleanup preferences, dictionary terms + `updated_at`, snippets, rules, remote provider accounts (`label`, `endpoint`, `model`, multi-slot `custom-N`), future portable feature configs | Zero plaintext secrets, zero filesystem paths. **Loopback scope:** loopback hosts (`localhost`, `*.localhost`, `127.0.0.1`, `::1`, or any loopback IP across `http`/`https`/`ws`/`wss`) are excluded from continuous `.voxtsync` snapshots (`doc.DeviceID != ""`), while remaining allowed in one-shot `.voxtsettings`/`.voxtlibrary` backup/restore files (where cross-machine endpoint changes are already guarded by `confirm-endpoint` + `Vacant()`). |
+| **Tier B: Device-Local Binding** | Never synced; never overwrites a peer | Per-machine active-model override, local model files/weights (e.g., macOS MLX, Windows MLX CUDA `#5470`, iOS Apple Speech / ANE), local loopback servers during `.voxtsync`, microphone UID, hardware acceleration flags | Overrides Tier A locally at runtime without mutating synced records. |
+| **Tier C: Secret Vault Ref** | Pointer synced; secret governed by policy | `CredentialRef { cred_id, kind, sync_policy }` | **Hard rule:** All current and future secret-bearing fields MUST use `CredentialRef` (Tier C) only—never stored inline in `provider` or any Tier A JSON payload. |
 
 **Secret `sync_policy` rules:**
 
-- **`synced_vault`** (static API keys): Synced only via an explicitly opted-in secret channel—`#5313` `keys:portable` for `.voxtlibrary`, OS credential stores (macOS/iOS Keychain, Windows Credential Manager `Voxt/internal/secrets/secrets_windows.go`), or a future E2EE vault. Preserves `#5305`'s anti-hijack guard in `transfer/records.go:264-285` (`Options.Approved[id] == dest` and `Options.Vacant(id)` before accepting an endpoint change).
-- **`device_local`** (rotating OAuth / sign-in sessions, e.g. `internal/codexauth` where `Preset.SignIn == true`): **Never synced across devices** (consistent with `transfer/validate.go:154` and `#5313`). A peer receiving the account metadata keeps its own local session or prompts sign-in locally, preventing refresh-token revocation races.
+- **`synced_vault`** (static API keys): Maps directly to `#5313`'s opt-in `keys:portable` for `.voxtlibrary`, OS credential stores (macOS/iOS Keychain, Windows Credential Manager `Voxt/internal/secrets/secrets_windows.go`), or a future explicit E2EE vault—and stays excluded by default from `.voxtsettings` and `.voxtsync`. Preserves `#5305`'s anti-hijack guard in `transfer/records.go:264-285` (`Options.Approved[id] == dest` and `Options.Vacant(id)` before accepting an endpoint change).
+- **`device_local`** (rotating OAuth / sign-in sessions, e.g. `internal/codexauth` where `Preset.SignIn == true`): **Never synced across devices** (consistent with `transfer/validate.go:154` and `#5313`). A peer receiving non-secret account metadata keeps its own local session or prompts sign-in locally, preventing refresh-token revocation races.
 
-### 3.3 Primitive 3 — Soft `EntityRef` & Four-State Resolution
+### 3.3 Primitive 3 — Soft `EntityRef` & Four-State Resolution *(Phase 2 Direction — Non-Blocking for PR 1)*
 
 Cross-entity dependencies (e.g., a feature pointing to a provider account, which points to a `CredentialRef`) use soft references (`{ "kind", "id" }`) rather than hard foreign keys so out-of-order or partial-section sync never fails. Every reference resolves locally into one of four deterministic states:
 
@@ -59,9 +62,9 @@ Cross-entity dependencies (e.g., a feature pointing to a provider account, which
 
 **Non-destructive peer invariant:** When a device resolves `unavailable(reason)`, it falls back locally or shows a non-blocking status cue—it **never** mutates or deletes the peer's synced reference.
 
-### 3.4 Primitive 4 — Open Capability Tags & Deterministic Fallback Chain
+### 3.4 Primitive 4 — Open Capability Tags & Deterministic Fallback Chain *(Phase 2 Direction — Non-Blocking for PR 1)*
 
-Replace hardcoded OS model checks (`transfer/plan.go:401-403`) with open capability tags on providers and execution targets (e.g., `["speech", "runtime.cloud.http"]`, `["language", "runtime.cloud.oauth"]`, or host-specific tags like `runtime.macos.mlx`, `runtime.windows.cuda`, `runtime.ios.ane`).
+Once multiple platforms add local runtime rules beyond the single Windows branch in `transfer/plan.go:401-403`, replace hardcoded OS model checks with open capability tags on providers and execution targets (e.g., `["speech", "runtime.cloud.http"]`, `["language", "runtime.cloud.oauth"]`, or host-specific tags like `runtime.macos.mlx`, `runtime.windows.cuda`, `runtime.ios.ane`).
 
 Each feature (`transcribe`, `translate`, `rewrite`) resolves its active target locally in fixed order:
 
@@ -72,40 +75,44 @@ Each feature (`transcribe`, `translate`, `rewrite`) resolves its active target l
 
 Result: macOS, Windows, and iOS can share one portable configuration and sync bidirectionally indefinitely with zero ping-pong overwrites, regardless of which local runtimes or capabilities each device has.
 
-### 3.5 Primitive 5 — Unknown Passthrough & Schema Ceiling
+### 3.5 Primitive 5 — Safe Unknown Passthrough & Schema Ceiling
 
-Relax `Document.validate()` (`Voxt/internal/transfer/format.go:133-193`) from fail-closed on unfamiliar additions to safe passthrough:
+Relax `Document.validate()` (`Voxt/internal/transfer/format.go:133-193`) from fail-closed on unfamiliar non-secret additions while strictly preserving `#5305`'s positive-list security guarantee for providers and credentials:
 
 - **Accept `"ios"`** alongside `"macos"`, `"windows"`, `"linux"`, and `"library"` in `SourcePlatform`.
-- **Unknown namespaces & item kinds:** Clients that do not recognize an incoming section or `Item.Kind` (such as a future feature domain or another platform's namespace) preserve the raw record opaquely in local sync state (`.voxt-sync/`) and re-emit it intact on subsequent exports instead of rejecting the document or stripping the peer's data.
-- **Unknown JSON fields:** Structured payloads preserve unrecognized optional keys on round-trip (while continuing to reject malformed types, oversized records, and secret-bearing paths).
-- **Schema ceiling (`item_schema_ver`):** Adding optional fields keeps `item_schema_ver` unchanged. Only breaking structural changes bump `item_schema_ver`; older clients encountering `item_schema_ver > maxSupported` treat that single record as read-only opaque passthrough rather than failing the whole sync.
+- **Whole-record passthrough for non-secret namespaces only:** Clients that do not recognize an incoming section or `Item.Kind` in a sender-marked non-secret namespace preserve the whole raw record opaquely in `.voxt-sync/` local sidecar state only (never in SQLite `documents`) and re-emit it intact on subsequent exports instead of rejecting the document or stripping the peer's data.
+- **Strict positive-list preserved on `provider` (no unchecked unknown-field passthrough):** `provider` records keep `RejectUnknownMembers(true)` + `portableProvider()` validation so an older client never relays an uninspected field that could carry a secret (such as a future `headers` field).
+- **Schema ceiling (`item_schema_ver`):** Adding optional fields to non-secret records keeps `item_schema_ver` unchanged. Only breaking changes—or additive fields on strictly validated records like `provider`—bump `item_schema_ver`:
+  - For non-secret records with `item_schema_ver > maxSupported`, older clients treat the single record as read-only opaque passthrough in `.voxt-sync/`.
+  - For `provider` records with `item_schema_ver > maxSupported` (or unknown fields), older clients **skip that single record with a user-visible notice** (neither failing the whole sync nor blindly relaying uninspected fields).
 
 ## 4. Compatibility Matrix & Verification Plan
 
 ### 4.1 Concrete `main` Gaps Closed by Follow-Up Implementation PRs
 
+PR 1 is intentionally independent of Primitives 3 & 4 so iOS/mixed-version sync unblocks immediately without waiting for cross-platform capability tags.
+
 | Area | Current State on `main` (`d1a6d36b7`) | Proposed Change | Follow-Up PR Scope |
 |---|---|---|---|
-| Platform & version validation | `transfer/format.go:137,146` rejects `"ios"`, `DatabaseVersion > 13`, `SettingsVersion > 8`, unknown sections/fields | Accept `"ios"`; allow opaque passthrough for unknown sections/kinds/fields and per-item `item_schema_ver` | PR 1 (`Voxt/internal/transfer`) |
-| Loopback export guard | `transfer/validate.go:171-176` permits `localhost`/`127.0.0.1`/`::1` | Reject loopback hosts in cross-device `portableProvider()` (keep loopback allowed only for local same-host validation) | PR 1 (`Voxt/internal/transfer`) |
-| Dictionary `updated_at` | `transfer/export.go:16-21` omits `updated_at`; import stamps current time | Serialize optional `updated_at` in `word` and preserve on import (`#5388` Finding #10) | PR 1 (`Voxt/internal/transfer`) |
-| Capability-based resolution | `transfer/plan.go:401-403` hardcodes Windows `asr.accurate` check | Capability-tag matching + deterministic Tier B → `primary_ref` → `fallback_refs[]` resolution | PR 2 (`Voxt/internal/transfer` + `settings`) |
-| Multi-account & `CredentialRef` | `settings.Provider` lacks `label`, `capabilities`, `credential_ref` | Additive optional fields on `settings.Provider`; explicit `synced_vault` vs `device_local` policy | PR 2 (`Voxt/internal/settings` + `transfer`) |
-| iOS C-ABI bridge | `Voxt/ios/voxtcore/` has no `transfer` export/plan/apply bridge | Expose `transfer` Export / Plan / Apply through `Voxt/ios/voxtcore` (coordinate with `#5252`) | PR 3 (`Voxt/ios/voxtcore`) |
+| Platform & safe passthrough | `transfer/format.go:137,146` rejects `"ios"`, `DatabaseVersion > 13`, `SettingsVersion > 8`, unknown sections/kinds | Accept `"ios"`; allow whole-record opaque passthrough in `.voxt-sync/` for non-secret namespaces; keep `provider` strictly positive-list (skip higher `item_schema_ver` with notice) | PR 1 (`Voxt/internal/transfer`) |
+| Loopback filter on `.voxtsync` | `transfer/validate.go:171-176` permits loopback in all exports | Keep loopback in one-shot `.voxtsettings`/`.voxtlibrary` (`confirm-endpoint` guarded); exclude all-scheme loopback hosts in continuous `.voxtsync` (`doc.DeviceID != ""`) | PR 1 (`Voxt/internal/transfer`) |
+| Dictionary `updated_at` | `transfer/export.go:16-21` omits `updated_at`; import stamps current time | Serialize optional `updated_at` in `word`, exclude from `content()` hash, preserve verbatim on import when `> 0`, take `max()` in `mergeWord()` (`#5388` Finding #10) | PR 1 (`Voxt/internal/transfer`) |
+| Capability-based resolution *(Phase 2)* | `transfer/plan.go:401-403` hardcodes Windows `asr.accurate` check | Capability-tag matching + deterministic Tier B → `primary_ref` → `fallback_refs[]` resolution (lands when iOS/Windows add second platform rule) | PR 2 (`Voxt/internal/transfer` + `settings`) |
+| Multi-account & `CredentialRef` *(Phase 2)* | `settings.Provider` lacks `label`, `capabilities`, `credential_ref` | Additive optional fields on `settings.Provider` (with `item_schema_ver`); explicit `synced_vault` vs `device_local` policy | PR 2 (`Voxt/internal/settings` + `transfer`) |
+| iOS C-ABI bridge | `Voxt/ios/voxtcore/` has no `transfer` export/plan/apply bridge | Expose `transfer` Export / Plan / Apply through `Voxt/ios/voxtcore` (coordinate with open PR `#5252`) | PR 3 (`Voxt/ios/voxtcore`) |
 
 ### 4.2 Required Verification Gates (Implementation PRs)
 
 No SQLite `PRAGMA user_version` bump (`user_version` stays `13`; `sqlitestore/library_schema.go` remains unchanged). Implementation PRs will be gated by automated Go tests in `Voxt/internal/transfer` covering:
 
 1. **Cross-platform round-trip matrix (macOS ↔ Windows ↔ iOS):** Portable config merges cleanly (prompts, preferences, dictionary, snippets, rules, multi-slot `custom-N`), device-local bindings stay isolated, `unavailable` references fall back locally without mutating synced state, and repeated two-way syncs produce zero ping-pong diffs.
-2. **Mixed-version passthrough:** Newer client emits an unknown namespace, unknown optional JSON field, and higher `item_schema_ver`; older-capability decoder round-trips all three losslessly while editing known fields.
-3. **Dictionary `updated_at` parity:** `ORDER BY updated_at DESC, id DESC` produces identical top-20 hotword slices before export and after import across platforms.
-4. **Security invariants:** Loopback endpoints blocked from portable export; `device_local` (`SignIn == true`) credentials never exported; `#5305` `Approved` + `Vacant()` anti-hijack tests remain green.
+2. **Mixed-version passthrough & provider positive-list:** Newer client emits an unknown non-secret namespace record and a higher `item_schema_ver` `provider` record; older-capability decoder round-trips the unknown non-secret record losslessly via `.voxt-sync/` while skipping (never relaying) the unrecognized `provider` record without failing the rest of the sync.
+3. **Dictionary `updated_at` parity & zero-diff sync:** `ORDER BY updated_at DESC, id DESC` produces identical top-20 hotword slices before export and after import across platforms; a subsequent two-way sync after an import produces zero changes; concurrent edits converge via `max(updated_at)` without `ErrFork`.
+4. **Security invariants:** All-scheme loopback endpoints blocked in `.voxtsync` (`doc.DeviceID != ""`) while preserved in one-shot `.voxtsettings`/`.voxtlibrary` with `confirm-endpoint`; `device_local` (`SignIn == true`) credentials never exported; `#5305` `Approved` + `Vacant()` anti-hijack tests remain green.
 
-## 5. Open Decisions (Reviewer Focus)
+## 5. Decisions Settled During Review
 
-1. **Per-field causality vs. per-record vector clocks (`@fcranzhou`, `@cosekii`):** Keep `#5305`'s per-record vector clocks (`map[string]uint64`) as the baseline and add optional `field_clocks` only for structured records (`provider`, `term`) so concurrent non-overlapping field edits auto-merge while prompt/rule conflicts stay interactive—or keep per-record clocks everywhere for v1?
-2. **Where opaque unknown-passthrough records live (`@fcranzhou`, `@cosekii`):** Keep opaque unknown records strictly in `.voxt-sync/` local sidecar state (zero touch to SQLite `documents` and `.voxtlibrary`), or also allow an optional `documents` key for single-file `.voxtlibrary` handoffs (#5252)?
-3. **Loopback exemption scope (`@0xtoward`, `@fcranzhou`):** Should `safeEndpoint()` block `localhost`/`127.0.0.1`/`::1` unconditionally in `portableProvider()` (recommended, since local servers are Tier B), or keep an opt-in flag for same-machine backup/restore?
-4. **Key export unification (`@ruiling-smartbear`, `@fcranzhou`):** Confirm `CredentialRef.sync_policy == "synced_vault"` maps directly onto `#5313`'s opt-in `keys:portable` for `.voxtlibrary` and stays excluded by default from `.voxtsettings`/`.voxtsync` until an explicit E2EE vault transport exists.
+1. **Per-record clocks for v1:** Keep `#5305`'s per-record vector clocks (`map[string]uint64`) + 3-way `mergeWord` for v1; defer `field_clocks` until real conflict reports justify it.
+2. **Opaque passthrough storage:** Keep unknown non-secret records strictly in `.voxt-sync/` local sidecar state only (zero touch to SQLite `documents` or `.voxtlibrary`).
+3. **Loopback exemption scope:** Keep loopback allowed in one-shot `.voxtsettings` and `.voxtlibrary` files (guarded across machines by `confirm-endpoint`); drop all-scheme loopback hosts only from continuous `.voxtsync` sync snapshots.
+4. **Key export unification:** Map `CredentialRef.sync_policy == "synced_vault"` directly onto `#5313`'s opt-in `keys:portable` for `.voxtlibrary` and keep keys excluded by default from `.voxtsettings` and `.voxtsync` until an explicit E2EE vault transport exists.
