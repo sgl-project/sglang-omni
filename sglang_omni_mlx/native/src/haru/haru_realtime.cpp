@@ -260,10 +260,9 @@ double HaruRealtimeSession::PaddingMs() const {
   return std::ceil(accepted_ms / kNativeUnitMs) * kNativeUnitMs - accepted_ms;
 }
 
-void HaruRealtimeSession::StepFrame(const std::vector<float> &frame,
-                                    bool is_padding,
+void HaruRealtimeSession::StepFrame(bool is_padding,
                                     std::vector<Frame> &frames) {
-  frames.push_back(session_->Step(frame));
+  frames.push_back(session_->Step());
   finished_ = frames.back().done;
   ++stepped_frames_;
   if (!is_padding && stepped_frames_ % kNativeUnitFrames == 0) {
@@ -485,13 +484,14 @@ bool HaruRealtimeSession::Handle(const nlohmann::json &message) {
       } else {
       }
       const std::vector<float> resampled = resampler_.Process(*samples);
+      // Preserve the client's sample boundaries for the chunk-size-dependent
+      // encoder front.
+      session_->Feed(resampled);
       pending_.insert(pending_.end(), resampled.begin(), resampled.end());
       while (!finished_ &&
              pending_.size() >= static_cast<size_t>(frame_samples_)) {
-        std::vector<float> frame(pending_.begin(),
-                                 pending_.begin() + frame_samples_);
         pending_.erase(pending_.begin(), pending_.begin() + frame_samples_);
-        StepFrame(frame, false, frames);
+        StepFrame(false, frames);
       }
     });
     for (const Frame &frame : frames) {
@@ -516,6 +516,7 @@ bool HaruRealtimeSession::Handle(const nlohmann::json &message) {
         } else {
         }
         const std::vector<float> tail = resampler_.Flush();
+        session_->Feed(tail);
         pending_.insert(pending_.end(), tail.begin(), tail.end());
         while (!finished_ && !pending_.empty()) {
           std::vector<float> frame(
@@ -526,11 +527,21 @@ bool HaruRealtimeSession::Handle(const nlohmann::json &message) {
                          pending_.begin() + static_cast<int64_t>(frame.size()));
           const bool is_padding =
               static_cast<int>(frame.size()) < frame_samples_;
+          const int padding_samples =
+              frame_samples_ - static_cast<int>(frame.size());
           frame.resize(frame_samples_, 0.0f);
-          StepFrame(frame, is_padding, frames);
+          if (padding_samples > 0) {
+            session_->Feed(
+                std::vector<float>(static_cast<size_t>(padding_samples), 0.0f));
+          } else {
+          }
+          StepFrame(is_padding, frames);
         }
         while (!finished_ && stepped_frames_ % kNativeUnitFrames != 0) {
-          StepFrame(std::vector<float>(frame_samples_, 0.0f), true, frames);
+          const std::vector<float> padding(static_cast<size_t>(frame_samples_),
+                                           0.0f);
+          session_->Feed(padding);
+          StepFrame(true, frames);
         }
         // The last unit may cover less than 400 ms of real input.
         const double completed_ms =
