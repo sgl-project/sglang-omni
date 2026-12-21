@@ -64,7 +64,7 @@ import Testing
         k.keyboard.press()
         let a = try #require(k.channel.command()?.request)
         k.host.handleCommand()
-        await eventually { k.channel.state()?.listening == a }
+        try await require { k.channel.state()?.listening == a }
         k.keyboard.refresh()
         k.keyboard.release()
         #expect(k.keyboard.stage == .listening)
@@ -78,7 +78,7 @@ import Testing
         k.keyboard.refresh()  // A reads the new session while B's start waits
         #expect(!k.keyboard.isRecording && k.channel.command() == startB, "B's start is not replaced")
         k.host.handleCommand()
-        for _ in 0..<2000 where k.channel.state()?.listening != startB.request { try await Task.sleep(for: .milliseconds(1)) }
+        try await require { k.channel.state()?.listening == startB.request }
         b.refresh()
         b.release()
         #expect(b.stage == .listening)
@@ -124,21 +124,25 @@ import Testing
     /// recovers, the start the app lets go of afterwards records nothing, and the next press types its own answer.
     @Test func aPressOnAReadyAppThatDoesNotListenInTimeNeverShowsRecording() async throws {
         let k = await KeyboardAndHost()
-        k.keyboard.handshakeTimeout = 1
+        // The deadline passes on the keyboard's clock, not the wall's: a busy machine neither lets the app's copy of it
+        // run out early (20 s) nor reaches it before the step that moves the clock.
+        k.keyboard.handshakeTimeout = 20
         k.recorder.holds = true
         k.keyboard.press()
         let start = try #require(k.channel.command())
         #expect(start.deadline != nil && k.keyboard.status == .waking && !k.keyboard.isRecording)
         k.host.handleCommand()
-        await eventually { k.recorder.isHolding }
+        try await require { k.recorder.isHolding }
         k.keyboard.refresh()
-        #expect(k.channel.state()?.phase == .recording && k.keyboard.status == .waking && !k.keyboard.isRecording, "\(String(describing: k.channel.state())) \(k.keyboard.status)")
-        try await Task.sleep(for: .milliseconds(1100))
+        #expect(k.channel.state()?.phase == .recording && k.keyboard.status == .waking && !k.keyboard.isRecording,
+                "\(String(describing: k.channel.state())) \(k.keyboard.status)")
+        k.keyboard.clock = { Date().addingTimeInterval(21) }
         k.keyboard.refresh()
+        k.keyboard.clock = Date.init
         #expect(!k.keyboard.isRecording && k.channel.command()?.action == .cancel && k.channel.command()?.request == start.request)
         k.host.handleCommand()
         k.recorder.finishStart()
-        await eventually { k.recorder.cancelled == 1 }  // the late start let the recorder go
+        try await require { k.recorder.cancelled == 1 }  // the late start let the recorder go
         k.keyboard.refresh()
         #expect(k.session.state != .recording && k.channel.state()?.listening == nil)
         #expect(k.keyboard.status == .ready && !k.keyboard.isRecording, "\(k.keyboard.status)")

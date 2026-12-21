@@ -299,7 +299,7 @@ import Testing
         k.keyboard.press()
         let start = try #require(k.channel.command())
         k.host.handleCommand()
-        await eventually { k.recorder.isHolding }
+        try await require { k.recorder.isHolding }
         for _ in 0..<3 {
             k.keyboard.press()
             k.keyboard.release()
@@ -307,7 +307,7 @@ import Testing
         }
         #expect(k.channel.command() == start && k.keyboard.status == .waking && !k.keyboard.isRecording)
         k.recorder.finishStart()
-        await eventually { k.channel.state()?.listening == start.request }
+        try await require { k.channel.state()?.listening == start.request }
         k.keyboard.refresh()
         #expect(k.keyboard.stage == .listening)
         k.keyboard.finish()
@@ -323,13 +323,13 @@ import Testing
         c.keyboard.press()
         let request = try #require(c.channel.command()?.request)
         c.host.handleCommand()
-        await eventually { c.recorder.isHolding }
+        try await require { c.recorder.isHolding }
         c.keyboard.cancel()
         #expect(c.channel.command()?.action == .cancel && c.channel.command()?.request == request)
         #expect(!c.keyboard.isRecording && c.keyboard.status == .ready)
         c.host.handleCommand()
         c.recorder.finishStart()
-        await eventually { c.recorder.cancelled == 1 }  // the late start let the recorder go
+        try await require { c.recorder.cancelled == 1 }  // the late start let the recorder go
         c.keyboard.refresh()
         #expect(c.session.state != .recording && c.channel.state()?.listening == nil && !c.keyboard.isRecording)
         let ends = try lines(url).filter { $0["e"] as? String == "wake_end" }
@@ -345,7 +345,7 @@ import Testing
         k.keyboard.press()
         let request = try #require(k.channel.command()?.request)
         k.host.handleCommand()
-        await eventually { k.channel.state()?.listening == request }
+        try await require { k.channel.state()?.listening == request }
         k.input.id = UUID()  // field B, before the keyboard read the listening
         k.keyboard.refresh()
         #expect(!k.keyboard.isRecording && k.keyboard.status == .ready, "\(k.keyboard.status)")

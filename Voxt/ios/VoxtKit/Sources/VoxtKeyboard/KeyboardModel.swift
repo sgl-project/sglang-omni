@@ -132,6 +132,7 @@ public final class KeyboardModel: ObservableObject {
         public let at: Date
     }
     public private(set) var events: [InsertEvent] = []
+    /// Now, for the events and for a press's deadline (tests move it past the deadline instead of sleeping).
     var clock: () -> Date = Date.init
     /// E2: when set, each event is also appended to this file (the app's diagnostics switch, off by default).
     public var eventStream: EventStream?
@@ -402,7 +403,7 @@ public final class KeyboardModel: ObservableObject {
         }
         guard stage == nil else { return }
         guard waking == nil else { return }  // a second tap keeps the press: Cancel gives it up, the deadline still runs
-        let now = Date()
+        let now = clock()
         guard let state = channel.state(), state.isAlive(at: now) || recoverable(state, at: now),
               !unanswered || state.isAlive(at: now) && state.phase != .idle else {
             refresh()  // shows Open Voxt: only its tap switches apps
@@ -746,7 +747,7 @@ public final class KeyboardModel: ObservableObject {
             show(.needsFullAccess)
             return
         }
-        let now = Date()
+        let now = clock()
         let state = channel.state()
         let phase = state?.phase
         let phaseChanged = phase != lastPhase

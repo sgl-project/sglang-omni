@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import VoxtBridge
 @testable import VoxtKeyboard
 @testable import VoxtKit
@@ -243,6 +244,13 @@ func waitUntil(seconds: Double, _ done: () -> Bool) async {
     while !done() && Date() < deadline {
         try? await Task.sleep(for: .milliseconds(5))
     }
+}
+
+/// Waits up to seconds for done(), then requires it: a step that never comes fails the test instead of hanging it.
+@MainActor
+func require(within seconds: Double = 10, _ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    await waitUntil(seconds: seconds, done)
+    try #require(done(), sourceLocation: sourceLocation)
 }
 
 /// The keyboard's channel in a scratch directory, with its own notifications.
