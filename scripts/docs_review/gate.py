@@ -15,7 +15,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
 
 from scripts.docs_review.replay import Split
 
@@ -23,7 +23,12 @@ from scripts.docs_review.replay import Split
 DEFAULT_NOISE_MULTIPLIER = 1.645
 PLANNED_RUN_COUNTS = (1, 2, 3, 5)
 
-GateVerdict = Literal["pass", "needs_human"]
+GateVerdict = Literal["pass", "needs_human", "incomplete"]
+GateMode = Literal["dry_run", "enforce"]
+GATE_SCHEMA = "eval-gate/1"
+GATE_CONFIG_SCHEMA = "eval-gate-config/1"
+# The gate reads each run's cases.json, which scores every finding of a report.
+GATE_VIEW = "legacy"
 Metric = Literal["caught", "false_positives"]
 EXPERIMENTAL_NOTICE = (
     "Experimental. Do not use this verdict for a formal evaluation until an A/A test "
@@ -63,6 +68,7 @@ class RunConfiguration(BaseModel):
     reviewer_commit_sha: str | None
     matching: str
     dataset: DatasetRecord
+    scoring_protocol: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -79,6 +85,45 @@ class MetricChange(BaseModel):
     candidate_counts: list[int]
     change: float
     noise: float
+
+
+class GateConfig(BaseModel):
+    """What the team asks of a candidate; every threshold is unset until the team sets it.
+
+    dry_run reports a verdict and never fails a job. enforce is refused until
+    thresholds_confirmed_by names who confirmed the thresholds (after an
+    independent judge check and an A/A test on the frozen dataset).
+    """
+
+    schema_version: Literal["eval-gate-config/1"] = GATE_CONFIG_SCHEMA
+    mode: GateMode = "dry_run"
+    thresholds_confirmed_by: str = ""
+    thresholds_confirmed_on: str = ""
+    noise_multiplier: float = Field(default=DEFAULT_NOISE_MULTIPLIER, gt=0)
+    # Fixed limits on top of the noise test, in rates: recall points and false positives per case.
+    minimum_recall_gain: float | None = None
+    maximum_false_positive_rise_per_case: float | None = None
+    # The share of the split's cases that every run must complete.
+    minimum_paired_coverage: float | None = Field(default=None, ge=0, le=1)
+    required_dataset_version: str | None = None
+    required_cases_sha256: str | None = None
+    required_scoring_protocol: str | None = None
+    required_view: (
+        Literal["legacy", "model_only", "audit_only", "e2e_technical"] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def check_enforcement(self) -> GateConfig:
+        if self.mode == "enforce" and not (
+            self.thresholds_confirmed_by.strip()
+            and self.thresholds_confirmed_on.strip()
+        ):
+            raise ValueError(
+                "enforce needs thresholds_confirmed_by and thresholds_confirmed_on; "
+                "until the team confirms the thresholds the gate runs as dry_run"
+            )
+        else:
+            return self
 
 
 class GateReport(BaseModel):
@@ -98,6 +143,14 @@ class GateReport(BaseModel):
     false_positives: MetricChange
     excluded_cases: list[str]
     smallest_passing_gain_by_run_count: dict[int, float]
+    schema_version: Literal["eval-gate/1"] = GATE_SCHEMA
+    mode: GateMode = "dry_run"
+    # True only when the team confirmed the thresholds and the mode is enforce.
+    binding: bool = False
+    evaluation_view: str = GATE_VIEW
+    scoring_protocol: str | None = None
+    paired_coverage: float | None = None
+    config: dict[str, object] = Field(default_factory=dict)
 
 
 def load_scored_run(directory: Path) -> ScoredRun:
@@ -388,23 +441,33 @@ def metric_row(label: str, metric: MetricChange, denominator: int) -> str:
 
 
 def render_gate(report: GateReport) -> str:
-    if report.verdict == "pass":
+    if report.verdict == "incomplete":
+        verdict = "**Incomplete.** " + " ".join(report.reasons)
+    elif report.verdict == "pass":
         verdict = (
             "**Pass.** Recall rose by more than the noise and false positives did not."
         )
     else:
         verdict = "**Needs a person.** " + " ".join(report.reasons)
+    mode = (
+        "Binding: the team confirmed these thresholds."
+        if report.binding
+        else "Dry run: advisory, blocks nothing."
+    )
     lines = [
         "# Evaluation gate",
         "",
         EXPERIMENTAL_NOTICE,
+        "",
+        mode,
         "",
         verdict,
         "",
         f"Dataset `{report.dataset_version}`, split `{report.split}`: "
         f"{report.paired_case_count} cases from {report.paired_pull_request_count} "
         f"pull requests that every run completed, {report.labeled_defect_count} "
-        f"labeled defects, {report.undecided_count} undecided matches over all runs. "
+        f"labeled defects, {report.undecided_count} undecided matches over all runs; "
+        f"view `{report.evaluation_view}`, scoring `{report.scoring_protocol}`. "
         "Current version: "
         + ", ".join(f"`{name}`" for name in report.baseline_runs)
         + ". Candidate: "
@@ -451,3 +514,112 @@ def render_gate(report: GateReport) -> str:
         pass
     lines.append("")
     return "\n".join(lines)
+
+
+def check_config(config: GateConfig, runs: list[ScoredRun]) -> None:
+    """Refuse runs the configuration does not allow to be compared."""
+    protocols = {run.configuration.scoring_protocol for run in runs}
+    if len(protocols) > 1:
+        raise ValueError(f"the runs were scored with different protocols: {protocols}")
+    elif config.required_scoring_protocol is not None and protocols != {
+        config.required_scoring_protocol
+    }:
+        raise ValueError(
+            f"the gate requires scoring {config.required_scoring_protocol}, the runs "
+            f"used {sorted(str(p) for p in protocols)}"
+        )
+    elif config.required_view is not None and config.required_view != GATE_VIEW:
+        raise ValueError(
+            f"the gate reads each run's cases.json, which is the {GATE_VIEW} view; "
+            f"{config.required_view} is not supported yet"
+        )
+    elif config.required_dataset_version is not None and any(
+        run.configuration.dataset.version != config.required_dataset_version
+        for run in runs
+    ):
+        raise ValueError(f"the gate requires dataset {config.required_dataset_version}")
+    elif config.required_cases_sha256 is not None and any(
+        run.configuration.dataset.cases_sha256 != config.required_cases_sha256
+        for run in runs
+    ):
+        raise ValueError("the runs were not scored on the required cases and labels")
+    else:
+        pass
+
+
+def evaluate_gate(
+    config: GateConfig,
+    baseline: list[ScoredRun],
+    candidate: list[ScoredRun],
+    split: Split,
+) -> GateReport:
+    """decide_gate under a configuration: consistency, coverage and the team's fixed limits on top of the noise test."""
+    check_config(config, [*baseline, *candidate])
+    report = decide_gate(baseline, candidate, split, config.noise_multiplier)
+    reasons = list(report.reasons)
+    in_split = report.paired_case_count + len(report.excluded_cases)
+    coverage = report.paired_case_count / in_split if in_split else 0.0
+    incomplete = (
+        config.minimum_paired_coverage is not None
+        and coverage < config.minimum_paired_coverage
+    )
+    if incomplete:
+        reasons.append(
+            f"Only {report.paired_case_count} of {in_split} cases were completed by "
+            f"every run ({coverage:.0%}); the configuration asks for "
+            f"{config.minimum_paired_coverage:.0%}."
+        )
+    else:
+        pass
+    recall_gain = report.caught_defects.change / report.labeled_defect_count
+    if (
+        config.minimum_recall_gain is not None
+        and recall_gain < config.minimum_recall_gain
+    ):
+        reasons.append(
+            f"Recall rose by {recall_gain:+.3f}, less than the required "
+            f"{config.minimum_recall_gain:.3f}."
+        )
+    else:
+        pass
+    fp_rise = report.false_positives.change / report.paired_case_count
+    if (
+        config.maximum_false_positive_rise_per_case is not None
+        and fp_rise > config.maximum_false_positive_rise_per_case
+    ):
+        reasons.append(
+            f"False positives per case rose by {fp_rise:+.3f}, more than the allowed "
+            f"{config.maximum_false_positive_rise_per_case:.3f}."
+        )
+    else:
+        pass
+    notes = list(report.notes)
+    binding = config.mode == "enforce"
+    if not binding:
+        notes.append(
+            "Dry run: this verdict is advisory and does not block anything. The "
+            "thresholds wait for an independent judge check, an A/A test and the "
+            "team's confirmation."
+        )
+    else:
+        pass
+    if incomplete:
+        verdict: GateVerdict = "incomplete"
+    elif reasons:
+        verdict = "needs_human"
+    else:
+        verdict = "pass"
+    return report.model_copy(
+        update={
+            "verdict": verdict,
+            "reasons": reasons,
+            "notes": notes,
+            "mode": config.mode,
+            "binding": binding,
+            "scoring_protocol": next(
+                iter({run.configuration.scoring_protocol for run in baseline})
+            ),
+            "paired_coverage": round(coverage, 6),
+            "config": config.model_dump(mode="json"),
+        }
+    )

@@ -9,9 +9,11 @@ from pathlib import Path
 import pytest
 
 from scripts.docs_review.gate import (
+    GateConfig,
     GateReport,
     ScoredRun,
     decide_gate,
+    evaluate_gate,
     load_scored_run,
     render_gate,
 )
@@ -228,7 +230,19 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
     write_run(tmp_path / "better", set(range(10)), prompt="b")
     write_run(tmp_path / "same", {0, 1, 2, 3, 7}, prompt="b")
 
-    def gate(candidate: str) -> int:
+    enforce = tmp_path / "enforce.json"
+    enforce.write_text(
+        json.dumps(
+            {
+                "mode": "enforce",
+                "thresholds_confirmed_by": "the team",
+                "thresholds_confirmed_on": "2027-01-01",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def gate(candidate: str, *config: str) -> int:
         return main(
             [
                 "gate",
@@ -240,11 +254,14 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 str(tmp_path / candidate),
                 "--output-directory",
                 str(tmp_path / f"gate-{candidate}"),
+                *config,
             ]
         )
 
-    assert gate("better") == 0
-    assert gate("same") == NEEDS_HUMAN_EXIT_CODE
+    # A dry run, the default, never fails a job.
+    assert gate("same") == 0
+    assert gate("better", "--config", str(enforce)) == 0
+    assert gate("same", "--config", str(enforce)) == NEEDS_HUMAN_EXIT_CODE
     saved = json.loads(
         (tmp_path / "gate-same" / "gate.json").read_text(encoding="utf-8")
     )
@@ -252,3 +269,93 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
     assert "**Needs a person.**" in (tmp_path / "gate-same" / "gate.md").read_text(
         encoding="utf-8"
     )
+
+
+def gate_runs(
+    root: Path, candidate_caught: set[int], **candidate: object
+) -> tuple[list[ScoredRun], list[ScoredRun]]:
+    baseline = baseline_pair(root)
+    run = load_scored_run(write_run(root / "c", candidate_caught, prompt="b", **candidate))  # type: ignore[arg-type]
+    return baseline, [run]
+
+
+def test_enforcement_needs_confirmed_thresholds() -> None:
+    with pytest.raises(ValueError, match="thresholds_confirmed_by"):
+        GateConfig(mode="enforce")
+
+    assert GateConfig().mode == "dry_run"
+    assert GateConfig().minimum_recall_gain is None
+
+
+def test_a_dry_run_is_advisory_and_says_so(tmp_path: Path) -> None:
+    baseline, candidate = gate_runs(tmp_path, set(range(10)))
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+    assert report.verdict == "pass"
+    assert (report.mode, report.binding) == ("dry_run", False)
+    assert any("advisory" in note for note in report.notes)
+    assert "Dry run" in render_gate(report)
+    assert report.schema_version == "eval-gate/1"
+
+
+def test_too_few_paired_cases_is_incomplete_never_pass(tmp_path: Path) -> None:
+    baseline, candidate = gate_runs(
+        tmp_path, set(range(10)), incomplete={12, 13, 14, 15, 16, 17}
+    )
+
+    loose = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+    strict = evaluate_gate(
+        GateConfig(minimum_paired_coverage=0.9), baseline, candidate, "held_out"
+    )
+
+    assert loose.paired_coverage == round(14 / 20, 6)
+    assert strict.verdict == "incomplete"
+    assert "14 of 20" in " ".join(strict.reasons)
+
+
+def test_fixed_limits_apply_on_top_of_the_noise(tmp_path: Path) -> None:
+    baseline, candidate = gate_runs(
+        tmp_path, set(range(10)), false_positives={i: 1 for i in range(10)}
+    )
+
+    noise_only = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+    capped = evaluate_gate(
+        GateConfig(maximum_false_positive_rise_per_case=0.25, minimum_recall_gain=0.5),
+        baseline,
+        candidate,
+        "held_out",
+    )
+
+    assert noise_only.verdict == "needs_human"
+    assert capped.verdict == "needs_human"
+    reasons = " ".join(capped.reasons)
+    assert "more than the allowed 0.250" in reasons
+    assert "less than the required 0.500" in reasons
+
+
+@pytest.mark.parametrize(
+    "config, message",
+    [
+        (GateConfig(required_scoring_protocol="evidence-v2"), "requires scoring"),
+        (GateConfig(required_view="model_only"), "not supported yet"),
+        (GateConfig(required_dataset_version="v1.3"), "requires dataset"),
+        (GateConfig(required_cases_sha256="other"), "required cases"),
+    ],
+    ids=["protocol", "view", "dataset version", "cases and labels"],
+)
+def test_the_configuration_refuses_runs_it_cannot_compare(
+    tmp_path: Path, config: GateConfig, message: str
+) -> None:
+    baseline, candidate = gate_runs(tmp_path, set(range(10)))
+
+    with pytest.raises(ValueError, match=message):
+        evaluate_gate(config, baseline, candidate, "held_out")
+
+
+def test_runs_scored_with_different_protocols_are_refused(tmp_path: Path) -> None:
+    baseline, candidate = gate_runs(tmp_path, set(range(10)))
+    candidate[0].configuration.scoring_protocol = "lines-v1"
+
+    with pytest.raises(ValueError, match="different protocols"):
+        evaluate_gate(GateConfig(), baseline, candidate, "held_out")

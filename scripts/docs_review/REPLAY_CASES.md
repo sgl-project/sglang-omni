@@ -374,9 +374,24 @@ python -m scripts.review_docs gate --baseline-run a1 --baseline-run a2 \
   1.645 standard deviations of the difference between the means, and never
   less than one finding. A pass also needs a frozen dataset version and a
   candidate that completed every case the current version completes.
-- **Needs a person.** Anything else, with each reason listed. The command
-  exits with 0 for a pass, 3 when a person has to decide and 1 for an
-  error.
+- **Needs a person.** Anything else, with each reason listed.
+- **Incomplete.** Fewer cases than the configuration's
+  `minimum_paired_coverage` were completed by every run. Never a pass.
+
+`--config` takes an `eval-gate-config/1` file. Its default, and the mode
+without a file, is `dry_run`: the verdict is advisory and the command exits
+with 0 unless there is an error (1). `enforce` exits with 3 for anything but
+a pass, and is refused until `thresholds_confirmed_by` and
+`thresholds_confirmed_on` name who confirmed the thresholds, which waits for
+an independently calibrated judge, an A/A test on the frozen dataset and the
+team. Every fixed threshold is unset by default: `minimum_recall_gain` (recall
+points), `maximum_false_positive_rise_per_case`, `minimum_paired_coverage`.
+`required_scoring_protocol`, `required_dataset_version` and
+`required_cases_sha256` refuse runs scored otherwise, and runs scored with
+different protocols are always refused. The gate reads each run's
+`cases.json`, the `legacy` view; a configuration that requires another view
+is refused until the gate reads `views.json`. `gate.json` records the mode,
+whether the verdict was binding, the configuration and the coverage.
 
 The gate refuses runs scored on other labels, commits or matching rules,
 repeats with other settings, and runs that are copies of each other: a

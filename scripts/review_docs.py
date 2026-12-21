@@ -54,7 +54,8 @@ from scripts.docs_review.experiments import (
 from scripts.docs_review.gate import (
     DEFAULT_NOISE_MULTIPLIER,
     EXPERIMENTAL_NOTICE,
-    decide_gate,
+    GateConfig,
+    evaluate_gate,
     load_scored_run,
     render_gate,
 )
@@ -696,15 +697,27 @@ def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
         help="Standard deviations of run-to-run noise a change must exceed.",
     )
     gate_parser.add_argument("--output-directory", required=True, type=Path)
+    gate_parser.add_argument(
+        "--config",
+        type=Path,
+        help="eval-gate-config/1 JSON; without it the gate runs as a dry run with no "
+        "fixed thresholds.",
+    )
 
 
 def run_gate_command(parsed: argparse.Namespace) -> int:
-    """Exit 0 when the candidate passes and 3 when a person has to decide."""
-    report = decide_gate(
+    """A dry run always exits 0; an enforced gate exits 0 on pass and 3 otherwise."""
+    if parsed.config is not None:
+        config = GateConfig.model_validate_json(
+            parsed.config.read_text(encoding="utf-8")
+        )
+    else:
+        config = GateConfig(noise_multiplier=parsed.noise_multiplier)
+    report = evaluate_gate(
+        config,
         [load_scored_run(directory) for directory in parsed.baseline_run],
         [load_scored_run(directory) for directory in parsed.candidate_run],
         parsed.split,
-        parsed.noise_multiplier,
     )
     output_directory: Path = parsed.output_directory
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -712,8 +725,11 @@ def run_gate_command(parsed: argparse.Namespace) -> int:
         report.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
     (output_directory / "gate.md").write_text(render_gate(report), encoding="utf-8")
-    print(f"{report.verdict} (experimental): {output_directory / 'gate.md'}")
-    return 0 if report.verdict == "pass" else NEEDS_HUMAN_EXIT_CODE
+    print(f"{report.verdict} ({report.mode}): {output_directory / 'gate.md'}")
+    if not report.binding or report.verdict == "pass":
+        return 0
+    else:
+        return NEEDS_HUMAN_EXIT_CODE
 
 
 def run_replay_command(parsed: argparse.Namespace) -> int:
