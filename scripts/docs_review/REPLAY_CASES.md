@@ -324,7 +324,9 @@ A run is reproducible from what it records:
 Every run writes `matches.json`, which says what became of each finding,
 why, and which labels were candidates, and `undecided.json`, the questions
 left for a person, each with its `ambiguity`: `several_labels`,
-`lines_only` or `wording_only`. Most findings are placed automatically; only these need
+`lines_only`, `wording_only` or `stale_decision` (an earlier decision names
+a label the case no longer scores; `stale_decision` and `stale_reason` say
+which and why). Most findings are placed automatically; only these need
 anyone. For each, set `decision` to the id of the label the finding
 reports, or to `none`, and `decided_by` to your name, then
 
@@ -441,6 +443,26 @@ the same model as the reviewer, called 74 of the 126 unmatched findings
 real unlabeled defects; its figures are not quoted until people have
 reviewed those findings.
 
+**What these figures count.** A report lists the findings of the
+deterministic pull request audit (`audit.py`) before the model's, with no
+field that tells them apart, and the figures above score every finding in
+it except `CONTRIBUTOR_CHECKLIST`, which `ignored_rule_ids` leaves out
+because the labels cover documentation defects, not pull request process.
+The audit's `PERFORMANCE_EVIDENCE` findings are therefore scored as the
+reviewer's. An offline rescore of the same run, on the same dataset (v1,
+`46debc065142`) and protocol (`lines-v1`), that counts only the model's
+findings gives holdout precision 0.25 (11 of 44, 0.15 to 0.39) with 0.48
+false positives per case, and dev precision 0.25 with 0.57; recall does not
+change. The 21 holdout findings it leaves out are all audit
+`PERFORMANCE_EVIDENCE` findings. The change comes from what is scored, not
+from a better reviewer, and the published figures stay as they are. The
+source of each finding was recovered from the saved reports: the audit's
+findings come first and are marked `introduced`, the model's
+`undetermined`. Re-running `audit.py` offline on each case's input
+reproduced those leading findings, field by field, in all 192 complete
+cases, so no finding was left with an unknown source. A follow-up change
+scores the two sources apart.
+
 ### Scoring a saved run again
 
 To score the same run after labels change, without calling the model:
@@ -460,7 +482,15 @@ scoring setting. `coverage.json` lists
 - `unverified_inputs`: the run is from before this hash existed. Its
   commits match, but the text cannot be checked. These cases are left out
   unless `--allow-unverified-inputs` is given, and stay listed;
-- `without_output`: cases the run has no report for.
+- `without_output`: cases the run has no report for;
+- `stale_judgements`: saved judge verdicts that name a label the case no
+  longer counts as a defect, because it was deleted or is now a nit or skip.
+  The finding stays a false positive in the judged figures, the verdict is
+  kept in `cases.json`, and the entry says what became of the label;
+- `stale_match_decisions`: a person's match decisions that name a label the
+  case no longer scores (deleted, or now skip). The finding is undecided
+  again and is asked in `undecided.json` with the old decision; it is never
+  matched to another label in its place.
 
 The new `baseline.json` keeps the run id, the reviewer commit, the model and
 the prompt of the run that called the model, and names the scorer apart, in
