@@ -224,31 +224,40 @@ func rawCase(text string, list []Term, chinese bool) string {
 var httpVerb = regexp.MustCompile(`(?i)(改成|换成)?\s*\b(get|post|put|patch|delete)\b(\s*(?:请求|接口|方法|调用))?`)
 
 // httpVerbs writes in capitals an HTTP verb in Chinese speech said as one:
-// a request word after it ("用get请求") or 改成 or 换成 before it. A
-// sentence with such a verb also gets the other verbs that stand bare in
-// capitals ("get和post请求", "不是put，改成post"). Elsewhere, or with Chinese
-// right after them, the words are loan words ("我get了", "发了个post",
-// "delete掉").
+// a request word after it ("用get请求") or 改成 or 换成 before it. The other
+// verbs that stand bare in the same clause get capitals too ("get和post请求"),
+// and so does a bare verb set against it with 是 or 不是 in the same sentence
+// ("不是put，改成post"). Elsewhere, or with Chinese right after them, the
+// words are loan words ("我get了", "发了个post", "delete掉", "我没get，然后
+// 改成post").
 func httpVerbs(text string) string {
 	ms := httpVerb.FindAllStringSubmatchIndex(text, -1)
-	said := map[int]bool{} // by sentence: a verb in it is said as one
+	clause, sentence := map[int]bool{}, map[int]bool{} // a verb in it is said as one
 	for _, m := range ms {
 		if m[2] >= 0 || m[6] >= 0 {
-			said[sentenceStart(text, m[4])] = true
+			clause[breakBefore(text, m[4], clauseEnds)] = true
+			sentence[breakBefore(text, m[4], sentenceEnds)] = true
 		}
 	}
 	b := []byte(text)
 	for _, m := range ms {
-		if m[2] >= 0 || m[6] >= 0 || said[sentenceStart(text, m[4])] && bare(text[m[5]:]) {
+		contrast := strings.HasSuffix(strings.TrimRight(text[:m[4]], " "), "是")
+		if m[2] >= 0 || m[6] >= 0 || bare(text[m[5]:]) &&
+			(clause[breakBefore(text, m[4], clauseEnds)] || contrast && sentence[breakBefore(text, m[4], sentenceEnds)]) {
 			copy(b[m[4]:m[5]], strings.ToUpper(text[m[4]:m[5]]))
 		}
 	}
 	return string(b)
 }
 
-// sentenceStart is where the sentence holding byte i starts.
-func sentenceStart(text string, i int) int {
-	return strings.LastIndexAny(text[:i], "。？！.?!\n") + 1
+const (
+	sentenceEnds = "。？！.?!\n"
+	clauseEnds   = sentenceEnds + "，、；,;"
+)
+
+// breakBefore is where the sentence or clause (by its ends) holding byte i starts.
+func breakBefore(text string, i int, ends string) int {
+	return strings.LastIndexAny(text[:i], ends) + 1
 }
 
 // bare reports a verb followed by no Chinese word, or by 和 or 或 in a list.

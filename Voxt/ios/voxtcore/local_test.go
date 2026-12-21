@@ -208,6 +208,9 @@ func TestLocalHTTPVerbsOnlyInRequestContext(t *testing.T) {
 		{"把这行delete掉，改成post请求", "把这行delete掉，改成POST请求"},
 		{"我get方法了", "我GET方法了"}, // 方法 after the verb is a request word
 		{"改成post。不是put进去的", "改成POST。不是put进去的"},
+		{"我没get，然后把接口改成post", "我没get，然后把接口改成POST"}, // capitals stay in the clause
+		{"改成post，我还是没get", "改成POST，我还是没get"},
+		{"他发了个post，说要把接口改成get", "他发了个post，说要把接口改成GET"},
 		{"这个url不对，用ios的键盘提个pr看api", "这个URL不对，用iOS的键盘提个PR看API"},
 	} {
 		req := ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: "zh", Feature: Feature{Cleanup: true}}
