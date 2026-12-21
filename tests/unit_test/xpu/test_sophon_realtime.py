@@ -12,6 +12,7 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.runtime_context import get_context, get_parallel
 
 from sglang_omni import platforms
+from sglang_omni.config.schema import ProcessConfig
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.sophon_realtime import model_runner
 from sglang_omni.models.sophon_realtime.config import (
@@ -22,6 +23,7 @@ from sglang_omni.models.sophon_realtime.hf_config import DuplexJevConfig
 from sglang_omni.models.sophon_realtime.model_runner import SophonThinkerModelRunner
 from sglang_omni.models.sophon_realtime.processing import encoder_output_lengths
 from sglang_omni.models.sophon_realtime.routing import TALKER, THINKER
+from sglang_omni.models.sophon_realtime.stages import SophonThinkerEngineBuilder
 from sglang_omni.models.sophon_realtime.thinker import (
     DuplexJevAudioTower,
     DuplexJevForConditionalGeneration,
@@ -35,11 +37,24 @@ LAST_STEP_END_SECONDS = 100.0
 
 
 @pytest.mark.parametrize(
-    ("is_xpu", "talker_card", "expected_pause_ms"),
+    ("is_xpu", "talker_card", "talker_process", "expected_pause_ms"),
     [
-        (True, 0, XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS),
-        (True, 1, None),
-        (False, 0, None),
+        (True, 0, ProcessConfig(), XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS),
+        (True, 1, ProcessConfig(), None),
+        (True, 0, ProcessConfig(replica_devices=[1]), None),
+        (
+            True,
+            1,
+            ProcessConfig(replica_devices=[0]),
+            XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS,
+        ),
+        (
+            True,
+            1,
+            ProcessConfig(num_replicas=2, replica_devices=[0, 1]),
+            XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS,
+        ),
+        (False, 0, ProcessConfig(), None),
     ],
 )
 def test_the_thinker_pauses_only_on_an_xpu_card_shared_with_the_talker(
@@ -47,15 +62,29 @@ def test_the_thinker_pauses_only_on_an_xpu_card_shared_with_the_talker(
     tmp_path: Path,
     is_xpu: bool,
     talker_card: int,
+    talker_process: ProcessConfig,
     expected_pause_ms: float | None,
 ) -> None:
     monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: is_xpu)
     config = SophonRealtimeSpeechPipelineConfig(model_path=str(tmp_path))
     config.stage_named(TALKER).gpu = talker_card
+    config.processes["talker"] = talker_process
 
     thinker_kwargs = config.stage_factory_kwargs(THINKER)
 
     assert thinker_kwargs.get("spoken_decode_pause_ms") == expected_pause_ms
+
+
+def test_the_thinker_runner_is_built_with_the_stage_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ModelRunner, "__init__", lambda *args: None)
+    engine_builder = object.__new__(SophonThinkerEngineBuilder)
+    engine_builder.spoken_decode_pause_ms = XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS
+
+    runner = engine_builder.make_model_runner(None, None)
+
+    assert runner.spoken_decode_pause_seconds == pytest.approx(PAUSE_SECONDS)
 
 
 @pytest.mark.parametrize(
