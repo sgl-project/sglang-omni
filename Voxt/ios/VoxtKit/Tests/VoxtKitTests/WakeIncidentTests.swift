@@ -200,6 +200,73 @@ import Testing
         k.host.handleCommand()
     }
 
+    /// Keyboard A waits for its press, keyboard B presses after it, and A gives its press up (it leaves the screen, or
+    /// its deadline passes) before the app read either: A's cancel does not replace B's start, which records.
+    @Test(arguments: ["leave", "timeout"])
+    func aKeyboardGivingUpItsPressNeverReplacesAnotherKeyboardsStart(_ how: String) async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        let a = testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in })
+        a.clock = { clock.now }
+        a.handshakeTimeout = 1
+        a.press()
+        let startA = try #require(k.channel.command())
+        k.keyboard.press()
+        let startB = try #require(k.channel.command())
+        #expect(startB.id > startA.id)
+        if how == "leave" {
+            a.disappear()
+        } else {
+            clock.now += 2
+            a.refresh()
+            #expect(a.status == .off)
+        }
+        #expect(k.channel.command() == startB, "A's cancel replaced B's start")
+        k.host.handleCommand()
+        try await require { k.channel.state()?.listening == startB.request }
+        k.keyboard.refresh()
+        #expect(k.keyboard.isRecording && k.recorder.started == 1)
+        k.keyboard.cancel()
+        k.host.handleCommand()
+    }
+
+    /// 12-20 16:46:20: the suspended idle app read the keyboard's cancel for a press whose start it never read (the
+    /// cancel had replaced it). That ends cleanly: nothing records, and once Voxt is opened the next press records.
+    @Test func aCancelThatReplacedAnUnreadStartEndsCleanly() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        k.host.beat = .milliseconds(10)
+        k.host.idleTimeout = .milliseconds(300)
+        k.host.end()
+        await k.host.activate()
+        await eventually { k.channel.state()?.phase == .idle }
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        k.keyboard.clock = { clock.now }
+        k.keyboard.handshakeTimeout = 1
+        k.keyboard.press()
+        let start = try #require(k.channel.command())
+        clock.now += 2
+        k.keyboard.refresh()
+        let cancel = try #require(k.channel.command())
+        #expect(cancel.action == .cancel && cancel.request == start.request && k.keyboard.status == .off)
+        k.host.handleCommand()
+        #expect(k.recorder.started == 0 && k.channel.state()?.phase == .idle && k.channel.state()?.command == cancel.id)
+        await k.host.activate()  // Voxt opened: woke
+        k.keyboard.refresh()
+        #expect(k.keyboard.status == .ready, "\(k.keyboard.status)")
+        k.keyboard.press()
+        let next = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        try await require { k.channel.state()?.listening == next }
+        k.keyboard.refresh()
+        #expect(k.keyboard.isRecording && k.recorder.started == 1)
+        k.keyboard.cancel()
+        k.host.handleCommand()
+    }
+
     /// Diagnostics name each step of a press after idle by its request, on both sides, so the next phone run shows the
     /// step it stopped at: the press with the age of the app's last beat, the app reading it, listening, the first audio,
     /// the cancel, a rebuilt keyboard giving a press up, and Voxt opened again.

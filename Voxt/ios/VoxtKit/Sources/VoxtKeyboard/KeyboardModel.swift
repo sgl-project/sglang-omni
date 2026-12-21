@@ -718,7 +718,17 @@ public final class KeyboardModel: ObservableObject {
         let starts = action == .start || action == .retry
         let request = starts ? UUID().uuidString : action == .discard ? nil : attached ?? working
         let command = DictationCommand(id: id, action: action, feature: feature, take: take, request: request, deadline: deadline)
-        guard (try? channel.send(command)) != nil else { return nil }
+        if action == .cancel {
+            guard let written = try? channel.cancel(command, start: started) else { return nil }
+            guard written else {
+                // another keyboard's newer command replaced this press's start before the app read it: nothing to cancel
+                eventStream?.append("cancel_skipped", id: id, ["request": request ?? NSNull()])
+                retire()
+                return nil
+            }
+        } else {
+            guard (try? channel.send(command)) != nil else { return nil }
+        }
         // D7/MEAS-01: a cancel or retry names the dictation it ends or starts, so a tool can tell a late or retried answer
         if action == .cancel || action == .retry { eventStream?.append(action == .cancel ? "cancelled" : "retry", id: id, ["for": working ?? NSNull(), "request": request ?? NSNull()]) }
         switch action {

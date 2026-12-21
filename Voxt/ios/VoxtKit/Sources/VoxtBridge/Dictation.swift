@@ -228,8 +228,32 @@ public final class DictationChannel: @unchecked Sendable {
     func notificationName(_ signal: Signal) -> String { "\(name).dictation.\(signal.rawValue)" }
 
     public func send(_ command: DictationCommand) throws {
-        try write(command, to: commandURL)
+        try withCommandLock { try write(command, to: commandURL) }
         post(.command)
+    }
+
+    /// Writes a cancel for the dictation whose start had id `start`, unless the app never read that start and another
+    /// dictation's newer command replaced it: the cancel would destroy that command, and the app never runs the
+    /// replaced start. False when it is not written.
+    public func cancel(_ command: DictationCommand, start: Int) throws -> Bool {
+        let written = try withCommandLock {
+            if let latest = self.command(), latest.request != command.request, (state()?.command ?? 0) < start { return false }
+            try write(command, to: commandURL)
+            return true
+        }
+        if written { post(.command) }
+        return written
+    }
+
+    /// Two keyboard processes (one rebuilt, or not yet gone) write the one command file: a cancel's check and its write
+    /// must not interleave with another keyboard's start. flock serializes them across processes.
+    private func withCommandLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fd = open(directory.appendingPathComponent("command.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(fd) }  // closing drops the lock
+        flock(fd, LOCK_EX)
+        return try body()
     }
 
     public func command() -> DictationCommand? {
