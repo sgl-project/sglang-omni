@@ -362,10 +362,12 @@ func TestMossDiarizeTokenLimit(t *testing.T) {
 // no speech, not a failed piece.
 func TestMossDiarizeTagsOnly(t *testing.T) {
 	text := "[0.00][S01][0.20][0.20][S02][0.30][0.30][S03][0.40][0.40][S04][0.50][0.50][S05][0.60][0.60][S06][0."
-	f := newFake(t, omnitest.Opts{Text: text, TokenLimit: true}, withServers(t, "moss_transcribe_diarize_server"))
-	res, err := f.asr(t, ASRMoss).Diarize(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm"})
-	if err != nil || res.Text != "" || len(res.Segments) != 0 {
-		t.Fatalf("tags-only answer: %+v, %v", res, err)
+	for _, limit := range []bool{true, false} { // the budget ended it, or the server's loop guard did
+		f := newFake(t, omnitest.Opts{Text: text, TokenLimit: limit}, withServers(t, "moss_transcribe_diarize_server"))
+		res, err := f.asr(t, ASRMoss).Diarize(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm"})
+		if err != nil || res.Text != "" || len(res.Segments) != 0 {
+			t.Fatalf("tags-only answer (cut at the budget: %v): %+v, %v", limit, res, err)
+		}
 	}
 }
 
