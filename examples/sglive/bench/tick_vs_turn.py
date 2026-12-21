@@ -51,6 +51,7 @@ PAGES = {
     ),
 }
 LABELS = ("tick policy, a decision every 0.2 s", "turn-based screenshot executor")
+DIVIDER, DIVIDER_COLOR = 6, "#222222"
 
 
 def turn_context() -> dict:
@@ -162,12 +163,17 @@ def side_by_side(tick: dict, turn: dict, out: Path) -> None:
     """Both recordings from their page's load, side by side under a header that names them."""
     width, height = PHONE_VIEWPORT
     header = out.with_name("header.png")
-    image = Image.new("RGB", (2 * width, 40), "white")
+    image = Image.new("RGB", (2 * width + DIVIDER, 40), "white")
     draw = ImageDraw.Draw(image)
+    draw.rectangle((width, 0, width + DIVIDER - 1, 40), fill=DIVIDER_COLOR)
     font = ImageFont.load_default(size=17)
     for i, label in enumerate(LABELS):
         draw.text(
-            (i * width + width / 2, 20), label, fill="black", font=font, anchor="mm"
+            (i * (width + DIVIDER) + width / 2, 20),
+            label,
+            fill="black",
+            font=font,
+            anchor="mm",
         )
     image.save(header)
     subprocess.run(
@@ -189,7 +195,8 @@ def side_by_side(tick: dict, turn: dict, out: Path) -> None:
             "-i",
             str(header),
             "-filter_complex",
-            "[0:v][1:v]hstack=inputs=2:shortest=1[v];[2:v][v]vstack=inputs=2:shortest=1",
+            f"[0:v]pad=iw+{DIVIDER}:ih:0:0:color={DIVIDER_COLOR}[l];"
+            "[l][1:v]hstack=inputs=2:shortest=1[v];[2:v][v]vstack=inputs=2:shortest=1",
             "-c:v",
             "libx264",
             "-pix_fmt",
