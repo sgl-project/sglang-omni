@@ -93,6 +93,30 @@ import Testing
         #expect(other.typed == ["B."] && k.input.typed.isEmpty)
     }
 
+    /// Keyboard A still waits for an earlier request (rebuilt with it pending) when keyboard B starts a take in another
+    /// app. A cancel naming A's old request stays harmless, but once A shows B's take its own Cancel ends it.
+    @Test func aKeyboardThatReattachesToAnotherKeyboardsTakeCancelsIt() async throws {
+        let k = await KeyboardAndHost()
+        let session = try #require(k.channel.state()?.session)
+        try k.channel.setPendingRequest(PendingRequest(request: "W", session: session, document: nil))
+        let a = testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in })
+        k.keyboard.press()
+        let startB = try #require(k.channel.command())
+        k.host.handleCommand()
+        try await require { k.channel.state()?.listening == startB.request }
+        try k.channel.send(DictationCommand(id: startB.id + 1, action: .cancel, request: "W"))  // A's old request
+        k.host.handleCommand()
+        #expect(k.session.state == .recording, "a cancel for a take nobody shows still does not end B's")
+        a.refresh()
+        #expect(a.stage == .listening)
+        a.cancel()
+        #expect(k.channel.command()?.request == startB.request)
+        k.host.handleCommand()
+        try await require { k.session.state != .recording }
+        a.refresh()
+        #expect(!a.isRecording)
+    }
+
     /// Stale-ready: the app missed its beats (busy, such as loading a model) but is there. The keyboard still offers
     /// the press, the app takes it once it is free, and nothing opens Voxt.
     @Test func aPressOnLateBeatsReachesABusyAppWithoutOpeningVoxt() async throws {

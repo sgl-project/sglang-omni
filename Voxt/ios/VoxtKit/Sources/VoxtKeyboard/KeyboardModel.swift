@@ -913,6 +913,9 @@ public final class KeyboardModel: ObservableObject {
             if startedAt == nil { startedAt = now }
             if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
             started = state.command
+            // The take shown is this keyboard's now: its Cancel and Stop name it, and its answer types here.
+            working = state.listening
+            workingSession = state.session
         }
         if stage != nil {
             let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
