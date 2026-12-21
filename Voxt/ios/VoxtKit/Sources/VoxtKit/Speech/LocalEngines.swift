@@ -172,12 +172,27 @@ public enum LocalEngines {
     /// H4: the strain that holds back the early clean-ups while recording and the auto-install, or nil. `saveEnergy`
     /// is the loader's switch (on by default); off, nothing is held back. The final clean-up always runs.
     public static func strain(saveEnergy: Bool = true) -> Strain? { saveEnergy ? deviceStrain() : nil }
-    nonisolated(unsafe) private static var heldStrain: Strain?
-    /// H4, set by the loader: the strain that held back the last auto-install of the 4B, so a recording without it
-    /// can say why. nil when no install was held.
+    /// H4, set by the loader: the strain that held back the last auto-install of the 4B, so the card and a recording
+    /// without it can say why (it is part of `readiness`). nil when no install was held.
     public static var installHeld: Strain? {
-        get { stateLock.withLock { heldStrain } }
-        set { stateLock.withLock { heldStrain = newValue } }
+        get { readiness.installHeld }
+        set { update { $0.installHeld = newValue } }
+    }
+    /// H4, the loader's hold: the install for `s` starts by itself once the thermal state or Low Power Mode changes and
+    /// the strain has passed. A download that ends on a screen left alone gets no other preload (phone run 12-20:
+    /// the 4B stayed not installed with every file downloaded).
+    public static func holdInstall(_ strain: Strain, for s: AppSettings.Speech) {
+        _ = strainWatch
+        stateLock.withLock { heldSpeech = s }
+        installHeld = strain
+    }
+    nonisolated(unsafe) private static var heldSpeech: AppSettings.Speech?
+    private static let strainWatch = [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange].map {
+        NotificationCenter.default.addObserver(forName: $0, object: nil, queue: nil) { _ in strainChanged() }
+    }
+    static func strainChanged() {
+        guard installHeld != nil, strain() == nil, let s = stateLock.withLock({ heldSpeech }) else { return }
+        preload(s, busy: true)  // the install only: its end loads the 4B
     }
 
     /// Set by the loader: forgets past load failures, so the next load tries at once instead of waiting out its backoff.
@@ -236,6 +251,8 @@ public struct LocalReadiness: Equatable, Sendable {
     public var cleanup: Model
     /// The user's choice of the 4B, apart from whether it can run.
     public var cleanupWanted: Bool
+    /// H4: the strain holding back the 4B's install (LocalEngines.installHeld).
+    public var installHeld: LocalEngines.Strain?
     /// Why newer model files on disk were refused while the models in use keep working (a bad or half-copied swap).
     public var refusedUpdate: String?
     /// The 4B was ready before with these files (set by `LocalEngines.update`), so loading it again is a warm reload.

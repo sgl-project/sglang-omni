@@ -257,12 +257,17 @@ public enum LocalInstall {
             guard !need.isEmpty else { return false }
             // H4: only the 4B waits for the strain to pass; without the ASR nothing works, so its install goes ahead
             if !need.contains(asr), let strain = LocalEngines.strain() {
-                if preparer.progress == nil { LocalEngines.installHeld = strain; CoreMLDecoder.trace?("import held: \(strain.rawValue)") }
+                if preparer.progress == nil { LocalEngines.holdInstall(strain, for: s); CoreMLDecoder.trace?("import held: \(strain.rawValue)") }
                 return false
             }
             let asrNeeded = need.contains(asr), cleanupNeeded = need.contains(where: cleanParts.contains)
             preparer.start({ progress in
-                try prepare(from: source, to: folder, only: Set(need), keepSource: source == downloaded, release: from) { done in
+                // installing from the start: hashing the first file takes seconds, and the card reads notInstalled as stalled
+                LocalEngines.update {
+                    if asrNeeded { $0.asr = .installing(nil) }
+                    if cleanupNeeded { $0.cleanup = .installing(nil) }
+                }
+                return try prepare(from: source, to: folder, only: Set(need), keepSource: source == downloaded, release: from) { done in
                     progress(done)
                     LocalEngines.update {
                         if asrNeeded { $0.asr = .installing(done) }

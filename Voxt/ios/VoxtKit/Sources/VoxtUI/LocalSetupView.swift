@@ -84,7 +84,7 @@ struct LocalSetup: Equatable {
         } else if readiness.asr == .notInstalled {
             out.lines = [L("Downloads are not available in this build.")]
         }
-        models(readiness, cleanup: speech.localCleanup, into: &out)
+        models(readiness, cleanup: speech.localCleanup, downloaded: download?.phase == .ready, into: &out)
         return out.lines.isEmpty && out.actions.isEmpty ? nil : out
     }
 
@@ -120,7 +120,8 @@ struct LocalSetup: Equatable {
     }
 
     /// The models once they are on the iPhone: preparing recognition, then the 4B; a failure says which and offers a retry.
-    private static func models(_ r: LocalReadiness, cleanup: Bool, into out: inout LocalSetup) {
+    /// `downloaded`: every part is downloaded, so a 4B still not installed waits for the strain to pass or is stalled.
+    private static func models(_ r: LocalReadiness, cleanup: Bool, downloaded: Bool, into out: inout LocalSetup) {
         if let stage = SpeechSettings.stage(r), stage.step < 4 {
             out.lines.append(L("Step %d of 4: %@", stage.step, stage.text))
             if out.fraction == nil { out.fraction = stage.fraction }
@@ -136,6 +137,15 @@ struct LocalSetup: Equatable {
         }
         if r.asr == .ready && r.cleanup != .ready && cleanup {
             out.lines.append(L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
+        }
+        if downloaded, cleanup, r.asr == .ready, r.cleanup == .notInstalled {
+            let why = switch r.installHeld {
+            case .lowPower?: L("The 4B cleanup installs once Low Power Mode is off.")
+            case .hot?: L("The 4B cleanup installs once the iPhone cools down.")
+            case nil: L("The 4B cleanup has not started installing.")
+            }
+            out.lines.append(why)
+            failed = true
         }
         if failed { out.actions.append(.retryModels) }
     }
