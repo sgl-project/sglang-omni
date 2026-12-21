@@ -275,6 +275,17 @@ class PutOperation(MooncakeOperation):
         self.transfer_id = transfer_id
         self.tensor_ref = tensor_ref
         self.on_completion_cb = on_completion_cb
+        self.notified = MooncakeRelay.notification_registry[transfer_id]
+        self.receiver_error: BaseException | None = None
+        self.can_release = True
+
+    def mark_receiver_done(self) -> None:
+        self.notified.set()
+
+    def mark_receiver_failed(self, exc: BaseException) -> None:
+        self.receiver_error = exc
+        self.can_release = self.notified.is_set() or not isinstance(exc, TimeoutError)
+        self.notified.set()
 
     async def wait_for_completion(self, timeout: float = 30.0) -> None:
         """
@@ -292,10 +303,14 @@ class PutOperation(MooncakeOperation):
             )
         finally:
             self.completed = True
-            if self.on_completion_cb:
+            if self.can_release and self.notified.is_set():
                 self.on_completion_cb()
             else:
                 pass
+        if self.receiver_error is not None:
+            raise self.receiver_error
+        else:
+            pass
 
 
 class GetOperation(MooncakeOperation):
