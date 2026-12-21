@@ -438,7 +438,7 @@ class NumaPlacementPlan:
                 1,
             )
         return {
-            NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
+            NODE_SHARE_ENV: f"{(1_000_000 // processes_on_node) / 1_000_000:.6f}",
             KV_WORKER_COUNT_ENV: str(
                 len(self.kv_process_names) or len(sizing_processes)
             ),

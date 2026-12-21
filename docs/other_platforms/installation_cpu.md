@@ -206,7 +206,7 @@ SGLang engine does not shrink it. For a worker you bind
 yourself, it is 1 / the most crowded node of the range SGLang binds its memory
 to (every node between the first and the last bound CPU), and that whole range
 counts as used when other workers are placed. The result is also capped by the
-node's free memory, since a strict bind fails past it. When a cgroup memory limit applies, the container is one pool that every
+worker's share of the node's free memory after the non-static reserve, so KV workers on the same node do not each claim the whole free pool. This cap also applies when a stage declares a `gpu_memory_fraction` (without a separate non-static reserve); workers starting sequentially may size conservatively. The cap is a snapshot, not an atomic reservation: external allocations or workers with overlapping multi-node bindings can still exhaust a node. When a cgroup memory limit applies, the container is one pool that every
 worker draws on: the limit × the static fraction, minus everything the container
 already holds (reclaimable inactive file cache excluded), divided among the KV workers (the processes with an SGLang engine).
 With nested limits, the smallest of these budgets over the cgroup and its limited ancestors applies.

@@ -902,6 +902,18 @@ def test_node_share_counts_only_the_kv_workers_on_the_node(nodes, monkeypatch) -
         )
 
 
+def test_node_share_does_not_round_up_with_six_workers() -> None:
+    planner = cpu_numa.NumaPlacementPlan()
+    planner.nodes_by_process_name = {f"worker{i}": [0] for i in range(6)}
+    planner.kv_process_names = set(planner.nodes_by_process_name)
+
+    share = float(
+        planner.memory_share_env("worker0", [0])[cpu_numa_memory.NODE_SHARE_ENV]
+    )
+
+    assert 0 < share * 6 <= 1
+
+
 def test_a_stage_gpu_its_own_env_map_overrides_is_left_free(monkeypatch) -> None:
     """--talker_ar.gpu 1 beneath a stage env map talker_ar=0 must not keep node 1 from the thinker."""
     topology = {0: "0-15", 1: "16-31"}
@@ -994,6 +1006,8 @@ def _numa_budget(
     *,
     node_free_gib: int,
     share: float,
+    node_total_gib: int = 250,
+    process_node_gib: int = 50,
     declared_fraction: float | None = None,
     peer_budget_gib: float | None = None,
     cgroup_gib: list[tuple[int, int]] | None = None,
@@ -1005,8 +1019,12 @@ def _numa_budget(
 ) -> float | None:
     gib = 1 << 30
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3] if bound else None)
-    monkeypatch.setattr(cpu_numa_memory, "bound_node_total_bytes", lambda _n: 250 * gib)
-    monkeypatch.setattr(cpu_numa_memory, "process_node_bytes", lambda _n: 50 * gib)
+    monkeypatch.setattr(
+        cpu_numa_memory, "bound_node_total_bytes", lambda _n: node_total_gib * gib
+    )
+    monkeypatch.setattr(
+        cpu_numa_memory, "process_node_bytes", lambda _n: process_node_gib * gib
+    )
     monkeypatch.setattr(
         cpu_numa_memory, "process_resident_bytes", lambda: resident_gib * gib
     )
@@ -1069,10 +1087,28 @@ def _numa_budget(
         ({"node_free_gib": 200, "share": 0.5}, 62.5),
         # Budget 250 * 0.9 - 50 = 175, but only 100 - 25 of the node is free.
         ({"node_free_gib": 100, "share": 1.0}, 75),
+        (
+            {"node_free_gib": 100, "share": 0.5, "peer_budget_gib": 60},
+            37.5,
+        ),
+        (
+            {
+                "node_total_gib": 100,
+                "node_free_gib": 40,
+                "process_node_gib": 10,
+                "share": 0.5,
+                "peer_budget_gib": 30,
+            },
+            15,
+        ),
         # A declared stage fraction replaces the share: 250 * 0.4 - 50.
         ({"node_free_gib": 200, "share": 1.0, "declared_fraction": 0.4}, 50),
         # Declared fraction: no slack off a 100 GiB free node.
         ({"node_free_gib": 100, "share": 1.0, "declared_fraction": 0.4}, 50),
+        (
+            {"node_free_gib": 80, "share": 0.5, "declared_fraction": 0.4},
+            40,
+        ),
         # Container: (200 * 0.9 - 80 GiB loaded) split between 2 workers.
         (
             {
@@ -1121,8 +1157,11 @@ def _numa_budget(
     ids=[
         "static_share",
         "free_cap",
+        "shared_free_cap_tp",
+        "shared_free_cap_review_example",
         "declared_fraction",
         "declared_fraction_no_slack",
+        "declared_fraction_shared_free_cap",
         "cgroup_remaining_per_worker",
         "cgroup_declared_headroom",
         "cgroup_declared_full_rss",

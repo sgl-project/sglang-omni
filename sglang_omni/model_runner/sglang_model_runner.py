@@ -434,8 +434,8 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         Total memory is that of the strictly bound nodes. The budget fraction is the stage's
         total_gpu_memory_fraction or, by default, the static memory fraction divided by the
         processes the launcher pinned to the node. The memory already used is what this process
-        holds on those nodes. The result is also capped by the nodes' free memory minus the
-        non-static slack, since a strict membind fails past it, and takes the minimum across
+        holds on those nodes. The result is also capped by this worker's share of the nodes'
+        free memory after the non-static slack, and takes the minimum across
         tensor-parallel ranks so they size the same pool. Returns None on every rank when any
         tensor-parallel rank is not bound to nodes.
         """
@@ -451,11 +451,11 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         def sized_bytes() -> int:
             nonlocal fraction, process_memory, node_free_bytes
             # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
+            node_share = cpu_numa_memory.node_memory_share()
             fraction = (
                 self.total_gpu_memory_fraction
                 if self.total_gpu_memory_fraction is not None
-                else cpu_numa_memory.node_memory_share()
-                * get_schedule().mem_fraction_static
+                else node_share * get_schedule().mem_fraction_static
             )
             process_memory = cpu_numa_memory.process_node_bytes(nodes)
             node_free_bytes = cpu_numa_memory.bound_node_free_bytes(nodes)
@@ -474,7 +474,8 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                     else int(total_memory * (1 - get_schedule().mem_fraction_static))
                 )
                 available_bytes = min(
-                    available_bytes, node_free_bytes - non_static_slack_bytes
+                    available_bytes,
+                    int((node_free_bytes - non_static_slack_bytes) * node_share),
                 )
                 if available_bytes <= 0:
                     raise RuntimeError(
