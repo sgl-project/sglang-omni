@@ -283,6 +283,7 @@ public final class KeyboardModel: ObservableObject {
            command.deadline != nil, channel?.state()?.listening != command.request {
             // A keyboard rebuilt while the app woke for its press: nobody shows that press any more.
             working = command.request
+            eventStream?.append("wake_end", id: command.id, ["request": command.request ?? NSNull(), "reason": "rebuilt"])
             send(.cancel)
         }
         refresh(checkLanguage: true)
@@ -435,8 +436,10 @@ public final class KeyboardModel: ObservableObject {
             // stall in its recorder start while it keeps beating.
             let deadline = now.addingTimeInterval(handshakeTimeout)
             guard let id = send(.start, deadline: deadline) else { return }
+            // alive_ms: how long the app's last beat still counts (negative: stale by that much)
             eventStream?.append("pressed", id: id, ["request": working ?? NSNull(),  // D7: id is the command id, not an answer's
-                                                    "from": state.isAlive(at: now) ? state.phase.rawValue : "late"])
+                                                    "from": state.isAlive(at: now) ? state.phase.rawValue : "late",
+                                                    "alive_ms": Int(state.aliveUntil.timeIntervalSince(now) * 1000)])
             insertion = nil
             recoveryText = nil
             saved = nil

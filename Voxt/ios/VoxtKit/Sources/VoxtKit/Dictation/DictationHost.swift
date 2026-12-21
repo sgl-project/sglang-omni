@@ -129,6 +129,7 @@ public final class DictationHost: ObservableObject {
     /// for commands. The app opening and the keyboard's link can ask
     /// together: they share one turning on.
     public func activate() async {
+        eventStream?.append("activate", id: state.command, ["phase": state.phase.rawValue])  // Voxt opened or back on screen
         guard !active else {
             if state.phase == .idle && pendingStart == nil { await wake() }
             return
@@ -530,6 +531,7 @@ public final class DictationHost: ObservableObject {
     private func sessionChanged(_ new: SessionState) {
         guard active else { return }
         state.listening = new == .recording ? work : nil
+        if new == .recording { eventStream?.append("listening", id: state.command, ["request": work ?? NSNull()]) }
         switch new {
         case .idle:
             state.phase = holding ? .ready : .idle  // a cancel at idle leaves the microphone let go: the next press wakes it
@@ -607,6 +609,10 @@ public final class DictationHost: ObservableObject {
     /// Passes the level on, ten times a second at most (and silence once).
     private func levelChanged(_ level: Float) {
         guard active, state.phase == .recording else { return }
+        if level > 0, firstLevelFor != work {  // the take's first audio reached the session
+            firstLevelFor = work
+            eventStream?.append("first_level", id: state.command, ["request": work ?? NSNull()])
+        }
         let time = Date()
         guard time.timeIntervalSince(lastLevel) >= 0.1 || (level == 0 && state.level != 0) else { return }
         lastLevel = time
@@ -698,5 +704,6 @@ public final class DictationHost: ObservableObject {
     public var eventStream: EventStream?
     private let launched = ProcessInfo.processInfo.systemUptime
     private var loggedPublish = 0
+    private var firstLevelFor: String?
     private var resultLocal: LocalOutcome?
 }

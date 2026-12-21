@@ -106,6 +106,46 @@ import Testing
         #expect(k.recorder.started == 1 && k.recorder.cancelled == 1 && k.session.state != .recording, "\(k.session.state)")
         #expect(k.channel.state()?.phase == .ready && k.channel.state()?.listening == nil)
     }
+
+    /// Diagnostics name each step of a press after idle by its request, on both sides, so the next phone run shows the
+    /// step it stopped at: the press with the age of the app's last beat, the app reading it, listening, the first audio,
+    /// the cancel, a rebuilt keyboard giving a press up, and Voxt opened again.
+    @Test func bothSidesLogEachStepOfAPressByItsRequest() async throws {
+        let k = await KeyboardAndHost(diagnostics: true)
+        defer { k.host.end() }
+        k.host.beat = .milliseconds(10)
+        k.host.idleTimeout = .milliseconds(30)
+        k.host.end()
+        await k.host.activate()
+        await waitUntil(seconds: 10) { k.channel.state()?.phase == .idle }
+        k.host.beat = .seconds(3600)
+        func events(_ process: String, _ e: String) -> [[String: Any]] {
+            let url = k.channel.directory.appendingPathComponent("events-\(process).jsonl")
+            return ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n")
+                .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }.filter { $0["e"] as? String == e }
+        }
+        k.keyboard.handshakeTimeout = 30
+        k.keyboard.press()
+        let request = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        await waitUntil(seconds: 10) { !events("app", "first_level").isEmpty }
+        k.keyboard.refresh()
+        k.keyboard.cancel()
+        k.host.handleCommand()
+        let pressed = try #require(events("keyboard", "pressed").last)
+        #expect(pressed["request"] as? String == request && pressed["from"] as? String == "idle" && (pressed["alive_ms"] as? Int ?? 0) > 0)
+        #expect(events("keyboard", "confirmed").last?["request"] as? String == request)
+        for e in ["work_started", "listening", "first_level", "cancel"] {
+            #expect(events("app", e).last?["request"] as? String == request, "\(e)")
+        }
+        #expect(events("app", "activate").count == 2)
+
+        k.keyboard.press()
+        let rebuiltPress = try #require(k.channel.command()?.request)
+        _ = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        let end = try #require(events("keyboard", "wake_end").last)
+        #expect(end["reason"] as? String == "rebuilt" && end["request"] as? String == rebuiltPress)
+    }
 }
 
 extension LocalEnginesTests {
