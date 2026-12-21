@@ -193,8 +193,8 @@ class ThinkerAdapter(ARSessionAdapter):
             # note (cuzmi): A stop ends the turn, and a task the model had not finished writing is no task.
             state.delegate_task_ids = None
             state.is_delegate_malformed = False
-            # Drop queued mid-session injections so a prompt queued before an interrupt is not spoken later.
-            state.backend_token_ids = []
+            # Drop queued mid-session injections so a prompt queued before an interrupt is not spoken later; delegate results in backend_token_ids survive stops.
+            state.injected_token_ids = []
             self.cut_reply(state, keep_through_unit_of(event))
         elif control_type(event) == TRUNCATE:
             state = self.states[session_identity]
@@ -221,7 +221,7 @@ class ThinkerAdapter(ARSessionAdapter):
                     ),
                     delegate_tokens.backend_end,
                 ]
-            self.queue_injected_tokens(state, token_ids)
+            self.queue_pending_tokens(state, token_ids, is_injection=False)
         elif control_type(event) == INJECT_TEXT:
             state = self.states[session_identity]
             payload = event.payload
@@ -229,8 +229,10 @@ class ThinkerAdapter(ARSessionAdapter):
                 role = payload.get("role", "system")
                 text = payload.get("text", "")
                 if isinstance(role, str) and isinstance(text, str):
-                    self.queue_injected_tokens(
-                        state, self.encode_injected_text(text, role=role)
+                    self.queue_pending_tokens(
+                        state,
+                        self.encode_injected_text(text, role=role),
+                        is_injection=True,
                     )
                 else:
                     pass
@@ -239,20 +241,27 @@ class ThinkerAdapter(ARSessionAdapter):
         else:
             pass
 
-    def queue_injected_tokens(
-        self, state: MiniCPMOThinkerSessionState, token_ids: list[int]
+    def queue_pending_tokens(
+        self,
+        state: MiniCPMOThinkerSessionState,
+        token_ids: list[int],
+        *,
+        is_injection: bool,
     ) -> None:
-        """Append injected tokens to the thinker's pending idle-unit queue."""
+        """Append delegate result or mid-session injected tokens to the pending idle-unit queue."""
         if not token_ids:
             return
         else:
             pass
-        if state.backend_token_ids:
+        if state.backend_token_ids or state.injected_token_ids:
             pass
         else:
             # note (cuzmi): Like a hold, a result's wait may follow units the detector never heard, so it starts the detector afresh.
             state.speech_detector.reset()
-        state.backend_token_ids += token_ids
+        if is_injection:
+            state.injected_token_ids += token_ids
+        else:
+            state.backend_token_ids += token_ids
 
     def encode_injected_text(self, text: str, *, role: str) -> list[int]:
         """Encode mid-session injected text with protocol tokens stripped.
@@ -367,7 +376,10 @@ class ThinkerAdapter(ARSessionAdapter):
         if (
             state.is_listen_held
             or is_reply_draining
-            or (state.is_turn_ended and state.backend_token_ids)
+            or (
+                state.is_turn_ended
+                and (state.backend_token_ids or state.injected_token_ids)
+            )
         ):
             pcm = (
                 chunk.payload["pcm"]
@@ -410,15 +422,16 @@ class ThinkerAdapter(ARSessionAdapter):
             and not hears_user
         ):
             # note (cuzmi): A result waits for a unit in which no one speaks and the model is free to answer it; otherwise the answer talks over the user or over the reply still playing, or a forced listen right after it reads as the model passing it over.
-            backend_token_ids = state.backend_token_ids
+            pending_token_ids = [*state.backend_token_ids, *state.injected_token_ids]
             state.backend_token_ids = []
+            state.injected_token_ids = []
         else:
-            backend_token_ids = []
-        own_token_ids = [*plan["token_ids"], *backend_token_ids]
+            pending_token_ids = []
+        own_token_ids = [*plan["token_ids"], *pending_token_ids]
         if is_listen_forced:
             # note (bianyutong): A forced listen ends the unit at its first token, so no draft can be accepted.
             draft_token_ids = []
-        elif backend_token_ids:
+        elif pending_token_ids:
             # note (bianyutong): The draft read the silence unit alone, so a unit that reads a result does not verify it.
             draft_token_ids = []
         else:
@@ -478,7 +491,10 @@ class ThinkerAdapter(ARSessionAdapter):
             or state.is_listen_held
             or state.force_listen_counter < sampling.force_listen_count
             or state.kept_token_count is not None
-            or (state.is_turn_ended and bool(state.backend_token_ids))
+            or (
+                state.is_turn_ended
+                and bool(state.backend_token_ids or state.injected_token_ids)
+            )
         ):
             return None
         else:
