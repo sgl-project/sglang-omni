@@ -47,6 +47,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
             )
 
+    async def test_router_call_outranks_executor_steps(self) -> None:
+        """Under load the router waited behind every queued screenshot step on the shared server."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            message = {"content": None, "tool_calls": []}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        transport = httpx.MockTransport(respond)
+        async with httpx.AsyncClient(transport=transport) as client:
+            await route_request(
+                client, "https://example.org/v1", "test", "hi", [], "", ""
+            )
+        self.assertGreater(bodies[0].get("priority", 0), 0)
+
     async def test_chat_credentials_stay_on_chat_requests(self) -> None:
         """The router shares its HTTP client with ASR. Only the chat requests use the executor key."""
         function = {"name": "ignore", "arguments": "{}"}
