@@ -683,6 +683,45 @@ curl -s -X POST http://localhost:8000/v1/audio/speech \
 
 **Expected result:** Play `out.wav` to hear the input in the reference voice.
 
+### Index-Echo S2ST (speech-to-speech translation, single XPU)
+
+Index-Echo S2ST needs the `[fun-cosyvoice3]` and `[index-echo-s2st]` extras and the CosyVoice sources from the Fun-CosyVoice3 section above. `pyopenjtalk==0.4.1` has no wheel, so pip builds it with CMake and a C++ compiler. The helper builds without isolation, so install Cython first. `Index-Echo-S2ST-2B` serves on the [cookbook](../cookbook/index_translate.md#dubbing) defaults with all four stages on one card, which holds 6.8 GiB idle and 13.2 GiB under eight concurrent dubs, measured on Arc Pro B60. The translator and the speech generator capture their decode graphs as on CUDA, the speech generator prefills eagerly, and the audio tower attends over each recording with PyTorch SDPA. The speech generator serves without the Fun-CosyVoice3 draft, and the vocoder without the Flow prefix cache, because both are NVIDIA-only defaults.
+
+```bash
+pip install cython
+scripts/xpu/install_xpu.sh --extras fun-cosyvoice3,index-echo-s2st
+export PYTHONPATH="${COSYVOICE_PATH}:${COSYVOICE_PATH}/third_party/Matcha-TTS:$PYTHONPATH"
+```
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path IndexTeam/Index-Echo-S2ST-2B --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```python
+import base64, json, urllib.request
+
+audio = base64.b64encode(open("Voxt/testdata/eval/zh-plain-1.wav", "rb").read()).decode()
+body = {
+    "model": "IndexTeam/Index-Echo-S2ST-2B",
+    "modalities": ["text", "audio"],
+    "audio": {"format": "wav"},
+    "stage_params": {"translate": {"target_language": "en"}},
+    "messages": [{"role": "user", "content": [
+        {"type": "input_audio", "input_audio": {"format": "wav", "data": audio}}]}],
+}
+request = urllib.request.Request("http://localhost:8000/v1/chat/completions",
+                                 json.dumps(body).encode(), {"Content-Type": "application/json"})
+message = json.load(urllib.request.urlopen(request))["choices"][0]["message"]
+print(message["content"])
+open("dub.wav", "wb").write(base64.b64decode(message["audio"]["data"]))
+```
+
+**Expected result:** The script prints `The weather is great today. Let's go for a walk in the park this afternoon, and have dinner together in the evening.`, and `dub.wav` is a 24 kHz mono WAV of about 7 seconds that speaks it.
+
 ### dots.tts (text-to-speech, single XPU)
 
 The XPU installation includes `dots.tts==0.2.1`.
@@ -1663,9 +1702,9 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
 > Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
