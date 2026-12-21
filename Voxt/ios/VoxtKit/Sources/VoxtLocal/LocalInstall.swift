@@ -389,8 +389,12 @@ public enum LocalInstall {
                     return (nil, true)
                 }
                 cleanup = .out
-                cleanupFailure = (now(), max(cleanupFailure?.count ?? 0, 1) + 1)
-                LocalEngines.update { $0.cleanup = .released(.memory) }  // installed, only unloaded: not "missing"
+                let failure = (at: now(), count: max(cleanupFailure?.count ?? 0, 1) + 1)
+                cleanupFailure = failure
+                LocalEngines.update {  // installed, only unloaded: not "missing"
+                    $0.cleanup = .released(.memory)
+                    $0.cleanupRetryAt = Cache.retryAt(failure.at, failure.count)
+                }
                 return (l.models, false)
             }
             CoreMLDecoder.trace?("let go of \(models != nil ? "the 4B" : all ? "every model" : "nothing"): low memory")

@@ -47,6 +47,7 @@ public enum LocalEngines {
             var next = current
             change(&next)
             if next.cleanup == .ready { next.cleanupWasReady = true }
+            if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
             if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
             guard next != current else { return (nil, []) }
@@ -279,6 +280,8 @@ public struct LocalReadiness: Equatable, Sendable {
     public var installHeld: LocalEngines.Strain?
     /// Why newer model files on disk were refused while the models in use keep working (a bad or half-copied swap).
     public var refusedUpdate: String?
+    /// When a 4B let go for low memory may load again (the loader's backoff); nil once it is not let go for memory.
+    public var cleanupRetryAt: Date?
     /// The 4B was ready before with these files (set by `LocalEngines.update`), so loading it again is a warm reload.
     public var cleanupWasReady = false
     /// P0 LOAD: the 4B is loading back after a release. A take that chose it waits up to `LocalEngines.restoreWait`

@@ -150,6 +150,44 @@ extension LocalEnginesTests {
         #expect(loader.loads.count == 1)
     }
 
+    /// The ASR ready and the 4B let go for low memory, the keyboard appears once inside the 4B's backoff and stays: the
+    /// 4B comes back when the backoff ends, with no press or other appearance, and never before. A remote engine chosen
+    /// meanwhile restores nothing.
+    @MainActor @Test func anAppearanceInsideThe4BBackoffRestoresItWhenTheBackoffEnds() async throws {
+        final class Count: @unchecked Sendable { let lock = NSLock(); var early = 0, loads = 0 }
+        let count = Count()
+        LocalEngines.factory = { s in  // the loader's backoff: the 4B loads only after its retry time
+            let r = LocalEngines.readiness
+            if s.localCleanup && r.cleanup != .ready {
+                if r.cleanup == .released(.memory), let at = r.cleanupRetryAt, at > Date() {
+                    count.lock.withLock { count.early += 1 }
+                } else {
+                    count.lock.withLock { count.loads += 1 }
+                    LocalEngines.update { $0.cleanup = .ready }
+                }
+            }
+            return LocalEngines.Loaded(speech: NamedSpeech(name: "heard"), cleanup: nil)
+        }
+        LocalEngines.prepare = nil
+        defer { LocalEngines.factory = nil; resetModels() }
+        func letGo() { LocalEngines.update { $0.asr = .ready; $0.cleanup = .released(.memory); $0.cleanupRetryAt = Date() + 0.3 } }
+        letGo()
+        let snapshot = SettingsSnapshot(settings(.local))
+        let k = await KeyboardAndHost(settings: { snapshot.current }, diagnostics: true)
+        defer { k.host.end() }
+        appear(k)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(LocalEngines.readiness.cleanup == .released(.memory) && count.lock.withLock { count.loads } == 0)
+        await waitUntil(seconds: 3) { LocalEngines.readiness.cleanup == .ready }
+        #expect(LocalEngines.readiness.cleanup == .ready && count.lock.withLock { count.loads } == 1, "restored once the backoff ended")
+
+        letGo()
+        appear(k)
+        snapshot.current = settings(.remote)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(LocalEngines.readiness.cleanup == .released(.memory) && count.lock.withLock { count.loads } == 1, "remote chosen: nothing")
+    }
+
     /// A remote choice restores nothing; recognition only restores the ASR and never the 4B.
     @MainActor @Test func aRemoteOrRecognitionOnlyChoiceRestoresNo4B() async throws {
         let loader = GatedLoader()

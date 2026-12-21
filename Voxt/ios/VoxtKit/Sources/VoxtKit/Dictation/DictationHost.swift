@@ -263,6 +263,8 @@ public final class DictationHost: ObservableObject {
     /// Ends the session; `problem`, when given, is the message the keyboard shows for why it went off.
     private func end(because problem: SessionProblem?) {
         activationGeneration &+= 1
+        pendingRestore?.cancel()
+        pendingRestore = nil
         turningOn?.cancel()
         turningOn = nil
         pendingStart?.cancel()
@@ -448,7 +450,9 @@ public final class DictationHost: ObservableObject {
     /// P0: the keyboard came on screen. With the local engine chosen and a model let go (or not loaded yet), the
     /// foreground's preload brings it back now: the ASR first, then the 4B by the loader's memory and backoff rules, so
     /// the press that follows records at once and overlaps the load. Models ready or a load in flight start nothing.
-    private func keyboardAppeared(_ at: Date) {
+    private func keyboardAppeared(_ at: Date, retry: Bool = false) {
+        pendingRestore?.cancel()
+        pendingRestore = nil
         let r = LocalEngines.readiness, s = session.settings().speech
         let missing = r.asr != .ready || s.localCleanup && r.cleanup != .ready
         var restore = !LocalEngines.available || s.engine != .local || !missing ? "none"
@@ -456,6 +460,7 @@ public final class DictationHost: ObservableObject {
         // what the keyboard found: models let go (asr/cleanup), the microphone let go after idling (mic), both or neither
         var fields: [String: Any] = ["asr": r.asr.logKey, "cleanup": r.cleanup.logKey, "mic": holding ? "held" : "idle",
                                      "ms": Int(Date().timeIntervalSince(at) * 1000)]
+        if retry { fields["retry"] = true }  // asked again when the 4B's memory backoff ended
         let busy = isBusy || LocalEngines.dictating?() == true
         if restore == "asked" && LocalEngines.asrReleasedForMemoryLately {
             restore = "skipped"  // let go for low memory just now: the press loads it, if one comes
@@ -481,6 +486,9 @@ public final class DictationHost: ObservableObject {
     /// P0: a keyboard appearance whose preload has not shown yet whether it loads anything: the readiness before it,
     /// when it was asked and its `kb_appear` fields. The loader may start nothing (a backoff, an install, a damaged 4B).
     private var appearing: (before: LocalReadiness, at: TimeInterval, fields: [String: Any])?
+    /// P0: the one restore an appearance left for when the 4B's memory backoff ends; a new appearance or the end of
+    /// the session cancels it.
+    private var pendingRestore: Task<Void, Never>?
 
     /// Logs `kb_appear` once the preload shows a model loading or back (started), or ends with none (skipped, with
     /// what the missing models say).
@@ -495,6 +503,15 @@ public final class DictationHost: ObservableObject {
             restoreAskedAt = a.at
         } else {
             a.fields["why"] = [("asr", now.asr), ("cleanup", now.cleanup)].filter { $0.1 != .ready }.map { "\($0.0) \($0.1.logKey)" }.joined(separator: ", ")
+            if now.cleanup == .released(.memory), let retry = now.cleanupRetryAt, retry > Date() {
+                // the 4B waits out its memory backoff; the keyboard may stay on screen with no other trigger, so ask
+                // once more when the backoff ends (that appearance rechecks the engine, the choice and a take)
+                pendingRestore = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(retry.timeIntervalSinceNow))
+                    guard !Task.isCancelled, let self, self.active else { return }
+                    self.keyboardAppeared(Date(), retry: true)
+                }
+            }
         }
         eventStream?.append("kb_appear", id: state.command, a.fields)
     }
