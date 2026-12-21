@@ -426,3 +426,93 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     assert gateway.samples["context_characters"] == [
         len("\n".join(gateway.memory.lines()[:-1]))
     ]
+
+
+@pytest.mark.parametrize("actions", [15, 16, 24, 52])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_route_a_correction_while_actions_fill_the_window(
+    monkeypatch: pytest.MonkeyPatch, actions: int, enabled: bool
+) -> None:
+    instruction = "Find the article and read the first paragraph"
+    route = AsyncMock(side_effect=[{"action": "look"}, {"action": "ignore"}])
+    monkeypatch.setattr(server, "route_request", route)
+    monkeypatch.setattr(server, "ROUTER_ACTIVE_INSTRUCTION", enabled)
+
+    async def run() -> list[str]:
+        gateway = Gateway()
+        gateway.tabs = Tabs([Mock()])
+        monkeypatch.setattr(gateway, "broadcast", AsyncMock())
+        ready = asyncio.Event()
+
+        async def execute(task: str) -> None:
+            for step in range(actions):
+                gateway.memory.record(EventKind.ACTION, f"click {step} 0 Next")
+            ready.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(Executor, "run", AsyncMock(side_effect=execute))
+        try:
+            gateway.start_text(instruction, 0)
+            await asyncio.wait_for(ready.wait(), 2)
+            original = gateway.memory.lines()
+            gateway.start_text("Instead, the second paragraph", 0)
+            await gateway.pending
+            assert gateway.memory.lines() == original
+            return route.await_args.args[4]
+        finally:
+            await gateway.stop("test")
+            await gateway.http.aclose()
+
+    expected = [f"  you: click {step} 0 Next" for step in range(actions)]
+    if enabled or actions < 16:
+        expected = [f'User: "{instruction}"', *expected[-15:]]
+    assert asyncio.run(run()) == expected[-16:]
+
+
+def test_active_instruction_never_revives_evicted_or_unrelated_text() -> None:
+    instruction = "private " * 100
+    clicks = [(EventKind.ACTION, "click Next")] * 20
+    memory = replay(
+        [(EventKind.INSTRUCTION, instruction), *clicks], budget_characters=300
+    )
+    assert memory.recent_lines(active_instruction=instruction) == memory.recent_lines()
+    memory.reset()
+    assert memory.recent_lines(active_instruction=instruction) == []
+    for kind in (EventKind.INSTRUCTION, EventKind.DICTATION):
+        memory = replay([(kind, instruction), *clicks])
+        assert memory.recent_lines(active_instruction="other") == memory.recent_lines()
+        if kind is EventKind.DICTATION:
+            assert (
+                memory.recent_lines(active_instruction=instruction)
+                == memory.recent_lines()
+            )
+
+
+def test_router_keeps_the_only_action_and_terminal_events() -> None:
+    history = [(EventKind.INSTRUCTION, "open notes"), (EventKind.ACTION, "click Notes")]
+    memory = replay(history, recent_events=1)
+    assert memory.recent_lines(active_instruction="open notes") == [
+        "  you: click Notes"
+    ]
+    for kind in (EventKind.RESULT, EventKind.INTERRUPTION):
+        memory = replay([*history, (kind, "end")], recent_events=2)
+        assert (
+            memory.recent_lines(active_instruction="open notes")
+            == memory.recent_lines()
+        )
+
+
+def test_router_keeps_all_remaining_actions_when_the_budget_folded_the_request() -> (
+    None
+):
+    history = [
+        (EventKind.INSTRUCTION, "edit list"),
+        *((EventKind.ACTION, f"click {step} Next") for step in range(5)),
+    ]
+    memory = replay(history, budget_characters=75)
+    actions = memory.recent_lines()
+    assert actions == raw_lines(history[-2:])
+    assert memory.recent_lines(active_instruction="edit list") == [
+        'User: "edit list"',
+        *actions,
+    ]
