@@ -11,8 +11,9 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from gateway import executor, server
+from gateway import executor, listen_ahead, server
 from gateway.executor import Executor, Tabs
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 PAGE = """<input id=name placeholder=Name style="position:absolute;left:100px;top:100px;width:300px">
@@ -522,3 +523,106 @@ def test_partials_come_every_second_by_default() -> None:
         text=True,
     )
     assert result.stdout.strip() == "1.0", result.stderr
+
+
+@pytest.mark.parametrize(
+    "said,final",
+    [
+        ("Focus the name", "Focus the name after you send it"),
+        ("Focus the name after", "Focus the name after you send it"),
+        ("Focus the name", "Focus the name if it is empty"),
+        ("点一下名字框", "点一下名字框之前告诉我"),
+    ],
+)
+def test_condition_in_the_rest_of_the_sentence_asks_the_verifier(
+    said: str, final: str
+) -> None:
+    state: dict = {}
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        state["line"] = f"click {x} {y} Name"
+        await session.draft(said[:-1])
+        await session.draft(said)
+        session.verdict = "no"
+        await session.say_final(final)
+        assert session.calls["verify"] == 1
+        assert not any(event.get("from_draft") for event in session.of("action"))
+
+    run(check, lambda text: state["line"])
+
+
+def test_draft_is_dropped_when_its_row_moved() -> None:
+    state: dict = {}
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            "<ul id=list>"
+            + "".join(
+                f"<li style='height:40px'><input type=checkbox id=''>{name}</li>"
+                for name in ("Call mom", "Get milk", "Pay rent")
+            )
+            + "</ul>"
+        )
+        x, y = await session.grid("li:nth-child(2) input")
+        state["line"] = f"click {x} {y} Get milk"
+        await session.draft("tick get milk")
+        await session.page.evaluate(
+            "() => { const row = document.querySelector('li').cloneNode(true);"
+            "row.lastChild.data = 'New row'; document.querySelector('ul').prepend(row); }"
+        )
+        with patch.object(listen_ahead, "looks_same", lambda *shots: True):
+            await session.say_final("tick get milk")
+        assert [event["why"] for event in session.of("draft_check")] == [
+            "target changed"
+        ]
+
+    run(check, lambda text: state["line"])
+
+
+def test_unreadable_page_leaves_the_request_to_the_executor() -> None:
+    state: dict = {}
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        state["line"] = f"click {x} {y} Name"
+        await session.draft("fill the name")
+
+        async def navigating(self, executor, action):
+            raise PlaywrightError("Execution context was destroyed")
+
+        with patch.object(listen_ahead.ListenAhead, "read_page", navigating):
+            await session.say_final("fill the name")
+        assert not session.of("error")
+        assert await session.clicks() == ["name"]
+        assert not session.of("action")[0].get("from_draft")
+
+    run(check, lambda text: "done ok" if "Already" in text else state["line"])
+
+
+def test_first_step_after_a_draft_click_waits_for_the_page() -> None:
+    state: dict = {"steps": []}
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        state["line"] = f"click {x} {y} Name"
+        await session.draft("fill the name")
+        await session.page.evaluate(
+            "() => document.addEventListener('click', () => { window.clicked = performance.now(); })"
+        )
+        screenshot = Executor.screenshot
+
+        async def timed(self):
+            state["steps"].append(
+                await self.page.evaluate("performance.now() - window.clicked")
+            )
+            return await screenshot(self)
+
+        with patch.object(executor, "SETTLE_S", 0.4):
+            with patch.object(Executor, "screenshot", timed):
+                await session.say_final("fill the name")
+        # NaN before the click: only the screenshots taken after it are timed.
+        after = [ms for ms in state["steps"] if ms is not None and ms == ms]
+        assert after and after[0] >= 380
+
+    run(check, lambda text: "done ok" if "Already" in text else state["line"])

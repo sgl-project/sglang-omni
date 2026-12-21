@@ -38,9 +38,11 @@ MIN_PARTIAL_CHARS = 4
 STABLE_DRAFTS = 2
 # Only these are performed from a draft: the next step undoes each of them (refocus, retype, rescroll).
 SAFE_KINDS = ("click", "type", "select", "scroll")
-# Words that revise or cancel what was said before them; a continuation that adds one goes to the verifier.
+# Words that revise, cancel or put a condition on the action; a sentence with one goes to the verifier.
 REVISION = re.compile(
-    r"不对|不是|算了|等等|等一下|先|改成|改为|取消|不要|别|停|actually|instead|no\b|not\b|cancel|wait|first|never ?mind|stop",
+    r"不对|不是|而是|说错|算了|等等|等一下|先|改成|改为|取消|不要|别|停|之前|之后|以前|以后|如果|除非|要是|[?？]"
+    r"|actually|instead|no\b|not\b|cancel|wait|first|never ?mind|stop"
+    r"|\b(?:after|before|once|until|unless|if|when|sorry|rather|i mean|i meant|don['’]?t)\b",
     re.IGNORECASE,
 )
 VERIFY_PROMPT = (
@@ -51,7 +53,8 @@ VERIFY_PROMPT = (
     "else first, or is not a request at all. Reply with one word: yes or no."
 )
 # What a draft depends on, read from the live page: the address, the control at the point (tag, id and label), the
-# focused control, whether the control submits a form (any method), and whether the focus takes typed text.
+# focused control, whether the control submits a form (any method), whether the focus takes typed text, and the text of
+# the row around the control, which tells one unlabelled checkbox from the next.
 PAGE_JS = (
     "([x,y,point])=>{const d=e=>e?e.tagName+'#'+(e.id||'')+':'+(e.innerText||e.value||e.getAttribute('aria-label')"
     "||e.name||'').slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
@@ -60,7 +63,9 @@ PAGE_JS = (
     "const submits=!!p&&!!p.form&&p.matches('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]');"
     "const a=document.activeElement;const typing=!!a&&(a.isContentEditable||a.matches('textarea,input')&&"
     "!a.matches('input[type=submit],input[type=button],input[type=reset],input[type=image],input[type=checkbox],input[type=radio]'));"
-    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing}}"
+    "const r=c&&(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement);"
+    "const row=r?(r.innerText||'').slice(0,200):'';"
+    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row}}"
 )
 
 
@@ -80,6 +85,7 @@ class Draft:
     action: dict | None = None
     line: str = ""
     elem: str = ""
+    row: str = ""
     url: str = ""
     focus: str = ""
     ms: float = 0.0
@@ -199,9 +205,10 @@ class ListenAhead:
                 await planner.snap(draft.action)
             if draft.action:
                 state = await self.read_page(planner, draft.action)
-                draft.url, draft.elem, draft.focus = (
+                draft.url, draft.elem, draft.row, draft.focus = (
                     state["url"],
                     state["elem"],
+                    state["row"],
                     state["focus"],
                 )
             draft.done = True
@@ -273,7 +280,7 @@ class ListenAhead:
             action["action"] != "type"
             and self.agreeing(draft) >= 2
             and norm(text).startswith(norm(draft.text))
-            and len(REVISION.findall(text)) == len(REVISION.findall(draft.text))
+            and not REVISION.search(text)
         ):
             return True, "continuation"
         body = {
@@ -312,10 +319,13 @@ class ListenAhead:
         # The executor's own check; whatever it would ask about is never performed from a draft.
         if await executor.is_risky(dict(action)):
             return "risky target"
-        state = await self.read_page(executor, action)
+        try:
+            state = await self.read_page(executor, action)
+        except PlaywrightError:
+            return "page changed"
         if state["url"] != draft.url:
             return "page changed"
-        if state["elem"] != draft.elem:
+        if state["elem"] != draft.elem or state["row"] != draft.row:
             return "target changed"
         if state["submits"] or RISKY.search(state["elem"]):
             return "submits or risky"
@@ -377,6 +387,10 @@ class ListenAhead:
                 "from_draft": True,
             }
         )
+        if action["action"] == "click":
+            # Note (Jiaxin Deng): the executor's first step does not know about this click, so it would look at the
+            # screen from before it and could click again.
+            await executor.settle("", [], None, None)
         return f"\n(Already done for this request: {draft.line}. Carry on from the screenshot.)"
 
     async def route(self, text: str, routing) -> tuple[Draft | None, dict]:
