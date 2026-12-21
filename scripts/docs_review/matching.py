@@ -147,8 +147,8 @@ MatchOutcome = Literal[
     "caught", "repeat", "neutral", "false_positive", "undecided", "ignored"
 ]
 MatchBasis = Literal["lines", "wording", "person", "none"]
-# Why a person has to look: the finding may report more than one label, shares only the lines of a label, or describes a missed defect from other lines.
-Ambiguity = Literal["several_labels", "lines_only", "wording_only"]
+# Why a person has to look: the finding may report more than one label, shares only the lines of a label, describes a missed defect from other lines, or a person's decision names a label that is no longer a defect or nit of the case.
+Ambiguity = Literal["several_labels", "lines_only", "wording_only", "stale_decision"]
 NO_LABEL = "none"
 # note (onedaydayy): chosen on the dev split of v1.2 only. Below it nearly every pair that merely shared lines was found; raising it sends more clear matches to a person, lowering it credits unrelated findings.
 MINIMUM_WORDING_OVERLAP = 0.30
@@ -194,12 +194,28 @@ class MatchRecord(BaseModel):
     defect_id: str | None = None
     ambiguity: Ambiguity | None = None
     candidates: list[MatchCandidate] = Field(default_factory=list)
+    # A person's decision that names a label the case no longer scores, and why; the finding is asked again.
+    stale_decision: str | None = None
+    stale_reason: str | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_staleness(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        """Records without a stale decision serialize as they did before."""
+        data: dict[str, object] = handler(self)
+        for name in ("stale_decision", "stale_reason"):
+            if data.get(name) is None:
+                data.pop(name, None)
+            else:
+                pass
+        return data
 
 
 class MatchQuestion(BaseModel):
     """One finding the rules cannot place, for a person to decide.
 
-    decision is the id of the label the finding reports, or none when it reports none of them; blank means not decided yet.
+    decision is the id of the label the finding reports, or none when it reports none of them; blank means not decided yet. stale_decision is an earlier decision that names a label the case no longer scores, with stale_reason saying what became of it.
     """
 
     sample_id: str
@@ -216,6 +232,21 @@ class MatchQuestion(BaseModel):
     decision: str = ""
     decided_by: str = ""
     note: str = ""
+    stale_decision: str = ""
+    stale_reason: str = ""
+
+    @model_serializer(mode="wrap")
+    def omit_unset_staleness(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        """Questions without a stale decision serialize as they did before."""
+        data: dict[str, object] = handler(self)
+        for name in ("stale_decision", "stale_reason"):
+            if not data.get(name):
+                data.pop(name, None)
+            else:
+                pass
+        return data
 
 
 @dataclass(kw_only=True)
@@ -352,8 +383,12 @@ def match_by_evidence(
     """evidence-v2: a finding can report a label when it is on one of its anchors and describes the same problem.
 
     Those pairs go through a maximum one-to-one matching. A finding that fits several defects, or that only shares the lines or only the wording of a label, is undecided until a person places it. decisions maps a finding id to a label id or none, and overrides the rule.
+
+    A decision that names a label the case no longer scores (deleted, or now skip) is stale: the finding is undecided again, earns no credit and is not matched to another label by the rule, and its record keeps the old decision and the reason, so that a person decides it again.
     """
     decided = decisions or {}
+    kind_of_any_label = {label.defect_id: label.kind for label in labels}
+    stale_by_finding: dict[str, tuple[str, str]] = {}
     scored = sorted(
         (label for label in labels if label.kind in ("defect", "nit")),
         key=lambda label: label.defect_id,
@@ -402,9 +437,12 @@ def match_by_evidence(
         elif decision in kind_by_id:
             same_problem = {decision: 2.0}
         else:
-            raise ValueError(
-                f"finding {finding_id}: {decision} is not a defect or nit of this case"
-            )
+            if decision in kind_of_any_label:
+                reason = f"label {decision} is now {kind_of_any_label[decision]}"
+            else:
+                reason = f"label {decision} is not in the case"
+            stale_by_finding[finding_id] = (decision, reason)
+            same_problem = {}
         defect_weights = {
             defect_id: weight
             for defect_id, weight in same_problem.items()
@@ -441,7 +479,10 @@ def match_by_evidence(
     for finding in open_findings:
         finding_id = finding_key(finding)
         candidates = candidates_by_finding[finding_id]
-        basis: MatchBasis = "person" if finding_id in decided else "wording"
+        is_stale = finding_id in stale_by_finding
+        basis: MatchBasis = (
+            "person" if finding_id in decided and not is_stale else "wording"
+        )
         missed_candidates = {
             c.defect_id: c.wording_overlap
             for c in candidates
@@ -455,9 +496,15 @@ def match_by_evidence(
             )
         )
         defect_id: str | None = None
-        if finding_id in defect_by_finding:
+        if is_stale:
+            outcome: MatchOutcome = "undecided"
+            basis = "none"
+            result.extra.append(finding)
+            result.undecided.append(finding)
+            missed_by_finding[finding_id] = missed_candidates
+        elif finding_id in defect_by_finding:
             defect_id = defect_by_finding[finding_id]
-            outcome: MatchOutcome = "caught"
+            outcome = "caught"
             if any(c.defect_id == defect_id and c.rule_agrees for c in candidates):
                 result.rule_agreed.append(defect_id)
             else:
@@ -485,7 +532,12 @@ def match_by_evidence(
         records[finding_id] = match_record(
             finding, outcome, basis, defect_id, candidates
         )
-        if outcome == "undecided":
+        if is_stale:
+            stale_decision, stale_reason = stale_by_finding[finding_id]
+            records[finding_id].ambiguity = "stale_decision"
+            records[finding_id].stale_decision = stale_decision
+            records[finding_id].stale_reason = stale_reason
+        elif outcome == "undecided":
             if any(
                 c.on_label_lines and c.wording_overlap >= MINIMUM_WORDING_OVERLAP
                 for c in candidates

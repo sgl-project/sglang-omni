@@ -310,12 +310,34 @@ def test_a_person_decides_an_undecided_finding(
     assert match.records[0].basis == "person"
 
 
-def test_a_decision_must_name_a_label_of_the_case() -> None:
+@pytest.mark.parametrize(
+    ("labels", "reason"),
+    [
+        ([label("port", PORT_NOTE, 5)], "label gone is not in the case"),
+        (
+            [label("port", PORT_NOTE, 5), label("gone", PORT_NOTE, 5, kind="skip")],
+            "label gone is now skip",
+        ),
+    ],
+    ids=["deleted or mistyped", "now skip"],
+)
+def test_a_decision_naming_a_label_the_case_no_longer_scores_is_asked_again(
+    labels: list[ReplayDefect], reason: str
+) -> None:
     finding = report(PLACEMENT_CLAIM, 5)
-    with pytest.raises(ValueError, match="not a defect or nit of this case"):
-        match_by_evidence(
-            [label("port", PORT_NOTE, 5)], [finding], [], {finding_key(finding): "gone"}
-        )
+
+    match = match_by_evidence(labels, [finding], [], {finding_key(finding): "gone"})
+
+    # Not credited, not matched to the port label by the rule, and asked again.
+    assert match.matched == []
+    assert match.undecided == [finding] and match.extra == [finding]
+    record = match.records[0]
+    assert (record.outcome, record.basis, record.ambiguity) == (
+        "undecided",
+        "none",
+        "stale_decision",
+    )
+    assert (record.stale_decision, record.stale_reason) == ("gone", reason)
 
 
 def test_decisions_need_a_name_and_must_agree(tmp_path: Path) -> None:

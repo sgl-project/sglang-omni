@@ -201,7 +201,10 @@ class CaseResult:
         defect; one it says is a real unlabeled defect is held for human
         review and counts neither way; the rest stay false positives. An
         unjudged finding keeps its strict status, so a failing judge cannot
-        improve the judged figures.
+        improve the judged figures. Nor can a stale verdict: one that names a
+        label the case no longer counts as a defect (deleted, or now a nit or
+        skip) keeps the finding a false positive, and stale_judgements lists
+        it for another look.
         """
         predicted = [
             d
@@ -209,20 +212,17 @@ class CaseResult:
             if not d.defect_id.startswith("unlabeled-")
         ]
         caught = {d.defect_id for d in predicted}
+        defect_by_id = {d.defect_id: d for d in self.case.defects}
         unlabeled = 0
         for finding in self.extra:
             judgement = self.judgements.get(finding_key(finding))
             if (
                 judgement is not None
                 and judgement.verdict == "same_defect"
-                and judgement.defect_id
+                and judgement.defect_id in defect_by_id
             ):
                 if judgement.defect_id not in caught:
-                    defect = next(
-                        d
-                        for d in self.case.defects
-                        if d.defect_id == judgement.defect_id
-                    )
+                    defect = defect_by_id[judgement.defect_id]
                     predicted.append(defect.labeled())
                     caught.add(defect.defect_id)
                 else:
@@ -239,6 +239,60 @@ class CaseResult:
                     )
                 )
         return self.sample.model_copy(update={"predicted_defects": predicted})
+
+    def stale_judgements(self) -> list[dict[str, object]]:
+        """same_defect verdicts on the extra findings that name a label the case no longer counts as a defect.
+
+        The verdict itself is kept in the case summary; this says why it no
+        longer applies, so a person or the judge can look again.
+        """
+        defect_ids = {d.defect_id for d in self.case.defects}
+        kind_by_id = {d.defect_id: d.kind for d in self.case.labeled_defects}
+        stale: list[dict[str, object]] = []
+        for finding in self.extra:
+            key = finding_key(finding)
+            judgement = self.judgements.get(key)
+            if (
+                judgement is None
+                or judgement.verdict != "same_defect"
+                or judgement.defect_id in defect_ids
+            ):
+                continue
+            elif judgement.defect_id in kind_by_id:
+                reason = (
+                    f"label {judgement.defect_id} is now "
+                    f"{kind_by_id[judgement.defect_id]}"
+                )
+            elif judgement.defect_id:
+                reason = f"label {judgement.defect_id} is not in the case"
+            else:
+                reason = "the verdict names no label"
+            stale.append(
+                {
+                    "sample_id": self.case.sample_id,
+                    "head_commit_sha": self.case.head_commit_sha,
+                    "finding_id": key,
+                    "verdict": judgement.verdict,
+                    "defect_id": judgement.defect_id,
+                    "judge_reason": judgement.reason,
+                    "stale_reason": reason,
+                }
+            )
+        return stale
+
+    def stale_match_decisions(self) -> list[dict[str, object]]:
+        """A person's match decisions that name a label the case no longer scores; their findings are asked again in undecided.json."""
+        return [
+            {
+                "sample_id": self.case.sample_id,
+                "head_commit_sha": self.case.head_commit_sha,
+                "finding_id": record.finding_id,
+                "decision": record.stale_decision,
+                "stale_reason": record.stale_reason,
+            }
+            for record in self.match_records
+            if record.stale_decision is not None
+        ]
 
     @property
     def complete(self) -> bool:
@@ -1071,6 +1125,15 @@ def rescore_run(
         "unverified_inputs": unverified_inputs,
         "unverified_inputs_scored": allow_unverified_inputs,
         "not_in_cases": sorted(set(by_id) - known),
+        # Saved verdicts and decisions that name a label the case no longer
+        # scores. Their findings stay false positives (a stale decision is
+        # asked again in undecided.json) until someone looks again.
+        "stale_judgements": [
+            entry for result in results for entry in result.stale_judgements()
+        ],
+        "stale_match_decisions": [
+            entry for result in results for entry in result.stale_match_decisions()
+        ],
     }
     (output_directory / "coverage.json").write_text(
         json.dumps(coverage, indent=2) + "\n", encoding="utf-8"
@@ -1132,6 +1195,8 @@ def write_match_files(results: list[CaseResult], output_directory: Path) -> None
                 claim=finding.claim,
                 ambiguity=record.ambiguity,
                 labels=[label_by_id[c.defect_id] for c in record.candidates],
+                stale_decision=record.stale_decision or "",
+                stale_reason=record.stale_reason or "",
             )
             questions.append(question.model_dump(mode="json"))
     for name, content in (("matches.json", records), ("undecided.json", questions)):
@@ -1379,6 +1444,12 @@ def render_replay(
                     continue
                 lines.append(
                     f"- Unjudged: {r.case.sample_id} {finding_key(f)}: {reason}"
+                )
+        for r in complete:
+            for entry in r.stale_judgements():
+                lines.append(
+                    f"- Stale verdict: {entry['sample_id']} {entry['finding_id']}: "
+                    f"{entry['stale_reason']}; it stays a false positive"
                 )
         lines.append("")
         lines.append(FIGURES_HEADER)

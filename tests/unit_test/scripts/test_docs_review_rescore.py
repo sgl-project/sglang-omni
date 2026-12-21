@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 
 from scripts.docs_review.evaluate import EvaluationThresholds
-from scripts.docs_review.matching import LINES_V1
+from scripts.docs_review.matching import (
+    EVIDENCE_V2,
+    LINES_V1,
+    MatchRecord,
+    ReplayDefect,
+    finding_key,
+)
+from scripts.docs_review.models import Finding
 from scripts.docs_review.replay import (
     ReplayCase,
     ReplayMaterial,
@@ -18,6 +25,7 @@ from scripts.docs_review.replay import (
     run_replay,
 )
 from tests.unit_test.scripts.test_docs_review_replay import (
+    GUIDE,
     FixedClock,
     ScriptedReviewer,
     findings_json,
@@ -177,3 +185,320 @@ def test_a_repeated_sample_in_a_run_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="repeats a sample id"):
         rescore(case, run, tmp_path / "rescored")
+
+
+# A saved verdict or decision may name a label that a later dataset version
+# deleted, downgraded to a nit or turned into skip. A rescore must then finish,
+# keep the finding a false positive, and say which verdicts need another look.
+
+PORT_NOTE = "The launch command documents port 8000, but the server listens on 8080."
+PORT_CLAIM = "The guide documents port 8000 while the server listens on port 8080."
+FLAG_NOTE = "The --stage-arg flag does not exist in the command line parser."
+FLAG_CLAIM = "No --stage-arg flag exists; the command line parser rejects it."
+
+
+def claimed(line: int, claim: str) -> Finding:
+    return make_finding("DOCS_MATCH_CODE", line, line, "quoted text").model_copy(
+        update={"claim": claim}
+    )
+
+
+def labels(**kinds: str | None) -> list[ReplayDefect]:
+    """The port label on line 5 and the flag label on line 12, each of the kind given; None leaves it out."""
+    notes = {"port": (5, PORT_NOTE), "flag": (12, FLAG_NOTE)}
+    return [
+        ReplayDefect(
+            defect_id=defect_id,
+            rule_id="DOCS_MATCH_CODE",
+            file_path=GUIDE,
+            line_start=notes[defect_id][0],
+            line_end=notes[defect_id][0],
+            kind=kind,  # type: ignore[arg-type]
+            note=notes[defect_id][1],
+        )
+        for defect_id, kind in kinds.items()
+        if kind is not None
+    ]
+
+
+PORT_FINDING = claimed(5, PORT_CLAIM)
+# The flag finding is off the flag label's lines, so no rule credits it: only a
+# judge's verdict or a person's decision can.
+FLAG_FINDING = claimed(20, FLAG_CLAIM)
+FLAG_KEY = finding_key(FLAG_FINDING)
+
+
+def saved_two_finding_run(
+    tmp_path: Path, judgement: dict[str, object] | None = None
+) -> tuple[ReplayCase, Path]:
+    base, head = guide_repository(tmp_path / "repo")
+    case = make_case(base, head, defects=labels(port="defect", flag="defect"))
+    run_replay(
+        [case],
+        repository=tmp_path / "repo",
+        ledger_path=tmp_path / "ledgers",
+        output_directory=tmp_path / "out",
+        thresholds=THRESHOLDS,
+        model_settings=None,
+        budget=sample_budget(),
+        reviewer=ScriptedReviewer([findings_json(PORT_FINDING, FLAG_FINDING)]),
+        clock=FixedClock(),
+        scoring=LINES_V1,
+    )
+    if judgement is not None:
+        rows = json.loads((tmp_path / "out/cases.json").read_text(encoding="utf-8"))
+        rows[0]["judgements"] = {FLAG_KEY: judgement}
+        (tmp_path / "out/cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    else:
+        pass
+    return case, tmp_path / "out"
+
+
+def read_json(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def figures(report: object) -> tuple[int, int, int]:
+    assert isinstance(report, dict)
+    return (
+        report["true_positive_count"],
+        report["false_positive_count"],
+        report["false_negative_count"],
+    )
+
+
+SAME_FLAG = {"verdict": "same_defect", "defect_id": "flag", "reason": "same flag"}
+
+
+@pytest.mark.parametrize(
+    "flag_kind, judged_figures, stale_reason",
+    [
+        ("defect", (2, 0, 0), None),
+        (None, (1, 1, 0), "label flag is not in the case"),
+        ("nit", (1, 1, 0), "label flag is now nit"),
+        ("skip", (1, 1, 0), "label flag is now skip"),
+    ],
+    ids=["label kept", "label deleted", "label now nit", "label now skip"],
+)
+def test_a_judge_verdict_on_a_changed_label_stays_a_false_positive(
+    tmp_path: Path,
+    flag_kind: str | None,
+    judged_figures: tuple[int, int, int],
+    stale_reason: str | None,
+) -> None:
+    case, run = saved_two_finding_run(tmp_path, judgement=SAME_FLAG)
+    relabeled = case.model_copy(
+        update={"labeled_defects": labels(port="defect", flag=flag_kind)}
+    )
+
+    rescore_run([relabeled], run, tmp_path / "rescored", THRESHOLDS, scoring=LINES_V1)
+
+    evaluation = read_json(tmp_path / "rescored/evaluation.json")
+    coverage = read_json(tmp_path / "rescored/coverage.json")
+    assert isinstance(evaluation, dict) and isinstance(coverage, dict)
+    assert figures(evaluation["judged"]["total"]) == judged_figures
+    # The strict figures never depend on the judge.
+    strict_misses = 1 if flag_kind == "defect" else 0
+    assert figures(evaluation["total"]) == (1, 1, strict_misses)
+    if stale_reason is None:
+        assert coverage["stale_judgements"] == []
+    else:
+        assert coverage["stale_judgements"] == [
+            {
+                "sample_id": "guide",
+                "head_commit_sha": case.head_commit_sha,
+                "finding_id": FLAG_KEY,
+                "verdict": "same_defect",
+                "defect_id": "flag",
+                "judge_reason": "same flag",
+                "stale_reason": stale_reason,
+            }
+        ]
+    # The verdict itself is kept, not dropped.
+    rows = read_json(tmp_path / "rescored/cases.json")
+    assert isinstance(rows, list)
+    assert rows[0]["judgements"][FLAG_KEY]["defect_id"] == "flag"
+
+
+def test_a_stale_verdict_is_not_moved_to_another_label(tmp_path: Path) -> None:
+    case, run = saved_two_finding_run(tmp_path, judgement=SAME_FLAG)
+    renamed = labels(port="defect") + [
+        labels(flag="defect")[0].model_copy(update={"defect_id": "flag-renamed"})
+    ]
+
+    rescore_run(
+        [case.model_copy(update={"labeled_defects": renamed})],
+        run,
+        tmp_path / "rescored",
+        THRESHOLDS,
+        scoring=LINES_V1,
+    )
+
+    evaluation = read_json(tmp_path / "rescored/evaluation.json")
+    assert isinstance(evaluation, dict)
+    # The renamed label on the same lines is missed: the verdict named another id.
+    assert figures(evaluation["judged"]["total"]) == (1, 1, 1)
+
+
+def decide(case: ReplayCase, decision: str) -> dict[tuple[str, str], dict[str, str]]:
+    return {(case.sample_id, case.head_commit_sha): {FLAG_KEY: decision}}
+
+
+@pytest.mark.parametrize(
+    "flag_kind, strict_figures, outcome, stale_reason",
+    [
+        ("defect", (2, 0, 0), "caught", None),
+        (None, (1, 1, 0), "undecided", "label flag is not in the case"),
+        ("skip", (1, 1, 0), "undecided", "label flag is now skip"),
+        # A nit is still a label a finding may report; it counts neither way.
+        ("nit", (1, 0, 0), "neutral", None),
+    ],
+    ids=["label kept", "label deleted", "label now skip", "label now nit"],
+)
+def test_a_person_decision_on_a_changed_label_is_asked_again(
+    tmp_path: Path,
+    flag_kind: str | None,
+    strict_figures: tuple[int, int, int],
+    outcome: str,
+    stale_reason: str | None,
+) -> None:
+    case, run = saved_two_finding_run(tmp_path)
+    relabeled = case.model_copy(
+        update={"labeled_defects": labels(port="defect", flag=flag_kind)}
+    )
+
+    rescore_run(
+        [relabeled],
+        run,
+        tmp_path / "rescored",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decide(case, "flag"),
+    )
+
+    evaluation = read_json(tmp_path / "rescored/evaluation.json")
+    coverage = read_json(tmp_path / "rescored/coverage.json")
+    matches = read_json(tmp_path / "rescored/matches.json")
+    questions = read_json(tmp_path / "rescored/undecided.json")
+    assert isinstance(evaluation, dict) and isinstance(coverage, dict)
+    assert isinstance(matches, dict) and isinstance(questions, list)
+    assert figures(evaluation["total"]) == strict_figures
+    record = next(r for r in matches["guide"] if r["finding_id"] == FLAG_KEY)
+    assert record["outcome"] == outcome
+    if stale_reason is None:
+        assert "stale_decision" not in record
+        assert coverage["stale_match_decisions"] == []
+        assert questions == []
+    else:
+        assert record["ambiguity"] == "stale_decision"
+        assert (record["stale_decision"], record["stale_reason"]) == (
+            "flag",
+            stale_reason,
+        )
+        assert coverage["stale_match_decisions"] == [
+            {
+                "sample_id": "guide",
+                "head_commit_sha": case.head_commit_sha,
+                "finding_id": FLAG_KEY,
+                "decision": "flag",
+                "stale_reason": stale_reason,
+            }
+        ]
+        [question] = questions
+        assert question["finding_id"] == FLAG_KEY
+        assert question["decision"] == ""
+        assert (question["stale_decision"], question["stale_reason"]) == (
+            "flag",
+            stale_reason,
+        )
+
+
+def test_a_stale_decision_is_not_matched_to_another_label_by_the_rule(
+    tmp_path: Path,
+) -> None:
+    case, run = saved_two_finding_run(tmp_path)
+    # The flag label is gone, and a new label with the same wording now lies on
+    # the finding's own line: the rule alone would credit it.
+    moved = labels(flag="defect")[0].model_copy(
+        update={"defect_id": "flag-moved", "line_start": 20, "line_end": 20}
+    )
+    relabeled = case.model_copy(
+        update={"labeled_defects": [*labels(port="defect"), moved]}
+    )
+
+    rescore_run(
+        [relabeled],
+        run,
+        tmp_path / "rescored",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decide(case, "flag"),
+    )
+    without_decision = rescore_run(
+        [relabeled], run, tmp_path / "plain", THRESHOLDS, scoring=EVIDENCE_V2
+    )
+
+    evaluation = read_json(tmp_path / "rescored/evaluation.json")
+    assert isinstance(evaluation, dict)
+    assert figures(evaluation["total"]) == (1, 1, 1)
+    assert without_decision.results[0].matched == ["flag-moved", "port"]
+
+
+def test_valid_and_stale_decisions_in_one_rescore(tmp_path: Path) -> None:
+    case, run = saved_two_finding_run(tmp_path)
+    port_key = finding_key(PORT_FINDING)
+    decisions = {
+        (case.sample_id, case.head_commit_sha): {port_key: "port", FLAG_KEY: "flag"}
+    }
+    relabeled = case.model_copy(update={"labeled_defects": labels(port="defect")})
+
+    first = rescore_run(
+        [relabeled],
+        run,
+        tmp_path / "first",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decisions,
+    )
+    second = rescore_run(
+        [relabeled],
+        run,
+        tmp_path / "second",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decisions,
+    )
+
+    [result] = first.results
+    assert result.matched == ["port"]
+    assert [finding_key(f) for f in result.undecided] == [FLAG_KEY]
+    for name in ("evaluation.json", "matches.json", "undecided.json", "coverage.json"):
+        first_text = (tmp_path / "first" / name).read_text(encoding="utf-8")
+        second_text = (tmp_path / "second" / name).read_text(encoding="utf-8")
+        assert first_text.replace("first", "second") == second_text, name
+    assert second.evaluation.true_positive_count == 1
+
+
+def test_records_without_stale_decisions_serialize_as_before() -> None:
+    record = MatchRecord(
+        finding_id="f",
+        rule_id="DOCS_MATCH_CODE",
+        file_path=GUIDE,
+        line_start=1,
+        line_end=1,
+        outcome="false_positive",
+        basis="none",
+    )
+
+    assert set(record.model_dump(mode="json")) == {
+        "finding_id",
+        "rule_id",
+        "file_path",
+        "line_start",
+        "line_end",
+        "outcome",
+        "basis",
+        "defect_id",
+        "ambiguity",
+        "candidates",
+    }
