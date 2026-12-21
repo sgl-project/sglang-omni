@@ -759,6 +759,40 @@ extension LocalEnginesTests {
         downloader.invalidate()
     }
 
+    /// A 4B install held for heat, and the 4B cleanup turned off before the iPhone cools: the install that resumes
+    /// keeps that choice (recognition only), not the one from when it was held.
+    @MainActor @Test func aHeld4BInstallResumesWithTheChoiceMadeMeanwhile() async throws {
+        let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
+        let strain = LocalEngines.deviceStrain
+        final class Strain: @unchecked Sendable { let lock = NSLock(); var now: LocalEngines.Strain? = .hot }
+        let device = Strain()
+        defer { try? fm.removeItem(at: dir); LocalEngines.deviceStrain = strain; LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
+        LocalEngines.deviceStrain = { device.lock.withLock { device.now } }
+        let fixture = try makeModelsFixture(dir, files: try makeDownloadableModels(dir.appendingPathComponent("package")))
+        let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
+        LocalInstall.register(models: models, downloaded: downloader.readyFolder)
+        LocalEngines.factory = { _ in
+            if let why = LocalInstall.problem(models, [LocalInstall.asr]) { throw LocalEngineError.unavailable(why) }
+            let clean = LocalInstall.problem(models, LocalInstall.cleanParts) == nil
+            LocalEngines.update { $0.cleanup = clean ? .ready : .notInstalled }
+            return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: clean ? FixedAnswer(answer: LocalAnswer(text: "ok", finishReason: "stop")) : nil)
+        }
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        app.attach(downloader, models: models)
+        app.perform(.prepare)
+        await waitUntil(seconds: 10) { downloader.state.phase == .ready && LocalEngines.readiness.asr == .ready && LocalEngines.installHeld == .hot }
+        #expect(LocalEngines.installHeld == .hot && LocalEngines.readiness.cleanupWanted)
+        app.settings.speech.localCleanup = false
+        await waitUntil(seconds: 2) { !LocalEngines.readiness.cleanupWanted }
+
+        device.lock.withLock { device.now = nil }
+        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
+        #expect(LocalEngines.readiness.cleanup == .ready && LocalEngines.installHeld == nil)
+        #expect(!LocalEngines.readiness.cleanupWanted, "the choice made while held")
+        downloader.invalidate()
+    }
+
     /// P1 on the real beta pack (env VOXT_PACK=<catalog.json and chunks/>, env VOXT_PACK_WORK=<a folder on a roomy
     /// volume>): a first launch downloads, installs and loads the ASR and the 4B; a second launch (a new loader over the
     /// same folders, as a relaunch has) loads both again.
