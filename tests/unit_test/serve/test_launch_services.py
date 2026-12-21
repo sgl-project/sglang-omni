@@ -5,6 +5,7 @@ import asyncio
 import os
 import socket
 import sys
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,7 +15,13 @@ from typing import Literal
 import pytest
 
 from sglang_omni.config.schema import ServiceConfig
+from sglang_omni.serve import model_prefetch
 from sglang_omni.serve import services as services_module
+from sglang_omni.serve.model_prefetch import (
+    ModelSpec,
+    service_model_specs,
+    should_prefetch,
+)
 from sglang_omni.serve.services import ServiceProcesses, is_serving
 from sglang_omni.utils import gpu_compat
 
@@ -741,3 +748,221 @@ def test_service_root_change_replaces_only_the_omni_jit_default(
     assert os.environ["SGLANG_JIT_CACHE_DIR"] == "parent/jit"
     assert environment["SGLANG_JIT_CACHE_DIR"] == expected_jit_directory
     assert environment["FLASHINFER_WORKSPACE_BASE"] == "parent"
+
+
+class ControlledDownloads:
+    """Stands in for the Hub: each model's download blocks until released."""
+
+    def __init__(self, failing_repo_ids: frozenset[str] = frozenset()) -> None:
+        self.failing_repo_ids = failing_repo_ids
+        self.lock = threading.Lock()
+        self.calls: list[ModelSpec] = []
+        self.started = threading.Condition(self.lock)
+        self.released: dict[str, threading.Event] = {}
+
+    def release(self, repo_id: str) -> None:
+        with self.lock:
+            self.released.setdefault(repo_id, threading.Event()).set()
+
+    def wait_started(self, count: int) -> None:
+        with self.started:
+            self.started.wait_for(lambda: len(self.calls) >= count)
+
+    def __call__(self, spec: ModelSpec) -> None:
+        with self.started:
+            self.calls.append(spec)
+            release = self.released.setdefault(spec.repo_id, threading.Event())
+            self.started.notify_all()
+        release.wait()
+        if spec.repo_id in self.failing_repo_ids:
+            raise OSError(f"cannot reach the Hub for {spec.repo_id}")
+        else:
+            pass
+
+
+@pytest.fixture
+def downloads(monkeypatch: pytest.MonkeyPatch) -> ControlledDownloads:
+    for key in (model_prefetch.PREFETCH_ENV, "HF_HUB_OFFLINE"):
+        monkeypatch.delenv(key, raising=False)
+    controlled = ControlledDownloads()
+    monkeypatch.setattr(model_prefetch, "prefetch_model", controlled)
+    return controlled
+
+
+def model_service(
+    name: str,
+    port: int,
+    model_arguments: list[str],
+    gpus: str | None = None,
+    delay_s: float = 0.0,
+) -> ServiceConfig:
+    service = fake_service(
+        name,
+        port,
+        delay_s,
+        env={} if gpus is None else {"CUDA_VISIBLE_DEVICES": gpus},
+    )
+    return service.model_copy(update={"command": service.command + model_arguments})
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            ["sgl-omni", "serve", "--model-path", "org/asr", "--port", "8002"],
+            [ModelSpec(repo_id="org/asr", revision=None)],
+        ),
+        (
+            ["serve", "--revision=abc", "--model-path=org/chat"],
+            [ModelSpec(repo_id="org/chat", revision="abc")],
+        ),
+        (
+            [
+                "launch_server",
+                "--model-path",
+                "org/target",
+                "--revision",
+                "r1",
+                "--speculative-draft-model-path",
+                "org/draft",
+                "--speculative-draft-model-revision",
+                "r2",
+            ],
+            [
+                ModelSpec(repo_id="org/target", revision="r1"),
+                ModelSpec(repo_id="org/draft", revision="r2"),
+            ],
+        ),
+        (
+            ["sgl-omni", "serve", "org/positional", "--revision", "abc"],
+            [ModelSpec(repo_id="org/positional", revision="abc")],
+        ),
+        (
+            ["sgl-omni", "serve", "--model-path", "org/pinned@abc"],
+            [ModelSpec(repo_id="org/pinned", revision="abc")],
+        ),
+        (["bash", "chat_service.sh", "serve", "--port", "8000"], []),
+        (["serve", "--model-path"], []),
+    ],
+)
+def test_service_model_specs_reads_model_and_draft_from_the_command(
+    command: list[str], expected: list[ModelSpec]
+) -> None:
+    assert service_model_specs(command) == expected
+
+
+def test_a_local_model_folder_is_not_downloaded(tmp_path: Path) -> None:
+    assert service_model_specs(["serve", "--model-path", str(tmp_path)]) == []
+
+
+@pytest.mark.parametrize(
+    ("launcher_env", "service_env", "expected"),
+    [
+        ({}, {}, True),
+        ({"SGLANG_OMNI_PREFETCH_SERVICE_MODELS": "0"}, {}, False),
+        ({"HF_HUB_OFFLINE": "1"}, {}, False),
+        ({}, {"HF_HUB_OFFLINE": "true"}, False),
+        ({}, {"HF_HOME": "/elsewhere"}, False),
+        ({}, {"HF_TOKEN": "service-token"}, False),
+    ],
+)
+def test_should_prefetch_leaves_offline_opted_out_and_own_hub_services_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    launcher_env: dict[str, str],
+    service_env: dict[str, str],
+    expected: bool,
+) -> None:
+    for key in (model_prefetch.PREFETCH_ENV, "HF_HUB_OFFLINE"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in launcher_env.items():
+        monkeypatch.setenv(key, value)
+    service = ServiceConfig(
+        name="a", command=["serve", "--model-path", "org/a"], port=1, env=service_env
+    )
+    assert should_prefetch(service) is expected
+
+
+@pytest.mark.asyncio
+async def test_services_on_separate_gpus_download_together_and_wait_only_for_their_own(
+    downloads: ControlledDownloads,
+) -> None:
+    """A service on its own GPU starts once its own model is in, not after the others."""
+    slow = model_service("slow", free_port(), ["--model-path", "org/slow"], "0")
+    fast = model_service("fast", free_port(), ["--model-path", "org/fast"], "1")
+    manager = ServiceProcesses([slow, fast], service_startup_policy="gpu_aware")
+    async with asyncio.timeout(15):
+        async with startup_task(manager) as startup:
+            await asyncio.to_thread(downloads.wait_started, 2)
+            downloads.release("org/fast")
+            while not is_serving(fast.port):
+                await asyncio.sleep(0.05)
+            assert [service.name for service, _ in manager.started] == ["fast"]
+            downloads.release("org/slow")
+            await startup
+        await manager.stop()
+    assert not is_serving(slow.port) and not is_serving(fast.port)
+
+
+@pytest.mark.asyncio
+async def test_sequential_services_download_in_order_ahead_of_their_startup(
+    downloads: ControlledDownloads,
+) -> None:
+    """A later service downloads while an earlier one loads, never in parallel."""
+    first = model_service(
+        "first", free_port(), ["--model-path", "org/first"], delay_s=30
+    )
+    second = model_service("second", free_port(), ["--model-path", "org/second"])
+    manager = ServiceProcesses([first, second])
+    async with asyncio.timeout(15):
+        async with startup_task(manager) as startup:
+            await asyncio.to_thread(downloads.wait_started, 1)
+            assert downloads.calls == [ModelSpec(repo_id="org/first", revision=None)]
+            downloads.release("org/first")
+            await asyncio.to_thread(downloads.wait_started, 2)
+            assert "first" not in manager.startup_timings
+            downloads.release("org/second")
+            startup.cancel()
+            await asyncio.gather(startup, return_exceptions=True)
+        await manager.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_prefetch_still_starts_the_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A prefetch error must not make startup worse than downloading in the service."""
+    for key in (model_prefetch.PREFETCH_ENV, "HF_HUB_OFFLINE"):
+        monkeypatch.delenv(key, raising=False)
+    failing = ControlledDownloads(failing_repo_ids=frozenset({"org/missing"}))
+    failing.release("org/missing")
+    monkeypatch.setattr(model_prefetch, "prefetch_model", failing)
+    service = model_service("a", free_port(), ["--model-path", "org/missing"])
+    async with asyncio.timeout(15):
+        async with ServiceProcesses([service]) as services:
+            assert [name.name for name, _ in services.started] == ["a"]
+            assert is_serving(service.port)
+
+
+@pytest.mark.asyncio
+async def test_services_sharing_a_model_download_it_once(
+    downloads: ControlledDownloads,
+) -> None:
+    pinned = ["--model-path", "org/shared", "--revision", "abc"]
+    first = model_service("first", free_port(), pinned)
+    second = model_service("second", free_port(), pinned)
+    downloads.release("org/shared")
+    async with asyncio.timeout(15):
+        async with ServiceProcesses([first, second]):
+            assert downloads.calls == [ModelSpec(repo_id="org/shared", revision="abc")]
+
+
+@pytest.mark.asyncio
+async def test_a_reused_service_does_not_wait_for_its_download(
+    downloads: ControlledDownloads,
+) -> None:
+    port = free_port()
+    async with asyncio.timeout(15):
+        async with ServiceProcesses([fake_service("a", port)]):
+            reused = model_service("a", port, ["--model-path", "org/never-released"])
+            async with ServiceProcesses([reused]) as services:
+                assert services.startup_timings["a"].status == "reused"
