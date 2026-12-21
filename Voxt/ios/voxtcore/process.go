@@ -201,12 +201,11 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 }
 
 // caseWords are written so in a part of Chinese speech, cleaned or kept as
-// recognised, where a Latin word is a term ("post" is the HTTP verb): the
-// recogniser writes "改成post" and the 4B copies it.
-var caseWords = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "API", "URL", "PR", "iOS"}
+// recognised: the recogniser writes "ios的api" and the 4B copies it.
+var caseWords = []string{"API", "URL", "PR", "iOS"}
 
 // rawCase is a part kept as recognised with the case of the user's terms
-// restored, and of caseWords in Chinese speech.
+// restored, and of caseWords and HTTP verbs in Chinese speech.
 func rawCase(text string, list []Term, chinese bool) string {
 	words := make([]string, 0, len(list)+len(caseWords))
 	for _, t := range list {
@@ -216,25 +215,34 @@ func rawCase(text string, list []Term, chinese bool) string {
 	}
 	if chinese {
 		words = append(words, caseWords...)
+		text = httpVerbs(text)
 	}
-	return fixCase(text, words)
+	return dict.FixCase(text, words)
 }
 
-// getTo is colloquial "get到" (got it), never the HTTP verb: a request is
-// "用GET请求" or "改成GET", and nobody sends a GET "到" somewhere in speech.
-var getTo = regexp.MustCompile(`(?i)\bget\s*到`)
+// httpVerb is an HTTP verb with the words around it that make it one.
+var httpVerb = regexp.MustCompile(`(?i)(改成|换成|不是)?\s*\b(get|post|put|patch|delete)\b(\s*(?:请求|接口|方法|调用))?`)
 
-// fixCase is dict.FixCase leaving "get到" as written.
-func fixCase(text string, words []string) string {
-	var b strings.Builder
-	last := 0
-	for _, m := range getTo.FindAllStringIndex(text, -1) {
-		b.WriteString(dict.FixCase(text[last:m[0]], words))
-		b.WriteString(text[m[0]:m[1]])
-		last = m[1]
+// httpVerbs writes in capitals an HTTP verb in Chinese speech said as one:
+// a request word after it ("用get请求"), 改成 or 换成 before it, or 不是
+// before it in the sentence of such a verb ("改成post，不是put"). Elsewhere
+// the words are loan words ("我get了", "发了个post", "delete掉").
+func httpVerbs(text string) string {
+	b := []byte(text)
+	up, end := false, 0
+	for _, m := range httpVerb.FindAllStringSubmatchIndex(text, -1) {
+		cue := ""
+		if m[2] >= 0 {
+			cue = text[m[2]:m[3]]
+		}
+		contrast := cue == "不是" && up && !strings.ContainsAny(text[end:m[4]], "。？！.?!\n")
+		up = m[6] >= 0 || cue == "改成" || cue == "换成" || contrast
+		if up {
+			copy(b[m[4]:m[5]], strings.ToUpper(text[m[4]:m[5]]))
+		}
+		end = m[5]
 	}
-	b.WriteString(dict.FixCase(text[last:], words))
-	return b.String()
+	return string(b)
 }
 
 // takenBack is a correction cue: a term the speaker takes back may go.
@@ -244,7 +252,8 @@ var takenBack = regexp.MustCompile(`不对|不是|错了|等等|说错|我是说
 // dictionary (F2, QUAL-01), or an error naming a term the part says and
 // the answer left out (translated, respelled or dropped): the part is
 // then kept as recognised. A term with a correction cue in the 50 bytes
-// after it may go. Chinese speech also gets the case of caseWords.
+// after it may go. Chinese speech also gets the case of caseWords and of
+// HTTP verbs said as one.
 func keptTerms(part, answer string, list []Term) (string, error) {
 	words := make([]string, 0, len(list))
 	for _, t := range list {
@@ -258,8 +267,9 @@ func keptTerms(part, answer string, list []Term) (string, error) {
 	}
 	if isPredominantlyChinese(part) {
 		words = append(words, caseWords...)
+		answer = httpVerbs(answer)
 	}
-	return fixCase(answer, words), nil
+	return dict.FixCase(answer, words), nil
 }
 
 // commonWord reports an all-capitals term that English speech says only in

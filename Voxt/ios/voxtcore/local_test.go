@@ -128,12 +128,12 @@ func TestLocalNeverCallsTheProvider(t *testing.T) {
 }
 
 // C2: a part kept as recognised gets the case of the user's terms back,
-// and of the HTTP verbs and acronyms in Chinese speech; English speech
-// keeps its common words. A cleaned part gets the same case (F2): the
-// recogniser writes "改成post" and the 4B copies it.
+// and of the acronyms in Chinese speech; English speech keeps its common
+// words. A cleaned part gets the same case (F2): the recogniser writes
+// "ios的api" and the 4B copies it.
 func TestLocalKeptPartRestoresTermCase(t *testing.T) {
 	for _, c := range []struct{ text, lang, want, cleaned string }{
-		{"先用 post 再 put 到 github 的 api，然后提 pr。", "zh", "先用 POST 再 PUT 到 GitHub 的 API，然后提 PR。", "POST GitHub"},
+		{"先用 post 再 put 到 github 的 api，然后提 pr。", "zh", "先用 post 再 put 到 GitHub 的 API，然后提 PR。", "post GitHub"},
 		{"please post it on github", "en", "please post it on GitHub", "post GitHub"},
 	} {
 		req := ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: c.lang, Feature: Feature{Cleanup: true}, Terms: []Term{{Term: "GitHub"}}}
@@ -181,20 +181,40 @@ func TestLocalCleanedPartKeepsTerms(t *testing.T) {
 	}
 }
 
-// Colloquial "get到" (got it) keeps its case in a part kept as recognised
-// and in a cleaned one; the HTTP verb next to it still gets capitals.
-func TestLocalGetToIsNotTheHTTPVerb(t *testing.T) {
-	for _, text := range []string{"我get到了，改成get请求。", "没get 到点，用get。"} {
-		want := strings.NewReplacer("get请求", "GET请求", "用get。", "用GET。").Replace(text)
-		req := ProcessRequest{Task: "transcribe", Text: text, MainLanguage: "zh", Feature: Feature{Cleanup: true}}
+// Chinese speech gets an HTTP verb in capitals only where it is said as
+// one (a request word after it, 改成 or 换成 before it, or 不是 contrasting
+// such a verb); the same words as everyday loan words keep their case, in a
+// part kept as recognised and in a cleaned one.
+func TestLocalHTTPVerbsOnlyInRequestContext(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{"我没get你的意思", "我没get你的意思"},
+		{"这个点我get了", "这个点我get了"},
+		{"我get不到这个点", "我get不到这个点"},
+		{"他昨天发了一个post讲这件事", "他昨天发了一个post讲这件事"},
+		{"把这行delete掉", "把这行delete掉"},
+		{"给它打个patch", "给它打个patch"},
+		{"这个输入是put进去的", "这个输入是put进去的"},
+		{"我get到了，改成get请求。", "我get到了，改成GET请求。"},
+		{"没get 到点，用get。", "没get 到点，用get。"},
+		{"我们用get请求", "我们用GET请求"},
+		{"这里改成GET", "这里改成GET"},
+		{"这里改成get吧", "这里改成GET吧"},
+		{"先别发，改成post，不是put，可以吗？", "先别发，改成POST，不是PUT，可以吗？"},
+		{"改成 patch，不是 post", "改成 PATCH，不是 POST"},
+		{"接口用post方法，再用 delete 接口", "接口用POST方法，再用 DELETE 接口"},
+		{"不是put，是post请求", "不是put，是POST请求"},
+		{"改成post。不是put进去的", "改成POST。不是put进去的"},
+		{"这个url不对，用ios的键盘提个pr看api", "这个URL不对，用iOS的键盘提个PR看API"},
+	} {
+		req := ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: "zh", Feature: Feature{Cleanup: true}}
 		prep, err := Prepare(context.Background(), req)
 		if err != nil || len(prep.Parts) != 1 {
 			t.Fatalf("prepare: %+v %v", prep, err)
 		}
-		for _, a := range []LocalAnswer{{Error: "refused: question dropped"}, {Text: "<output>" + text + "</output>", FinishReason: llm.FinishStop}} {
+		for _, a := range []LocalAnswer{{Error: "refused: question dropped"}, {Text: "<output>" + c.text + "</output>", FinishReason: llm.FinishStop}} {
 			res, err := Finalize(context.Background(), FinalizeRequest{Request: req, Digest: prep.Digest, Answers: []LocalAnswer{a}})
-			if err != nil || res.Text != want {
-				t.Errorf("%q (%+v): got %q %v, want %q", text, a, res.Text, err, want)
+			if err != nil || res.Text != c.want {
+				t.Errorf("%q (%+v): got %q %v, want %q", c.text, a, res.Text, err, c.want)
 			}
 		}
 	}
