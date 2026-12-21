@@ -41,6 +41,7 @@ Environment:
 * `VISION_MODEL`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
   goes to `EXECUTOR_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
+* Set `SGLIVE_CLICK_SEQUENCE_HINT=1` to tell the model when the same multi-click sequence runs at least three times in consecutive steps of one request with little visible change near any click on the latest pass. The hint never blocks an action. Small or distant updates can be missed. Off by default.
 * Set `EXECUTOR_STYLE=tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to

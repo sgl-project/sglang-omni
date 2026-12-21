@@ -7,6 +7,7 @@ import httpx
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
+from PIL import Image
 from playwright.async_api import async_playwright
 
 PAGE = """<ul><li style="padding:8px 8px 8px 100px"><a href="javascript:void(0)" onclick="document.title='pricing'">Pricing</a></li></ul>
@@ -21,7 +22,9 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
 
 
-def run_script(monkeypatch: pytest.MonkeyPatch, replies: list[str], check) -> None:
+def run_script(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str], check, html: str = PAGE
+) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
 
@@ -39,7 +42,7 @@ def run_script(monkeypatch: pytest.MonkeyPatch, replies: list[str], check) -> No
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=executor.VIEWPORT)
-            await page.set_content(PAGE)
+            await page.set_content(html)
             events: list[dict] = []
 
             async def emit(event: dict) -> None:
@@ -264,3 +267,65 @@ def test_role_words_name_a_kind() -> None:
     assert executor.name_kind("Pricing link") == executor.KINDS["link"]
     assert executor.name_kind("Call mom") == ""
     assert executor.name_words("Dark mode radio") == ["dark", "mode"]
+
+
+@pytest.mark.parametrize(
+    "enabled,progress,expected",
+    [
+        (False, "", False),
+        (True, "", True),
+        (True, "Source", False),
+        (True, "Destination", False),
+    ],
+)
+def test_repeated_click_sequence_feedback(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, progress: str, expected: bool
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
+    # Note (EddieTzy): move a distant panel while keeping both click targets in place.
+    html = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;background:white;top:360px}</style>
+    <div id="panel" style="width:200px;height:180px"></div>
+    <button style="left:260px">Source</button><button style="left:900px">Destination</button>
+    <script>let n=0; document.onclick = event => {
+      document.title=String(++n);
+      if (event.target.innerText === 'Destination') {
+        panel.style.background = n % 4 ? 'black' : 'white';
+      }
+      if (event.target.innerText === 'PROGRESS') {
+        event.target.style.background = Math.ceil(n/2) % 2 ? 'black' : 'white';
+      }
+    }</script>"""
+    html = html.replace("PROGRESS", progress)
+    batch = "click 250 500 Source\nclick 750 500 Destination\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "8"
+        assert answer == "finished"
+        assert all("REPEATED CLICKS" not in text for text in texts[:3])
+        assert ("REPEATED CLICKS" in texts[3]) == expected
+        assert texts[4].count("REPEATED CLICKS") == int(expected)
+
+    run_script(monkeypatch, [batch] * 4 + ["done finished"], check, html)
+
+
+def test_click_sequence_resets_on_another_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    batch = "click 250 500 Source\nclick 750 500 Destination\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert len(texts) == 6
+        assert all("REPEATED CLICKS" not in text for text in texts)
+
+    run_script(
+        monkeypatch, [batch, batch, "key ArrowDown", batch, batch, "done"], check
+    )
+
+
+def test_quiet_target_near_screen_edge() -> None:
+    difference = Image.new("L", (128, 80))
+    assert executor.quiet_target(difference, (1000, 1000))
+    difference.paste(255, (125, 77, 128, 80))
+    assert not executor.quiet_target(difference, (1000, 1000))
+    assert not executor.quiet_target(difference, (-100, 500))

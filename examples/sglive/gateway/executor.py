@@ -94,6 +94,12 @@ IGNORED = "ignored"
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
+CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
+REPEATED_BATCHES = 3
+SCREEN_CHANGE = 0.5
+# Note (EddieTzy): allow sparse animation noise around each click in the 128 by 80 comparison.
+LOCAL_CHANGE = 24
+LOCAL_CHANGE_FRACTION = 0.05
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -266,13 +272,35 @@ LINE_COMMANDS = (
 )
 
 
-def looks_same(a: bytes, b: bytes, limit: float = 0.5) -> bool:
+def screen_difference(a: bytes, b: bytes) -> Image.Image:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     small = [
         Image.open(io.BytesIO(shot)).convert("L").resize((128, 80)) for shot in (a, b)
     ]
-    return ImageStat.Stat(ImageChops.difference(*small)).mean[0] < limit
+    return ImageChops.difference(*small)
+
+
+def looks_same(a: bytes, b: bytes, limit: float = SCREEN_CHANGE) -> bool:
+    return ImageStat.Stat(screen_difference(a, b)).mean[0] < limit
+
+
+def quiet_target(difference: Image.Image, point: tuple[int, int]) -> bool:
+    """Look for a visible change near one click, independent of distant motion."""
+    if not all(0 <= coordinate <= 1000 for coordinate in point):
+        return False
+    x = round(point[0] * difference.width / 1000)
+    y = round(point[1] * difference.height / 1000)
+    region = difference.crop(
+        (
+            max(0, x - 8),
+            max(0, y - 5),
+            min(x + 8, difference.width),
+            min(y + 5, difference.height),
+        )
+    )
+    changed = sum(region.histogram()[LOCAL_CHANGE:])
+    return changed < region.width * region.height * LOCAL_CHANGE_FRACTION
 
 
 def is_command(line: str) -> bool:
@@ -991,6 +1019,10 @@ class Executor:
         previous_shot = None
         outcome = ""
         guessed = ""
+        last_batch: list[tuple[int, int]] = []
+        repetitions = 0
+        warned = False
+        last_fence = None
         async with httpx.AsyncClient(timeout=60) as client:
             clicked = False
             for step in range(MAX_STEPS):
@@ -1003,6 +1035,7 @@ class Executor:
                     shot = await self.page.screenshot(target=fence)
                     controls = await self.page.elements(fence)
                     if self.page.foreground() != fence:
+                        repetitions = 0
                         continue
                     if controls != self.table:
                         previous_shot = None
@@ -1012,22 +1045,34 @@ class Executor:
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
-                if (
-                    previous_shot
-                    and history
-                    and "   " not in history[-1]
-                    and looks_same(shot, previous_shot)
-                ):
-                    note = (
-                        "NOTHING HAPPENED: it is your move"
-                        if history[-1] == "wait"
-                        else "NO EFFECT: the screen did not change"
-                    )
-                    history[-1] += "   " + note
-                    if self.messages and self.messages[-1]["role"] == "tool":
-                        self.messages[-1]["content"] += "\n" + note
+                if previous_shot is None or fence != last_fence:
+                    repetitions = 0
+                last_fence = fence
+                if previous_shot and history and "   " not in history[-1]:
+                    note = ""
+                    if repetitions >= REPEATED_BATCHES and not warned:
+                        difference = screen_difference(shot, previous_shot)
+                        unchanged = ImageStat.Stat(difference).mean[0] < SCREEN_CHANGE
+                        if all(quiet_target(difference, point) for point in last_batch):
+                            warned = True
+                            note = (
+                                "REPEATED CLICKS: little changed near these clicks on the last pass. "
+                                "Check for progress or a requested repeat before trying the same sequence again."
+                            )
                     else:
-                        outcome += "\n" + note
+                        unchanged = looks_same(shot, previous_shot)
+                    if unchanged:
+                        note = (
+                            "NOTHING HAPPENED: it is your move"
+                            if history[-1] == "wait"
+                            else "NO EFFECT: the screen did not change"
+                        ) + (" " + note if note else "")
+                    if note:
+                        history[-1] += "   " + note
+                        if self.messages and self.messages[-1]["role"] == "tool":
+                            self.messages[-1]["content"] += "\n" + note
+                        else:
+                            outcome += "\n" + note
                 previous_shot = shot
                 if (
                     len(history) >= 3
@@ -1046,6 +1091,7 @@ class Executor:
                     self.table = await self.page.elements()
                 started = time.perf_counter()
                 calls, results = [], []
+                batch: list[tuple[int, int]] = []
                 async with aclosing(
                     self.ask_model(client, task, history, outcome, shot)
                 ) as stream:
@@ -1137,6 +1183,8 @@ class Executor:
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
                                 line += SENT_NOTE
+                            if CLICK_SEQUENCE_HINT and action["action"] == "click":
+                                batch.append((action["x"], action["y"]))
                             history.append(line)
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:
@@ -1196,6 +1244,21 @@ class Executor:
                             ),
                         }
                     )
+                if CLICK_SEQUENCE_HINT:
+                    count = len(results)
+                    if (
+                        results
+                        and action["action"] == "wait"
+                        and results[-1].endswith("   ok")
+                    ):
+                        count -= 1
+                    if len(batch) == count and len(set(batch)) >= 2:
+                        repetitions = repetitions + 1 if batch == last_batch else 1
+                    else:
+                        repetitions = 0
+                    if repetitions <= 1:
+                        warned = False
+                    last_batch = batch
                 outcome = "\n".join(results)
         return None
 
