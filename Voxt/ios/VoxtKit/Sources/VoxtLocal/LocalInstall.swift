@@ -235,8 +235,18 @@ public enum LocalInstall {
     /// this check, which may have left stale copies.
     static let pathKey = "compileCache.modelsPath", buildKey = "compileCache.osBuild"
 
+    /// The OS build id (kern.osversion, "25C56"); operatingSystemVersionString is localized, so a language change would
+    /// read as an OS update.
+    public static func osBuild() -> String {
+        var size = 0
+        guard sysctlbyname("kern.osversion", nil, &size, nil, 0) == 0, size > 0 else { return "unknown" }
+        var id = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("kern.osversion", &id, &size, nil, 0) == 0 else { return "unknown" }
+        return String(cString: id)
+    }
+
     public static func checkCompileCache(models: URL, cache: URL? = compileCache, defaults: UserDefaults = .standard,
-                                         osBuild: String = ProcessInfo.processInfo.operatingSystemVersionString,
+                                         osBuild: String = osBuild(),
                                          events: EventStream? = DictationChannel.shared()?.events("app")) {
         let lastPath = defaults.string(forKey: pathKey), lastBuild = defaults.string(forKey: buildKey)
         if let cache, lastPath != models.path || lastBuild != osBuild {

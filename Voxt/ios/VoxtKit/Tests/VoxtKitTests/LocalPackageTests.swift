@@ -392,6 +392,16 @@ extension LocalEnginesTests {
         #expect(lines.allSatisfy { $0["e"] as? String == "compile_cache_cleared" && $0["freed_mb"] as? Int == 3 })
     }
 
+    /// The launch check keys the cache on the OS build id, not the localized version string, so a language change does
+    /// not read as an OS update.
+    @Test func theCompileCacheCheckKeysOnTheBuildID() throws {
+        let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        LocalInstall.checkCompileCache(models: URL(fileURLWithPath: "/a/Documents/Models"), cache: nil, defaults: defaults, events: nil)
+        let build = try #require(defaults.string(forKey: "compileCache.osBuild"))
+        #expect(build.range(of: "^[0-9]+[A-Z][0-9]+[a-z]?$", options: .regularExpression) != nil, "\(build)")
+    }
+
     /// A launch runs the clear on the main thread and the cache can hold gigabytes: the cache leaves its place at once and
     /// is deleted in the background, with what an earlier delete left when the app was killed.
     @Test func theCompileCacheIsDeletedInTheBackground() async throws {
