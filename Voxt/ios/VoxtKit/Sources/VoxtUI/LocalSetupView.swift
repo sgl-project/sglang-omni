@@ -48,7 +48,7 @@ struct LocalSetupCard: View {
 /// What the card says and offers, from the download, the loader's readiness and the user's choices.
 struct LocalSetup: Equatable {
     enum Action: Hashable {
-        case prepare, pause, resume, retryDownload, retryModels
+        case prepare, pause, resume, retryDownload, retryModels, dismiss
 
         var title: String {
             switch self {
@@ -56,6 +56,7 @@ struct LocalSetup: Equatable {
             case .pause: L("Pause")
             case .resume: L("Resume")
             case .retryDownload, .retryModels: L("Try again")
+            case .dismiss: L("Done")
             }
         }
     }
@@ -68,8 +69,9 @@ struct LocalSetup: Equatable {
 
     /// nil: nothing to show. `download` nil: this build has no download source. `installed`: every file of the catalog's
     /// version is in Models with its size (ModelCatalog.isInstalled), not only listed in its manifest.json. `started`: the user asked for the download once (ModelDownloader.wasStarted).
+    /// `acknowledged`: the user tapped Done on the ready card.
     static func make(download: DownloadState?, installed: Bool, started: Bool, shortfall: Int64,
-                     readiness: LocalReadiness, speech: AppSettings.Speech) -> LocalSetup? {
+                     readiness: LocalReadiness, speech: AppSettings.Speech, acknowledged: Bool = false) -> LocalSetup? {
         let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !speech.localCleanup)
         guard speech.engine == .local else {
             // an offer, until the user took it once: choosing another engine afterwards is their choice to keep
@@ -78,6 +80,10 @@ struct LocalSetup: Equatable {
         }
         var out = LocalSetup()
         if let download {
+            // a download that ended in this run and its models ready: say so until Done, instead of the card vanishing
+            if download.phase == .ready && ready {
+                return acknowledged ? nil : LocalSetup(lines: [L("Ready: use the Voxt keyboard in any app.")], actions: [.dismiss])
+            }
             let phase = installed && download.phase == .idle ? .ready : download.phase
             if phase == .idle { return ready ? nil : offer(download, shortfall: shortfall) }
             out = progress(download, phase)

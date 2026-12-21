@@ -205,6 +205,8 @@
 "%@ of %@" = "%@ / %@";
 "Progress" = "进度";
 "Pause" = "暂停";
+"Ready: use the Voxt keyboard in any app." = "已就绪：在任何 App 里都可以用 Voxt 键盘了。";
+"Done" = "完成";
 "The 4B cleanup installs once Low Power Mode is off." = "4B 润色会在低电量模式关闭后安装。";
 "The 4B cleanup installs once the iPhone cools down." = "4B 润色会在 iPhone 降温后安装。";
 "The 4B cleanup has not started installing." = "4B 润色还没有开始安装。";

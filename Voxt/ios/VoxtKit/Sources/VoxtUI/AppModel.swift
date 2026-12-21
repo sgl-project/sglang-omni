@@ -52,6 +52,8 @@ public final class AppModel: ObservableObject {
     /// The user asked for the local models and chose no other engine since: the engine they use stays until the local
     /// ASR is ready, then becomes .local (switchWhenReady). Saved with the download's settings: a relaunch goes on
     /// waiting only for this choice, never because an earlier download is on disk.
+    /// The user tapped Done on the card's ready state (this run only).
+    @Published private var setupAcknowledged = false
     @Published private(set) var wantsLocal = false {
         didSet { if wantsLocal != oldValue { downloader?.switchWhenReady(wantsLocal) } }
     }
@@ -239,7 +241,8 @@ public final class AppModel: ObservableObject {
         var speech = preparedSpeech
         if download?.phase == .paused, !modelsInstalled { speech.engine = .local }  // a paused download offers Resume
         return LocalSetup.make(download: download, installed: modelsInstalled, started: downloader?.wasStarted ?? false,
-                               shortfall: downloader?.shortfall ?? 0, readiness: localReadiness, speech: speech)
+                               shortfall: downloader?.shortfall ?? 0, readiness: localReadiness, speech: speech,
+                               acknowledged: setupAcknowledged)
     }
 
     func perform(_ action: LocalSetup.Action) {
@@ -248,6 +251,7 @@ public final class AppModel: ObservableObject {
         case .pause: downloader?.pause()
         case .resume, .retryDownload: useLocalModels()
         case .retryModels: retryLocalModels()
+        case .dismiss: setupAcknowledged = true
         }
     }
 

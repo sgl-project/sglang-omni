@@ -48,8 +48,20 @@ import Testing
         #expect(make(download(.idle), started: true) == nil, "chose another engine after the download")
         #expect(make(download(.idle), installed: true) == nil)
         #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
-        #expect(make(download(.ready), R(asr: .ready, cleanup: .released(.idle)), speech(.local, cleanup: false)) == nil)
+        #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .released(.idle)), speech(.local, cleanup: false)) == nil)
         #expect(make(nil, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
+    }
+
+    /// Phone run 12-20: the card vanished when setup finished. A download that ended in this run, with the models the
+    /// user chose ready, says so and offers Done; after Done, or at a later launch (no download ran), nothing shows.
+    @Test func aFinishedSetupSaysItIsReadyUntilDone() {
+        let finished = LocalSetup(lines: [L("Ready: use the Voxt keyboard in any app.")], actions: [.dismiss])
+        #expect(make(download(.ready), R(asr: .ready, cleanup: .ready), speech(.local)) == finished)
+        #expect(make(download(.ready), R(asr: .ready, cleanup: .released(.idle)), speech(.local, cleanup: false)) == finished, "recognition only")
+        #expect(make(download(.ready), R(asr: .ready, cleanup: .loading), speech(.local)) != finished, "not before the 4B")
+        #expect(LocalSetup.make(download: download(.ready), installed: true, started: true, shortfall: 0, readiness: R(asr: .ready, cleanup: .ready),
+                                speech: speech(.local), acknowledged: true) == nil)
+        #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .ready), speech(.local)) == nil, "a later launch")
     }
 
     /// Phone run 3 of 12-20: every file downloaded, the 4B never installed and the card said nothing. A 4B that the
@@ -687,7 +699,9 @@ extension LocalEnginesTests {
         downloader.resume()
         await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
         #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts) == nil)
-        #expect(app.localSetup == nil, "ready: nothing left to show")
+        #expect(app.localSetup?.actions == [.dismiss], "ready: says so until Done")
+        app.perform(.dismiss)
+        #expect(app.localSetup == nil)
         #expect(fixture.site.requests.filter(asrChunks.contains).count == asrChunks.count, "each ASR chunk once")
 
         downloader.invalidate()

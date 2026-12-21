@@ -205,6 +205,8 @@
 "%@ of %@" = "%@ of %@";
 "Progress" = "Progress";
 "Pause" = "Pause";
+"Ready: use the Voxt keyboard in any app." = "Ready: use the Voxt keyboard in any app.";
+"Done" = "Done";
 "The 4B cleanup installs once Low Power Mode is off." = "The 4B cleanup installs once Low Power Mode is off.";
 "The 4B cleanup installs once the iPhone cools down." = "The 4B cleanup installs once the iPhone cools down.";
 "The 4B cleanup has not started installing." = "The 4B cleanup has not started installing.";
