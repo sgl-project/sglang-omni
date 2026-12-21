@@ -331,6 +331,34 @@ RISKY_KEY = re.compile(
     r"delete|\+(?:enter|return)|alt\+f4|(?:cmd|command|meta)\+(?:\w+\+)*[wq]$",
     re.IGNORECASE,
 )
+# Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
+ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
+
+
+# Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
+# Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
+BUTTONS = "button,a,input[type=submit],input[type=button],[role=button]"
+SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
+TEXT_INPUTS = (
+    "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
+)
+SENT_NOTE = "   (it happened and cannot be undone)"
+
+
+def same_target(a: dict, b: dict) -> bool:
+    """Whether two actions press the same control: the same name, or clicks within 30 of each other on the 0-1000 grid."""
+    names = [
+        str(x.get("target") or x.get("element") or "").strip().lower() for x in (a, b)
+    ]
+    if all(names):
+        return names[0] == names[1]
+    elif "x" in a and "x" in b:
+        return abs(a["x"] - b["x"]) <= 30 and abs(a["y"] - b["y"]) <= 30
+    else:
+        return not any(names) and (a["action"], a.get("key")) == (
+            b["action"],
+            b.get("key"),
+        )
 
 
 @dataclass
@@ -389,6 +417,8 @@ class Executor:
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
     )
     claude: anthropic.AsyncAnthropic | None = None
+    # Confirmed actions; a confirmation for the same target again says so.
+    irreversible: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -647,27 +677,60 @@ class Executor:
         return action
 
     async def is_risky(self, action: dict) -> bool:
-        if RISKY.search(str(action.get("element", ""))) or RISKY_KEY.search(
-            str(action.get("key", "")).replace(" ", "")
-        ):
+        named = bool(
+            RISKY.search(str(action.get("element", "")))
+            or RISKY_KEY.search(str(action.get("key", "")).replace(" ", ""))
+        )
+        activates = action["action"] == "enter" or (
+            action["action"] in ("key", "press_key")
+            and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
+        )
+        # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
+        # on Windows the focused control's name is all there is to judge by.
+        if DESKTOP and (MACOS or not activates):
+            return named
+        elif action["action"] not in ("click", "double_click") and not activates:
+            return named
+        try:
+            label, posts, disabled = await self.read_target(action, activates)
+        except PlaywrightError:
+            # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
+        if label.strip():
+            action["target"] = " ".join(label.split())[:60]
+        if disabled:
+            # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
+            # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
+            action["disabled"] = True
+        return named or posts or bool(RISKY.search(label))
+
+    async def read_target(
+        self, action: dict, activates: bool
+    ) -> tuple[str, bool, bool]:
+        """The label of the control the action presses, whether it submits a POST form, and whether it is disabled."""
         if DESKTOP:
-            return False
-        if action["action"] == "click":
-            x, y = self.pixel(action)
-            label = await self.page.evaluate(
-                "([x,y])=>{const e=document.elementFromPoint(x,y);const b=e&&e.closest('button,a,input,[role=button]');"
-                "return b?(b.innerText||b.value||b.getAttribute('aria-label')||''):''}",
-                [x, y],
-            )
-            return bool(RISKY.search(label))
-        elif action["action"] == "enter":
-            # Enter in a form field submits the form.
+            return await self.page.focused_label(), False, False
+        elif not activates:
             return await self.page.evaluate(
-                "()=>{const f=document.activeElement&&document.activeElement.form;return !!f&&f.method.toLowerCase()==='post'}"
+                "([x,y])=>{const e=document.elementFromPoint(x,y);"
+                f"const b=e&&e.closest('{BUTTONS}');"
+                "return [b?(b.innerText||b.value||b.getAttribute('aria-label')||''):'',false,!!b&&b.matches(':disabled')]}",
+                list(self.pixel(action)),
             )
         else:
-            return False
+            # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
+            enter = (
+                "space" not in str(action.get("key", "enter")).lower()
+                and action.get("key") != " "
+            )
+            return await self.page.evaluate(
+                f"(enter)=>{{const a=document.activeElement;const b=a&&a.closest&&a.closest('{BUTTONS}');"
+                f"const submits=a&&a.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
+                f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
+                "const t=e=>e?(e.innerText||e.value||e.getAttribute('aria-label')||''):'';"
+                "return [t(b)||t(s),!!f&&f.method.toLowerCase()==='post',!!(b||s)&&(b||s).matches(':disabled')]}",
+                enter,
+            )
 
     async def allowed(self, action: dict, target, focus=None) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
@@ -678,6 +741,8 @@ class Executor:
         sensitive = await self.is_risky(action) or (hit and RISKY.search(hit[1]))
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
+            if any(same_target(done, action) for done in self.irreversible):
+                prompt = {**prompt, "again": True}
             if not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False
@@ -698,6 +763,8 @@ class Executor:
             and self.page.focus(target) != focus
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
+        if sensitive and not action.get("disabled"):
+            self.irreversible.append(action)
         return True
 
     def pixel(self, action: dict) -> tuple[float, float]:
@@ -778,6 +845,7 @@ class Executor:
         history: list[str] = []
         previous_shot = None
         outcome = ""
+        guessed = ""
         async with httpx.AsyncClient(timeout=60) as client:
             clicked = False
             for step in range(MAX_STEPS):
@@ -878,7 +946,11 @@ class Executor:
                             history.append(
                                 "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
                             )
+                            guessed = action.get("answer") or guessed
                             break
+                        if action["action"] == "done" and not action.get("answer"):
+                            # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
+                            action["answer"] = guessed
                         if action["action"] in ("done", "ignore"):
                             await self.emit(
                                 {"type": "done", "answer": action.get("answer", "")}
@@ -902,9 +974,15 @@ class Executor:
                                     focus = self.page.focus(fence)
                             else:
                                 await self.execute(action)
+                            if any(done is action for done in self.irreversible):
+                                # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
+                                # had worked. Worded without "done", which made it confirm with a bare done.
+                                line += SENT_NOTE
                             history.append(line)
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:
+                            if self.irreversible and self.irreversible[-1] is action:
+                                self.irreversible.pop()
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             history.append(
                                 f"{line}   FAILED: {str(exc).splitlines()[0][:200]}"
