@@ -1,16 +1,18 @@
-"""A sign-in code that shows for a moment: the tick policy against the turn-based screenshot executor.
+"""A moment on a phone page that only a quick decision catches: the tick policy against the turn-based screenshot executor.
 
-testpage/code.html slides in a text message with a 6-digit code and takes it away after --show seconds; the seed
-draws the code and the moment it arrives, between 2.5 s and 5.5 s. Each seed plays the page twice at the same moment,
-in two browsers: once with the tick policy of gateway.tick, once with the executor's turn-based line style
-(screenshot, reply, act, look again) on any vision model, given the cheapest screenshot (one device pixel per CSS
-pixel). Both get the same request and the same time budget; the page's own check scores them, and an executor that
-navigated away from the page missed. One unrecorded pair warms both servers up first. --video keeps each run's
-recording and puts the first seed, shortest --show first, that the tick policy solved and the turn-based executor did
-not side by side in OUT/side_by_side.mp4 (needs ffmpeg).
+Two local pages, --page picks one; on each something shows for --show seconds at a moment the seed draws between 2.5 s
+and 5.5 s. call: a call rings and must be answered while its card is on screen. code: a text message brings a
+sign-in code to enter; the code stays valid after the message is gone, so seeing it once is enough. Each seed plays
+the page twice at the same moment, in two browsers: once with the tick policy of gateway.tick, once with the
+executor's turn-based line style (screenshot, reply, act, look again) on any vision model, given the cheapest
+screenshot (one device pixel per CSS pixel) and a wait of --turn-wait seconds when it chooses to wait. Both get the
+same request and the same time budget; the page's own check scores them, and an executor that navigated away from the
+page missed. One unrecorded pair warms both servers up first. --video keeps each run's recording and puts the first
+seed, shortest --show first, that the tick policy solved and the turn-based executor did not side by side in
+OUT/side_by_side.mp4 (needs ffmpeg).
 
     python bench/tick_vs_turn.py --tick-url http://127.0.0.1:30000/v1 --turn-url http://127.0.0.1:30001/v1 \
-        --turn-model Qwen/Qwen3-VL-32B-Instruct --out results/tick_vs_turn --video
+        --turn-model Qwen/Qwen3-VL-32B-Instruct --page call --out results/tick_vs_turn --video
 """
 
 import argparse
@@ -35,8 +37,17 @@ from gateway.tick import (  # noqa: E402
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from playwright.async_api import async_playwright  # noqa: E402
 
-PAGE = Path(__file__).resolve().parent.parent / "testpage" / "code.html"
-TASK = "Enter the sign-in code from the text message and press Verify."
+TESTPAGE = Path(__file__).resolve().parent.parent / "testpage"
+PAGES = {
+    "call": (
+        TESTPAGE / "call.html",
+        "The courier will call any second now. Answer the call.",
+    ),
+    "code": (
+        TESTPAGE / "code.html",
+        "Enter the sign-in code from the text message and press Verify.",
+    ),
+}
 LABELS = ("tick policy, a decision every 0.2 s", "turn-based screenshot executor")
 
 
@@ -81,7 +92,7 @@ async def play_tick(browser, url: str, args, video: Path | None) -> dict:
     context, page, load_s = await open_page(browser, phone_context(), url, video)
     started = time.monotonic()
     episode = await TickPolicy(args.tick_url, args.tick_model).run(
-        page, TASK, limit_s=args.budget
+        page, PAGES[args.page][1], limit_s=args.budget
     )
     return {
         **await finish(context, page, started, args, video),
@@ -109,9 +120,10 @@ async def play_turn(browser, url: str, args, video: Path | None) -> dict:
         args.turn_url, args.turn_model, executor.Tabs([page]), emit, confirm
     )
     agent.image_size = PHONE_VIEWPORT
+    agent.wait_still = lambda: asyncio.sleep(args.turn_wait)
     agent.may_act.set()
     try:
-        await asyncio.wait_for(agent.run(TASK), args.budget)
+        await asyncio.wait_for(agent.run(PAGES[args.page][1]), args.budget)
     except asyncio.TimeoutError:
         events.append({"type": "budget", "at": args.budget})
     except ValueError as exc:
@@ -189,19 +201,26 @@ async def main() -> None:
     parser.add_argument("--tick-model", default="gui-duplex-agent-tick")
     parser.add_argument("--turn-url", required=True)
     parser.add_argument("--turn-model", required=True)
+    parser.add_argument("--page", choices=PAGES, default="call")
     parser.add_argument("--seeds", type=int, default=10)
     parser.add_argument(
         "--show",
         type=float,
         nargs="+",
-        default=[0.4, 0.8, 1.2, 6.0],
-        help="seconds the message stays on screen; one round of seeds each",
+        default=[0.5, 0.8, 1.2, 2.0],
+        help="seconds the call or message stays on screen; one round of seeds each",
     )
     parser.add_argument(
         "--budget",
         type=float,
         default=20.0,
         help="seconds each executor gets per run",
+    )
+    parser.add_argument(
+        "--turn-wait",
+        type=float,
+        default=0.0,
+        help="seconds the turn-based executor sleeps when it replies wait; 0 looks again at once",
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--video", action="store_true")
@@ -216,7 +235,8 @@ async def main() -> None:
         done = {(row["show"], row["seed"]) for row in rows}
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
-        warm = f"{PAGE.as_uri()}?seed=1000&at=3000&for=6000"
+        page = PAGES[args.page][0].as_uri()
+        warm = f"{page}?seed=1000&at=3000&for=6000"
         await asyncio.gather(
             play_tick(browser, warm, args, None), play_turn(browser, warm, args, None)
         )
@@ -225,7 +245,7 @@ async def main() -> None:
                 if (show, seed) in done:
                     continue
                 at = round(random.Random(seed).uniform(2.5, 5.5) * 1000)
-                url = f"{PAGE.as_uri()}?seed={seed}&at={at}&for={round(show * 1000)}"
+                url = f"{page}?seed={seed}&at={at}&for={round(show * 1000)}"
                 video = args.out / "video" / f"show{show:g}_seed{seed}"
                 tick, turn = await asyncio.gather(
                     play_tick(
@@ -278,17 +298,13 @@ async def main() -> None:
         pick = next(
             (
                 row
-                for row in rows
+                for row in sorted(rows, key=lambda row: (row["show"], row["seed"]))
                 if row["tick"]["solved"] and not row["turn"]["solved"]
             ),
             None,
         )
         if pick:
-            side_by_side(
-                pick["tick"]["video"],
-                pick["turn"]["video"],
-                args.out / "side_by_side.mp4",
-            )
+            side_by_side(pick["tick"], pick["turn"], args.out / "side_by_side.mp4")
             print(f"side by side: show {pick['show']:g} s, seed {pick['seed']}")
 
 

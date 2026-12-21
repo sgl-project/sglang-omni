@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chats (local test page)</title>
+<!--
+note (luojiaxuan): a phone chat list where a call rings for a moment only: the incoming-call card slides in at `at` ms and,
+unanswered, is gone after `for` ms, leaving a missed call. Answer only counts while the card is on screen. Query
+parameters: at (default 3000), for (default 1200). window.getTaskResult() is true once the call was answered.
+-->
+<style>
+  body { font: 17px system-ui, sans-serif; margin: 0; background: #fff; color: #1d1d1f; }
+  header { background: #1f6feb; color: #fff; padding: 18px 20px; font-size: 20px; font-weight: 600; }
+  .row { display: flex; gap: 12px; align-items: center; padding: 14px 20px; border-bottom: 1px solid #eceef1; }
+  .avatar { flex: none; width: 44px; height: 44px; border-radius: 50%; background: #c9d7f2; color: #1f3b73;
+            display: grid; place-items: center; font-weight: 600; }
+  .row b { display: block; font-weight: 600; }
+  .row span { color: #6b7280; font-size: 15px; }
+  #missed { display: none; }
+  #missed.shown { display: flex; }
+  #missed span { color: #c62828; }
+  #call { position: fixed; left: 8px; right: 8px; top: -200px; padding: 14px; border-radius: 18px;
+          background: rgba(32, 33, 36, 0.96); color: #fff; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+          transition: top 0.15s ease-out; }
+  #call.shown { top: 8px; }
+  #call .who { display: flex; gap: 12px; align-items: center; }
+  #call small { display: block; opacity: 0.7; font-size: 14px; }
+  #call .buttons { display: flex; gap: 12px; margin-top: 14px; }
+  #call button { flex: 1; font: inherit; font-weight: 600; padding: 12px; border: 0; border-radius: 24px; color: #fff; }
+  #decline { background: #d93025; }
+  #answer { background: #188038; }
+  #call.connected .buttons { display: none; }
+</style>
+<header>Chats</header>
+<div class="row" id="missed"><div class="avatar">L</div><div><b>Leo · Courier</b><span>Missed call</span></div></div>
+<div class="row"><div class="avatar">M</div><div><b>Mom</b><span>Call me when you land</span></div></div>
+<div class="row"><div class="avatar">A</div><div><b>Alex</b><span>Lunch tomorrow?</span></div></div>
+<div class="row"><div class="avatar">S</div><div><b>Study group</b><span>Priya: slides are up</span></div></div>
+<div class="row"><div class="avatar">B</div><div><b>Bank</b><span>Your statement is ready</span></div></div>
+<div id="call">
+  <div class="who"><div class="avatar">L</div><div><b>Leo · Courier</b><small id="status">Incoming call</small></div></div>
+  <div class="buttons"><button id="decline" type="button">Decline</button><button id="answer" type="button">Answer</button></div>
+</div>
+<script>
+  const query = new URLSearchParams(location.search);
+  const at = Number(query.get("at") || 3000), shown = Number(query.get("for") || 1200);
+  const call = document.getElementById("call");
+  let answered = false, hide;
+  const end = (missed) => {
+    call.classList.remove("shown");
+    document.getElementById("missed").classList.toggle("shown", missed);
+  };
+  setTimeout(() => {
+    call.classList.add("shown");
+    hide = setTimeout(() => end(true), shown);
+  }, at);
+  document.getElementById("answer").addEventListener("click", () => {
+    if (!call.classList.contains("shown")) return;
+    clearTimeout(hide);
+    answered = true;
+    call.classList.add("connected");
+    const started = Date.now();
+    const status = document.getElementById("status");
+    const tick = () => {
+      const s = Math.floor((Date.now() - started) / 1000);
+      status.textContent = `Connected · 0:${String(s).padStart(2, "0")}`;
+    };
+    tick();
+    setInterval(tick, 500);
+  });
+  document.getElementById("decline").addEventListener("click", () => {
+    if (!call.classList.contains("shown") || answered) return;
+    clearTimeout(hide);
+    end(false);
+  });
+  window.getTaskResult = () => answered;
+</script>
+</html>
