@@ -232,6 +232,38 @@ import Testing
         k.host.handleCommand()
     }
 
+    /// A keyboard rebuilt while the app wakes for its press cancels that press. Another keyboard's start lands after the
+    /// rebuilt one read the press and before its cancel takes the command lock: the cancel does not replace it. The
+    /// keyboard's diagnostics file is a pipe, so the rebuilt keyboard waits in its "rebuilt" event, between the two.
+    @Test func aRebuiltKeyboardsCancelNeverReplacesAnotherKeyboardsStart() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        let b = testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in })
+        b.press()
+        let startB = try Data(contentsOf: k.channel.directory.appendingPathComponent("command.json"))
+        k.keyboard.press()  // the press the rebuilt keyboard finds, written after B's so it is the one in the file
+        let startA = try #require(k.channel.command())
+        k.channel.diagnostics = true
+        let events = k.channel.directory.appendingPathComponent("events-keyboard.jsonl"), dir = k.channel.directory
+        #expect(mkfifo(events.path, 0o600) == 0)
+        let other = Thread {
+            // another keyboard process: holds the command lock while its start goes in
+            let lock = open(dir.appendingPathComponent("command.lock").path, O_CREAT | O_RDWR, 0o600)
+            flock(lock, LOCK_EX)
+            let pipe = open(events.path, O_RDONLY)  // returns once the rebuilt keyboard writes its event
+            try? startB.write(to: dir.appendingPathComponent("command.json"), options: .atomic)
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("events-on"))  // no more events: nobody reads
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while read(pipe, &buf, buf.count) > 0 {}
+            close(pipe)
+            close(lock)
+        }
+        other.start()
+        _ = testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in })
+        let after = try #require(k.channel.command())
+        #expect(after.action == .start && after.request != startA.request, "the rebuilt keyboard's cancel replaced B's start")
+    }
+
     /// 12-20 16:46:20: the suspended idle app read the keyboard's cancel for a press whose start it never read (the
     /// cancel had replaced it). That ends cleanly: nothing records, and once Voxt is opened the next press records.
     @Test func aCancelThatReplacedAnUnreadStartEndsCleanly() async throws {

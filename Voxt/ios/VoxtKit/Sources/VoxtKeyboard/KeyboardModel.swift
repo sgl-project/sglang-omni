@@ -286,6 +286,7 @@ public final class KeyboardModel: ObservableObject {
            command.deadline != nil, channel?.state()?.listening != command.request {
             // A keyboard rebuilt while the app woke for its press: nobody shows that press any more.
             working = command.request
+            started = command.id  // the cancel's guard: another keyboard's newer start is not replaced
             eventStream?.append("wake_end", id: command.id, ["request": command.request ?? NSNull(), "reason": "rebuilt"])
             send(.cancel)
         }
