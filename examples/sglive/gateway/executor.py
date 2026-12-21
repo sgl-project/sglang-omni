@@ -41,6 +41,9 @@ DUMP_DIR = os.environ.get("DUMP_DIR")
 DUMP_COUNTER = itertools.count(1)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
+# Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
+# y on target 6/16 without, 13/16 with).
+GRID_COORDS = "X and Y are integers 0-1000 relative to the screenshot (0,0 top left, 1000,1000 bottom right)."
 LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
 Reply with action lines only, one action per line, nothing else. When an action moves what you would click next (a card leaves a hand and the others slide, a list reorders, a
 dialog opens), stop after it and look again; a card is played with two clicks, the card and then its target.
@@ -48,7 +51,7 @@ Write done only when the screenshot shows the request finished; never claim what
 already did what was asked: when those cover the request, write done. Keys in a game are the exception, they repeat. Each line runs the moment you finish writing it.
 Write up to {calls} lines when the later ones do not need to see the result of the earlier ones (click a field, type
 into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
-screenshot afterwards. X and Y are integers 0-1000 relative to the screenshot. NAME is the control's label in a
+screenshot afterwards. {coords} NAME is the control's label in a
 few words."""
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
@@ -108,7 +111,7 @@ BATCH_RULE = (
 SYSTEM_PROMPT = (
     (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
     .format(
-        rules=LINE_RULES,
+        rules=LINE_RULES.replace("{coords}", GRID_COORDS),
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
         editor="TextEdit" if MACOS else "notepad",
@@ -275,6 +278,80 @@ def looks_same(a: bytes, b: bytes, limit: float = 0.5) -> bool:
 def is_command(line: str) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     return line.strip().strip("`").split(" ", 1)[0] in LINE_COMMANDS
+
+
+# Words a model uses for a control's kind rather than its label, and tags that contain every label on a page.
+GENERIC = set(
+    "the field input box button link text area textarea checkbox radio dropdown menu first result and".split()
+)
+# Note (Jiaxin Deng): a role word in a name says which kind of control is meant. Dropped as filler, "Call mom checkbox"
+# left "call mom", and a click on the box, which has no text of its own, was moved onto the link "Call mom" beside it.
+BOXES = "input[type=checkbox],input[type=radio],[role=checkbox],[role=radio]"
+KINDS = {
+    "checkbox": "input[type=checkbox],[role=checkbox]",
+    "radio": "input[type=radio],[role=radio]",
+    "link": "a,[role=link]",
+    "button": "button,[role=button],input[type=submit],input[type=button]",
+    "dropdown": "select,[role=combobox],[role=listbox]",
+}
+CONTAINERS = set("html body main form div ul ol li section nav table tbody tr".split())
+NAME_WORD = re.compile(r"[a-z0-9]{3,}|[\u4e00-\u9fff]+")
+CONTROLS = "a,button,input,select,textarea,label,[role=button]"
+# A checkbox or radio without a label of its own is named by the row it stands in.
+ROW_TEXT = (
+    f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
+    "((c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement||{}).innerText||''):'')"
+)
+CONTROL_TEXT = (
+    "[c.innerText,c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
+    f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}].filter(Boolean).join(' ')"
+)
+DESCRIBE_JS = (
+    f"([x,y,kind])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
+    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!e.closest(kind),"
+    f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
+)
+SNAP_JS = (
+    f"([x,y,words,radius,kind])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
+    "const r=c.getBoundingClientRect();if(!r.width||!r.height)continue;"
+    f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
+    "if(!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
+    "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
+    "const h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!h||!(c===h||c.contains(h)))continue;"
+    # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.
+    "const sc=d+(k.filter(w=>w.length>2).every(w=>words.includes(w))?0:radius);"
+    "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
+)
+SNAP_RADIUS_PX = 80
+
+
+def name_words(name: str) -> list[str]:
+    return [word for word in NAME_WORD.findall(name.lower()) if word not in GENERIC]
+
+
+def name_kind(name: str) -> str:
+    """The selector of the kind of control a name asks for, from its last role word; empty when it names none."""
+    words = NAME_WORD.findall(name.lower().replace("radio button", "radio"))
+    kinds = [KINDS[word] for word in words if word in KINDS]
+    return kinds[-1] if kinds else ""
+
+
+def hits_named(words: list[str], target: dict | None) -> bool:
+    if not words or target is None or not target["text"].strip():
+        # Nothing to compare: a canvas, an image or an unnamed click.
+        return True
+    text = target["text"].lower()
+    # Note (Jiaxin Deng): a click on a list or the page body "contains" every label on it; only a control or a short
+    # piece of text counts as hitting the named target.
+    if not target["control"] and (len(text) > 40 or target["tag"] in CONTAINERS):
+        return False
+    else:
+        return all(has_word(text, word) for word in words)
+
+
+def has_word(text: str, word: str) -> bool:
+    # Note (Jiaxin Deng): whole words, or "save" would match the id delete-unsaved-draft. Chinese has no spaces to split on.
+    return word in re.findall(r"[a-z0-9]+", text) if word.isascii() else word in text
 
 
 def parse_action(line: str) -> dict:
@@ -575,26 +652,48 @@ class Executor:
             f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
             + ("\n".join(history[-12:]) or "none")
         )
-        pending, yielded = "", 0
-        async with aclosing(self.deltas(client, image, text)) as deltas:
-            async for delta in deltas:
-                pending += delta
-                while "\n" in pending and yielded < MAX_LINES:
-                    line, _, pending = pending.partition("\n")
-                    if is_command(line):
-                        yielded += 1
-                        yield self.from_pixels(parse_action(line)), line.strip()
-                if yielded == MAX_LINES:
-                    return
-        if is_command(pending) and yielded < MAX_LINES:
-            yield self.from_pixels(parse_action(pending)), pending.strip()
+        pending, yielded, done = "", 0, None
+        try:
+            async with aclosing(self.deltas(client, image, text)) as deltas:
+                async for delta in deltas:
+                    pending += delta
+                    while done is None and "\n" in pending and yielded < MAX_LINES:
+                        line, _, pending = pending.partition("\n")
+                        if (
+                            is_command(line)
+                            and line.strip().strip("`").split(" ", 1)[0] == "done"
+                        ):
+                            # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
+                            # paragraph); acting on the first line alone cut such answers short.
+                            done = line
+                        elif is_command(line):
+                            yielded += 1
+                            yield self.read_action(line), line.strip()
+                    if yielded == MAX_LINES:
+                        return
+        except (httpx.HTTPError, anthropic.APIError):
+            # A reply cut off after its done line still has that answer.
+            if done is None:
+                raise
+        if done is not None:
+            answer = (
+                (parse_action(done)["answer"] + "\n" + pending)
+                .strip()
+                .removesuffix("```")
+                .strip()
+            )
+            yield {"action": "done", "answer": answer}, (
+                done.strip() + "\n" + pending
+            ).strip()
+        elif is_command(pending) and yielded < MAX_LINES:
+            yield self.read_action(pending), pending.strip()
 
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
         if self.model.startswith("claude-"):
             # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
             system = SYSTEM_PROMPT.replace(
-                "X and Y are integers 0-1000 relative to the screenshot.",
+                GRID_COORDS,
                 f"X and Y are pixel coordinates in the {self.image_size[0]}x{self.image_size[1]} screenshot.",
             )
             params = dict(
@@ -668,6 +767,14 @@ class Executor:
                     for choice in json.loads(raw[6:]).get("choices", []):
                         yield choice["delta"].get("content") or ""
 
+    def read_action(self, line: str) -> dict:
+        try:
+            return self.from_pixels(parse_action(line))
+        except (ValueError, IndexError, AttributeError):
+            # Note (Jiaxin Deng): a malformed line ("scroll DY", "click the Send button") used to raise and end the whole
+            # task; as a failed step the model sees it and rewrites the line.
+            return {"action": "unreadable"}
+
     def from_pixels(self, action: dict) -> dict:
         if self.model.startswith("claude-") and "x" in action:
             action.update(
@@ -675,6 +782,40 @@ class Executor:
                 y=round(action["y"] * 1000 / self.image_size[1]),
             )
         return action
+
+    async def snap(self, action: dict) -> None:
+        """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
+        words = name_words(action.get("element", ""))
+        if not words:
+            return
+        kind = name_kind(action["element"])
+        x, y = self.pixel(action)
+        try:
+            target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
+            named = hits_named(words, target)
+            if named and (target is None or target["kind"]):
+                return
+            centre = await self.page.evaluate(
+                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
+            )
+            # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
+            # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
+            if (
+                centre is None
+                and kind
+                and not named
+                and not (target and target["control"])
+            ):
+                centre = await self.page.evaluate(
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                )
+        except PlaywrightError:
+            return
+        if centre:
+            action.update(
+                x=round(centre[0] / self.image_size[0] * 1000),
+                y=round(centre[1] / self.image_size[1] * 1000),
+            )
 
     async def is_risky(self, action: dict) -> bool:
         named = bool(
@@ -796,9 +937,13 @@ class Executor:
             # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
             handle = await self.page.evaluate_handle(
-                "([x,y])=>document.elementFromPoint(x,y).closest('select')", [x, y]
+                "([x,y])=>document.elementFromPoint(x,y)?.closest('select')", [x, y]
             )
             select = handle.as_element()
+            if select is None:
+                raise PlaywrightError(
+                    f"no dropdown at ({action['x']}, {action['y']}); use the position of the dropdown itself"
+                )
             labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
@@ -934,6 +1079,12 @@ class Executor:
                                 x=round((left + right) / 2 / width * 1000),
                                 y=round((top + bottom) / 2 / height * 1000),
                             )
+                        if action["action"] == "unreadable":
+                            history.append(
+                                f"{line}   FAILED: not a valid command, write it exactly in one of the forms above"
+                            )
+                            results.append(history[-1])
+                            break
                         if (
                             step == 0
                             and len(calls) == 1
@@ -962,6 +1113,14 @@ class Executor:
                             )
                             results.append(history[-1])
                             break
+                        if (
+                            not DESKTOP
+                            and action["action"] in ("click", "double_click")
+                            and "x" in action
+                        ):
+                            # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
+                            # message box above Send).
+                            await self.snap(action)
                         if not await self.allowed(action, fence, focus):
                             return None
                         started = time.perf_counter()
