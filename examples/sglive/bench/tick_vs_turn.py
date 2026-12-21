@@ -3,13 +3,14 @@
 Two local pages, --page picks one; on each something shows for --show seconds at a moment the seed draws between 2.5 s
 and 5.5 s. call: a call rings and must be answered while its card is on screen. code: a text message brings a
 sign-in code to enter; the code stays valid after the message is gone, so seeing it once is enough. Each seed plays
-the page twice at the same moment, in two browsers: once with the tick policy of gateway.tick, once with the
-executor's turn-based line style (screenshot, reply, act, look again) on any vision model, given the cheapest
+the page twice at the same moment, in two contexts of a fresh browser: once with the tick policy of gateway.tick, once
+with the executor's turn-based line style (screenshot, reply, act, look again) on any vision model, given the cheapest
 screenshot (one device pixel per CSS pixel), a wait of --turn-wait seconds when it chooses to wait, and the request
-again whenever it ends a run with the page unsolved. Both get the same request and the same time budget; the page's own check scores them, and an executor that navigated away from the
-page missed. One unrecorded pair warms both servers up first. --video keeps each run's recording and puts the first
-seed, shortest --show first, that the tick policy solved and the turn-based executor did not side by side in
-OUT/side_by_side.mp4 (needs ffmpeg).
+again whenever it ends a run with the page unsolved. Both get the same request and the same time budget; the page's
+own check scores them, and an executor that navigated away from the page missed. One unrecorded pair warms both
+servers up first. Rerunning a command with the same --out plays only the pairs its runs.jsonl lacks. --video keeps
+each run's recording and puts the first seed, shortest --show first, that the tick policy solved and the turn-based
+executor did not side by side in OUT/side_by_side.mp4 (needs ffmpeg).
 
     python bench/tick_vs_turn.py --tick-url http://127.0.0.1:30000/v1 --turn-url http://127.0.0.1:30001/v1 \
         --turn-model Qwen/Qwen3-VL-32B-Instruct --page call --out results/tick_vs_turn --video
@@ -240,12 +241,13 @@ async def main() -> None:
         rows = [json.loads(line) for line in results.read_text().splitlines()]
         done = {(row["show"], row["seed"]) for row in rows}
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch()
         page = PAGES[args.page][0].as_uri()
         warm = f"{page}?seed=1000&at=3000&for=6000"
+        browser = await playwright.chromium.launch()
         await asyncio.gather(
             play_tick(browser, warm, args, None), play_turn(browser, warm, args, None)
         )
+        await browser.close()
         for show in args.show:
             for seed in range(args.seeds):
                 if (show, seed) in done:
@@ -253,6 +255,9 @@ async def main() -> None:
                 at = round(random.Random(seed).uniform(2.5, 5.5) * 1000)
                 url = f"{page}?seed={seed}&at={at}&for={round(show * 1000)}"
                 video = args.out / "video" / f"show{show:g}_seed{seed}"
+                # note (luojiaxuan): each pair gets a fresh browser; one that stops taking screenshots (seen after a
+                # dozen recorded pairs) ends only its own pair, which a rerun of the same command plays again.
+                browser = await playwright.chromium.launch()
                 tick, turn = await asyncio.gather(
                     play_tick(
                         browser, url, args, video / "tick" if args.video else None
@@ -261,6 +266,7 @@ async def main() -> None:
                         browser, url, args, video / "turn" if args.video else None
                     ),
                 )
+                await browser.close()
                 row = {
                     "show": show,
                     "seed": seed,
@@ -276,15 +282,21 @@ async def main() -> None:
                     f"turn {'solved' if turn['solved'] else 'missed'}",
                     flush=True,
                 )
-        await browser.close()
     report = {}
     for show in args.show:
         group = [row for row in rows if row["show"] == show]
         requests = [rec for row in group for rec in row["tick"]["requests"]]
+        replies = sorted(
+            event["model_ms"] / 1000
+            for row in group
+            for event in row["turn"]["events"]
+            if event["type"] == "action"
+        )
         report[f"{show:g}"] = {
             "seeds": len(group),
             "tick_solved": sum(row["tick"]["solved"] for row in group),
             "turn_solved": sum(row["turn"]["solved"] for row in group),
+            "turn_reply_s_p50": replies[len(replies) // 2] if replies else None,
             "tick": summary(
                 requests,
                 sum(row["tick"]["ticks"] for row in group),
