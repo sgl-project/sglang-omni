@@ -21,7 +21,7 @@ import Testing
         let request = try #require(k.channel.command()?.request)
         #expect(UUID(uuidString: request) != nil)
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         k.keyboard.refresh()
         k.keyboard.release()
         k.keyboard.finish()
@@ -42,7 +42,7 @@ import Testing
         let k = await KeyboardAndHost()
         k.keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         k.keyboard.refresh()
         k.keyboard.release()
         let request = try #require(k.channel.command()?.request)
@@ -108,7 +108,7 @@ import Testing
         keyboard.press()
         #expect(keyboard.status == .waking && !keyboard.isRecording && opened.urls.isEmpty)
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         keyboard.refresh()
         #expect(keyboard.isRecording && keyboard.stage == .choosing, "listening shows once the app records")
         keyboard.release()

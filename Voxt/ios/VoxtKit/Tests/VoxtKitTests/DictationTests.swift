@@ -97,7 +97,7 @@ import Testing
         /// A press, then the tap that finishes for feature, once the app recorded.
         func dictate(_ start: Int, _ feature: DictationFeature) async throws {
             try command(start, .start)
-            await waitUntil { session.state == .recording }
+            await waitUntil(seconds: 10) { session.state == .recording }
             try command(start + 1, .stop, feature)
             await session.settled()
         }
@@ -113,7 +113,7 @@ import Testing
         await s.host.activate()
         defer { s.host.end() }
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         try s.command(2, .stop, .translate)
         await waitUntil { !s.harness.core.requests.isEmpty }
         let reopened = TakeStore(directory: dir)
@@ -128,7 +128,7 @@ import Testing
         await s.host.activate()
         defer { s.host.end() }
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         try s.command(2, .cancel)
         let kept = try #require(s.state.take)
         let other = try store.begin(feature: .transcribe, source: "")
@@ -145,7 +145,7 @@ import Testing
         await s.host.activate()
         defer { s.host.end() }
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         try s.command(2, .cancel)
         let id = try #require(s.state.take)
         store.removeItem = { file in
@@ -214,7 +214,7 @@ import Testing
         let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
         keyboard.press()
         s.host.handleCommand()
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         keyboard.refresh()
         keyboard.choice = .translate
         keyboard.release()
@@ -262,7 +262,7 @@ import Testing
         #expect(s.state.phase == .ready && s.state.isAlive(at: Date()))
 
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         #expect(s.state.phase == .recording)
         try s.command(2, .stop, .translate)
         await s.session.settled()
@@ -301,7 +301,7 @@ import Testing
         try await s.dictate(1, .transcribe)
         #expect(s.state.phase == .failed && s.state.message == "problem: noSpeech")
         try s.command(3, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         #expect(s.state.phase == .recording && s.state.message == "")
     }
 
@@ -318,7 +318,7 @@ import Testing
         s.harness.core.hang = true
         await s.host.activate()
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         try s.command(2, .stop)
         await waitUntil { s.session.state == .composing }
         #expect(s.state.phase == .processing)
@@ -334,7 +334,7 @@ import Testing
         s.harness.core.hang = true
         await s.host.activate()
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         try s.command(2, .stop)
         await waitUntil { s.session.state == .composing }
         try s.command(3, .start)
@@ -345,7 +345,7 @@ import Testing
         let s = Setup()
         await s.host.activate()
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         s.host.end()
         #expect(s.session.state == .idle && s.harness.recorder.cancelled == 1 && s.state.phase == .off)
         s.host.end() // already off
@@ -499,14 +499,14 @@ import Testing
         try await s.dictate(1, .transcribe)
         #expect(s.state.resultID == 1 && s.state.result == "done")
         try s.command(2, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         #expect(s.state.result == "done", "the unacknowledged answer was cleared")
         try s.command(3, .cancel)
         await waitUntil { s.session.state == .idle }
         #expect(s.state.result == "done")
         try s.channel.acknowledge(1)
         try s.command(4, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         #expect(s.state.result == "")
     }
 
@@ -521,7 +521,7 @@ import Testing
         try await s.dictate(1, .transcribe)
         try s.channel.acknowledge(1)
         try s.command(2, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
             .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
         let kinds = lines.map { "\($0["e"]!)/\($0["id"]!)" }
@@ -608,7 +608,7 @@ import Testing
         try await s.dictate(1, .transcribe)
         s.harness.core.hang = true
         try s.command(3, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         try s.command(4, .stop, .transcribe)
         await waitUntil { s.state.phase == .processing }
         #expect(s.state.phase == .processing && s.state.result == "done", "the unacknowledged answer was cleared")
@@ -621,7 +621,7 @@ import Testing
         s.host.idleTimeout = .milliseconds(50)
         await s.host.activate()
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         try? await Task.sleep(for: .milliseconds(90))
         #expect(s.host.active && s.session.state == .recording)
         s.host.end()

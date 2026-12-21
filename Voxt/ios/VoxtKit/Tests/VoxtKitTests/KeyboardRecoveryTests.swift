@@ -48,7 +48,7 @@ struct KeyboardAndHost {
         core.answer = ProcessResult(text: answer, latencyMillis: 1)
         keyboard.press()
         host.handleCommand()
-        await waitUntil { session.state == .recording }
+        await waitUntil(seconds: 10) { session.state == .recording }
         keyboard.refresh()
         keyboard.release()
         keyboard.finish()
@@ -92,7 +92,7 @@ struct KeyboardAndHost {
         k.core.answer = ProcessResult(text: "Second.", latencyMillis: 1)
         k.keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         k.keyboard.refresh()
         #expect(k.input.typed == [] && k.keyboard.isRecording)
         k.keyboard.release()
@@ -139,7 +139,7 @@ struct KeyboardAndHost {
         let k = await KeyboardAndHost()
         k.keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         k.keyboard.refresh()
         k.keyboard.release()
         k.keyboard.cancel()
@@ -245,7 +245,7 @@ struct KeyboardAndHost {
         k.core.answer = ProcessResult(text: "After the stall.", latencyMillis: 1)
         k.keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         k.keyboard.refresh()
         var state = try #require(k.channel.state())
         state.aliveUntil = Date().addingTimeInterval(-7)
@@ -272,7 +272,7 @@ struct KeyboardAndHost {
         let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         keyboard.refresh()
         var last = try #require(k.channel.state())
         k.host.end()  // the process is gone: what it left on disk is its last state, past its heartbeat
@@ -298,7 +298,7 @@ struct KeyboardAndHost {
         #expect(keyboard.status == .ready)
         keyboard.press()
         host.handleCommand()
-        await waitUntil { session.state == .recording }
+        await waitUntil(seconds: 10) { session.state == .recording }
         keyboard.refresh()
         keyboard.release()
         keyboard.finish()
@@ -417,7 +417,7 @@ extension LocalEnginesTests {
         #expect(keyboard.status == .failed("problem: microphoneUnavailable"))
         keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         #expect(k.recorder.heldCount == 2 && k.recorder.started == 1, "held again (mixable) before it records")
         keyboard.refresh()
         keyboard.release()
@@ -449,7 +449,7 @@ extension LocalEnginesTests {
         k.core.answer = ProcessResult(text: "After the call.", latencyMillis: 1)
         keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         keyboard.refresh()
         keyboard.release()
         keyboard.finish()

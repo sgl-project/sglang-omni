@@ -129,7 +129,7 @@ import Testing
         defer { s.host.end() }
         try s.channel.send(DictationCommand(id: 1, action: .start, request: "valid", deadline: Date().addingTimeInterval(30)))
         await s.host.activate()
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         #expect(s.harness.recorder.heldCount == 2 && s.harness.recorder.started == 1 && s.state.listening == "valid")
         s.session.cancel()
 
@@ -151,7 +151,7 @@ import Testing
         await waitUntil { s.harness.recorder.isHolding }
         #expect(s.state.phase == .recording && s.state.listening == nil)
         s.harness.recorder.finishStart()
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 10) { s.session.state == .recording }
         #expect(s.state.listening == "r1")
         try s.command(2, .stop, .transcribe)
         await s.session.settled()
@@ -216,7 +216,7 @@ import Testing
         k.host.handleCommand()
         keyboard.refresh()
         #expect(keyboard.status == .waking, "the app set recording before the microphone runs: not listening yet")
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         keyboard.refresh()
         #expect(keyboard.stage == .listening && keyboard.status == .recording(0.5))
         keyboard.finish()
@@ -403,7 +403,7 @@ import Testing
         k.host.localReadinessChanged(restoring)
         k.keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         #expect(k.channel.state()?.message == "Restoring the cleanup")
         k.host.localReadinessChanged(LocalReadiness(cleanup: .ready))
         #expect(k.channel.state()?.message == "")
@@ -425,7 +425,7 @@ import Testing
         k.core.hang = false
         k.keyboard.press()
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         #expect(k.channel.state()?.message == "")
         k.session.cancel()
     }

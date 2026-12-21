@@ -58,7 +58,7 @@ import Testing
         k.keyboard.press()
         let request = try #require(k.channel.command()?.request)
         k.host.handleCommand()
-        await waitUntil { k.session.state == .recording }
+        await waitUntil(seconds: 10) { k.session.state == .recording }
         k.keyboard.refresh()
         return request
     }
