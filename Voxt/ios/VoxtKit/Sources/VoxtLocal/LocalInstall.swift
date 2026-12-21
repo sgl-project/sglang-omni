@@ -256,18 +256,33 @@ public enum LocalInstall {
         events?.append("compile_cache_kept", id: 0, ["why": "pack_installed"])
     }
 
-    /// Deletes Core ML's compile cache and logs how much it held; nothing when there is none.
+    /// Deletes Core ML's compile cache and logs how much it held; nothing when there is none. It moves the cache aside
+    /// at once and deletes it on a background queue, as it can hold gigabytes and a launch runs this on the main thread;
+    /// the aside folder also takes what an earlier delete left when the app was killed.
     static func clearCompileCache(_ cache: URL, why: String, events: EventStream? = DictationChannel.shared()?.events("app")) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: cache.path) else { return }
-        let files = fm.enumerator(at: cache, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])?.compactMap { $0 as? URL } ?? []
-        let bytes = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize ?? 0) ?? 0) }
-        do { try fm.removeItem(at: cache) } catch {
+        let aside = cache.deletingLastPathComponent().appendingPathComponent(cache.lastPathComponent + ".deleting", isDirectory: true)
+        let moved = aside.appendingPathComponent(UUID().uuidString)
+        do {
+            try fm.createDirectory(at: aside, withIntermediateDirectories: true)
+            try fm.moveItem(at: cache, to: moved)
+        } catch {
             CoreMLDecoder.trace?("compile cache not cleared: \(error)")
             return
         }
-        CoreMLDecoder.trace?("compile cache cleared (\(why)): \(bytes >> 20) MB")
-        events?.append("compile_cache_cleared", id: 0, ["why": why, "freed_mb": bytes >> 20])
+        DispatchQueue.global(qos: .utility).async {
+            let files = fm.enumerator(at: moved, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])?.compactMap { $0 as? URL } ?? []
+            let bytes = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize ?? 0) ?? 0) }
+            // each item on its own: another clear may be moving its cache in
+            for item in (try? fm.contentsOfDirectory(at: aside, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: item) }
+            guard !fm.fileExists(atPath: moved.path) else {
+                CoreMLDecoder.trace?("compile cache not cleared: \(moved.path) remains")
+                return
+            }
+            CoreMLDecoder.trace?("compile cache cleared (\(why)): \(bytes >> 20) MB")
+            events?.append("compile_cache_cleared", id: 0, ["why": why, "freed_mb": bytes >> 20])
+        }
     }
 
     /// Registers the local engines with VoxtKit and says what the files allow before anything loads. Nothing loads

@@ -366,7 +366,7 @@ extension LocalEnginesTests {
     /// Test phone 12-21: Core ML's compile cache reached 7.68 GB, a full copy for each Models path a reinstall moved the
     /// app's container to, never evicted. A launch deletes it when the path or the OS build changed (or no launch
     /// recorded them), and keeps it when both are the same, so an ordinary launch compiles nothing again.
-    @Test func aLaunchClearsTheCompileCacheOnlyWhenItCannotMatch() throws {
+    @Test func aLaunchClearsTheCompileCacheOnlyWhenItCannotMatch() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
         let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
         let events = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
@@ -386,9 +386,24 @@ extension LocalEnginesTests {
         #expect(!launch("/a/Documents/Models", "Build 2"), "OS updated")
         try fill()
         #expect(!launch("/b/Documents/Models", "Build 2"), "the container moved")
+        try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").split(separator: "\n").count == 3 }
         let lines = try String(contentsOf: events.url, encoding: .utf8).split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
         #expect(lines.map { $0["why"] as? String } == ["first_check", "os_updated", "models_moved"])
         #expect(lines.allSatisfy { $0["e"] as? String == "compile_cache_cleared" && $0["freed_mb"] as? Int == 3 })
+    }
+
+    /// A launch runs the clear on the main thread and the cache can hold gigabytes: the cache leaves its place at once and
+    /// is deleted in the background, with what an earlier delete left when the app was killed.
+    @Test func theCompileCacheIsDeletedInTheBackground() async throws {
+        let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
+        let aside = dir.appendingPathComponent("e5bundlecache.deleting"), events = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: cache.appendingPathComponent("25C56/key"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: aside.appendingPathComponent("killed/25C56"), withIntermediateDirectories: true)
+        LocalInstall.clearCompileCache(cache, why: "test", events: events)
+        #expect(!fm.fileExists(atPath: cache.path), "moved aside at once")
+        try await require { fm.fileExists(atPath: events.url.path) }
+        #expect(try fm.contentsOfDirectory(atPath: aside.path).isEmpty, "the moved cache and the killed delete's leftover are gone")
     }
 
     /// A reinstalled pack moves in files with new inodes, so the cache's entries for the files they replaced can never
