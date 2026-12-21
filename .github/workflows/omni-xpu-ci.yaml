@@ -371,7 +371,8 @@ jobs:
               tests/unit_test/flashhead/test_flashhead_model.py \
               tests/unit_test/liveact/test_liveact_fp8_kernels.py \
               tests/unit_test/liveact/test_liveact_node.py::test_a_chunks_frames_reach_the_jpeg_encoder_on_a_device_it_can_encode_on \
-              tests/unit_test/magenta_rt3/test_engine_rows.py -v -x
+              tests/unit_test/magenta_rt3/test_engine_rows.py \
+              tests/unit_test/qwen3_omni/test_thinker_weight_loading.py -v -x
 
       - name: Run model tests
         if: needs.preflight.outputs.intel_xpu_test_paths != ''

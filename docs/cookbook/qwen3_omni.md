@@ -232,7 +232,7 @@ Only the Thinker's routed experts are quantized. Attention, dense layers, the au
 | None (weight-only) | W4A16 grouped GEMM | W4A16 grouped GEMM |
 | Dynamic group-32 MXFP4 | W4A16 fallback | Native W4A4 grouped GEMM |
 
-**Runtime.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) with an SGLang build that includes [sgl-project/sglang#35441](https://github.com/sgl-project/sglang/pull/35441). The pinned SGLang release does not load this layout. Native W4A4 on CRI also requires a CRI-enabled `sglang-kernel-xpu` build that provides `torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm`.
+**Runtime.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) with SGLang 1.0.1 or later, which includes the split MXFP4 loader from [sgl-project/sglang#35441](https://github.com/sgl-project/sglang/pull/35441). The SGLang 1.0.0 pin in `pyproject.toml` does not load this layout, so upgrade SGLang (or build it from `v1.0.1`) before serving these checkpoints. Native W4A4 on CRI also requires a CRI-enabled `sglang-kernel-xpu` build that provides `torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm`.
 
 **Launch.** Start from the [multi-XPU text-only launch](../other_platforms/installation_xpu.md#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel) and replace its model path, `--thinker.tp_size`, and `--thinker.gpu` values (keep `--thinker.process thinker`). Then add the remaining flags:
 
