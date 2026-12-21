@@ -467,6 +467,14 @@ func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 				state.CanReprocess, state.ShowMore, state.CanContinue, tc.reprocess, tc.more, tc.continueProcessing)
 		}
 	}
+	// While the pass runs again the page says so, with how far it is, and offers no second start.
+	state := buildMeetingDetailViewState(translator, meetingDetailStateInput{
+		Meeting:        store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: store.MeetingModeMeeting, Audio: "m1"},
+		FinishingSince: time.Date(2026, 12, 20, 11, 30, 0, 0, time.UTC), FinishingPercent: 37,
+	})
+	if state.CanContinue || state.Working == nil || state.Working.Doing != "finishing" || state.Working.Percent != 37 {
+		t.Errorf("running pass: continue %v, working %+v", state.CanContinue, state.Working)
+	}
 }
 
 // Close in the header of a meeting with Ask shown closes the detail
@@ -511,5 +519,11 @@ func TestMeetingFinishingTimerStart(t *testing.T) {
 	a.meetSnap.State = meeting.StateRecording
 	if got := a.meetingFinishingSince("m1"); !got.IsZero() {
 		t.Fatalf("a recording meeting shows a finishing timer from %v", got)
+	}
+	// Continue processing on an earlier meeting: its pass runs outside the live meeting.
+	again := began.Add(time.Hour)
+	a.meetFinishing = func(id string) (time.Time, float64, bool) { return again, 0.42, id == "old" }
+	if got := a.meetingFinishingSince("old"); !got.Equal(again) || a.meetingFinishingPercent("old") != 42 {
+		t.Fatalf("an earlier meeting's pass: since %v, %d%%", got, a.meetingFinishingPercent("old"))
 	}
 }

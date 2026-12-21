@@ -16,6 +16,20 @@ type settingsTasksLocalUI struct {
 }
 
 func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions, local *settingsTasksLocalUI) {
+	if len(state.Models) > 0 {
+		model := state.Model
+		title := i18n.T("Task model")
+		settingRowNoteTip(c, "tasks-model-row", title, i18n.T("Set up a Chat Completions model in Language models. It must support streaming and tool calls. Follow-ups require the original model and address."), state.Address, func() {
+			if ui.Select(c.Key("tasks-model"), &model, settingsLanguageLabels(state.Models)).Label(title).Width(px(c.Theme(), 260)).Disabled(state.Busy).Changed() && !state.Busy {
+				for _, option := range state.Models {
+					if model == option.Label {
+						actions.setTaskModel(option.Code)
+						break
+					}
+				}
+			}
+		})
+	}
 	settingRow(c, "tasks-keys-row", i18n.T("Shortcut"), "", func() {
 		options := make([]string, 0, len(state.KeyOptions))
 		byLabel := map[string]string{}
