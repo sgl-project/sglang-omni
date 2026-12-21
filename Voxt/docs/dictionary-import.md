@@ -40,6 +40,35 @@ The next dictation's prompt has the new text, and an open Dictionary page shows 
 
 When the Personal dictionary view holds an edit that is not saved yet, `notes set` is refused with exit code 4 and changes nothing. Finish the edit in Voxt, then run the command again.
 
+## Updating the dictionary from an agent
+
+You can hand a wrong transcript to a coding agent and let it fix the dictionary while Voxt keeps running. Give the agent this page, then tell it what you said and what Voxt wrote:
+
+```text
+Update my Voxt dictionary.
+I said:      繁齐
+Voxt wrote:  凡奇
+```
+
+The agent keeps one text file of terms, for example `~/voxt-terms.txt`, adds a line with the right spelling first and the wrong one after `=`, and imports the file:
+
+```text
+繁齐 = 凡奇
+```
+
+```sh
+$VOXT dictionary import ~/voxt-terms.txt
+```
+
+The next dictation uses the term. Importing the whole file again is safe: terms you already have are not added twice.
+
+Use a term for a name or a word with one right spelling. Use the personal dictionary for a rule that needs a condition, such as "write `pre` for `pray` when the talk is about a presentation": the agent prints the Markdown with `notes`, adds a row and saves it with `notes set`.
+
+Two limits:
+
+- The commands add and replace; they do not remove a term or an alias. Remove one on the Dictionary page.
+- Do not let the agent edit Voxt's database or settings file. The running app does not read them again, so the change needs a restart and can be lost.
+
 ## Exit codes
 
 | Code | Meaning |
