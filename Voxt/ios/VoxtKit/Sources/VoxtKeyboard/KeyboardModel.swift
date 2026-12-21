@@ -332,7 +332,7 @@ public final class KeyboardModel: ObservableObject {
                             recoveryText = state.result
                         }
                         lastTyped = max(lastTyped, state.resultID)
-                        try? channel?.acknowledge(state.resultID)
+                        acknowledge(state.resultID, request: state.resultFor)
                         recordingDocumentID = nil
                     }
                 }
@@ -340,7 +340,7 @@ public final class KeyboardModel: ObservableObject {
                 pendingReturnCheck = false
                 lastTyped = max(lastTyped, state.resultID)
                 if !state.result.isEmpty {
-                    try? channel?.acknowledge(state.resultID)
+                    acknowledge(state.resultID, request: state.resultFor)
                 }
             } else if input.isReadyForInput {
                 pendingReturnCheck = false
@@ -507,7 +507,7 @@ public final class KeyboardModel: ObservableObject {
     public func dismissRecovery() {
         recoveryText = nil
         if lastTyped > 0 {
-            try? channel?.acknowledge(lastTyped, request: lastFor)
+            acknowledge(lastTyped, request: lastFor)
         }
     }
 
@@ -517,8 +517,16 @@ public final class KeyboardModel: ObservableObject {
         recoveryText = nil
         insert(text, at: Field(input), allowRetryAndRecovery: false)
         if lastTyped > 0 {
-            try? channel?.acknowledge(lastTyped, request: lastFor)
+            acknowledge(lastTyped, request: lastFor)
         }
+    }
+
+    /// Acknowledges an answer unless it is another keyboard's take (named for a request this keyboard neither waits for
+    /// nor gave up): the app clears an acknowledged answer, so that one stays until its owner reads it or it expires.
+    @discardableResult
+    private func acknowledge(_ resultID: Int, request: String?) -> Bool {
+        if let request, request != working, !retired.contains(request) { return false }
+        return (try? channel?.acknowledge(resultID, request: request)) != nil
     }
 
     /// Asks the app to run the saved take again.
@@ -831,7 +839,7 @@ public final class KeyboardModel: ObservableObject {
                         recoveryText = nil  // before the insert, which may offer this answer
                         insert(Self.spaced(state.result, after: field.before), at: field)
                     }
-                    if (try? channel.acknowledge(state.resultID, request: state.resultFor)) != nil { log(.acknowledged, chars: state.result.count) }
+                    if acknowledge(state.resultID, request: state.resultFor) { log(.acknowledged, chars: state.result.count) }
                 } else if own {
                     recoveryText = nil
                 }

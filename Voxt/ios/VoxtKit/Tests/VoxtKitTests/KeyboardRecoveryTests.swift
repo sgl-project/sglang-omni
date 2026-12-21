@@ -175,7 +175,8 @@ struct KeyboardAndHost {
     }
 
     /// A late answer: the app finishes a dictation no keyboard here waits for (one from before the request was kept on
-    /// disk). Which field it was for cannot be known, so it is offered, not typed.
+    /// disk). Which field it was for cannot be known, so it is offered, not typed, and not acknowledged: the keyboard
+    /// that asked may still read it, so the app keeps it until then or until it expires.
     @Test func anAnswerThisKeyboardDidNotAskForIsOfferedNotTyped() async throws {
         let k = await KeyboardAndHost()
         await k.record("Earlier.")
@@ -185,7 +186,7 @@ struct KeyboardAndHost {
         await k.session.settled()
         rebuilt.refresh()
         #expect(k.input.typed == [] && rebuilt.recoveryText == "Earlier.")
-        #expect(k.channel.acknowledgedResultID() == k.channel.state()?.resultID)
+        #expect(k.channel.acknowledgedResultID() < k.channel.state()?.resultID ?? 0)
     }
 
     /// The same answer published twice (the heartbeat writes the state again, the keyboard leaves and comes back):
