@@ -457,6 +457,26 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         recorder.release()
     }
 
+    /// P0: each take on a held microphone traces its own first frame (press to first audio), once.
+    @Test func eachTakeTracesItsFirstFrameOnce() async throws {
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        let trace = TraceLines()
+        recorder.trace = trace.sink
+        try await recorder.hold { _ in }
+        engine.emit(makeSineBuffer(sampleRate: 24_000, channels: 1, frames: 480))  // held, not recording: no take
+        for take in 1...2 {
+            try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+            engine.emit(makeSineBuffer(sampleRate: 24_000, channels: 1, frames: 480))
+            engine.emit(makeSineBuffer(sampleRate: 24_000, channels: 1, frames: 480))
+            await eventually { trace.fields("take_first_frame").count == take }
+            _ = recorder.stop()
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(trace.fields("take_first_frame").count == 2 && trace.fields("take_first_frame").first?["ms"] as? Int == 0)
+        recorder.release()
+    }
+
     @Test func failedStartReleasesSessionAndLeavesNoDanglingObservers() async {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()

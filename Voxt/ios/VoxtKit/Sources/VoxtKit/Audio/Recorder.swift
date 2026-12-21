@@ -737,6 +737,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         let now = clock()
         return lock.withLock {
             guard running else { return nil }
+            if samples.isEmpty, let trace = traceSink, let startedAt = recordingStartedAt {  // P0: press to first frame of this take
+                let ms = Int((now - startedAt) * 1000)
+                queue.async { trace("take_first_frame", ["ms": ms]) }
+            }
             samples.append(contentsOf: chunk)
             guard let callback = onLevel else { return nil }
             if let last = lastLevelAt, now >= last, now - last < Self.levelInterval {
