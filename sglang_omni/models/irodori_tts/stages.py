@@ -37,6 +37,7 @@ from sglang_omni.models.irodori_tts.request import (
 from sglang_omni.models.irodori_tts.sampler import FlowBatcher
 from sglang_omni.models.irodori_tts.scheduler import IrodoriGenerationScheduler
 from sglang_omni.models.irodori_tts.text import IrodoriTokenizer
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -209,7 +210,7 @@ def create_generation_executor(
             graph_max_row_frames=cuda_graph_max_row_frames,
         )
         # note (siju-samuel): torch.cuda.empty_cache() does nothing on XPU, which would keep the cache of the float32 weight load (about 8 GiB) reserved
-        torch.accelerator.empty_cache()
+        current_platform.empty_cache()
     return IrodoriGenerationScheduler(
         generator, batcher, resolved_device, max_admit_requests
     )

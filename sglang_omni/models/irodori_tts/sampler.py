@@ -21,6 +21,7 @@ from sglang_omni.models.irodori_tts.attention import (
 from sglang_omni.models.irodori_tts.encoders import bucket
 from sglang_omni.models.irodori_tts.model import IrodoriModel
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import DeviceGraphPool, ReplayableGraph
 
 # note (XXXXRT666): rectified flow sampling starts just below t = 1, as in training; MeanFlow starts at 1
 RECTIFIED_FLOW_START = 0.999
@@ -157,7 +158,7 @@ class StepLayout:
     steps_left: int
     graph_key: GraphKey | None = None
     steps_taken: int = 0
-    graph: torch.cuda.CUDAGraph | None = None
+    graph: ReplayableGraph | None = None
     combine_index: torch.Tensor | None = None
 
 
@@ -221,8 +222,8 @@ class FlowBatcher:
     frame_capacity: int = 0
     free_spans: list[tuple[int, int]] = field(default_factory=list)
     layer_offsets: torch.Tensor | None = None
-    capture_stream: torch.cuda.Stream | None = None
-    graph_pool: tuple[int, int] | None = None
+    capture_stream: torch.Stream | None = None
+    graph_pool: DeviceGraphPool | None = None
     captures: OrderedDict[GraphKey, StepLayout] = field(default_factory=OrderedDict)
 
     def __post_init__(self) -> None:
@@ -857,9 +858,7 @@ class FlowBatcher:
             self.step_layout(layout)
         layout.steps_taken += 1
 
-    def capture_and_store(
-        self, key: GraphKey, layout: StepLayout
-    ) -> torch.cuda.CUDAGraph:
+    def capture_and_store(self, key: GraphKey, layout: StepLayout) -> ReplayableGraph:
         """Keep a capture for later layouts of its key, dropping the least recently used entry past GRAPH_CACHE_ENTRIES."""
         layout.graph = self.capture(layout)
         self.captures[key] = layout
@@ -868,7 +867,7 @@ class FlowBatcher:
             self.captures.popitem(last=False)
         return layout.graph
 
-    def capture(self, layout: StepLayout) -> torch.cuda.CUDAGraph:
+    def capture(self, layout: StepLayout) -> ReplayableGraph:
         """Capture one packed step on a side stream; torch.cuda.graph would synchronize and empty the allocator cache on every capture."""
         backend = torch.get_device_module(self.device)
         if self.capture_stream is None:
