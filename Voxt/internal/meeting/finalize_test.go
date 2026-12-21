@@ -42,6 +42,17 @@ func (s *seqFileASR) Transcribe(context.Context, asr.FileRequest) (asr.Result, e
 	return asr.Result{Text: text}, nil
 }
 
+// watchedFileASR calls during before each request.
+type watchedFileASR struct {
+	*seqFileASR
+	during func()
+}
+
+func (w watchedFileASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	w.during()
+	return w.seqFileASR.Transcribe(ctx, req)
+}
+
 type fakeDiarizer struct {
 	result   asr.Result
 	requests []asr.FileRequest
@@ -429,7 +440,9 @@ func TestReprocessInterruptedMeeting(t *testing.T) {
 	_ = db.Meetings().AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
 		{Source: store.SegmentMic, Text: "live", StartMS: 0, EndMS: 500},
 	})
-	micASR := &seqFileASR{texts: []string{"final"}}
+	var mgr *meeting.Manager
+	var during bool // the pass is reported while the recogniser works
+	micASR := watchedFileASR{&seqFileASR{texts: []string{"final"}}, func() { _, _, during = mgr.Finishing("m3") }}
 	sysASR := &seqFileASR{texts: []string{"sys final"}}
 	cfg := meeting.Config{
 		Store:    db.Meetings(),
@@ -447,9 +460,15 @@ func TestReprocessInterruptedMeeting(t *testing.T) {
 			}
 		},
 	}
-	mgr := meeting.NewManager(cfg)
+	mgr = meeting.NewManager(cfg)
+	redraws := 0
+	mgr.Subscribe(func(meeting.Snapshot) { redraws++ })
 	if err := mgr.Reprocess(ctx, "m3"); err != nil {
 		t.Fatal(err)
+	}
+	// An earlier meeting (not the manager's current one) shows its pass too.
+	if _, progress, after := mgr.Finishing("m3"); !during || after || redraws < 2 {
+		t.Fatalf("pass reported during %v, after %v (progress %v), %d redraws", during, after, progress, redraws)
 	}
 	updated, _, err := db.Meetings().Meeting(ctx, "m3")
 	if err != nil || updated.Status != store.MeetingDone {
@@ -663,5 +682,51 @@ func TestFinalizeTrustsEmptySileroOnNoiseTrack(t *testing.T) {
 	}
 	if len(segs) != 0 {
 		t.Fatalf("noise track kept segments %+v, want empty", segs)
+	}
+}
+
+// TestFinalizeCutsAsDictation: a track's final pass is cut into the
+// model's pieces (TrackASR.Pieces), as dictation cuts a recording: 100 s
+// of a steady tone, with no pause and no quieter moment, is cut at the
+// first quietest window past Min (10 s) until the rest fits in Max (25 s),
+// 9 requests; the meeting's own 60 s chunks make 2.
+func TestFinalizeCutsAsDictation(t *testing.T) {
+	for _, c := range []struct {
+		pieces asr.Pieces
+		want   int
+	}{{asr.Pieces{}, 2}, {asr.Pieces{Min: 10 * time.Second, Max: 25 * time.Second, PauseMin: 300 * time.Millisecond}, 9}} {
+		ctx := context.Background()
+		root := t.TempDir()
+		db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		meetDir := filepath.Join(root, "meetings", "m1")
+		if err := os.MkdirAll(meetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeWAV(t, meetDir, "mic.wav", tonePCM(rateSamples(100*time.Second)))
+		created, err := db.Meetings().CreateMeeting(ctx, store.Meeting{ID: "m1", CreatedAt: time.Now(), Status: store.MeetingDone,
+			Mode: store.MeetingModeRecording, Audio: "m1", DurationMS: 100000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := &seqFileASR{texts: []string{"a", "b", "c", "d", "e", "f"}}
+		cfg := meeting.Config{
+			Store:    db.Meetings(),
+			Dir:      filepath.Join(root, "meetings"),
+			Settings: func() settings.Meeting { return settings.Meeting{} },
+			Privacy:  func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+			ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+				return meeting.TrackASR{Caps: file.Caps(), File: file, Pieces: c.pieces}, nil
+			},
+		}
+		if err := meeting.FinalizePass(ctx, cfg, created, nil); err != nil {
+			t.Fatal(err)
+		}
+		if file.n != c.want {
+			t.Errorf("pieces %+v: %d requests, want %d", c.pieces, file.n, c.want)
+		}
 	}
 }

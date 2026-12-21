@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -82,6 +82,10 @@ function optionValues(select) {
   return select.options.map((option) => option.value);
 }
 
+function disabledChoices(ui) {
+  return [ui.setSlices, ui.setStack].map((select) => select.options.filter((option) => option.disabled).map((option) => option.value));
+}
+
 function choose(ui, id, value) {
   ui[id].value = value;
   return ui[id].listeners.change();
@@ -94,6 +98,18 @@ function typeSampling(ui, name, value) {
 function typePrompt(ui, prompt) {
   ui.setPrompt.value = prompt;
   ui.setPrompt.listeners.input();
+}
+
+function typeThreshold(ui, threshold) {
+  ui.setThreshold.value = threshold;
+  ui.setThreshold.listeners.input();
+  ui.setThreshold.listeners.change();
+}
+
+function typeMinSpeech(ui, minSpeechMs) {
+  ui.setMinSpeech.value = minSpeechMs;
+  ui.setMinSpeech.listeners.input();
+  ui.setMinSpeech.listeners.change();
 }
 
 // The session.update the page sends for the current settings, through the same DuplexSession app.js uses, as it goes on the wire.
@@ -131,6 +147,8 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
   assert.equal(ui.turnRow.hidden, true);
   assert.equal(ui.presetRow.hidden, false);
   assert.ok(requests.includes("/api/presets"));
+  assert.equal(ui.stackRow.hidden, false);
+  assert.deepEqual(optionValues(ui.setStack), ["", "2", "3", "4", "5"]);
 
   const granted = sessionUpdate(settings);
   assert.deepEqual(Object.keys(granted).sort(), ["instructions", "output_modalities", "sglang"]);
@@ -152,6 +170,31 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
     instructions: "Answer briefly.",
     sglang: { sampling: { greedy: true, temperature: 0.5, top_k: 40, force_listen_count: 0 } },
   });
+  await choose(ui, "setStack", "5");
+  assert.equal(sessionUpdate(settings).sglang.stack_frames, 5);
+});
+
+test("MiniCPM-o greys out the camera detail and frames per second that the server cannot take together", async () => {
+  const { ui } = await createSettings(CAPABILITIES.minicpm_o);
+  assert.equal(ui.stackHint.hidden, false);
+  assert.equal(ui.stackHint.textContent, "More than 1 camera frame per second needs camera detail 4 or lower.");
+  assert.deepEqual(disabledChoices(ui), [[], []]);
+
+  await choose(ui, "setStack", "5");
+  assert.deepEqual(disabledChoices(ui), [["5", "6", "7", "8", "9"], []]);
+  await choose(ui, "setStack", "");
+  await choose(ui, "setSlices", "5");
+  assert.deepEqual(disabledChoices(ui), [[], ["2", "3", "4", "5"]]);
+});
+
+test("MiniCPM-o reads Server default camera detail as the deployment's default, which can rule out high refresh", async () => {
+  const image = { ...CAPABILITIES.minicpm_o.input_image_format, default_max_slice_nums: 5 };
+  const { ui } = await createSettings({ ...CAPABILITIES.minicpm_o, input_image_format: image });
+  assert.deepEqual(disabledChoices(ui), [[], ["2", "3", "4", "5"]]);
+
+  await choose(ui, "setSlices", "4");
+  await choose(ui, "setStack", "5");
+  assert.deepEqual(disabledChoices(ui), [["", "5", "6", "7", "8", "9"], []]);
 });
 
 test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no voice", async () => {
@@ -174,8 +217,11 @@ test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no vo
   assert.equal(ui.turnRow.hidden, false);
   assert.deepEqual(optionValues(ui.setTurnType), ["", "server_vad"]);
   assert.equal(ui.silenceRow.hidden, true);
+  assert.equal(ui.stackRow.hidden, true);
+  assert.equal(ui.stackHint.hidden, true);
   assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
 
+  await choose(ui, "setStack", "3");
   await choose(ui, "setTurnType", "server_vad");
   assert.equal(ui.silenceRow.hidden, false);
   assert.equal(ui.eagernessRow.hidden, true);
@@ -228,10 +274,45 @@ test("the streaming cascade labels the token limit as a reply limit and offers b
     sglang: { sampling: { temperature: 0.2, max_new_tokens_per_unit: 128 } },
   });
 
-  // Back to the deployment default: nothing about turns is sent, whatever was typed before.
+  // Back to the deployment default: the silence and eagerness typed before are not sent.
   await choose(ui, "setTurnType", "");
   assert.equal(ui.eagernessRow.hidden, true);
   assert.equal("audio" in sessionUpdate(settings), false);
+});
+
+test("the speech threshold reaches the VAD under any turn type, survives a reload, is kept between 0 and 1 in the field and on the wire, and an emptied field sends nothing", async () => {
+  const { settings, ui, storage } = await createSettings(CAPABILITIES.streaming_cascade);
+  typeThreshold(ui, "0.7");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { threshold: 0.7 } } });
+  assert.equal((await createSettings(CAPABILITIES.streaming_cascade, { storage })).ui.setThreshold.value, "0.7");
+  await choose(ui, "setTurnType", "semantic_vad");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad", threshold: 0.7 } } });
+  typeThreshold(ui, "1.5");
+  assert.equal(ui.setThreshold.value, "1");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.threshold, 1);
+  typeThreshold(ui, "-0.3");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.threshold, 0);
+  typeThreshold(ui, "");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
+});
+
+test("the minimum speech reaches the VAD under any turn type, survives a reload, is kept between 0 and 1000 ms in the field and on the wire, and an emptied field sends nothing", async () => {
+  const { settings, ui, storage } = await createSettings(CAPABILITIES.streaming_cascade);
+  assert.equal(ui.setMinSpeech.closest("label").hidden, false);
+  typeMinSpeech(ui, "96");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { min_speech_duration_ms: 96 } } });
+  assert.equal((await createSettings(CAPABILITIES.streaming_cascade, { storage })).ui.setMinSpeech.value, "96");
+  await choose(ui, "setTurnType", "semantic_vad");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad", min_speech_duration_ms: 96 } } });
+  typeMinSpeech(ui, "5000");
+  assert.equal(ui.setMinSpeech.value, "1000");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 1000);
+  typeMinSpeech(ui, "1e2");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 100);
+  typeMinSpeech(ui, "-32");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 0);
+  typeMinSpeech(ui, "");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
 });
 
 test("PersonaPlex offers its packaged voices by name and its own sampling knobs", async () => {

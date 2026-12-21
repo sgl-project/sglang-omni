@@ -107,6 +107,30 @@ func (a *ASR) WithPieces(p Pieces) *ASR {
 	return &c
 }
 
+// tuned is a with the user's pieces policy (asr.PieceTuning's After, Min,
+// Max and PauseMin; zero keeps the model's, and a range upside down the
+// model's range).
+func (a *ASR) tuned(p asr.PieceTuning) *ASR {
+	if p == (asr.PieceTuning{}) {
+		return a
+	}
+	c := a.WithPieces(Pieces{After: p.After, Min: p.Min, Max: p.Max})
+	if t := c.spec.ASR; t.PieceMin >= t.PieceMax {
+		t.PieceMin, t.PieceMax = a.spec.ASR.PieceMin, a.spec.ASR.PieceMax
+	}
+	if p.PauseMin > 0 {
+		c.spec.ASR.PauseMin = p.PauseMin
+	}
+	return c
+}
+
+// Pieces is the policy a live session longer than PiecesAfter is cut
+// with, p applied as a stream's PieceTuning is (asr.PieceCutter).
+func (a *ASR) Pieces(p asr.PieceTuning) (asr.Pieces, bool) {
+	t := a.tuned(p).spec.ASR
+	return asr.Pieces{Min: t.PieceMin, Max: t.PieceMax, PauseMin: t.PauseMin, Window: t.CutWindow}, t.PiecesAfter > 0
+}
+
 // VAD is the voice activity model that comes with it, nil for none.
 func (a *ASR) VAD() vad.Model {
 	if a.vad == nil {
@@ -195,9 +219,6 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 	if err != nil {
 		return asr.Result{}, err
 	}
-	if r.length {
-		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "speaker diarization reached the token limit", Retryable: true}
-	}
 	// The tags are in the segments' times and speakers; a text the server
 	// could not split into segments still carries them.
 	res := asr.Result{Text: stripTags(r.text), Lang: r.language, Duration: asr.Duration(pcm, sampleRate), Model: a.spec.ID, Latency: time.Since(start)}
@@ -206,6 +227,16 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Start: time.Duration(seg.Start * float64(time.Second)), End: time.Duration(seg.End * float64(time.Second)),
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
+	}
+	if stripTags(mossCut.ReplaceAllString(r.text, "")) == "" {
+		// Timestamps and speaker labels alone, up to the budget or until the
+		// server stops the loop: MOSS counts them over sound that is not
+		// speech (a notification chime in an otherwise silent track).
+		// Nothing was said, at any length of piece.
+		return asr.Result{Duration: res.Duration, Model: res.Model, Latency: res.Latency}, nil
+	}
+	if r.length { // with what it wrote before the budget ended it
+		return res, &asr.Error{Kind: asr.KindServer, Provider: Provider, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit", Retryable: true}
 	}
 	return res, nil
 }

@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/reference_audio.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
+
+#include "common/text.h"
 
 namespace omni_common {
 
@@ -19,6 +28,7 @@ constexpr uint16_t kWavFormatPcm = 1;
 constexpr uint16_t kWavFormatFloat = 3;
 constexpr uint16_t kWavFormatExtensible = 0xFFFE;
 constexpr int kMaxChannelCount = 254;
+constexpr size_t kMaxReferenceFileBytes = 24 * 1024 * 1024;
 // Note (Jiaxin Deng): a header outside these rates, or a rate pair whose
 // resampling filter would pass kMaxResampleTaps in all or
 // kMaxTapsPerOutputSample per output sample, is refused before any
@@ -100,6 +110,70 @@ ResampleFilterShape FilterShape(int from_rate, int to_rate) {
   return {from, to, base_frequency, width, tap_count};
 }
 
+bool IsInside(const std::filesystem::path &path,
+              const std::filesystem::path &directory) {
+  const auto [directory_end, path_at] = std::mismatch(
+      directory.begin(), directory.end(), path.begin(), path.end());
+  return directory_end == directory.end();
+}
+
+// The bytes of a regular file inside allowed_directory.
+// Note (Jiaxin Deng): the opened file's own path is checked, so a symlink
+// swapped in after the name was resolved cannot lead outside the directory.
+std::string ReadAllowedFile(const std::string &path,
+                            const std::filesystem::path &allowed_directory) {
+  const int file_descriptor = open(path.c_str(), O_RDONLY | O_NONBLOCK);
+  if (file_descriptor < 0) {
+    throw std::invalid_argument("reference audio file not found");
+  } else {
+  }
+  std::string bytes;
+  char opened_path[PATH_MAX] = "";
+  struct stat status {};
+  const bool is_allowed =
+      fcntl(file_descriptor, F_GETPATH, opened_path) == 0 &&
+      IsInside(std::filesystem::path(opened_path), allowed_directory);
+  const bool is_regular =
+      fstat(file_descriptor, &status) == 0 && S_ISREG(status.st_mode);
+  const auto size = static_cast<size_t>(is_regular ? status.st_size : 0);
+  bool is_read = is_allowed && is_regular && size <= kMaxReferenceFileBytes;
+  if (is_read) {
+    bytes.resize(size);
+    size_t done = 0;
+    while (is_read && done < size) {
+      const ssize_t count =
+          read(file_descriptor, bytes.data() + done, size - done);
+      is_read = count > 0;
+      done += is_read ? static_cast<size_t>(count) : 0;
+    }
+  } else {
+  }
+  close(file_descriptor);
+  if (!is_allowed) {
+    throw std::invalid_argument(
+        "reference audio path is outside --allowed-local-media-path");
+  } else if (!is_regular) {
+    throw std::invalid_argument("reference audio file not found");
+  } else if (size > kMaxReferenceFileBytes) {
+    throw std::invalid_argument("reference audio file is larger than " +
+                                std::to_string(kMaxReferenceFileBytes) +
+                                " bytes");
+  } else if (!is_read) {
+    throw std::invalid_argument("reference audio file cannot be read");
+  } else {
+  }
+  return bytes;
+}
+
+std::string Base64Bytes(const std::string &text) {
+  const std::optional<std::vector<uint8_t>> bytes = DecodeBase64(text);
+  if (!bytes.has_value() || bytes->empty()) {
+    throw std::invalid_argument("reference audio is not valid base64");
+  } else {
+  }
+  return std::string(bytes->begin(), bytes->end());
+}
+
 } // namespace
 
 std::string AudioDataUrlPayload(std::string_view url,
@@ -123,6 +197,61 @@ std::string AudioDataUrlPayload(std::string_view url,
   } else {
     return std::string(url.substr(comma + 1));
   }
+}
+
+std::string ReferenceFileBytes(
+    const std::string &source, bool is_base64,
+    const std::optional<std::filesystem::path> &allowed_directory) {
+  if (is_base64) {
+    return Base64Bytes(source);
+  } else if (source.rfind("data:", 0) == 0) {
+    return Base64Bytes(AudioDataUrlPayload(source, "reference audio"));
+  } else if (source.rfind("http://", 0) == 0 ||
+             source.rfind("https://", 0) == 0) {
+    throw std::invalid_argument(
+        "reference audio URLs are not supported; send a data URL");
+  } else if (!allowed_directory.has_value()) {
+    throw std::invalid_argument(
+        "local reference audio paths need --allowed-local-media-path; send a "
+        "data URL");
+  } else {
+  }
+  std::string path = source;
+  if (source.rfind("file://", 0) == 0) {
+    // Note (Jiaxin Deng): as CUDA's unquote(urlparse(url).path), with the
+    // local host named or left out.
+    std::string_view location = std::string_view(source).substr(7);
+    if (location.rfind("localhost/", 0) == 0) {
+      location.remove_prefix(9);
+    } else if (location.empty() || location.front() != '/') {
+      throw std::invalid_argument("reference audio file URLs must be local");
+    } else {
+    }
+    path.clear();
+    for (size_t i = 0; i < location.size(); ++i) {
+      if (location[i] == '%' && i + 2 < location.size() &&
+          std::isxdigit(static_cast<unsigned char>(location[i + 1])) &&
+          std::isxdigit(static_cast<unsigned char>(location[i + 2]))) {
+        int value = 0;
+        std::from_chars(location.data() + i + 1, location.data() + i + 3, value,
+                        16);
+        path.push_back(static_cast<char>(value));
+        i += 2;
+      } else {
+        path.push_back(location[i]);
+      }
+    }
+  } else {
+  }
+  std::error_code error;
+  const std::filesystem::path resolved =
+      std::filesystem::weakly_canonical(path, error);
+  if (error || !IsInside(resolved, *allowed_directory)) {
+    throw std::invalid_argument(
+        "reference audio path is outside --allowed-local-media-path");
+  } else {
+  }
+  return ReadAllowedFile(resolved.string(), *allowed_directory);
 }
 
 DecodedAudio DecodeAnyWav(std::string_view file_bytes) {
@@ -220,6 +349,24 @@ DecodedAudio DecodeAnyWav(std::string_view file_bytes) {
   return audio;
 }
 
+// From its power series in Abramowitz & Stegun 9.8.1:
+// I0(x) = sum_k (x^2/4)^k / (k!)^2,  term_{k+1} = term_k * (x/2k)^2.
+// libc++ does not ship std::cyl_bessel_i.
+double BesselI0(double x) {
+  double term = 1.0;
+  double sum = 1.0;
+  for (int order = 1; order < 32; ++order) {
+    const double half = x / (2.0 * order);
+    term *= half * half;
+    sum += term;
+    if (term < sum * 1e-17) {
+      break;
+    } else {
+    }
+  }
+  return sum;
+}
+
 void CheckResampleRates(int from_rate, int to_rate) {
   FilterShape(from_rate, to_rate);
 }
@@ -234,7 +381,14 @@ std::vector<float> Resample(const std::vector<float> &samples, int from_rate,
       FilterShape(from_rate, to_rate);
   // One filter per output phase, as torchaudio builds them.
   std::vector<float> kernels(static_cast<size_t>(to) * tap_count);
+  // Each phase's taps inside the window; the rest are zero.
+  const double reach = kResampleZeroCrossings * from / base_frequency;
+  std::vector<std::pair<long, long>> tap_ranges(to);
   for (long phase = 0; phase < to; ++phase) {
+    const double center = width + static_cast<double>(phase) * from / to;
+    tap_ranges[phase] = {
+        std::max(0L, static_cast<long>(std::floor(center - reach))),
+        std::min(tap_count, static_cast<long>(std::ceil(center + reach)) + 1)};
     for (long tap = 0; tap < tap_count; ++tap) {
       double t = (-static_cast<double>(phase) / to +
                   static_cast<double>(tap - width) / from) *
@@ -260,8 +414,9 @@ std::vector<float> Resample(const std::vector<float> &samples, int from_rate,
     const long start = frame * from - width;
     const float *kernel = kernels.data() + phase * tap_count;
     double sum = 0.0;
-    for (long tap = std::max(0L, -start);
-         tap < tap_count && start + tap < input_length; ++tap) {
+    const auto [first_tap, last_tap] = tap_ranges[phase];
+    for (long tap = std::max(first_tap, -start);
+         tap < last_tap && start + tap < input_length; ++tap) {
       sum += static_cast<double>(samples[start + tap]) * kernel[tap];
     }
     output[index] = static_cast<float>(sum);

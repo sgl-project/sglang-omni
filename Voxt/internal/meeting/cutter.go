@@ -1,8 +1,6 @@
 package meeting
 
 import (
-	"encoding/binary"
-	"math"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
@@ -21,6 +19,7 @@ const (
 
 // Cutter splits a PCM16 mono stream into utterances for file-mode ASR (Voxt 1.x quality tier).
 type Cutter struct {
+	captionLimit  time.Duration
 	model         vad.ModelStream
 	modelSpeaking bool
 	modelBroken   bool
@@ -85,7 +84,7 @@ func (c *Cutter) pushFrame(frame []byte) []Utterance {
 			out = append(out, u)
 		}
 		c.resetUtter()
-	} else if end-c.utterStart >= cutterMaxSegment {
+	} else if end-c.utterStart >= cutterMaxSegment || c.captionLimit > 0 && end-c.utterStart >= c.captionLimit {
 		if u, ok := c.cutAtQuietest(end); ok {
 			out = append(out, u)
 		}
@@ -205,39 +204,12 @@ func pcmDuration(pcm []byte) time.Duration {
 	return time.Duration(samples) * time.Second / cutterRate
 }
 
-func frameRMS(pcm []byte) float64 {
-	n := len(pcm) / 2
-	if n == 0 {
-		return 0
-	}
-	var sum float64
-	for i := 0; i < n; i++ {
-		s := int16(binary.LittleEndian.Uint16(pcm[i*2:]))
-		v := float64(s)
-		sum += v * v
-	}
-	return math.Sqrt(sum / float64(n))
-}
-
+// quietestCutOffset is the middle of the quietest window of the last
+// search of pcm, in bytes; 0 when pcm is shorter than the window.
 func quietestCutOffset(pcm []byte, search, window time.Duration) int {
-	searchBytes := int(cutterRate*search/time.Second) * 2
-	winBytes := int(cutterRate*window/time.Second) * 2
-	frameBytes := int(cutterRate*cutterFrame/time.Second) * 2
-	if len(pcm) < winBytes || searchBytes > len(pcm) {
-		searchBytes = len(pcm)
-	}
-	tail := pcm[len(pcm)-searchBytes:]
-	bestOff := 0
-	best := math.MaxFloat64
-	for off := 0; off+winBytes <= len(tail); off += frameBytes {
-		rms := frameRMS(tail[off : off+winBytes])
-		if rms < best {
-			best = rms
-			bestOff = off
-		}
-	}
-	if best == math.MaxFloat64 {
+	n, w := len(pcm)/2, int(cutterRate*window/time.Second)
+	if n < w {
 		return 0
 	}
-	return len(pcm) - searchBytes + bestOff + winBytes/2
+	return vad.Quietest(pcm, n-min(int(cutterRate*search/time.Second), n), n, w) * 2
 }

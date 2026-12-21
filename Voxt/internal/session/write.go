@@ -170,7 +170,7 @@ func (r *run) write(raw, selection string) {
 		return
 	}
 	if kind == store.KindTranslate && strings.TrimSpace(r.req.TargetLanguage) == "" {
-		r.target = TranslateInto(r.target, MainLanguage(r.settings, cfg.Locale()), cmp.Or(selection, raw))
+		r.target = compose.TranslateInto(r.target, MainLanguage(r.settings, cfg.Locale()), cmp.Or(selection, raw))
 	}
 	in := r.writeInput(raw, selection)
 	// The feature's card switch: on, the answer waits in the answer card,

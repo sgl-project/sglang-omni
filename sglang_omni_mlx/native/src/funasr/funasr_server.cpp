@@ -4,12 +4,15 @@
 // protocol.
 //
 //   funasr_server --model-path DIR [--model-name NAME] [--host H] [--port P]
+//     [--draft-model-path DIR [--draft-bits 4|6|8]
+//     [--draft-policy adaptive|fixed]]
 //   funasr_server --supervised --model-kind funasr --model-directory DIR
 //
 // Request fields beside the audio: language (named in the prompt; Chinese and
 // auto leave the model to choose), prompt (comma-separated hotwords),
 // max_new_tokens (one budget for the whole request; unset or 0 is the
-// default), repetition_penalty, stream and include_generation_metadata.
+// default), repetition_penalty (decodes without the draft), stream and
+// include_generation_metadata.
 #include <memory>
 #include <stdexcept>
 
@@ -20,8 +23,9 @@ namespace {
 
 class FunAsrModelService : public asr_service::ServedModel {
 public:
-  explicit FunAsrModelService(const std::filesystem::path &model_directory)
-      : transcriber_(model_directory) {
+  FunAsrModelService(const std::filesystem::path &model_directory,
+                     const omni_common::DraftOptions &draft)
+      : transcriber_(model_directory, draft) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
   }
 
@@ -54,10 +58,13 @@ private:
 } // namespace
 
 int main(int argc, char **argv) {
+  omni_common::DraftOptions draft;
   asr_service::ServedKind kind;
   kind.model_kind = "funasr";
-  kind.load = [](const std::filesystem::path &model_directory) {
-    return std::make_unique<FunAsrModelService>(model_directory);
+  kind.flags = draft.Flags();
+  kind.check_flags = [&]() { draft.Check(); };
+  kind.load = [&](const std::filesystem::path &model_directory) {
+    return std::make_unique<FunAsrModelService>(model_directory, draft);
   };
   return asr_service::Serve(argc, argv, kind);
 }

@@ -28,6 +28,7 @@ from sglang_omni.models.haru.config import (
 )
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -35,8 +36,10 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 DEFAULT_CONTEXT_LENGTH = 32_768
-# Note (Junnan Li): The longest voice reference is 180 seconds, 1350 positions, and the character card takes the rest.
+# Note (Junnan Li): The realtime route caps a voice reference at 30 seconds, 225 positions, and the character card takes the rest; a longer prompt runs eagerly.
 PROMPT_CUDA_GRAPH_MAX_POSITIONS = 2048
+# Measured on an Arc Pro B60: 9.92 GiB of weights on a 23.91 GiB card, where SGLang's automatic fraction scales its activation reserve from max_prefill_tokens, resolves to -0.128 and leaves the KV cache nothing. A stage default, so a configured fraction still replaces it.
+XPU_MEM_FRACTION_STATIC = 0.85
 
 
 class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
@@ -132,6 +135,9 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
             ),
             "max_total_tokens": self.max_sessions * self.context_length,
+            "mem_fraction_static": (
+                XPU_MEM_FRACTION_STATIC if current_platform.is_xpu() else None
+            ),
             "sampling_backend": "pytorch",
             "skip_tokenizer_init": True,
             "trust_remote_code": False,
@@ -139,9 +145,14 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         config = resolved_view(server_args)
-        if config.device != "cuda" or config.pp_size != 1 or config.ep_size != 1:
+        if (
+            config.device not in {"cuda", "xpu"}
+            or config.pp_size != 1
+            or config.ep_size != 1
+        ):
             raise ValueError(
-                "Haru realtime requires CUDA without pipeline or expert parallelism"
+                "Haru realtime requires CUDA or XPU without pipeline or expert "
+                "parallelism"
             )
         elif config.tp_size != self.tp_size:
             raise ValueError(

@@ -26,6 +26,7 @@ class PinnedDraft:
     # note (Haoling Pu): None means the model card states no license, so the draft stays off by default.
     license: str | None
     is_default_on: bool = False
+    is_default_on_xpu: bool = False
     # Largest stage tp_size that gets the draft by default; a draft measured only on one GPU stays at 1.
     max_default_on_tp_size: int = 1
     # Largest stage max_running_requests that gets the draft by default; None leaves it unbounded.
@@ -50,6 +51,14 @@ class PinnedDraft:
 
 
 DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
+    PinnedDraft(
+        model_path="Zyphra/ZONOS3-Small",
+        stage="tts_engine",
+        algorithm="DFLASH",
+        draft_model_path="wilsonzheng0327/Zonos3-Small-DFlash2-draft",
+        draft_model_revision="f576061e9e490446af5a94b2ee04cb9061f77f20",
+        license=None,
+    ),
     PinnedDraft(
         model_path="inclusionAI/Ming-3.0-asr-tiny",
         stage="thinker",
@@ -86,6 +95,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         engine_settings={"speculative_num_draft_tokens": 8},
         license="apache-2.0",
         is_default_on=True,
+        is_default_on_xpu=True,
     ),
     PinnedDraft(
         model_path="OpenMOSS-Team/MOSS-Transcribe-Diarize",
@@ -141,6 +151,20 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_revision="695fbc9d88a99389cbe70a26b81c5fc404dcc83a",
         license="apache-2.0",
         is_default_on=True,
+        is_default_on_xpu=True,
+    ),
+    # These dubbing packages carry the llm.pt of Fun-CosyVoice3-0.5B-2512 unchanged.
+    *(
+        PinnedDraft(
+            model_path=f"IndexTeam/Index-Echo-S2ST-{package}",
+            stage="tts_engine",
+            algorithm="DSPARK",
+            draft_model_path="wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark",
+            draft_model_revision="695fbc9d88a99389cbe70a26b81c5fc404dcc83a",
+            license="apache-2.0",
+            is_default_on=True,
+        )
+        for package in ("2B", "2B-FP8", "9B", "9B-FP8")
     ),
     # note (wilsonzheng0327): configs written before the Apache-2.0 draft name only this path, so it keeps the revision they were measured on.
     PinnedDraft(
@@ -163,6 +187,15 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
     PinnedDraft(
         model_path="Qwen/Qwen3-Omni-30B-A3B-Instruct",
         stage="thinker",
+        algorithm="DFLASH",
+        draft_model_path="wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash",
+        draft_model_revision="50fb6430c038def7429123838971978ce05aa544",
+        engine_settings={"speculative_num_draft_tokens": 8},
+        license="apache-2.0",
+    ),
+    PinnedDraft(
+        model_path="Qwen/Qwen3-Omni-30B-A3B-Instruct",
+        stage="thinker",
         algorithm="EAGLE3",
         draft_model_path="yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio",
         draft_model_revision="4c197a033a9ffec3f4fe693edc4e5e65a9d7fe89",
@@ -178,8 +211,8 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="thinker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm",
-        draft_model_revision="1ff708cd91a2b4e13168fbec85ef2602f60849ed",
-        license="mit",
+        draft_model_revision="88fb37bbc8f1e8e150119e87b7d4e1016a03d03a",
+        license="apache-2.0",
         is_default_on=True,
     ),
     PinnedDraft(
@@ -187,8 +220,8 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="talker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-talker-DSpark",
-        draft_model_revision="0457ffd6980c2d1f19ebd3f1775f49764fa821af",
-        license=None,
+        draft_model_revision="1d326f960fa604f78f97f9bf739a80a22bcb82cb",
+        license="apache-2.0",
     ),
     PinnedDraft(
         model_path="inclusionAI/Ming-3.0-audio-flash",
@@ -211,6 +244,16 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_revision="0286123b6ce56a691b37fba0220d1e979f08ffff",
         engine_settings={"speculative_num_draft_tokens": 16},
         license="mit",
+    ),
+    PinnedDraft(
+        model_path="IndexTeam/Index-Translate-omni-9B",
+        stage="translate",
+        algorithm="NEXTN",
+        draft_model_path="IndexTeam/Index-Translate-omni-9B",
+        draft_model_revision="9815a970b71f961064a4605fe4a6f6dd927f7769",
+        # The MTP layer speeds up text translation and slows down speech.
+        engine_settings={"speculative_num_steps": 1},
+        license=None,
     ),
     PinnedDraft(
         model_path="nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",

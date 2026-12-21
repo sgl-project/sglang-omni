@@ -115,6 +115,7 @@ def prompt_preparer(
     voice_prompt_cache = StageOutputCache(
         max_bytes=voice_prompt_cache_bytes,
         size_fn=voice_prompt_size,
+        name="voice_prompt",
     )
 
     def prepare_prompt(request: OmniRequest) -> PersonaPlexState:
@@ -380,6 +381,7 @@ def create_session_code2wav_executor(
     *,
     max_open_sessions: int,
     max_graph_frames: int = max(FRAMES_PER_UNIT),
+    relays_agent_frames: bool = False,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
@@ -395,7 +397,8 @@ def create_session_code2wav_executor(
         max_chunk_frames=max(FRAMES_PER_UNIT),
     )
     return SessionScheduler(
-        Code2WavHooks(decode_slots), max_open_sessions=max_open_sessions
+        Code2WavHooks(decode_slots, relays_agent_frames=relays_agent_frames),
+        max_open_sessions=max_open_sessions,
     )
 
 

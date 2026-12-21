@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """（wenyao）Launch Ming speech server and run TP4 smoke tests from one terminal.
 
-The script starts ``examples/run_ming_omni_speech_server.py`` in a subprocess,
-waits for ``/health``, then exercises the OpenAI-compatible endpoints.
+The script starts examples/run_ming_omni_speech_server.py in a subprocess,
+waits for /health, then exercises the OpenAI-compatible endpoints.
 
 Example::
 
     CUDA_VISIBLE_DEVICES=3,4,5,6,7 python -u run_ming_tp4.py
 
-Use ``--skip-server`` if a server is already running on the target port.
-Use ``--run-mmmu`` to run the MMMU CI subset after the smoke tests.
+Use --skip-server if a server is already running on the target port.
+Use --run-mmmu to run the MMMU CI subset after the smoke tests.
 """
 
 from __future__ import annotations
@@ -436,18 +436,18 @@ def run_mmmu_benchmark(args: argparse.Namespace) -> None:
     command = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_omni_mmmu",
+        "benchmarks",
+        "run",
+        "omni/mmmu-ci-50",
         "--model",
         args.model_name,
-        "--host",
-        args.host,
-        "--port",
-        str(args.port),
-        "--repo-id",
+        "--base-url",
+        f"http://{args.host}:{args.port}",
+        "--dataset-source",
         args.mmmu_repo_id,
         "--max-samples",
         str(args.mmmu_max_samples),
-        "--max-concurrency",
+        "--concurrency",
         str(args.mmmu_max_concurrency),
         "--warmup",
         str(args.mmmu_warmup),
@@ -462,7 +462,12 @@ def run_mmmu_benchmark(args: argparse.Namespace) -> None:
     env["PYTHONPATH"] = f"{os.getcwd()}:{env.get('PYTHONPATH', '')}"
     print("\n[test] mmmu", flush=True)
     print("[mmmu] " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=os.getcwd(), env=env, check=True)
+    # note (wilsonzheng0327): the command exits 1 when a request failed, after writing its results; the script it replaced exited 0.
+    completed = subprocess.run(command, cwd=os.getcwd(), env=env, check=False)
+    if completed.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(completed.returncode, command)
+    else:
+        pass
 
 
 def run_mmsu_benchmark(args: argparse.Namespace) -> None:
@@ -472,36 +477,51 @@ def run_mmsu_benchmark(args: argparse.Namespace) -> None:
         else Path(args.output_dir) / "mmsu_ming"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
-    command = [
-        sys.executable,
-        "-m",
-        "benchmarks.eval.benchmark_omni_mmsu",
-        "--model",
-        args.model_name,
-        "--host",
-        args.host,
-        "--port",
-        str(args.port),
-        "--modalities",
-        args.mmsu_modalities,
-        "--max-samples",
-        str(args.mmsu_max_samples),
-        "--max-concurrency",
-        str(args.mmsu_max_concurrency),
-        "--warmup",
-        str(args.mmsu_warmup),
-        "--max-tokens",
-        str(args.mmsu_max_tokens),
-        "--temperature",
-        str(args.mmsu_temperature),
-        "--output-dir",
-        str(output_dir),
-    ]
-    env = os.environ.copy()
-    env["PYTHONPATH"] = f"{os.getcwd()}:{env.get('PYTHONPATH', '')}"
+    # note (wilsonzheng0327): text+audio MMSU is a talker run, which the benchmark CLI does not take yet, so this calls the task directly. The imports sit here because the script starts with only the standard library on its path.
+    sys.path.insert(0, os.getcwd())
+    import asyncio
+
+    from benchmarks.metrics.mmsu import print_mmsu_summary
+    from benchmarks.metrics.wer import print_wer_summary
+    from benchmarks.tasks.audio_understanding import run_mmsu_eval
+
     print("\n[test] mmsu", flush=True)
-    print("[mmsu] " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=os.getcwd(), env=env, check=True)
+    output = asyncio.run(
+        run_mmsu_eval(
+            argparse.Namespace(
+                base_url=None,
+                host=args.host,
+                port=args.port,
+                model=args.model_name,
+                modalities=args.mmsu_modalities,
+                output_dir=str(output_dir),
+                max_samples=args.mmsu_max_samples,
+                task_names=None,
+                categories=None,
+                prompt=None,
+                max_tokens=args.mmsu_max_tokens,
+                temperature=args.mmsu_temperature,
+                warmup=args.mmsu_warmup,
+                max_concurrency=args.mmsu_max_concurrency,
+                request_rate=float("inf"),
+                timeout_s=300,
+                save_audio=False,
+                disable_tqdm=False,
+                seed=None,
+                fingerprint=False,
+                repo_id=None,
+                lang="en",
+                asr_device="cuda:0",
+            )
+        )
+    )
+    print_mmsu_summary(
+        output["accuracy"], args.model_name, speed_metrics=output["speed"]
+    )
+    if "wer" in output:
+        print_wer_summary(output["wer"]["summary"], args.model_name)
+    else:
+        pass
 
 
 MING_TTS_SYSTEM_PROMPT_EN = (
@@ -526,49 +546,73 @@ def run_tts_benchmark(args: argparse.Namespace) -> None:
         else Path(args.output_dir) / "tts_ming"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    # note (wilsonzheng0327): the default output dir is reused, so an earlier run's results must not pass for this one.
+    (output_dir / "results.json").unlink(missing_ok=True)
     system_prompt = (
         MING_TTS_SYSTEM_PROMPT_ZH
         if args.tts_lang == "zh"
         else MING_TTS_SYSTEM_PROMPT_EN
     )
+    base_url = f"http://{args.host}:{args.port}"
     command = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_omni_seedtts",
+        "benchmarks",
+        "run",
+        f"omni/seedtts-{args.tts_lang}",
         "--model",
         args.model_name,
-        "--host",
-        args.host,
-        "--port",
-        str(args.port),
-        "--meta",
+        "--base-url",
+        base_url,
+        "--dataset-source",
         args.tts_meta,
-        "--lang",
-        args.tts_lang,
         "--speaker",
         args.tts_speaker,
         "--max-samples",
         str(args.tts_max_samples),
-        "--max-new-tokens",
+        "--max-tokens",
         str(args.tts_max_new_tokens),
         "--temperature",
         str(args.tts_temperature),
         "--warmup",
         str(args.tts_warmup),
-        "--max-concurrency",
+        "--concurrency",
         str(args.tts_max_concurrency),
         "--output-dir",
         str(output_dir),
         "--system-prompt",
         system_prompt,
     ]
-    if args.tts_generate_only:
-        command.append("--generate-only")
     env = os.environ.copy()
     env["PYTHONPATH"] = f"{os.getcwd()}:{env.get('PYTHONPATH', '')}"
     print("\n[test] tts", flush=True)
     print("[tts] " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=os.getcwd(), env=env, check=True)
+    # note (wilsonzheng0327): the run exits 1 when a request failed, after saving what it generated.
+    generated = subprocess.run(command, cwd=os.getcwd(), env=env, check=False)
+    # note (wilsonzheng0327): a crash also exits 1, and it leaves no results.json.
+    if (
+        generated.returncode not in (0, 1)
+        or not (output_dir / "results.json").is_file()
+    ):
+        raise subprocess.CalledProcessError(generated.returncode or 1, command)
+    elif args.tts_generate_only:
+        return
+    else:
+        pass
+    # note (wilsonzheng0327): as before, transcription goes to the same server, which must also serve /v1/audio/transcriptions.
+    score_command = [
+        sys.executable,
+        "-m",
+        "benchmarks",
+        "score",
+        str(output_dir),
+        "--metrics",
+        "wer",
+        "--asr-base-url",
+        f"http://127.0.0.1:{args.port}",
+    ]
+    print("[tts] " + " ".join(score_command), flush=True)
+    subprocess.run(score_command, cwd=os.getcwd(), env=env, check=True)
 
 
 def stop_server(process: subprocess.Popen | None) -> None:

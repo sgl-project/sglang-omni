@@ -540,7 +540,7 @@ func PartialAnswer(text string, input ...string) Answer {
 			return Answer{Content: strings.TrimSpace(strings.TrimSuffix(t, "```"))}
 		}
 	}
-	title := strings.TrimSpace(stripPartialInputTags(stripPartialControlMarkup(partialField(t, "title"), input...), input...))
-	content := strings.TrimLeft(stripPartialInputTags(stripPartialControlMarkup(partialField(t, "content"), input...), input...), " \n")
+	title := strings.TrimSpace(stripPartialInputTags(stripPartialControlMarkup(PartialField(t, "title"), input...), input...))
+	content := strings.TrimLeft(stripPartialInputTags(stripPartialControlMarkup(PartialField(t, "content"), input...), input...), " \n")
 	return Answer{Title: title, Content: content}
 }

@@ -198,17 +198,23 @@ func TestResumeUsesNewCaptureJob(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	clk := newFakeClock(time.Unix(1_700_000_100, 0))
 	mic := newFakeAudio([]byte{3})
+	var captions context.Context
 	m := meeting.NewManager(meeting.Config{
-		Mic:     mic,
-		Store:   s.Meetings(),
-		Dir:     filepath.Join(dir, "meetings"),
-		Now:     clk.Now,
-		Privacy: func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		Mic:   mic,
+		Store: s.Meetings(),
+		Dir:   filepath.Join(dir, "meetings"),
+		Now:   clk.Now,
+		LLM: func(ctx context.Context, _ string) (meeting.SummaryChat, error) {
+			captions = ctx
+			return &promptChat{}, nil
+		},
+		Settings: func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} },
+		Privacy:  func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
 		FreeSpace: func(string) (int64, error) {
 			return meeting.DiskMinStartBytes() + 1, nil
 		},
 	})
-	id, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeRecording})
+	id, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeRecording, CaptionTarget: "en"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +232,14 @@ func TestResumeUsesNewCaptureJob(t *testing.T) {
 	if jobs[0] == jobs[1] {
 		t.Fatalf("resume should start a new job: %v", jobs)
 	}
+	if captions == nil || captions.Err() != nil {
+		t.Fatal("resume lost the caption worker")
+	}
 	if err := m.Finish(ctx, id); err != nil {
 		t.Fatal(err)
+	}
+	if captions.Err() == nil {
+		t.Fatal("finish left the caption worker running after resume")
 	}
 }
 

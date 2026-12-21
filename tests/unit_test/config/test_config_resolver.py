@@ -3,7 +3,7 @@
 
 The resolver is the only code that writes into a configuration; these are
 the hand-written cases worth reading. Dotted-key canonicalization (the CLI's
-implied ``stages.`` prefix and the one legacy spelling that still parses)
+implied stages. prefix and the one legacy spelling that still parses)
 is covered at the bottom.
 """
 
@@ -98,7 +98,7 @@ class TestProvenance:
         assert resolved.provenance.baseline["stages.thinker.tp_size"] == 1
 
     def test_untouched_paths_are_not_explained(self, pipeline_config: PipelineConfig):
-        """`config explain` asks touched() first and reports the default itself."""
+        """config explain asks touched() first and reports the default itself."""
         resolved = ConfigResolver(pipeline_config).resolve(
             patchset(
                 make(pipeline_config, "stages.thinker.tp_size", 4),

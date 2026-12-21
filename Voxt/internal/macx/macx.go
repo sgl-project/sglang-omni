@@ -42,6 +42,11 @@ func MouseButtonDown() bool { return mouseButtonDown() }
 // Main thread.
 func WindowNumber(handle uintptr) int { return windowNumber(handle) }
 
+// WindowAt is the window server's number of the frontmost visible window,
+// of any app, at a point on the screen (origin at the primary display's
+// top left); 0 off macOS.
+func WindowAt(x, y int) int { return windowAt(x, y) }
+
 // WindowFrame is a window's frame in screen coordinates, with the origin at
 // the primary display's top left.
 type WindowFrame struct {

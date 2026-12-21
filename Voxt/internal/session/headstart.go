@@ -21,8 +21,9 @@ const (
 	// end often changes once more, and the answer to the text before it may
 	// be the Final's.
 	headKeep = 3
-	// headAsks is the most texts a recording is asked about before Stop.
-	headAsks = 20
+	// HeadAsks is the most texts a recording is asked about before Stop,
+	// and a meeting's summary per window before its end.
+	HeadAsks = 20
 )
 
 // headStart asks the language model to clean a dictation up before its
@@ -155,9 +156,12 @@ func (h *headStart) canAsk() bool {
 	return r.cleanupDecisionOpenLocked() && !r.skipped.Load()
 }
 
+// keep is how many texts are asked about at a time (headKeep).
+func (h *headStart) keep() int { return h.r.clean().headKeep }
+
 // pause asks about the live text while the user is silent.
 func (h *headStart) pause(live string) {
-	if h.asks < headAsks && h.ask(live) {
+	if h.asks < h.r.clean().headAsks && h.ask(live) {
 		h.asks++
 	}
 }
@@ -234,7 +238,7 @@ func (h *headStart) prepare(cleaned string) (headPlan, bool, bool) {
 		return plan, false, false
 	}
 	plan.rest = rest
-	for _, part := range parts[:min(len(parts), partsTogether)] {
+	for _, part := range parts[:min(len(parts), r.clean().partsTogether)] {
 		ask := r.partRequest(cleaned, part, turns, nil, nil)
 		plan.parts = append(plan.parts, headPart{partAsk: ask, reuse: h.find(ask)})
 	}
@@ -270,7 +274,7 @@ func (h *headStart) lateAllowed() bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.gens) < headKeep
+	return len(h.gens) < h.keep()
 }
 
 func (h *headStart) submitLate(plan headPlan) bool {
@@ -358,7 +362,7 @@ func (h *headStart) push(gen []*headCall) {
 	before := h.all()
 	h.mu.Lock()
 	h.gens = append(slices.Clone(h.gens), gen)
-	h.gens = h.gens[max(0, len(h.gens)-headKeep):]
+	h.gens = h.gens[max(0, len(h.gens)-h.keep()):]
 	h.mu.Unlock()
 	kept := h.all()
 	for _, c := range before {
@@ -484,7 +488,7 @@ func (h *headStart) reuse(c *headCall, old []spokenWord, changes []headChange, a
 			return llm.Response{}, false
 		}
 		resp, ok := c.resp, false
-		if resp.Text, ok = putRight(resp.Text, old, changes); ok {
+		if resp.Text, ok = putRight(resp.Text, ask.text, old, changes); ok {
 			h.r.logf("debug", "the language model was asked about this part ahead of the final text, %d of its words put right", len(changes))
 		}
 		return resp, ok
@@ -558,7 +562,7 @@ func (r *run) partRequest(text string, p compose.Part, turns []llm.Message, thin
 	own := llmMessages(p.Output)
 	msgs := own
 	if len(turns) > 0 {
-		msgs = inConversation(own, p.Language, turns)
+		msgs = llm.InConversation(own, compose.TurnsNote(p.Language), turns)
 	}
 	req := llm.Request{Messages: msgs, Skill: llm.SkillTranscribeEnhance, Thinking: think, InputChars: utf8.RuneCountInString(text), OnDelta: onDelta}
 	return partAsk{req: r.m.cfg.llmDeadlines(req, utf8.RuneCountInString(p.Text), r.llmFloor(r.m.cfg.LLMTimeout)), own: own, text: p.Text}
