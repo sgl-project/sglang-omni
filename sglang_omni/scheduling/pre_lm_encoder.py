@@ -39,10 +39,13 @@ class QueueEntry(Generic[ItemT, ResultT]):
     item: ItemT
     future: concurrent.futures.Future[ResultT]
     enqueued_at: float | None = None
+    settled: bool = False
 
 
 class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]):
     """Run model-owned encoder hooks on a queue-backed worker thread."""
+
+    pending_items: int = 0
 
     def __init__(self, *, worker_name: str, max_queue_size: int = 0) -> None:
         if max_queue_size < 0:
@@ -54,6 +57,7 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
         )
         self.worker_state_lock = threading.Lock()
         self.worker_error: Exception | None = None
+        self.pending_items = 0
         self.thread = threading.Thread(
             target=self.worker,
             name=worker_name,
@@ -96,14 +100,37 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
                 ) from self.worker_error
             else:
                 pass
-        self.enqueue(item, future)
+            self.pending_items += 1
+        try:
+            self.enqueue(item, future)
+        except Exception:
+            with self.worker_state_lock:
+                self.pending_items = max(0, self.pending_items - 1)
+            raise
         with self.worker_state_lock:
             worker_error = self.worker_error
+            if worker_error is not None:
+                self.pending_items = 0
+            else:
+                pass
         if worker_error is not None and not future.done():
             future.set_exception(worker_error)
         else:
             pass
         return future
+
+    def can_clear_cache(self) -> bool:
+        """Report whether all queued and in-flight encoder work has settled."""
+        with self.worker_state_lock:
+            return self.worker_error is not None or self.pending_items == 0
+
+    def mark_entry_settled(self, entry: QueueEntry[ItemT, ResultT]) -> None:
+        with self.worker_state_lock:
+            if entry.settled:
+                return
+            else:
+                entry.settled = True
+                self.pending_items = max(0, self.pending_items - 1)
 
     @abstractmethod
     def next_batch(self) -> tuple[list[QueueEntry[ItemT, ResultT]], bool]:
@@ -229,8 +256,8 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
     ) -> None:
         pass
 
-    @staticmethod
-    def set_exception(entry: QueueEntry[ItemT, ResultT], exc: Exception) -> None:
+    def set_exception(self, entry: QueueEntry[ItemT, ResultT], exc: Exception) -> None:
+        self.mark_entry_settled(entry)
         if entry.future.done():
             return
         else:
@@ -244,11 +271,13 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
         self, entry: QueueEntry[ItemT, ResultT], embedding: EmbeddingT
     ) -> None:
         if entry.future.done():
+            self.mark_entry_settled(entry)
             return
         else:
             pass
         try:
             result = self.future_result(embedding)
+            self.mark_entry_settled(entry)
             entry.future.set_result(result)
         except concurrent.futures.InvalidStateError:
             logger.warning("pre-LM encoder future completed before result dispatch")
@@ -285,6 +314,7 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
     ) -> None:
         with self.worker_state_lock:
             self.worker_error = exc
+            self.pending_items = 0
             pending = list(current_batch)
             while True:
                 try:

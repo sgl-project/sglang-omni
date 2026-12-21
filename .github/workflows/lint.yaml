@@ -37,8 +37,11 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
-      - name: Install pre-commit
-        run: python -m pip install pre-commit
+      - name: Install lint and CI test dependencies
+        run: >-
+          python -m pip install pre-commit
+          pytest==9.2.0 pytest-xdist==3.9.0 PyYAML==6.0.5 packaging==26.4 pydantic==2.14.4
+          -r scripts/requirements-doc-lint.txt
 
       # note (chenyang): no-commit-to-branch fails on main by design, so a
       # push only builds the hook environments for the cache.
@@ -49,3 +52,24 @@ jobs:
       - name: Linting
         if: ${{ github.event_name != 'push' }}
         run: pre-commit run --all-files --show-diff-on-failure
+
+      - name: Lint GitHub Actions workflows
+        if: ${{ github.event_name != 'push' }}
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          shellcheck --version
+          "$RUNNER_TEMP/actionlint" -pyflakes=
+
+      - name: Test CI workflows and scripts
+        if: ${{ github.event_name != 'push' }}
+        run: |
+          python -m pytest -q tests/unit_test/ci tests/unit_test/scripts \
+            tests/test_ci/test_omni_missing_dependencies.py \
+            tests/test_ci/test_check_omni_installed_requirements.py

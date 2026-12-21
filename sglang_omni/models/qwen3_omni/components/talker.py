@@ -5,7 +5,7 @@ SGLang-native Talker model for Qwen3-Omni compatiable with hf formatting.
 from __future__ import annotations
 
 import logging
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend
@@ -212,7 +212,7 @@ class PredictorDecodeGraph:
         self,
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         live_batch_size = layer0_codes.shape[0]
         if live_batch_size > self.batch_size:
             raise ValueError(
@@ -249,7 +249,7 @@ class ResizeMLP(nn.Module):
         in_size: int,
         intermediate_size: int,
         out_size: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -283,7 +283,7 @@ class Qwen3OmniMoeTalkerDenseMLP(nn.Module):
         self,
         hidden_size: int,
         intermediate_size: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -317,7 +317,7 @@ class Qwen3OmniMoeTalkerSharedExpertMLP(nn.Module):
         self,
         hidden_size: int,
         intermediate_size: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -359,7 +359,7 @@ class Qwen3OmniMoeTalkerSparseMoeBlock(Qwen3OmniMoeThinkerTextSparseMoeBlock):
         self,
         layer_id: int,
         config: Qwen3OmniMoeTalkerTextConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         # Initialize parent (Thinker's MoE: topk, experts, gate)
@@ -388,7 +388,7 @@ class Qwen3OmniMoeTalkerSparseMoeBlock(Qwen3OmniMoeThinkerTextSparseMoeBlock):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
         num_tokens, hidden_dim = hidden_states.shape
         hidden_states = hidden_states.view(-1, hidden_dim)
@@ -443,7 +443,7 @@ class Qwen3OmniMoeTalkerTextModel(nn.Module):
     def __init__(
         self,
         config: Qwen3OmniMoeTalkerTextConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -506,7 +506,7 @@ class Qwen3OmniMoeTalkerTextModel(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
     ):
         if input_embeds is None:
             hidden_states = self.codec_embedding(input_ids)
@@ -575,7 +575,7 @@ class Qwen3OmniMoeTalkerCodePredictor(nn.Module):
     def __init__(
         self,
         config: Qwen3OmniMoeTalkerConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -841,7 +841,7 @@ class Qwen3OmniTalker(nn.Module):
     def __init__(
         self,
         config,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -1448,9 +1448,9 @@ class Qwen3OmniTalker(nn.Module):
 
     def prepare_input_embeds(
         self,
-        thinker_embeds: Optional[torch.Tensor] = None,
-        thinker_hidden_states: Optional[torch.Tensor] = None,
-        is_multimodal_mask: Optional[torch.Tensor] = None,
+        thinker_embeds: torch.Tensor | None = None,
+        thinker_hidden_states: torch.Tensor | None = None,
+        is_multimodal_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Project thinker outputs to talker's hidden dimension.
 
@@ -1493,11 +1493,11 @@ class Qwen3OmniTalker(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
-        input_deepstack_embeds: Optional[torch.Tensor] = None,
-        input_deepstack_mask: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
+        input_deepstack_embeds: torch.Tensor | None = None,
+        input_deepstack_mask: torch.Tensor | None = None,
         input_embeds_are_projected: bool = False,
-        omni_prefill_rids: Optional[list[str] | tuple[str, ...]] = None,
+        omni_prefill_rids: list[str] | tuple[str, ...] | None = None,
     ):
         """Forward pass through the talker MoE backbone.
 
@@ -1702,7 +1702,7 @@ class Qwen3OmniTalker(nn.Module):
         self,
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the predictor one token at a time using a per-layer single-turn KV cache."""
         if layer0_codes.ndim == 1:
             layer0_codes = layer0_codes.unsqueeze(1)
@@ -1826,7 +1826,7 @@ class Qwen3OmniTalker(nn.Module):
         talker_hidden: torch.Tensor,
         batch_size: int,
         code_dtype: torch.dtype,
-    ) -> Tuple[torch.Tensor, torch.Tensor] | None:
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
         bucket_size = self.predictor_decode_graph_bucket_size(batch_size)
         if bucket_size is None:
             return None
@@ -1869,7 +1869,7 @@ class Qwen3OmniTalker(nn.Module):
         self,
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Eager predictor implementation used for prefill and graph fallback."""
         if layer0_codes.ndim == 1:
             layer0_codes = layer0_codes.unsqueeze(1)
@@ -2100,7 +2100,7 @@ class Qwen3OmniTalker(nn.Module):
 
     def predictor_add_norm(
         self, norm: RMSNorm, hidden_states: torch.Tensor, residual: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """residual + hidden_states, then the norm of the rounded sum, as the plain
         path computes it; one launch where the exact kernel applies, else two."""
         if self.predictor_exact_add_norm:
@@ -2226,7 +2226,7 @@ class Qwen3OmniTalker(nn.Module):
         self,
         layer0_codes: torch.Tensor,
         talker_hidden: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Generate residual RVQ codes in batch and mirror outputs into static buffers."""
         result_codes, summed_embeddings = self.code_predictor_forward_incremental(
             layer0_codes=layer0_codes,
@@ -2245,7 +2245,7 @@ class Qwen3OmniTalker(nn.Module):
             )
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load weights from HuggingFace checkpoint."""
         from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
 

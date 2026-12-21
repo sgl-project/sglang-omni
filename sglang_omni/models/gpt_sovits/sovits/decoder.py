@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+from itertools import product
+from math import prod
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -353,7 +356,7 @@ class Generator(nn.Module):
         self.uses_channels_last = False
         self.fuse_activations = False
         self.packed_conv_post_weight: torch.Tensor | None = None
-        self.waveform_graphs: list[WaveformGraph] = []
+        self.waveform_graphs: dict[int, list[WaveformGraph]] = {}
 
     def use_channels_last(self) -> None:
         """Runs the upsampling and residual convs over [batch, samples, channels] activations from here on: cuDNN's NHWC engines without a layout transpose around every conv."""
@@ -368,8 +371,10 @@ class Generator(nn.Module):
         self.uses_channels_last = True
 
     @torch.no_grad()
-    def capture_waveforms(self, frame_capacities: tuple[int, ...]) -> None:
-        """Capture the short single-row shapes that spend more time launching than computing."""
+    def capture_waveforms(
+        self, frame_capacities: tuple[int, ...], *, max_batch_size: int = 1
+    ) -> None:
+        """Share a graph pool across short waveforms with an exact row count."""
         weight = self.conv_pre.weight
         self.fuse_activations = all(
             block.convs1[0].dilation[0] == 1 for block in self.resblocks
@@ -378,32 +383,40 @@ class Generator(nn.Module):
         pool = torch.cuda.graph_pool_handle()
         stream.wait_stream(torch.cuda.current_stream(weight.device))
         with torch.cuda.stream(stream):
-            for frames in frame_capacities:
-                latent = weight.new_zeros(1, self.conv_pre.in_channels, frames)
+            # note (XXXXRT666): Capture the largest activations first so smaller shapes reuse their blocks in the shared pool.
+            shapes = product(range(1, max_batch_size + 1), frame_capacities)
+            for rows, frames in sorted(shapes, key=prod, reverse=True):
+                latent = weight.new_zeros(rows, self.conv_pre.in_channels, frames)
                 bias = (
-                    weight.new_zeros(1, self.conv_pre.out_channels, 1)
+                    weight.new_zeros(rows, self.conv_pre.out_channels, 1)
                     if self.cond is not None
                     else None
                 )
-                length = torch.full(
-                    (1,), frames, dtype=torch.int32, device=weight.device
+                lengths = torch.full(
+                    (rows,), frames, dtype=torch.int32, device=weight.device
                 )
-                self.forward_channels_last(latent, bias, None, frame_lengths=length)
+                self.forward_channels_last(latent, bias, None, frame_lengths=lengths)
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(
                     graph, stream=stream, pool=pool, capture_error_mode="thread_local"
                 ):
+                    # note (XXXXRT666): The inverse flow can leave nonzero padding inside a shorter row. Mask it before the first convolution.
+                    valid_mask = frame_mask(lengths, frames) if rows > 1 else None
                     waveform = self.forward_channels_last(
-                        latent, bias, None, frame_lengths=length
+                        mask_padding(latent, valid_mask),
+                        bias,
+                        valid_mask,
+                        frame_lengths=lengths,
                     )
-                self.waveform_graphs.append(
+                self.waveform_graphs.setdefault(rows, []).insert(
+                    0,
                     WaveformGraph(
                         graph=graph,
                         latent=latent,
                         timbre_bias=bias,
-                        length=length,
+                        lengths=lengths,
                         waveform=waveform,
-                    )
+                    ),
                 )
 
     def forward(
@@ -421,14 +434,12 @@ class Generator(nn.Module):
                 timbre_bias is None
             ), "an unconditioned generator takes no timbre bias"
         # note (XXXXRT666): keep very short clipped tails on their native convolution shape.
-        if (
-            latent.shape[0] == 1
-            and frame_lengths is None
-            and latent.shape[-1] >= 2 * GENERATOR_FRAME_BUCKET
+        if latent.shape[-1] >= 2 * GENERATOR_FRAME_BUCKET and (
+            latent.shape[0] > 1 or frame_lengths is None
         ):
-            for graph in self.waveform_graphs:
+            for graph in self.waveform_graphs.get(latent.shape[0], ()):
                 if latent.shape[-1] <= graph.latent.shape[-1]:
-                    return graph.replay(latent, timbre_bias)
+                    return graph.replay(latent, timbre_bias, frame_lengths)
                 else:
                     pass
         else:

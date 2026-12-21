@@ -234,6 +234,11 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
             pass
         self.run_abort_callback(request_id)
 
+    def has_pending_cache_writes(self) -> bool:
+        """Report in-flight compute that can still write a cache."""
+        with self.lock:
+            return bool(self.pending or self.aborted_futures)
+
     def run_abort_callback(self, request_id: str) -> None:
         if self.abort_callback is None:
             return
@@ -308,15 +313,15 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
             else:
                 pass
             aborted = future in self.aborted_futures
-            if aborted:
-                self.aborted_futures.discard(future)
-            else:
-                pass
         if aborted or future.cancelled():
             # Note: (Jiaxin Deng) a compute that finished after the abort may
             # have registered side effects the abort-time callback ran too
             # early to see.
-            self.run_abort_callback(request_id)
+            try:
+                self.run_abort_callback(request_id)
+            finally:
+                with self.lock:
+                    self.aborted_futures.discard(future)
             return
         else:
             pass
