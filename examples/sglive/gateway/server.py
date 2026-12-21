@@ -115,6 +115,7 @@ class Gateway:
         self.front_seq = 0
         self.front_delegate_ready = False
         self.delegate_call_id: str | None = None
+        self.delegate_received_at: float | None = None
         self.confirm_declined = False
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
@@ -122,6 +123,7 @@ class Gateway:
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
         self.speech_end: float | None = None
+        self.last_speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = SessionMemory(
             recent_events=MEMORY_RECENT_EVENTS,
@@ -133,6 +135,7 @@ class Gateway:
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
             "speech_end_to_first_action_ms": [],
+            "delegate_to_first_action_ms": [],
             "action_interval_ms": [],
             "interrupt_to_stop_ms": [],
             "asr_ms": [],
@@ -185,6 +188,12 @@ class Gateway:
                     "speech_end_to_first_action_ms", (now - self.speech_end) * 1000
                 )
                 self.speech_end = None
+            if self.delegate_received_at is not None:
+                self.record(
+                    "delegate_to_first_action_ms",
+                    (now - self.delegate_received_at) * 1000,
+                )
+                self.delegate_received_at = None
             if self.last_action_t is not None:
                 self.record("action_interval_ms", (now - self.last_action_t) * 1000)
             self.last_action_t = now
@@ -242,6 +251,7 @@ class Gateway:
         active = self.task
         self.task = self.task_text = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
+        self.delegate_received_at = None
         self.last_action_t = None
         # A spoken stop is itself the pending request.
         interrupted = [
@@ -307,12 +317,17 @@ class Gateway:
     def start_delegated_task(
         self, call_id: str, task_text: str, received: float
     ) -> None:
+        if self.speech and self.silence_s > 0.0:
+            speech_end: float | None = received - self.silence_s
+        else:
+            speech_end = self.last_speech_end
+        self.last_speech_end = None
         self.hold()
         self.speech.clear()
         self.preroll.clear()
         self.silence_s = 0.0
         self.pending = asyncio.create_task(
-            self.run_delegated_task(call_id, task_text, received)
+            self.run_delegated_task(call_id, task_text, received, speech_end)
         )
 
     async def send_delegate_output(self, call_id: str, output: str) -> None:
@@ -338,12 +353,17 @@ class Gateway:
         await self.send_delegate_output(call_id, output)
 
     async def run_delegated_task(
-        self, call_id: str, task_text: str, since: float
+        self,
+        call_id: str,
+        task_text: str,
+        received: float,
+        speech_end: float | None = None,
     ) -> None:
         task_started = False
         try:
-            await self.begin_task(task_text, since, vision=True)
+            await self.begin_task(task_text, speech_end, vision=True)
             self.delegate_call_id = call_id
+            self.delegate_received_at = received
             self.confirm_declined = False
             task_started = True
             session = "\n".join(self.session_lines()) or "(nothing yet)"
@@ -410,6 +430,7 @@ class Gateway:
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.speech_end, self.last_action_t = since, None
+        self.delegate_received_at = None
         self.executor = Executor(
             EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
@@ -609,6 +630,7 @@ class Gateway:
                 self.pending = None
             self.speech.append(pcm)
             self.silence_s = 0.0
+            self.last_speech_end = None
             if starting:
                 await self.broadcast({"type": "speech_started"})
         elif not self.speech:
@@ -640,6 +662,7 @@ class Gateway:
                     )
                 )
             if self.silence_s >= VAD_SILENCE_S:
+                self.last_speech_end = time.perf_counter() - self.silence_s
                 self.speech = []
                 self.preroll.clear()
                 if self.pending:

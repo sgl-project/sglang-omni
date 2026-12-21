@@ -358,3 +358,54 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outputs), 1)
         self.assertEqual(outputs[0]["call_id"], "call-boom")
         self.assertIn("browser crashed", outputs[0]["output"])
+
+    async def test_delegate_metrics_separate_delegate_arrival_from_speech_end(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+
+        async def emit_one_action(executor_self: object, prompt: str) -> None:
+            await executor_self.emit(
+                {
+                    "type": "action",
+                    "t": 0.0,
+                    "px": None,
+                    "step": 1,
+                    "model_ms": 10.0,
+                    "exec_ms": 5.0,
+                    "prompt_tokens": 100,
+                    "action": {"action": "click", "x": 10, "y": 20},
+                }
+            )
+            await executor_self.emit({"type": "done", "answer": "Clicked."})
+            return None
+
+        # Without prior mic speech, only delegate_to_first_action_ms is recorded.
+        with patch.object(server.Executor, "run", emit_one_action):
+            self.gateway.start_delegated_task(
+                "call-no-mic", "Click button", server.time.perf_counter()
+            )
+            await self.gateway.pending
+
+        self.assertEqual(len(self.gateway.samples["delegate_to_first_action_ms"]), 1)
+        self.assertEqual(self.gateway.samples["speech_end_to_first_action_ms"], [])
+
+        # With prior mic speech + silence, both metrics are recorded and speech_end precedes delegate arrival.
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+        await self.gateway.on_mic(loud_pcm)
+        for _ in range(6):
+            await self.gateway.on_mic(silent_pcm)
+        with patch.object(server.Executor, "run", emit_one_action):
+            self.gateway.start_delegated_task(
+                "call-with-mic", "Click again", server.time.perf_counter()
+            )
+            await self.gateway.pending
+
+        self.assertEqual(len(self.gateway.samples["delegate_to_first_action_ms"]), 2)
+        self.assertEqual(len(self.gateway.samples["speech_end_to_first_action_ms"]), 1)
+        self.assertGreater(
+            self.gateway.samples["speech_end_to_first_action_ms"][0],
+            self.gateway.samples["delegate_to_first_action_ms"][-1],
+        )
