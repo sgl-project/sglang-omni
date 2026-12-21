@@ -23,7 +23,7 @@ public struct DownloadState: Equatable, Sendable {
     public var readyParts: Set<String> = []
     /// The user's choice to download over cellular data, saved across launches.
     public var cellularAllowed = false
-    /// The size of the 4B, when this iPhone can run it but the user asked for a download without it; 0 otherwise.
+    /// The size of the 4B while the download leaves it out until the user accepts it; 0 otherwise.
     public var cleanupBytes: Int64 = 0
 }
 
@@ -78,7 +78,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         var allowCellular = false
         /// switchesWhenReady; optional so that a settings.json from before it still decodes.
         var switchWhenReady: Bool?
-        /// The download the user asked for had no 4B: an iPhone that can run it later asks before fetching it.
+        /// The download the user asked for had no 4B: the app asks before fetching it.
         var recognitionOnly: Bool?
     }
     private var current = DownloadState()
@@ -105,10 +105,11 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private var backgroundCompletion: (() -> Void)?
 
     /// - Parameters:
+    ///   - asksForCleanup: a first download leaves the 4B out until addCleanup.
     ///   - reuseFolders: folders with a manifest.json (the installed Models) whose matching files are cloned instead of fetched.
     public init(catalog: ModelCatalog, baseURL: URL, root: URL, configuration: URLSessionConfiguration,
                 maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
-                reuseFolders: [URL] = [],
+                asksForCleanup: Bool = false, reuseFolders: [URL] = [],
                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) },
                 after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, work in
                     DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: work)
@@ -130,7 +131,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         if let data = try? Data(contentsOf: settingsURL), let saved = try? JSONDecoder().decode(Settings.self, from: data) {
             settings = saved
         }
-        if settings.recognitionOnly == true, wasStarted, catalog.files != catalog.recognitionOnly.files {
+        if wasStarted ? settings.recognitionOnly == true : asksForCleanup, catalog.files != catalog.recognitionOnly.files {
             withCleanup = catalog
             self.catalog = catalog.recognitionOnly
             current.cleanupBytes = catalog.files.reduce(0) { $0 + $1.bytes } - self.catalog.files.reduce(0) { $0 + $1.bytes }
@@ -150,14 +151,14 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Create it once, at launch, so that it re-attaches to the session's tasks; root defaults to Application
     /// Support/ModelDownload, on the same volume as the Models folder.
     public static func background(catalog: ModelCatalog, baseURL: URL, root: URL? = nil,
-                                  reuseFolders: [URL] = []) -> ModelDownloader {
+                                  asksForCleanup: Bool = false, reuseFolders: [URL] = []) -> ModelDownloader {
         let configuration = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "voxt") + ".models")
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL,
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
-                                         configuration: configuration, reuseFolders: reuseFolders)
+                                         configuration: configuration, asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
         downloader.monitorNetwork()
         return downloader
     }
@@ -165,15 +166,15 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The app's downloader for this build (`catalog`: its catalog.json, `baseURL`: VoxtModelBaseURL); nil without
     /// both, or with a base that is not HTTPS: the app then says downloads are not available. `models`, the installed
     /// Models, is reused: after an install moved the files out, a relaunch clones them back instead of fetching.
-    /// Recognition only on an iPhone that cannot run the 4B. `root` and `configuration`: tests only; the app's are the
+    /// Where the models take turns in memory the 4B is a trial, so its download is asked for apart. `root` and `configuration`: tests only; the app's are the
     /// defaults of `background`.
     public static func forBuild(catalog: Data?, baseURL: String?, models: URL, root: URL? = nil,
                                 configuration: URLSessionConfiguration? = nil) -> ModelDownloader? {
         guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
-              let full = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
-        let catalog = LocalEngines.runsCleanup ? full : full.recognitionOnly
-        guard let root, let configuration else { return background(catalog: catalog, baseURL: base, reuseFolders: [models]) }
-        return ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration, reuseFolders: [models])
+              let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
+        let asks = LocalEngines.oneModelAtATime
+        guard let root, let configuration else { return background(catalog: catalog, baseURL: base, asksForCleanup: asks, reuseFolders: [models]) }
+        return ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration, asksForCleanup: asks, reuseFolders: [models])
     }
 
     /// Free bytes on the volume of `url`, or of its nearest folder that exists (the staging root before the first start).

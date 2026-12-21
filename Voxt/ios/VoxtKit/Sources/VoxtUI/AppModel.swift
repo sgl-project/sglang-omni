@@ -249,7 +249,8 @@ public final class AppModel: ObservableObject {
     func perform(_ action: LocalSetup.Action) {
         switch action {
         case .prepare:
-            if downloader?.addCleanup() == true { modelsInstalled = false }
+            // the 4B's own offer (LocalSetup.make) comes after recognition; a first tap accepted recognition alone
+            if modelsInstalled || download?.phase == .ready, downloader?.addCleanup() == true { modelsInstalled = false }
             useLocalModels()
         case .pause: downloader?.pause()
         case .resume, .retryDownload: useLocalModels()

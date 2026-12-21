@@ -70,7 +70,7 @@ public struct ModelCatalog: Sendable {
         self.files = files.sorted { ($0.part == Self.firstPart ? 0 : 1, $0.path) < ($1.part == Self.firstPart ? 0 : 1, $1.path) }
     }
 
-    /// This version without the 4B's files, for an iPhone that cannot run it (LocalEngines.runsCleanup).
+    /// This version without the 4B's files, which the user adds apart (ModelDownloader.addCleanup).
     var recognitionOnly: ModelCatalog {
         var catalog = self
         catalog.files.removeAll { $0.part != Self.firstPart }

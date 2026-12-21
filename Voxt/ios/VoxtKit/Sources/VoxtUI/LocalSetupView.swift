@@ -80,7 +80,7 @@ struct LocalSetup: Equatable {
     /// `acknowledged`: the user tapped Done on the ready card.
     static func make(download: DownloadState?, installed: Bool, started: Bool, shortfall: Int64,
                      readiness: LocalReadiness, speech: AppSettings.Speech, acknowledged: Bool = false) -> LocalSetup? {
-        let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !speech.cleansLocally)
+        let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !speech.localCleanup)
         guard speech.engine == .local else {
             // an offer, until the user took it once: choosing another engine afterwards is their choice to keep
             guard download == nil || !(started || installed) else { return nil }
@@ -88,10 +88,11 @@ struct LocalSetup: Equatable {
         }
         var out = LocalSetup()
         if let download {
-            // the iPhone could not run the 4B when the user asked for the download: its size needs their tap
-            if download.cleanupBytes > 0, installed || download.phase == .ready, speech.cleansLocally,
+            // the user asked for a download without the 4B: its size, and its risk on this iPhone, need their tap
+            if download.cleanupBytes > 0, installed || download.phase == .ready, speech.localCleanup,
                readiness.asr == .ready, readiness.cleanup == .notInstalled {
-                return LocalSetup(lines: [L("The 4B cleanup can run on this iPhone now. Download: %@.", bytes(download.cleanupBytes))],
+                return LocalSetup(lines: [L("You can add the 4B cleanup. Download: %@.", bytes(download.cleanupBytes))]
+                                      + (LocalEngines.oneModelAtATime ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")] : []),
                                   network: true, actions: [.prepare])
             }
             // a download that ended in this run and its models ready: say so until Done, instead of the card vanishing
@@ -104,14 +105,14 @@ struct LocalSetup: Equatable {
         } else if readiness.asr == .notInstalled {
             out.lines = [L("Downloads are not available in this build.")]
         }
-        models(readiness, cleanup: speech.cleansLocally, downloaded: download?.phase == .ready, into: &out)
+        models(readiness, cleanup: speech.localCleanup, downloaded: download?.phase == .ready, into: &out)
         return out.lines.isEmpty && out.actions.isEmpty ? nil : out
     }
 
     /// Before the first tap: the exact download, the network and the room it needs.
     private static func offer(_ d: DownloadState, shortfall: Int64) -> LocalSetup {
         let size = bytes(d.bytesTotal - d.bytesDone)
-        return LocalSetup(lines: [LocalEngines.runsCleanup
+        return LocalSetup(lines: [d.cleanupBytes == 0
                                ? L("Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.", size)
                                : L("Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.", size),
                            shortfall > 0 ? L("Not enough space: free up %@ more.", bytes(shortfall)) : L("Enough free space.")],

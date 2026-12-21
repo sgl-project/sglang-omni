@@ -415,6 +415,64 @@ extension LocalEnginesTests {
         #expect(LocalInstall.unfinishedLoads(folder) == 0, "a load that returned leaves no mark")
     }
 
+    /// Little memory, on real models: the recognition and the 4B are never in memory together. The 4B is tried once and
+    /// leaves; a take's clean-up brings it in; the end of the take brings the recognition back, and the next recording is
+    /// heard whole. A 4B that ended the app in a take counts until a take ends. One that fails to load in a take leaves
+    /// the recognised text and the recognition working.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func withLittleMemoryTheModelsTakeTurns() async throws {
+        let fm = FileManager.default, staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let folder = scratchDirectory(), four = folder.appendingPathComponent(LocalInstall.cleanFolder)
+        for name in try fm.contentsOfDirectory(atPath: staged.path) where !name.hasPrefix(".") {
+            try fm.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: staged.appendingPathComponent(name).resolvingSymlinksInPath())
+        }
+        LocalEngines.oneModelAtATime = true
+        try "1".write(to: LocalInstall.loadMark(folder), atomically: true, encoding: .utf8)  // ended in a take before
+        LocalInstall.register(models: folder)
+        defer {
+            LocalEngines.oneModelAtATime = false
+            LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? fm.removeItem(at: folder)
+        }
+        var settings = AppSettings()
+        settings.speech.engine = .local
+        settings.speech.localCleanup = true
+        let speech = settings.speech, chosen = settings
+        let models = (try await LocalEngines.shared(speech).value.speech as! LocalSpeechEngine).models
+        func inMemory() async throws -> [Bool] { try await models.run { [models.asr != nil, models.clean != nil] } }
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup == .ready)
+        #expect(try await inMemory() == [true, false], "tried, then gone")
+        #expect(LocalInstall.unfinishedLoads(folder) == 1, "the try does not clear a take that ended the app")
+
+        let request = [CoreMessage(role: "system", content: "Repeat the input."), CoreMessage(role: "user", content: "<input>one two</input>")]
+        let loaded = try await LocalEngines.shared(speech).value
+        #expect(try await loaded.cleanup?.answer(request).finishReason != nil)
+        #expect(try await inMemory() == [false, true])
+        #expect(LocalInstall.unfinishedLoads(folder) == 2)
+        let core = RoutingCore()
+        _ = try await LocalSwitchCore(base: core, settings: { chosen }).process(
+            ProcessRequest(task: "transcribe", text: "one two", mainLanguage: "en", feature: CoreFeature(cleanup: true), provider: CoreProvider(preset: "custom")))
+        #expect(core.answers.count == 1, "the 4B was asked")
+        #expect(try await inMemory() == [true, false], "the recognition is back before the next press")
+        #expect(LocalInstall.unfinishedLoads(folder) == 0, "a take ended")
+
+        // pressed while the 4B is in memory: the recording waits for the recognition and loses nothing
+        _ = try await loaded.cleanup?.answer(request)
+        let stream = LocalStream(models: models, cleanup: true)
+        for _ in 0..<25 { try await stream.append(ArraySlice([Float](repeating: 0, count: 3200))) }
+        _ = try? await stream.finish()
+        #expect(try await models.run { stream.live.samples.count } == 80000)
+        #expect(try await inMemory() == [true, false])
+
+        try fm.removeItem(at: four)  // its next load fails
+        #expect(try await loaded.cleanup?.answer(request).text.isEmpty == true)
+        loaded.ended?()
+        #expect(try await inMemory() == [true, false] && !models.cleans)
+        #expect(LocalInstall.unfinishedLoads(folder) == 0)
+    }
+
     /// Device 12-21: a compile that runs out of storage still leaves ~1.3 GB of system data outside the app, and retries
     /// on a full phone filled it by ~100 GB over days. After a noSpace failure no request loads again, whatever the
     /// time, until free storage has grown by 2 GB or Try again; other failures keep their backoff.

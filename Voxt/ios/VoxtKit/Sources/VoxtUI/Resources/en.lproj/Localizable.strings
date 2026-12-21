@@ -195,8 +195,8 @@
 "Use Voxt on this iPhone" = "Use Voxt on this iPhone";
 "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.";
 "Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.";
-"The 4B cleanup can run on this iPhone now. Download: %@." = "The 4B cleanup can run on this iPhone now. Download: %@.";
-"The 4B cleanup needs more memory than this iPhone gives Voxt. Recordings are typed as recognised." = "The 4B cleanup needs more memory than this iPhone gives Voxt. Recordings are typed as recognised.";
+"You can add the 4B cleanup. Download: %@." = "You can add the 4B cleanup. Download: %@.";
+"This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs." = "This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.";
 "Not enough space: free up %@ more." = "Not enough space: free up %@ more.";
 "Enough free space." = "Enough free space.";
 "Use cellular data" = "Use cellular data";

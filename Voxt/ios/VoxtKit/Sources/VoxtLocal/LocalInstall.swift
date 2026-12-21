@@ -414,11 +414,12 @@ public enum LocalInstall {
                 CoreMLDecoder.trace?("load failed: \(error)")  // the raw reason; the user sees what to do (PackageProblem)
                 throw error as? LocalEngineError ?? .unavailable("load failed: \(error)")
             }
-            return LocalEngines.Loaded(speech: LocalSpeechEngine(models: models, cleanup: s.localCleanup), cleanup: models.clean == nil ? nil : LocalCleanupModel(models: models))
+            return LocalEngines.Loaded(speech: LocalSpeechEngine(models: models, cleanup: s.localCleanup), cleanup: models.cleans ? LocalCleanupModel(models: models) : nil,
+                                       ended: { models.takeEnded() })
         }
     }
 
-    /// How many 4B loads in a row started and never returned. The file is there only while a load runs, so one found
+    /// How many 4B loads in a row started and never returned (taking turns: until the 4B left memory). The file is there only while a load runs, so one found
     /// before a load is from a process that ended during it, as when the system ends an app over its memory limit.
     static func loadMark(_ folder: URL) -> URL { folder.appendingPathComponent(".4b-loads") }
     static func unfinishedLoads(_ folder: URL) -> Int { (try? String(contentsOf: loadMark(folder), encoding: .utf8)).flatMap { Int($0) } ?? 0 }
@@ -505,9 +506,17 @@ public enum LocalInstall {
         /// no 4B of every model. The detach waits for the model call in flight.
         /// Memory pressure also holds the 4B back for the cleanup backoff (15 s, doubling on each warning), so the next
         /// recordings stay recognition only instead of loading it straight back into the same pressure.
+        /// Taking turns, only the recognition is in memory between takes, so it goes; a 4B being prepared may bring the
+        /// warning itself and goes when it is done.
         func shed() {
             let (models, all) = lock.withLock { () -> (LocalModels?, Bool) in
                 guard let l = loaded else { return (nil, false) }
+                if l.models.takesTurns {
+                    guard cleanup != .loading else { return (nil, false) }
+                    (loaded, rejected, cleanup) = (nil, nil, .out)
+                    LocalEngines.update { $0.asr = .released(.memory); if $0.cleanup == .ready { $0.cleanup = .released(.memory) } }
+                    return (nil, true)
+                }
                 generation += 1
                 guard cleanup == .loading || cleanup == .attached else {
                     loaded = nil
@@ -583,6 +592,12 @@ public enum LocalInstall {
         /// APP-02: the 4B on its own thread, checked against manifest.json and attached only if `models` are still the
         /// ones in use. Call with `lock` held.
         private func startCleanup(_ models: LocalModels, folder: URL) {
+            if cleanup == .attached, !models.cleans {  // taking turns: its load failed in a take
+                cleanup = .out
+                let failure = (at: now(), count: (cleanupFailure?.count ?? 0) + 1, free: Int64?.none)
+                cleanupFailure = failure
+                LocalEngines.update { $0.cleanup = .failed("load failed in a take", retryAt: Cache.retryAt(failure.at, failure.count, nil)) }
+            }
             guard cleanup == .out else { return }
             if loadInFlight {  // a load let go by shed() still runs: the next request after it ends loads again
                 CoreMLDecoder.trace?("4B load waits: one in flight")
@@ -625,10 +640,15 @@ public enum LocalInstall {
                     return
                 }
                 let mark = LocalInstall.loadMark(folder)
-                try? "\(LocalInstall.unfinishedLoads(folder) + 1)".write(to: mark, atomically: true, encoding: .utf8)
-                defer { try? FileManager.default.removeItem(at: mark) }
+                if !models.takesTurns { try? "\(LocalInstall.unfinishedLoads(folder) + 1)".write(to: mark, atomically: true, encoding: .utf8) }  // else LocalModels.turn
+                defer { if !models.takesTurns { try? FileManager.default.removeItem(at: mark) } }
                 do {
-                    let c = try LocalModels.cleanup(folder.appendingPathComponent(cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path)
+                    let c = models.takesTurns ? nil : try LocalModels.cleanup(folder.appendingPathComponent(cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path)
+                    if models.takesTurns {
+                        guard try models.prepare(folder.appendingPathComponent(cleanFolder), cancelled: { !lock.withLock(current) }) else {
+                            ended = "4B load dropped: ended after a newer state"; return
+                        }
+                    }
                     // a load a newer state superseded leaves that state's backoff as it is
                     guard lock.withLock({ () -> Bool in
                         guard current() else { return false }
@@ -637,7 +657,7 @@ public enum LocalInstall {
                     }) else {
                         ended = "4B load dropped: ended after a newer state"; return
                     }
-                    models.attach(c)
+                    if let c { models.attach(c) }
                     // the 4B may have been let go between the check and the attach: report only if still current
                     guard lock.withLock({ () -> Bool in
                         guard current() else { return false }
@@ -709,8 +729,9 @@ public enum LocalInstall {
                     // APP-02: recognition first; the 4B (minutes on a first launch) loads after it, off this lock, and
                     // recordings until then are recognised only.
                     let models = try LocalModels(asr: folder.appendingPathComponent(LocalInstall.asr), clean: nil,
-                                                 vocab: folder.appendingPathComponent("q4b.gguf").path)
-                    models.relay = LocalModels.Relay(earlyPass: true, draft: true, parts: true)
+                                                 vocab: folder.appendingPathComponent("q4b.gguf").path,
+                                                 takesTurns: LocalEngines.oneModelAtATime, mark: LocalEngines.oneModelAtATime ? LocalInstall.loadMark(folder) : nil)
+                    if !models.takesTurns { models.relay = LocalModels.Relay(earlyPass: true, draft: true, parts: true) }
                     models.earlyParts = { await LocalEngines.earlyParts?($0) }
                     // the settled parts are cleaned apart (relay.parts); the early pass takes the last one
                     models.earlyMessages = { text in await LocalEngines.earlyParts?(text)?.last }

@@ -4,11 +4,11 @@ import Foundation
 /// segment), so earlier segments never change while recording goes on (L2). Only the newest transcript per segment start is
 /// kept (M6), and an earlier pass of the same segment gives the ASR its drafts.
 final class TranscriptCache {
-    let asr: QwenASR
+    private let asr: () throws -> QwenASR
     private(set) var cuts: [Int] = []
     private(set) var cache: [String: QwenASR.Result] = [:]
     private var byStart: [Int: [Int]] = [:]
-    init(asr: QwenASR) { self.asr = asr }
+    init(asr: @escaping () throws -> QwenASR) { self.asr = asr }
     static func key(_ p: ArraySlice<Float>) -> String { "\(p.startIndex)-\(p.endIndex)" }
 
     func pieces(_ x: [Float], _ n: Int) -> [ArraySlice<Float>] {
@@ -28,6 +28,7 @@ final class TranscriptCache {
             if stop() { return nil }
             let k = Self.key(p)
             if cache[k] == nil {
+                let asr = try self.asr()
                 asr.earlyDraft = byStart[p.startIndex] ?? []
                 defer { asr.earlyDraft = [] }
                 do { cache[k] = try asr.transcribe(Array(p), cancelled: stop) } catch is LlamaClean.Cancelled { return nil }

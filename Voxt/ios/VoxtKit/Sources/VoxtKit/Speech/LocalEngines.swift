@@ -9,10 +9,13 @@ public enum LocalEngines {
     public struct Loaded: Sendable {
         public var speech: SpeechEngine
         public var cleanup: LocalLanguageModel?
+        /// Called when a take's processing ends, however it ends: the recognition comes back (`oneModelAtATime`).
+        public var ended: (@Sendable () -> Void)?
 
-        public init(speech: SpeechEngine, cleanup: LocalLanguageModel?) {
+        public init(speech: SpeechEngine, cleanup: LocalLanguageModel?, ended: (@Sendable () -> Void)? = nil) {
             self.speech = speech
             self.cleanup = cleanup
+            self.ended = ended
         }
     }
 
@@ -23,17 +26,18 @@ public enum LocalEngines {
 
     public static var available: Bool { factory != nil }
 
-    /// Whether the system lets this app use the memory the 4B needs: what is left before the app's limit, read at launch
-    /// (VoxtApp.init) before anything loads. The limit depends on the phone and on whether the build was signed with
-    /// increased-memory-limit: a 12 GB iPhone gives about 6 GB with it and 3.4 GB without. Below it the app offers,
-    /// downloads and loads recognition only. The simulator and a Mac have no such limit.
+    /// Whether the recognition and the 4B take turns in memory: the 4B loads after the user stops speaking, and the
+    /// recognition comes back after the clean-up. From what the system lets this app use, read at launch (VoxtApp.init)
+    /// before anything loads; an unknown amount (0) takes turns too. The limit depends on the phone and on whether the
+    /// build was signed with increased-memory-limit: a 12 GB iPhone gives about 6 GB with it and 3.4 GB without. The
+    /// simulator and a Mac have no such limit.
     #if os(iOS) && !targetEnvironment(simulator)
-    nonisolated(unsafe) public static var runsCleanup = fitsCleanup(os_proc_available_memory())
+    nonisolated(unsafe) public static var oneModelAtATime = !fitsBoth(os_proc_available_memory())
     #else
-    nonisolated(unsafe) public static var runsCleanup = true
+    nonisolated(unsafe) public static var oneModelAtATime = false
     #endif
-    /// The 4B and the recognition took 4 GB on a phone (from samples, not a peak), so 5 GB.
-    static func fitsCleanup(_ available: Int) -> Bool { available >= 5 << 30 }
+    /// Both took 4 GB on a phone (from samples, not a peak), so 5 GB.
+    static func fitsBoth(_ available: Int) -> Bool { available >= 5 << 30 }
 
     /// ENG-014: the messages the final clean-up would send for `text`, prepared by the Go core with the settings of the
     /// moment, so an early clean-up while recording works on the same request. Set by LocalSwitchCore; nil: no early pass.
@@ -58,7 +62,6 @@ public enum LocalEngines {
             if let load, load != started { return (nil, []) }
             var next = current
             change(&next)
-            if !runsCleanup { next.cleanup = .unsupported("not enough memory") }
             if next.cleanup == .ready { next.cleanupWasReady = true }
             if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
@@ -122,7 +125,8 @@ public enum LocalEngines {
     }
     /// Off the caller's thread too: the take's end comes on the main thread, and letting go waits for a 4B call in flight.
     static func takeEnded() {
-        if stateLock.withLock({ defer { relievePending = false }; return relievePending }) {
+        // taking turns, the take's own 4B may bring the warning, and it goes with the take
+        if stateLock.withLock({ defer { relievePending = false }; return relievePending }), !oneModelAtATime {
             DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() }
         }
     }
@@ -169,9 +173,7 @@ public enum LocalEngines {
     nonisolated(unsafe) private static var loadIDs = 0
 
     static func shared(_ s: AppSettings.Speech) -> Task<Loaded, Error> {
-        var s = s
-        s.localCleanup = s.cleansLocally
-        return stateLock.withLock { [s] in
+        stateLock.withLock {
             if let f = inflight, f.speech == s { return f.task }
             loadIDs += 1
             let id = loadIDs
@@ -190,13 +192,13 @@ public enum LocalEngines {
     /// `busy`: a dictation is in progress; it has its models, and a reload under it would hold two sets in memory.
     /// Returns the load it started or joined, nil when it started none.
     @discardableResult public static func preload(_ s: AppSettings.Speech, busy: Bool = false) -> Task<Loaded, Error>? {
-        start(s, busy: busy, cleanup: s.cleansLocally)
+        start(s, busy: busy, cleanup: s.localCleanup)
     }
 
     /// `cleanup`: the loader brings the 4B too. The user's choice goes to `readiness` as it is.
     @discardableResult private static func start(_ s: AppSettings.Speech, busy: Bool, cleanup: Bool) -> Task<Loaded, Error>? {
         guard available, s.engine == .local else { return nil }
-        update { $0.cleanupWanted = s.cleansLocally }
+        update { $0.cleanupWanted = s.localCleanup }
         // H3: the chosen ASR is still being installed; the install loads it when done. P0 LOAD: an install goes ahead
         // under a take or a load (it only moves files in), so a downloaded part is not left waiting; its load waits.
         if prepare?(s) == true { return nil }
@@ -427,10 +429,11 @@ public struct LocalSwitchCore: CoreService {
         guard request.task == "transcribe", s.engine == .local else { return try await base.process(request) }
         defer { LocalEngines.takeEnded() }  // M2: a memory warning during the take lets go of the models now
         let loaded = try await LocalEngines.shared(s).value
+        defer { loaded.ended?() }
         // the 4B only when the loader says it is ready: an attached model it is letting go or replacing is not used
         let cleanup = LocalEngines.readiness.cleanup
-        let restoring = s.cleansLocally && LocalEngines.readiness.restoringCleanup ? RestoringCleanup(speech: s) : nil
-        let model: LocalLanguageModel = s.cleansLocally ? restoring ?? (cleanup == .ready ? loaded.cleanup : nil) ?? RecognitionOnly(why: Self.noCleanup(cleanup)) : RecognitionOnly()
+        let restoring = s.localCleanup && LocalEngines.readiness.restoringCleanup ? RestoringCleanup(speech: s) : nil
+        let model: LocalLanguageModel = s.localCleanup ? restoring ?? (cleanup == .ready ? loaded.cleanup : nil) ?? RecognitionOnly(why: Self.noCleanup(cleanup)) : RecognitionOnly()
         var result = try await LocalProcessCore(base: base, model: model).process(request)
         if let restoring, result.local?.source != "not_called", await restoring.model.value == nil {
             result.local?.source = "not_attached"
@@ -438,9 +441,9 @@ public struct LocalSwitchCore: CoreService {
         }
         if model is RecognitionOnly {
             let called = result.local?.source != "not_called"  // the core needed no model: nothing was lost
-            result.local?.source = s.cleansLocally ? "not_attached" : "raw_only"
-            result.local?.skip = s.cleansLocally && called ? CleanupSkip.notLoaded : nil
-            result.local?.cleanup = s.cleansLocally && called ? cleanup.logKey : nil  // still loading, or let go (backoff)
+            result.local?.source = s.localCleanup ? "not_attached" : "raw_only"
+            result.local?.skip = s.localCleanup && called ? CleanupSkip.notLoaded : nil
+            result.local?.cleanup = s.localCleanup && called ? cleanup.logKey : nil  // still loading, or let go (backoff)
         }
         return result
     }

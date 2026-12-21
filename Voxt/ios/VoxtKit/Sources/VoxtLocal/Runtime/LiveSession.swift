@@ -8,7 +8,6 @@ final class LiveASRSession {
     enum Failure: Error, Equatable { case outOfOrder(expected: Int, got: Int), closed }
     enum State: Equatable { case recording, finished, cancelled }
 
-    let asr: QwenASR
     let every: Int  // samples between early transcripts
     private(set) var samples: [Float] = []
     private(set) var state = State.recording
@@ -16,8 +15,9 @@ final class LiveASRSession {
     private(set) var lastEarly = 0
     let tc: TranscriptCache
 
-    init(asr: QwenASR, everySeconds: Double = 4) {
-        self.asr = asr; every = Int(everySeconds * 16000)
+    /// `asr` is asked for at each transcript, not held: it may leave memory between two (LocalModels.recognizer).
+    init(asr: @autoclosure @escaping () throws -> QwenASR, everySeconds: Double = 4) {
+        every = Int(everySeconds * 16000)
         tc = TranscriptCache(asr: asr)
     }
 

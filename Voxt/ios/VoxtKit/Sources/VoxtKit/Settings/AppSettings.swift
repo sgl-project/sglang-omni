@@ -93,8 +93,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var appID = ""
         /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
         public var localCleanup = true
-        /// The choice where the 4B can run. The saved choice stays, for a later build or phone that can run it.
-        public var cleansLocally: Bool { localCleanup && LocalEngines.runsCleanup }
     }
 
     /// The Voxt keyboard (iOS only).

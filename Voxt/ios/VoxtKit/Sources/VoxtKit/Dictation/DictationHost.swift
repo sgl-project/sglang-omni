@@ -409,7 +409,7 @@ public final class DictationHost: ObservableObject {
             if !session.isBusy && pendingStart == nil {
                 let speech = session.settings().speech
                 takeChoseLocal = speech.engine == .local
-                takeChoseCleanup = takeChoseLocal && speech.cleansLocally
+                takeChoseCleanup = takeChoseLocal && speech.localCleanup
                 session.feature = .transcribe // until the stop names it
                 work = command.request
                 workDeadline = command.deadline
@@ -521,7 +521,7 @@ public final class DictationHost: ObservableObject {
         pendingRestore?.cancel()
         pendingRestore = nil
         let r = LocalEngines.readiness, s = session.settings().speech
-        let missing = r.asr != .ready || s.cleansLocally && r.cleanup != .ready
+        let missing = r.asr != .ready || s.localCleanup && r.cleanup != .ready
         var restore = !LocalEngines.available || s.engine != .local || !missing ? "none"
             : r.asr == .loading || r.cleanup == .loading ? "in_flight" : "asked"
         // what the keyboard found: models let go (asr/cleanup), the microphone let go after idling (mic), both or neither
