@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit 08d59e862eaf. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit f25be9edd849. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -850,6 +850,7 @@ The OMP thread count of each worker is capped to the size of its bound CPU set,
 restricted to the CPUs the launcher may use, and to its share of the container
 CPU quota. A bind list that spans several nodes is applied whole, so
 its thread count is the length of the list rather than the OMP cap.</p>
+<p>For an AR worker, <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=all</span></code> keeps SGLang’s default CPU group within the worker’s existing affinity, and Omni accounts for the NUMA nodes it covers. Omni does not apply this engine binding to other workers.</p>
 </section>
 <section id="kv-cache-memory">
 <h2>KV cache memory<a class="headerlink" href="#kv-cache-memory" title="Link to this heading">#</a></h2>
@@ -883,8 +884,8 @@ not a container limit, so under a cgroup memory limit the limit × the fraction 
 passed, minus what the container already holds and divided among the KV workers,
 only ever lowers that size. The cap bounds the hybrid state pool and draft KV ring
 together with the KV cache, and a stage <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> is charged with the
-process’s resident memory. Workers left unbound (for example with
-<code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=all</span></code>) still split the container among all KV workers.
+process’s resident memory. Workers left unbound or whose NUMA binding cannot be
+determined still split the container among all KV workers.
 Tensor-parallel ranks still use the smallest result.</p>
 </section>
 </section>
