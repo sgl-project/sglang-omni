@@ -28,7 +28,7 @@ from sglang_omni.models.irodori_tts.sampler import (
     FlowRequest,
     GuidanceSettings,
 )
-from tests.unit_test.irodori_tts.tiny import VOCAB_SIZE, tiny_model
+from tests.unit_test.irodori_tts.tiny import VOCAB_SIZE, request, run, tiny_model
 
 CPU = torch.device("cpu")
 WHISPER_OPEN = VOCAB_SIZE
@@ -39,46 +39,6 @@ def generator_for(model: IrodoriModel) -> LatentGenerator:
     # note (XXXXRT666): requests without references only read the codec's frame geometry
     codec = SimpleNamespace(hop_length=1920, sample_rate=48000)
     return LatentGenerator(model, codec, model.config, pad_id=3, device=CPU)
-
-
-def request(
-    text_ids: list[int],
-    *,
-    seconds: float,
-    seed: int,
-    untagged_ids: list[int] | None = None,
-    voice_ids: list[int] | None = None,
-    style_ids: list[int] | None = None,
-    num_steps: int = 12,
-) -> IrodoriRequest:
-    return IrodoriRequest(
-        text_ids=text_ids,
-        untagged_ids=untagged_ids,
-        voice_ids=voice_ids,
-        style_ids=style_ids,
-        reference_waveforms=[],
-        reference_fingerprints=[],
-        parameters=GenerationParameters(seconds=seconds),
-        num_steps=num_steps,
-        seed=seed,
-    )
-
-
-def run(
-    batcher: FlowBatcher, admissions: dict[int, list[FlowRequest]]
-) -> dict[str, torch.Tensor]:
-    """Step until every request finishes, admitting admissions[step] before that step."""
-    finished = {}
-    step = 0
-    while step in admissions or batcher.active or any(key > step for key in admissions):
-        batcher.admit(admissions.get(step, []))
-        if batcher.active:
-            for item in batcher.step():
-                finished[item.request.request_id] = item.latents
-        else:
-            pass
-        step += 1
-    return finished
 
 
 @pytest.mark.parametrize("flow_parameterization", ["rf_velocity", "meanflow"])

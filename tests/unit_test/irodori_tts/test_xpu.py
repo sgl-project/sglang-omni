@@ -21,12 +21,13 @@ from sglang_omni.models.irodori_tts.request import (
     IrodoriRequest,
 )
 from sglang_omni.models.irodori_tts.sampler import FlowBatcher
-from tests.unit_test.irodori_tts.test_codec import tiny_codec
-from tests.unit_test.irodori_tts.test_fast_decoder import tiny_payload
-from tests.unit_test.irodori_tts.test_sampler import request, run
 from tests.unit_test.irodori_tts.tiny import (
     VOCAB_SIZE,
+    request,
+    run,
+    tiny_codec,
     tiny_config_fields,
+    tiny_payload,
     tiny_text_encoder_config,
 )
 
@@ -323,7 +324,7 @@ def test_the_decoder_stage_decodes_the_same_latents_to_the_same_audio_on_xpu(
         max_batch_size=2,
         max_batch_frames=4096,
     )
-    latents = torch.randn(127, 32, generator=torch.Generator().manual_seed(1)).to(XPU)
+    latents = torch.randn(300, 32, generator=torch.Generator().manual_seed(1)).to(XPU)
     with torch.inference_mode():
         first = decoder.decode_clips([latents])[0].cpu()
         for _ in range(5):

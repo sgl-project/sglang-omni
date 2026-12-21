@@ -150,7 +150,7 @@ def block_window_attention(
     def windows(states: torch.Tensor) -> torch.Tensor:
         padded = F.pad(states, (0, 0, window, window + tail))
         windowed = padded.unfold(1, span, ATTENTION_BLOCK).permute(1, 0, 3, 2)
-        # XPU SDPA cannot build a oneDNN memory descriptor for the overlapping strides of unfolded windows
+        # note (siju-samuel): XPU SDPA cannot build a oneDNN memory descriptor for the overlapping strides of unfolded windows
         if windowed.device.type == "xpu":
             return windowed.contiguous()
         else:

@@ -253,7 +253,7 @@ class IrodoriPreprocessor:
             )
         else:
             pass
-        # A request with seconds is generated in one pass, which a continuation shares with min_frames of its preceding audio
+        # note (siju-samuel): a request with seconds is generated in one pass, which a continuation shares with min_frames of its preceding audio
         max_seconds = (
             self.config.max_clip_frames
             - (self.config.min_frames if continuation_source else 0)

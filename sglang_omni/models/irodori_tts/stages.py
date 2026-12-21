@@ -208,7 +208,7 @@ def create_generation_executor(
             device=resolved_device,
             graph_max_row_frames=cuda_graph_max_row_frames,
         )
-        # torch.cuda.empty_cache() does nothing on XPU, which would keep the cache of the float32 weight load (about 8 GiB) reserved
+        # note (siju-samuel): torch.cuda.empty_cache() does nothing on XPU, which would keep the cache of the float32 weight load (about 8 GiB) reserved
         torch.accelerator.empty_cache()
     return IrodoriGenerationScheduler(
         generator, batcher, resolved_device, max_admit_requests

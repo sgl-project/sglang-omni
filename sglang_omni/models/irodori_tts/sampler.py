@@ -20,6 +20,7 @@ from sglang_omni.models.irodori_tts.attention import (
 )
 from sglang_omni.models.irodori_tts.encoders import bucket
 from sglang_omni.models.irodori_tts.model import IrodoriModel
+from sglang_omni.platforms import current_platform
 
 # note (XXXXRT666): rectified flow sampling starts just below t = 1, as in training; MeanFlow starts at 1
 RECTIFIED_FLOW_START = 0.999
@@ -57,7 +58,7 @@ GRAPH_ROW_BUCKETS = (1, 2, 4, 8, 16, 32, 64, 128)
 GRAPH_FRAME_BUCKETS = (128, 256, 512, 1024, 1500, 2048)
 GRAPH_WIDTH_BUCKETS = (256, 512, 1024, 2048, 4096)
 GRAPH_CACHE_ENTRIES = 128
-# On an XPU B60 a replayed step took 0.28 to 0.60 of an eager one up to 256 packed tokens, 0.91 at 384 and 1.03 to 1.68 from 512, where padding sends attention to its masked fallback
+# note (siju-samuel): on an XPU B60 a replayed step took 0.28 to 0.60 of an eager one up to 256 packed tokens, 0.91 at 384 and 1.03 to 1.68 from 512, where padding sends attention to its masked fallback
 XPU_GRAPH_MAX_TOKENS = 256
 INITIAL_CONDITION_TOKENS_PER_REQUEST = 256
 INITIAL_FRAME_TOKENS_PER_REQUEST = 512
@@ -879,20 +880,14 @@ class FlowBatcher:
         else:
             pass
         self.capture_stream.wait_stream(backend.current_stream(self.device))
-        with backend.stream(self.capture_stream):
-            # note (XXXXRT666): captures share one memory pool; a step keeps nothing it allocates, and steps replay one at a time on one stream
-            if self.device.type == "xpu":
-                graph = torch.xpu.XPUGraph()
-                graph.capture_begin(pool=self.graph_pool)
-            else:
-                graph = torch.cuda.CUDAGraph()
-                graph.capture_begin(
-                    pool=self.graph_pool, capture_error_mode="thread_local"
-                )
-            try:
-                self.step_layout(layout)
-            finally:
-                graph.capture_end()
+        # note (XXXXRT666): captures share one memory pool; a step keeps nothing it allocates, and steps replay one at a time on one stream
+        with current_platform.get_device_graph_backend(self.device).capture(
+            pool=self.graph_pool,
+            stream=self.capture_stream,
+            thread_local_errors=True,
+            reclaim_memory=False,
+        ) as graph:
+            self.step_layout(layout)
         backend.current_stream(self.device).wait_stream(self.capture_stream)
         return graph
 
@@ -907,7 +902,7 @@ class FlowBatcher:
         if layout.combine_index is None:
             flat_slots.index_add_(0, layout.token_slot, weighted)
         else:
-            # XPU's index_add_ adds the CFG branch rows of a frame in a different order every run; summing them in a fixed order first keeps a seed reproducible
+            # note (siju-samuel): XPU's index_add_ adds the CFG branch rows of a frame in a different order every run; summing them in a fixed order first keeps a seed reproducible
             padded = torch.cat((weighted, weighted.new_zeros(1, weighted.shape[1])))
             flat_slots.index_add_(
                 0, layout.token_slot, padded[layout.combine_index].sum(0)
