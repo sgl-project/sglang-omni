@@ -59,7 +59,9 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private let freeBytes: @Sendable (URL) -> Int64
     private let after: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
     private let queue = DispatchQueue(label: "voxt.model-download")
-    private var session: URLSession!
+    private(set) var session: URLSession!
+    /// Lists the session's tasks for adoption; tests hold it to put a network change before adoption ends.
+    var listTasks: (URLSession, @escaping @Sendable ([URLSessionTask]) -> Void) -> Void = { $0.getAllTasks(completionHandler: $1) }
     private var monitor: NWPathMonitor?
 
     private struct Settings: Codable {
@@ -71,6 +73,9 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private var current = DownloadState()
     private var settings = Settings()
     private var started = false
+    /// Between the first start and the session listing its tasks: nothing is scheduled, or a transfer still running in
+    /// the background would be fetched again and the copy adopted later cancelled.
+    private var adopting = false
     private var invalidated = false
     /// The parts manifest.json lists; nil until this run first writes it.
     private var manifestParts: Set<String>?
@@ -348,12 +353,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     }
 
     private func begin() {
-        guard !invalidated else { return }
+        guard !invalidated, !adopting else { return }  // adopt() begins once the tasks are known
         do {
             if !started {
                 try openStaging()
                 started = true
-                session.getAllTasks { running in
+                adopting = true
+                listTasks(session) { running in
                     self.queue.async { self.adopt(running) }
                 }
                 return
@@ -489,6 +495,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     }
 
     private func adopt(_ running: [URLSessionTask]) {
+        adopting = false
         let needed = Set(catalog.files.filter { !completeFiles.contains($0.path) }.flatMap(\.chunks)).subtracting(verifiedChunks)
         for task in running {
             if let download = task as? URLSessionDownloadTask, let chunk = task.taskDescription, needed.contains(chunk),
@@ -506,7 +513,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private func schedule() {
         defer { publish() }
         if case .failed = current.phase { return }
-        guard started, current.phase != .ready else { return }
+        guard started, !adopting, current.phase != .ready else { return }
         if settings.paused {
             current.phase = .paused
         } else if network == .offline || retryPending {

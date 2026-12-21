@@ -345,6 +345,39 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(backoff.delays.count == 2)
     }
 
+    /// A relaunch while a chunk still transfers in the background, and a network change before the session has listed
+    /// its tasks: nothing is scheduled until adoption, so that transfer is neither fetched again nor cancelled, and only
+    /// the free slots fill.
+    @Test func aNetworkChangeBeforeAdoptionNeitherDuplicatesNorCancelsATransfer() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+        final class Listing: @unchecked Sendable {
+            let lock = NSLock()
+            var deliver: (@Sendable ([URLSessionTask]) -> Void)?
+        }
+        let listing = Listing()
+        downloader.listTasks = { _, deliver in listing.lock.withLock { listing.deliver = deliver } }
+        downloader.start()
+        await waitFor(downloader) { _ in listing.lock.withLock { listing.deliver != nil } }
+        let chunk = try #require(fixture.catalog.files.flatMap(\.chunks).first)  // the first one a schedule would fetch
+        let running = downloader.session.downloadTask(with: fixture.base.appendingPathComponent(chunk))
+        running.taskDescription = chunk
+        running.resume()
+        await waitFor(downloader) { _ in fixture.site.requests.contains(chunk) }
+        downloader.networkChanged(.wifi)
+        _ = downloader.snapshot  // the change has run
+        let deliver = try #require(listing.lock.withLock { listing.deliver })
+        deliver([running])
+        await waitFor(downloader) { _ in fixture.site.requests.count >= 3 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(fixture.site.requests.count == 3 && fixture.site.requests.filter { $0 == chunk }.count == 1, "\(fixture.site.requests)")
+        #expect(running.state == .running)
+    }
+
     /// On cellular nothing is fetched until the user allows it; then requests may use cellular.
     @Test func cellularIsRefusedUntilTheUserAllowsIt() async throws {
         let dir = scratchDirectory()
