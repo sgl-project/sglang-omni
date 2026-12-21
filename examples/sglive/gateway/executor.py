@@ -705,6 +705,7 @@ class Executor:
     # Delay parsing the stream until the normal step verifies its complete request.
     draft: asyncio.Task[httpx.Response] | None = None
     draft_body: dict | None = None
+    draft_missed: bool = False
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -1001,6 +1002,8 @@ class Executor:
                             return
             finally:
                 await self.discard_draft()
+            # A miss costs a second completion. Do not repeat it on later clicks.
+            self.draft_missed = True
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
@@ -1325,6 +1328,10 @@ class Executor:
         self, previous: ScreenSample | None, deadline: float
     ) -> bytes | None:
         """Use a late probe for delayed updates and animations that stop."""
+        if await self.page.evaluate(
+            """() => !!document.querySelector('[aria-busy="true"]')"""
+        ):
+            return None
         first = await self.screenshot()
         unchanged = previous is not None and looks_same(
             previous, previous.next_sample(first)
@@ -1359,6 +1366,7 @@ class Executor:
         deadline = time.perf_counter() + SETTLE_S
         early = (
             EARLY_DECODE
+            and not self.draft_missed
             and not self.prefill
             and not DESKTOP
             and STYLE == "line"
@@ -1429,6 +1437,7 @@ class Executor:
             client_context = nullcontext(self.http)
         else:
             client_context = httpx.AsyncClient(timeout=60)
+        self.draft_missed = False
         async with client_context as client, self.prefilling(client):
             clicked = False
             for step in range(MAX_STEPS):

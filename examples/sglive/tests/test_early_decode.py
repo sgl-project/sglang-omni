@@ -78,6 +78,13 @@ def test_verified_decode(case):
                             client, "test", history, "", image
                         )
                     ]
+                    assert agent.draft_missed == (
+                        case in {"pixels", "title", "hold", "error"}
+                    )
+                    if agent.draft_missed:
+                        page.screenshot.reset_mock()
+                        await agent.settle("test", history, None, None, client)
+                        page.screenshot.assert_not_awaited()
                     assert actions[0]["answer"] == (
                         "draft" if case == "hit" else "normal"
                     )
@@ -156,6 +163,7 @@ def test_skip_unchanged_or_moving_frames(moving):
         agent = Executor(
             "https://example.org/v1", "test", Tabs([]), AsyncMock(), AsyncMock()
         )
+        agent.tabs.pages.append(MagicMock(evaluate=AsyncMock(return_value=False)))
         frames = [jpeg(110), jpeg(120), jpeg(130)] if moving else [jpeg(100), jpeg(100)]
         agent.may_act.set()
         client = MagicMock()
@@ -185,6 +193,7 @@ def test_retry_after_delayed_change_or_short_animation(shades):
             "https://example.org/v1", "test", Tabs([]), AsyncMock(), AsyncMock()
         )
         agent.may_act.set()
+        agent.tabs.pages.append(MagicMock(evaluate=AsyncMock(return_value=False)))
         requests = []
 
         async def handle(request):
@@ -227,3 +236,13 @@ def test_retry_after_delayed_change_or_short_animation(shades):
                     assert len(requests) == 1
 
     asyncio.run(run())
+
+
+def test_busy_page_skips_speculation():
+    page = MagicMock(evaluate=AsyncMock(return_value=True))
+    agent = Executor(
+        "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+    )
+    with patch.object(agent, "screenshot", AsyncMock()) as capture:
+        assert asyncio.run(agent.draft_frame(None, float("inf"))) is None
+        capture.assert_not_awaited()
