@@ -1778,67 +1778,61 @@ class OmniScheduler(Generic[RequestDataT]):
                             data=session_payload,
                         )
                     )
-            return False
+            return (
+                operation.operation == "open"
+                and payload.request_id in bridge.units_by_request_id
+            )
         else:
+            continuation = bridge.continuation_for_append(operation.session_identity)
+            if continuation is not None:
+                if self.waiting_queue_is_full():
+                    self.reject_queue_full(payload)
+                else:
+                    bridge.defer_append(continuation, payload)
+                return False
+            else:
+                pass
             unit = bridge.accept(payload, operation)
             chunk = unit.chunk
-            try:
-                bypass_generation = bridge.prepare_unit(unit, payload)
-            except Exception:
-                bridge.complete(payload.request_id)
-                raise
             is_empty_eos = (
                 chunk.eos
                 and chunk.duration_ms == 0
                 and isinstance(chunk.payload, bytes)
                 and not chunk.payload
             )
-            if bypass_generation:
-                emit_session_stage_bypassed(
-                    request_id=payload.request_id,
-                    session_identity=unit.session_identity,
-                    input_chunk=unit.chunk,
-                    reason="generation_bypassed",
-                    stage=_get_active_stage(),
+            try:
+                bypass_generation = bridge.prepare_unit(unit, payload)
+                result = (
+                    bridge.adapter.finish_input(unit.session_identity, payload)
+                    if is_empty_eos
+                    else None
                 )
-                bridge.complete(payload.request_id)
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=payload.request_id,
-                        type="result",
-                        data=payload,
+                if result is not None:
+                    reason = "finish_input"
+                elif bypass_generation:
+                    reason = "generation_bypassed"
+                    result = bridge.adapter.complete_without_generation(
+                        unit.session_identity, chunk, payload
                     )
-                )
-                return False
-            elif not is_empty_eos:
-                return True
-            else:
-                try:
-                    eos_payload = bridge.adapter.finish_input(
-                        unit.session_identity, payload
-                    )
-                except Exception:
-                    bridge.complete(payload.request_id)
-                    raise
-                if eos_payload is None:
-                    return True
                 else:
-                    emit_session_stage_bypassed(
-                        request_id=payload.request_id,
-                        session_identity=unit.session_identity,
-                        input_chunk=unit.chunk,
-                        reason="finish_input",
-                        stage=_get_active_stage(),
-                    )
-                    bridge.complete(payload.request_id)
-                    self.outbox.put(
-                        OutgoingMessage(
-                            request_id=payload.request_id,
-                            type="result",
-                            data=eos_payload,
-                        )
-                    )
-                    return False
+                    return True
+            except Exception:
+                bridge.complete(payload.request_id)
+                raise
+            emit_session_stage_bypassed(
+                request_id=payload.request_id,
+                session_identity=unit.session_identity,
+                input_chunk=chunk,
+                reason=reason,
+                stage=_get_active_stage(),
+            )
+            bridge.complete(payload.request_id)
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=payload.request_id, type="result", data=result
+                )
+            )
+            return False
 
     def process_input_requests(self, recv_reqs: list[StagePayload]) -> None:
         """Convert incoming payloads to SGLang Reqs and enqueue."""
@@ -3060,6 +3054,15 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def emit_request_error(self, request_id: str, error: Exception) -> None:
         unit = self.active_session_unit(request_id)
+        if unit is not None and unit.is_continuation:
+            assert self.session_bridge is not None
+            waiting_request_id = self.session_bridge.fail_continuation(unit, error)
+            if waiting_request_id is None:
+                return
+            else:
+                request_id = waiting_request_id
+        else:
+            pass
         if not self.is_entry_rank or (unit is not None and unit.is_draft):
             return
         else:
@@ -3824,6 +3827,25 @@ class OmniScheduler(Generic[RequestDataT]):
                     messages = self.stream_output_builder(
                         rid, sched_req.data, req_output
                     )
+                elif (
+                    session_unit is not None
+                    and len(session_unit.stages) > 1
+                    and not session_unit.is_continuation
+                ):
+                    assert bridge is not None
+                    early_result = bridge.adapter.early_result(
+                        session_unit.session_identity, sched_req.data
+                    )
+                    if early_result is not None:
+                        session_unit.is_continuation = True
+                        step_messages.append(
+                            OutgoingMessage(
+                                request_id=rid, type="result", data=early_result
+                            )
+                        )
+                    else:
+                        pass
+                    continue
                 else:
                     continue
                 messages = list(messages)
@@ -4195,7 +4217,10 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     bridge = self.session_bridge
                     assert bridge is not None
-                    result = bridge.result(session_unit, data)
+                    if session_unit.is_continuation:
+                        bridge.adapter.finish_continuation(data)
+                    else:
+                        result = bridge.result(session_unit, data)
             except Exception as exc:
                 terminal_error = exc
                 logger.exception(
@@ -4216,6 +4241,10 @@ class OmniScheduler(Generic[RequestDataT]):
                     rid,
                     status="error" if terminal_error is not None else "success",
                 )
+                if terminal_error is not None:
+                    self.emit_request_error(rid, terminal_error)
+                else:
+                    pass
                 abort_cleanup_needed = self.close_completed_request(req)
                 data.prefill_input_embeds = None
                 data.decode_input_embeds = None
@@ -4227,10 +4256,6 @@ class OmniScheduler(Generic[RequestDataT]):
 
             if terminal_error is not None:
                 self.first_emit_done.discard(rid)
-                if session_unit is None or not session_unit.is_draft:
-                    self.emit_request_error(rid, terminal_error)
-                else:
-                    pass
                 continue
             else:
                 pass
