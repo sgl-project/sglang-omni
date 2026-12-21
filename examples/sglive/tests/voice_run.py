@@ -1,10 +1,13 @@
 """Plays recorded utterances into the gateway as a live microphone would (real-time pacing, silence in between) and logs every event.
 
-Usage: voice_run.py WS_URL WAV_DIR SCENARIO   with SCENARIO one of form_confirm, form_interrupt_stop, wiki_interrupt
+Usage: voice_run.py WS_URL WAV_DIR SCENARIO   with SCENARIO one of form_confirm, form_interrupt_stop, wiki, wiki_interrupt
+
+With CDP_PORT set to the gateway's, these scenarios end with RESULT PASS or FAIL, judged from the gateway's own page.
 """
 
 import asyncio
 import json
+import os
 import sys
 import time
 import wave
@@ -12,11 +15,56 @@ import wave
 import websockets
 
 CHUNK = 2048  # samples, the size the web client sends
+# The scenarios on the local test pages, whose outcome can be read off the page.
+JUDGED = ("form_confirm", "form_interrupt_stop", "wiki", "wiki_interrupt")
 
 
 def pcm(path: str) -> bytes:
     with wave.open(path) as wav:
         return wav.readframes(wav.getnframes())
+
+
+async def judge(scenario: str, answers: str) -> tuple[bool, str]:
+    """Whether the run did what the scenario asked: the form's fields, or the paragraph the agent read out."""
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.connect_over_cdp(
+            f"http://127.0.0.1:{os.environ['CDP_PORT']}"
+        )
+        page = next(
+            page
+            for context in browser.contexts
+            for page in context.pages
+            if ("form.html" if scenario.startswith("form") else "/wiki/") in page.url
+        )
+        if scenario.startswith("wiki"):
+            want = "vLLM" if scenario == "wiki_interrupt" else "SGLang"
+            ok = want in page.url and (
+                "open-source" in answers
+                or "PagedAttention" in answers
+                or "开源" in answers
+            )
+            return ok, f"page={page.url.rsplit('/', 1)[-1]} answer={answers[:100]!r}"
+        fields = {
+            name: await page.eval_on_selector(
+                f"#{name}", "e => e.type === 'checkbox' ? e.checked : e.value"
+            )
+            for name in ("name", "email", "track", "lunch")
+        }
+        result = await page.text_content("#result") or ""
+        if scenario == "form_confirm":
+            want = {
+                "name": "Ada Lovelace",
+                "email": "ada@example.com",
+                "track": "Agents",
+                "lunch": True,
+            }
+            ok = fields == want and result.startswith("SUBMITTED")
+        else:
+            ok = fields["name"] == "Grace Hopper" and fields["track"] == "Training"
+            ok = ok and not result
+        return ok, f"{fields} submitted={bool(result)}"
 
 
 async def main(url: str, wavs: str, scenario: str) -> None:
@@ -57,6 +105,7 @@ async def main(url: str, wavs: str, scenario: str) -> None:
             time.perf_counter() + 150,
         )
         stopped_at, late, speaking, during_speech = None, 0, False, 0
+        summary, answers = {}, ""
         while time.perf_counter() < deadline:
             try:
                 event = json.loads(await asyncio.wait_for(ws.recv(), 1))
@@ -114,6 +163,8 @@ async def main(url: str, wavs: str, scenario: str) -> None:
                 say("change_wiki")
             elif kind == "done" or kind == "declined":
                 deadline = time.perf_counter() + 2
+            if kind == "done":
+                answers += " " + event.get("answer", "")
             if "summary" in event:
                 summary = event["summary"]
         sender.cancel()
@@ -124,6 +175,13 @@ async def main(url: str, wavs: str, scenario: str) -> None:
             during_speech,
         )
         print("FRONT_AUDIO_CHUNKS", front_audio, "FRONT_TEXT", front_text[:300])
+        print(
+            "SPEECH_END_TO_FIRST_ACTION_MS",
+            json.dumps(summary.get("speech_end_to_first_action_ms")),
+        )
+        if os.environ.get("CDP_PORT") and scenario in JUDGED:
+            ok, found = await judge(scenario, answers)
+            print("RESULT", "PASS" if ok else "FAIL", found)
 
 
 asyncio.run(main(*sys.argv[1:4]))
