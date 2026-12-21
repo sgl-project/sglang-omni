@@ -369,24 +369,22 @@ class CommRouter:
         else:
             pass
         if kind is TransportKind.MOONCAKE:
-            if self.gpu_id is not None and not current_platform.is_cuda_alike():
-                raise NotImplementedError(
-                    f"cross-node transfer from {self.stage_name!r} needs a mooncake "
-                    f"relay, which is built on a literal cuda device; "
-                    f"{current_platform.device_type} is not supported yet"
-                )
+            protocol = cfg.get("mooncake_protocol", "rdma")
+            if self.gpu_id is None or (is_npu and protocol == "tcp"):
+                device = "cpu"
+            elif current_platform.is_cuda_alike():
+                device = f"cuda:{self.gpu_id}"
             else:
-                pass
-            device = f"cuda:{self.gpu_id}" if self.gpu_id is not None else "cpu"
+                raise NotImplementedError(
+                    f"Mooncake {protocol} on {current_platform.device_type} is not supported yet"
+                )
             return create_relay(
                 "mooncake",
                 engine_id=engine_id,
                 device=device,
                 slot_size_mb=slot_size_mb,
                 credits=credits,
-                protocol=(
-                    cfg["mooncake_protocol"] if "mooncake_protocol" in cfg else "rdma"
-                ),
+                protocol=protocol,
                 hostname=(
                     cfg["mooncake_hostname"] if "mooncake_hostname" in cfg else None
                 ),
