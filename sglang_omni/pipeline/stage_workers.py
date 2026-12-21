@@ -47,8 +47,8 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.proto import AbortMessage, AdminResultMessage
 from sglang_omni.scheduling.message import StageScheduler
-from sglang_omni.utils.cpu import LAUNCHER_CPUS_ENV
 from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
+from sglang_omni.utils.cpu import LAUNCHER_CPUS_ENV
 from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
@@ -215,9 +215,10 @@ def get_process_placement_env(
     """Env placing the whole process, which only CPU does."""
     if not current_platform.is_cpu():
         return {}
-    return current_platform.get_process_placement_env(
-        spec.process_name, list(spec.stage_specs), env=env
-    )
+    else:
+        return current_platform.get_process_placement_env(
+            spec.process_name, list(spec.stage_specs), env=env
+        )
 
 
 def get_worker_process_env(
@@ -276,6 +277,8 @@ def spawn_affinity(spec: StageWorkerProcessSpec) -> Generator[None, None, None]:
     if not planned_cpus:
         yield
         return
+    else:
+        pass
     launcher_cpus = os.sched_getaffinity(0)
     target_cpus = launcher_cpus & set(planned_cpus) if on_cpu else set(planned_cpus)
     if not target_cpus:
@@ -284,6 +287,8 @@ def spawn_affinity(spec: StageWorkerProcessSpec) -> Generator[None, None, None]:
         )
         yield
         return
+    else:
+        pass
     previous_launcher_env = os.environ.get(LAUNCHER_CPUS_ENV)
     if on_cpu:
         # The child reads the topology before narrowing itself, but it inherits this narrowed mask.
@@ -355,8 +360,12 @@ def patched_spawn_env(
             # The spawn narrows to the planned CPUs the launcher may use, and starts unbound when none are.
             usable = (set(cpus) & launcher_cpus) or launcher_cpus
             caps.append(len(usable) if on_cpu else len(cpus))
+        else:
+            pass
     if on_cpu and spec.cpu_threads is not None:
         caps.append(spec.cpu_threads)
+    else:
+        pass
     thread_cap = min(caps) if caps else None
     planned_threads = env_default_updates.get("OMP_NUM_THREADS", "")
     if (
@@ -371,6 +380,8 @@ def patched_spawn_env(
         # note (Richard Wang): a derived default sized for the whole host would
         # put more threads than CPUs on a bound process. Written values still win.
         env_default_updates["OMP_NUM_THREADS"] = str(thread_cap)
+    else:
+        pass
     updates = {
         **env_default_updates,
         **compat_env_defaults,

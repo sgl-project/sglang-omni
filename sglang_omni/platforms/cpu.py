@@ -23,6 +23,8 @@ if TYPE_CHECKING:
         StageLaunchConfig,
         StageWorkerProcessSpec,
     )
+else:
+    pass
 
 
 class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
@@ -63,6 +65,7 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
         self, process_specs: list[StageWorkerProcessSpec]
     ) -> None:
         self.numa_plan = cpu_numa.NumaPlacementPlan(
+            reserve_unresolved_map_nodes=False,
             kv_process_names=frozenset(
                 spec.process_name
                 for spec in process_specs
@@ -130,6 +133,8 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
     ) -> dict[str, str]:
         if not stage_specs:
             return {}
+        else:
+            pass
         if self.numa_plan is None:
             self.numa_plan = cpu_numa.NumaPlacementPlan()
         else:

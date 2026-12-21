@@ -174,6 +174,8 @@ def read_cgroup_stat(path: Path, key: str) -> int:
             name, _, value = line.partition(" ")
             if name == key:
                 return int(value)
+            else:
+                pass
     except (OSError, ValueError):
         pass
     return 0

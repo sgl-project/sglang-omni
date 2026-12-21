@@ -79,7 +79,9 @@ def install_binding_hook(sglang_bootstrap: ModuleType) -> bool:
 
     The bind list is cut to the allowed CPUs, and when it sits on one node to OMP_NUM_THREADS of them, before SGLang pins OMP threads to it and sets the thread count to its length. init_cpu_threads_env also pins the main thread to a single core, and every thread created afterwards inherits that mask, so the main thread is widened back to the bound range. OMP workers keep their own per-core affinity, so that does not disturb them.
     """
-    original = getattr(sglang_bootstrap, "_init_cpu_threads_env", None)
+    original = getattr(
+        sglang_bootstrap, "_init_cpu_threads_env", None
+    )  # noqa: leading-underscore  # upstream name
     if original is None:
         logger.warning(
             "SGLang has no _init_cpu_threads_env to hook; the main thread stays pinned to one core after thread binding."
@@ -141,6 +143,8 @@ def install_binding_hook(sglang_bootstrap: ModuleType) -> bool:
         except OSError as exc:
             logger.warning(f"Could not widen the CPU mask to the bound range ({exc}).")
 
-    sglang_bootstrap._init_cpu_threads_env = widen_after_binding
+    sglang_bootstrap._init_cpu_threads_env = (
+        widen_after_binding  # noqa: leading-underscore  # upstream name
+    )
     setattr(sglang_bootstrap, WIDEN_HOOK_MARKER, True)
     return True

@@ -58,7 +58,7 @@ def nodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return topology
 
 
-def _stage(name: str, tp_size: int = 1, tp_rank: int = 0):
+def make_stage(name: str, tp_size: int = 1, tp_rank: int = 0):
     return SimpleNamespace(
         stage_name=name,
         tp_size=tp_size,
@@ -69,19 +69,21 @@ def _stage(name: str, tp_size: int = 1, tp_rank: int = 0):
     )
 
 
-def _bind(platform, process_name, stage_names, env, tp_size: int = 1, tp_rank: int = 0):
-    specs = [_stage(n, tp_size, tp_rank) for n in stage_names]
+def bind_process(
+    platform, process_name, stage_names, env, tp_size: int = 1, tp_rank: int = 0
+):
+    specs = [make_stage(n, tp_size, tp_rank) for n in stage_names]
     return platform.get_process_placement_env(process_name, specs, env=env)
 
 
-def _tp_ranks(platform, env, tp_size: int = 2) -> list[str]:
+def tp_rank_bindings(platform, env, tp_size: int = 2) -> list[str]:
     return [
-        _bind(platform, f"thinker_tp{r}", ["thinker"], env, tp_size, r)[_BIND]
+        bind_process(platform, f"thinker_tp{r}", ["thinker"], env, tp_size, r)[_BIND]
         for r in range(tp_size)
     ]
 
 
-def _allow_cpus(monkeypatch, cpus) -> list[set[int]]:
+def mock_allowed_cpus(monkeypatch, cpus) -> list[set[int]]:
     applied: list[set[int]] = []
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(cpus))
     monkeypatch.setattr(
@@ -100,7 +102,7 @@ def test_separate_processes_land_on_separate_nodes(nodes) -> None:
     platform = CPUOmniPlatform()
 
     masks = [
-        _bind(platform, f"proc{i}", [f"stage{i}"], env={})[_BIND]
+        bind_process(platform, f"proc{i}", [f"stage{i}"], env={})[_BIND]
         for i in range(len(nodes))
     ]
 
@@ -115,7 +117,7 @@ def test_more_processes_than_nodes_wrap(nodes) -> None:
     platform = CPUOmniPlatform()
 
     masks = [
-        _bind(platform, f"proc{i}", [f"stage{i}"], env={})[_BIND]
+        bind_process(platform, f"proc{i}", [f"stage{i}"], env={})[_BIND]
         for i in range(len(nodes) + 2)
     ]
 
@@ -129,8 +131,8 @@ def test_stages_sharing_a_process_share_its_node(nodes) -> None:
     """
     platform = CPUOmniPlatform()
 
-    first = _bind(platform, "pipeline", ["pre", "engine", "vocoder"], env={})
-    second = _bind(platform, "other", ["extra"], env={})
+    first = bind_process(platform, "pipeline", ["pre", "engine", "vocoder"], env={})
+    second = bind_process(platform, "other", ["extra"], env={})
 
     assert first[_BIND] == nodes[0]
     assert second[_BIND] == nodes[1]
@@ -139,8 +141,8 @@ def test_stages_sharing_a_process_share_its_node(nodes) -> None:
 def test_asking_twice_for_one_process_is_stable(nodes) -> None:
     platform = CPUOmniPlatform()
 
-    first = _bind(platform, "pipeline", ["a"], env={})
-    second = _bind(platform, "pipeline", ["a"], env={})
+    first = bind_process(platform, "pipeline", ["a"], env={})
+    second = bind_process(platform, "pipeline", ["a"], env={})
 
     assert first == second
 
@@ -151,7 +153,7 @@ def test_asking_twice_for_one_process_is_stable(nodes) -> None:
 def test_a_user_map_places_the_named_stage(nodes) -> None:
     platform = CPUOmniPlatform()
 
-    mask = _bind(platform, "p", ["talker"], env={_MAP: "talker=2"})[_BIND]
+    mask = bind_process(platform, "p", ["talker"], env={_MAP: "talker=2"})[_BIND]
 
     assert mask == nodes[2]
 
@@ -160,8 +162,8 @@ def test_unnamed_processes_still_spread_around_a_user_entry(nodes) -> None:
     """A partial map must not collapse the rest onto one node."""
     platform = CPUOmniPlatform()
 
-    pinned = _bind(platform, "b", ["talker"], env={_MAP: "talker=3"})[_BIND]
-    auto = _bind(platform, "a", ["thinker"], env={_MAP: "talker=3"})[_BIND]
+    pinned = bind_process(platform, "b", ["talker"], env={_MAP: "talker=3"})[_BIND]
+    auto = bind_process(platform, "a", ["thinker"], env={_MAP: "talker=3"})[_BIND]
 
     assert pinned == nodes[3]
     assert auto != pinned
@@ -172,8 +174,10 @@ def test_auto_placement_keeps_off_nodes_the_map_reserves(nodes) -> None:
     platform = CPUOmniPlatform()
     env = {_MAP: "talker=1"}
 
-    auto = [_bind(platform, f"p{i}", [f"s{i}"], env=env)[_BIND] for i in range(3)]
-    talker = _bind(platform, "talker", ["talker"], env=env)[_BIND]
+    auto = [
+        bind_process(platform, f"p{i}", [f"s{i}"], env=env)[_BIND] for i in range(3)
+    ]
+    talker = bind_process(platform, "talker", ["talker"], env=env)[_BIND]
 
     assert nodes[1] not in auto
     assert talker == nodes[1]
@@ -202,13 +206,13 @@ def test_an_unusable_user_map_is_rejected(
     env = {_MAP: numa_map.format(nodes=len(nodes))}
 
     with pytest.raises(error, match=match):
-        _bind(CPUOmniPlatform(), "p", stages, env=env, tp_size=tp_size)
+        bind_process(CPUOmniPlatform(), "p", stages, env=env, tp_size=tp_size)
 
 
 def test_agreeing_entries_in_one_process_are_fine(nodes) -> None:
     platform = CPUOmniPlatform()
 
-    mask = _bind(
+    mask = bind_process(
         platform, "pipeline", ["pre", "vocoder"], env={_MAP: "pre=2,vocoder=2"}
     )
 
@@ -232,14 +236,14 @@ def test_an_empty_map_is_not_an_error(raw) -> None:
 def test_a_tp_group_takes_the_least_used_nodes(nodes) -> None:
     platform = CPUOmniPlatform()
 
-    _bind(platform, "pre", ["pre"], env={})
-    _bind(platform, "img", ["img"], env={})
+    bind_process(platform, "pre", ["pre"], env={})
+    bind_process(platform, "img", ["img"], env={})
 
-    assert _tp_ranks(platform, {}) == [nodes[2], nodes[3]]
+    assert tp_rank_bindings(platform, {}) == [nodes[2], nodes[3]]
 
 
 def test_a_user_map_lists_one_node_per_tp_rank(nodes) -> None:
-    ranks = _tp_ranks(CPUOmniPlatform(), {_MAP: "thinker=1+3"})
+    ranks = tp_rank_bindings(CPUOmniPlatform(), {_MAP: "thinker=1+3"})
 
     assert ranks == [nodes[1], nodes[3]]
 
@@ -252,7 +256,10 @@ def test_an_unreadable_topology_degrades_to_the_previous_behaviour(
     """
     monkeypatch.setattr(cpu_numa_topology, "numa_nodes", lambda: {})
 
-    assert CPUOmniPlatform().get_process_placement_env("p", [_stage("s")], env={}) == {}
+    assert (
+        CPUOmniPlatform().get_process_placement_env("p", [make_stage("s")], env={})
+        == {}
+    )
 
 
 def test_a_process_with_no_stages_is_left_alone(nodes) -> None:
@@ -289,7 +296,7 @@ def test_every_process_asks_the_platform_not_just_tp_ones(
 
     spec = SimpleNamespace(
         process_name="pipeline",
-        stage_specs=[_stage("pre"), _stage("vocoder")],
+        stage_specs=[make_stage("pre"), make_stage("vocoder")],
     )
 
     assert stage_workers.get_worker_process_env(spec) == {"MARKER": "pipeline"}
@@ -315,7 +322,7 @@ def test_a_tp_stage_still_must_own_its_process(
 
     spec = SimpleNamespace(
         process_name="pipeline",
-        stage_specs=[_stage("thinker", tp_size=2), _stage("decode")],
+        stage_specs=[make_stage("thinker", tp_size=2), make_stage("decode")],
     )
 
     with pytest.raises(AssertionError, match="must own their OS process"):
@@ -329,7 +336,7 @@ def test_accelerators_are_unaffected() -> None:
 
     for cls in (CUDAOmniPlatform, XPUOmniPlatform):
         platform = cls.__new__(cls)
-        assert platform.get_process_placement_env("p", [_stage("s")], env={}) == {}
+        assert platform.get_process_placement_env("p", [make_stage("s")], env={}) == {}
 
 
 def test_bound_cpus_reads_the_first_rank_range() -> None:
@@ -341,8 +348,8 @@ def test_bound_cpus_reads_the_first_rank_range() -> None:
     assert cpu_numa_topology.bound_cpus({_BIND: "all"}) is None
 
 
-def _spawn_spec(env_defaults, written_env=frozenset(), cpu_threads=None):
-    stage = _stage("pre")
+def make_spawn_spec(env_defaults, written_env=frozenset(), cpu_threads=None):
+    stage = make_stage("pre")
     stage.env_defaults = env_defaults
     stage.written_env = written_env
     return StageWorkerProcessSpec(
@@ -350,7 +357,7 @@ def _spawn_spec(env_defaults, written_env=frozenset(), cpu_threads=None):
     )
 
 
-def _spawned_omp_threads(monkeypatch, spec, bind="0-9", allowed=range(40)) -> str:
+def spawned_omp_threads(monkeypatch, spec, bind="0-9", allowed=range(40)) -> str:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
     monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "cpu")
@@ -394,30 +401,30 @@ def _spawned_omp_threads(monkeypatch, spec, bind="0-9", allowed=range(40)) -> st
 def test_omp_threads_default_is_capped_to_the_cpus_a_worker_may_use(
     monkeypatch, defaults, spec_kwargs, bind, allowed, expected
 ) -> None:
-    spec = _spawn_spec(defaults, **spec_kwargs)
+    spec = make_spawn_spec(defaults, **spec_kwargs)
 
-    assert _spawned_omp_threads(monkeypatch, spec, bind, allowed) == expected
+    assert spawned_omp_threads(monkeypatch, spec, bind, allowed) == expected
 
 
 def test_node_cap_never_raises_an_affinity_capped_default(monkeypatch) -> None:
-    spec = _spawn_spec({"OMP_NUM_THREADS": "192"})
+    spec = make_spawn_spec({"OMP_NUM_THREADS": "192"})
     spec.cpu_affinity = frozenset(range(4))
 
-    assert _spawned_omp_threads(monkeypatch, spec) == "4"
+    assert spawned_omp_threads(monkeypatch, spec) == "4"
 
 
 def test_a_bind_list_configured_on_the_stage_is_not_overwritten(
     monkeypatch, nodes
 ) -> None:
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
-    spec = _spawn_spec({})
+    spec = make_spawn_spec({})
 
     assert _BIND not in stage_workers.get_worker_process_env(spec, {_BIND: "0-3"})
 
 
 def test_a_stage_owning_child_processes_is_still_placed(monkeypatch, nodes) -> None:
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
-    spec = _spawn_spec({})
+    spec = make_spawn_spec({})
     spec.stage_specs[0].allow_child_processes = True
 
     assert stage_workers.get_worker_process_env(spec) == {
@@ -433,32 +440,32 @@ def test_map_entries_are_lscpu_node_ids_not_list_offsets(monkeypatch) -> None:
     )
     platform = CPUOmniPlatform()
 
-    assert _bind(platform, "p", ["talker"], {_MAP: "talker=5"})[_BIND] == "50-59"
+    assert bind_process(platform, "p", ["talker"], {_MAP: "talker=5"})[_BIND] == "50-59"
     with pytest.raises(ValueError, match="NUMA node"):
-        _bind(platform, "q", ["thinker"], {_MAP: "thinker=1"})
+        bind_process(platform, "q", ["thinker"], {_MAP: "thinker=1"})
 
 
 def test_an_explicit_bind_list_counts_against_auto_placement(nodes) -> None:
     platform = CPUOmniPlatform()
 
-    assert _BIND not in _bind(platform, "pinned", ["a"], {_BIND: "0-9"})
+    assert _BIND not in bind_process(platform, "pinned", ["a"], {_BIND: "0-9"})
 
-    assert _bind(platform, "auto", ["b"], {})[_BIND] == nodes[1]
+    assert bind_process(platform, "auto", ["b"], {})[_BIND] == nodes[1]
 
 
 def test_the_spawning_thread_runs_on_the_bound_node(monkeypatch) -> None:
-    calls = _allow_cpus(monkeypatch, range(40))
+    calls = mock_allowed_cpus(monkeypatch, range(40))
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
     monkeypatch.setenv(_BIND, "4-6")
 
-    with stage_workers.spawn_affinity(_spawn_spec({})):
+    with stage_workers.spawn_affinity(make_spawn_spec({})):
         pass
 
     assert calls == [{4, 5, 6}, set(range(40))]
 
 
 def test_a_worker_without_sglang_is_still_moved_onto_its_node(monkeypatch) -> None:
-    applied = _allow_cpus(monkeypatch, range(40))
+    applied = mock_allowed_cpus(monkeypatch, range(40))
     monkeypatch.setattr(cpu_numa_worker, "get_cpu_ids_by_node", lambda: [])
     monkeypatch.delenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, raising=False)
     monkeypatch.setenv(_BIND, "4-6")
@@ -474,7 +481,7 @@ def test_affinity_is_left_alone_when_the_topology_cannot_be_cached(
     def unreadable():
         raise RuntimeError("no lscpu")
 
-    applied = _allow_cpus(monkeypatch, range(40))
+    applied = mock_allowed_cpus(monkeypatch, range(40))
     monkeypatch.setattr(cpu_numa_worker, "get_cpu_ids_by_node", unreadable)
     monkeypatch.delenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, raising=False)
     monkeypatch.setenv(_BIND, "0-3")
@@ -485,7 +492,7 @@ def test_affinity_is_left_alone_when_the_topology_cannot_be_cached(
 
 
 def test_the_child_caches_the_topology_under_the_launchers_mask(monkeypatch) -> None:
-    masks = _allow_cpus(monkeypatch, {4, 5, 6})
+    masks = mock_allowed_cpus(monkeypatch, {4, 5, 6})
     monkeypatch.setattr(
         cpu_numa_worker, "get_cpu_ids_by_node", lambda: masks.append({-1}) or []
     )
@@ -502,7 +509,7 @@ def test_the_child_caches_the_topology_under_the_launchers_mask(monkeypatch) -> 
 def test_a_node_count_mismatch_with_sglang_is_warned_about(
     monkeypatch, caplog, nodes
 ) -> None:
-    _allow_cpus(monkeypatch, range(40))
+    mock_allowed_cpus(monkeypatch, range(40))
     monkeypatch.setattr(
         cpu_numa_worker, "get_cpu_ids_by_node", lambda: ["0-9", "10-19"]
     )
@@ -524,24 +531,24 @@ def test_an_unbound_worker_never_reads_the_launcher_affinity(monkeypatch) -> Non
     )
     monkeypatch.setattr(os, "sched_getaffinity", unavailable)
 
-    with stage_workers.spawn_affinity(_spawn_spec({})):
+    with stage_workers.spawn_affinity(make_spawn_spec({})):
         pass
 
 
 def test_the_child_sees_the_launchers_full_mask_during_spawn(monkeypatch) -> None:
-    _allow_cpus(monkeypatch, range(8))
+    mock_allowed_cpus(monkeypatch, range(8))
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
     monkeypatch.setenv(_BIND, "4-6")
     monkeypatch.delenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, raising=False)
 
-    with stage_workers.spawn_affinity(_spawn_spec({})):
+    with stage_workers.spawn_affinity(make_spawn_spec({})):
         assert os.environ[cpu_numa_worker.LAUNCHER_CPUS_ENV] == "0,1,2,3,4,5,6,7"
 
     assert cpu_numa_worker.LAUNCHER_CPUS_ENV not in os.environ
 
 
 def test_bound_affinity_never_leaves_the_launchers_allocation(monkeypatch) -> None:
-    applied = _allow_cpus(monkeypatch, {4, 5, 6, 7})
+    applied = mock_allowed_cpus(monkeypatch, {4, 5, 6, 7})
     monkeypatch.setattr(cpu_numa_worker, "get_cpu_ids_by_node", lambda: [])
     monkeypatch.setenv(_BIND, "6-9")
     monkeypatch.setenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, "4-7")
@@ -556,14 +563,15 @@ def test_replica_instances_use_the_logical_stage_map_entry(nodes) -> None:
     env = {_MAP: "talker=2,talker@r1=3"}
 
     replicas = [
-        _bind(platform, f"talker@r{i}", [f"talker@r{i}"], env)[_BIND] for i in range(2)
+        bind_process(platform, f"talker@r{i}", [f"talker@r{i}"], env)[_BIND]
+        for i in range(2)
     ]
 
     assert replicas == [nodes[2], nodes[3]]
 
 
 def test_binding_hook_widens_the_mask_to_the_bound_range(monkeypatch) -> None:
-    applied = _allow_cpus(monkeypatch, range(40))
+    applied = mock_allowed_cpus(monkeypatch, range(40))
     calls: list[str] = []
     monkeypatch.setattr(
         sglang_bootstrap,
@@ -579,7 +587,9 @@ def test_binding_hook_widens_the_mask_to_the_bound_range(monkeypatch) -> None:
 
     assert cpu_numa_worker.install_binding_hook(sglang_bootstrap)
     assert not cpu_numa_worker.install_binding_hook(sglang_bootstrap)
-    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3", dist_init_method=None)
+    sglang_bootstrap._init_cpu_threads_env(  # noqa: leading-underscore  # upstream name
+        local_omp_cpuid="0-3", dist_init_method=None
+    )
 
     assert calls == ["pinned"]
     assert applied == [{0, 1, 2, 3}]
@@ -598,7 +608,7 @@ def test_importing_the_platforms_leaves_sglang_bootstrap_to_engine_workers() -> 
     assert result.stdout.strip().splitlines()[-1] == "False"
 
 
-def _install_hook(monkeypatch, pinned: list) -> None:
+def install_test_binding_hook(monkeypatch, pinned: list) -> None:
     monkeypatch.setattr(
         sglang_bootstrap,
         "_init_cpu_threads_env",
@@ -615,16 +625,19 @@ def _install_hook(monkeypatch, pinned: list) -> None:
 
 def test_binding_hook_pins_only_the_thread_budget(monkeypatch, nodes) -> None:
     pinned: list = []
-    applied = _allow_cpus(monkeypatch, range(40))
+    applied = mock_allowed_cpus(monkeypatch, range(40))
     monkeypatch.setenv("OMP_NUM_THREADS", "4")
-    _install_hook(monkeypatch, pinned)
+    install_test_binding_hook(monkeypatch, pinned)
 
-    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-9")
-    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid=list(range(8)))
+    bind_threads = (
+        sglang_bootstrap._init_cpu_threads_env
+    )  # noqa: leading-underscore  # upstream name
+    bind_threads(local_omp_cpuid="0-9")
+    bind_threads(local_omp_cpuid=list(range(8)))
     # A bind spanning several nodes is kept whole rather than cut to the budget.
-    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-19")
+    bind_threads(local_omp_cpuid="0-19")
     monkeypatch.setenv("OMP_NUM_THREADS", "0")
-    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
+    bind_threads(local_omp_cpuid="0-3")
 
     assert pinned == [
         "0,1,2,3",
@@ -637,15 +650,18 @@ def test_binding_hook_pins_only_the_thread_budget(monkeypatch, nodes) -> None:
 
 def test_binding_hook_never_pins_outside_the_allowed_cpus(monkeypatch) -> None:
     pinned: list = []
-    _allow_cpus(monkeypatch, {0, 1})
+    mock_allowed_cpus(monkeypatch, {0, 1})
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
-    _install_hook(monkeypatch, pinned)
+    install_test_binding_hook(monkeypatch, pinned)
 
-    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
+    bind_threads = (
+        sglang_bootstrap._init_cpu_threads_env
+    )  # noqa: leading-underscore  # upstream name
+    bind_threads(local_omp_cpuid="0-3")
     assert pinned == ["0,1"]
 
     with pytest.raises(RuntimeError, match="outside the CPUs"):
-        sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="8-9")
+        bind_threads(local_omp_cpuid="8-9")
 
 
 def test_non_cpu_platforms_never_reach_the_cpu_hooks(monkeypatch) -> None:
@@ -666,16 +682,16 @@ def test_non_cpu_platforms_never_reach_the_cpu_hooks(monkeypatch) -> None:
     monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "gpu")
 
     plain = SimpleNamespace(
-        process_name="p", stage_specs=[_stage("a")], cpu_threads=None
+        process_name="p", stage_specs=[make_stage("a")], cpu_threads=None
     )
     tp = SimpleNamespace(
-        process_name="p", stage_specs=[_stage("a", tp_size=2)], cpu_threads=None
+        process_name="p", stage_specs=[make_stage("a", tp_size=2)], cpu_threads=None
     )
     assert stage_workers.get_worker_process_env(plain) == {}
     assert stage_workers.get_worker_process_env(tp) == {"STAGE": "1"}
 
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
-    spec = _spawn_spec({"OMP_NUM_THREADS": "192"})
+    spec = make_spawn_spec({"OMP_NUM_THREADS": "192"})
     with stage_workers.patched_spawn_env(spec):
         assert os.environ["OMP_NUM_THREADS"] == "192"
 
@@ -752,11 +768,11 @@ def test_cpu_thread_plan_gives_an_engine_its_reserved_cores(
 
 def test_planning_a_pipeline_forgets_earlier_placements(nodes) -> None:
     platform = CPUOmniPlatform()
-    assert _bind(platform, "old", ["old"], {})[_BIND] == nodes[0]
+    assert bind_process(platform, "old", ["old"], {})[_BIND] == nodes[0]
 
     platform.plan_process_placement([])
 
-    assert _bind(platform, "new", ["new"], {})[_BIND] == nodes[0]
+    assert bind_process(platform, "new", ["new"], {})[_BIND] == nodes[0]
 
 
 @pytest.mark.parametrize(
@@ -774,15 +790,15 @@ def test_planning_reserves_the_nodes_a_later_worker_pins(
     monkeypatch.delenv(_BIND, raising=False)
     monkeypatch.delenv(_MAP, raising=False)
     platform = CPUOmniPlatform()
-    pinned = _spawn_spec(pinned_env)
+    pinned = make_spawn_spec(pinned_env)
     pinned.process_name = "pinned"
     pinned.stage_specs[0].stage_name = "pinned"
 
     platform.plan_process_placement(
-        [_spawn_spec({}) for _ in range(other_workers)] + [pinned]
+        [make_spawn_spec({}) for _ in range(other_workers)] + [pinned]
     )
 
-    assert _bind(platform, "auto", ["a"], {})[_BIND] == nodes[auto_node]
+    assert bind_process(platform, "auto", ["a"], {})[_BIND] == nodes[auto_node]
 
 
 def test_an_explicit_bind_on_smt_siblings_still_claims_its_node(monkeypatch) -> None:
@@ -795,12 +811,12 @@ def test_an_explicit_bind_on_smt_siblings_still_claims_its_node(monkeypatch) -> 
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(8)))
     monkeypatch.delenv(_BIND, raising=False)
     platform = CPUOmniPlatform()
-    pinned = _spawn_spec({_BIND: "4,5"})
+    pinned = make_spawn_spec({_BIND: "4,5"})
     pinned.process_name = "pinned"
 
     platform.plan_process_placement([pinned])
 
-    assert _bind(platform, "auto", ["a"], {})[_BIND] == "2,3"
+    assert bind_process(platform, "auto", ["a"], {})[_BIND] == "2,3"
 
 
 @pytest.mark.parametrize(
@@ -844,7 +860,7 @@ def test_planning_places_tp_groups_then_kv_workers_before_light_stages(
     platform = CPUOmniPlatform()
 
     def process(name: str, tp_size: int = 1, tp_rank: int = 0, kv: bool = False):
-        stage = _stage(name.split("_")[0], tp_size, tp_rank)
+        stage = make_stage(name.split("_")[0], tp_size, tp_rank)
         stage.env_defaults = {}
         stage.holds_kv_cache = kv
         return StageWorkerProcessSpec(process_name=name, stage_specs=[stage])
@@ -854,11 +870,13 @@ def test_planning_places_tp_groups_then_kv_workers_before_light_stages(
     platform.plan_process_placement(singles + ranks)
 
     single_masks = [
-        _bind(platform, spec.process_name, [spec.stage_specs[0].stage_name], {})[_BIND]
+        bind_process(platform, spec.process_name, [spec.stage_specs[0].stage_name], {})[
+            _BIND
+        ]
         for spec in singles
     ]
 
-    assert _tp_ranks(platform, {}) == nodes[:2]
+    assert tp_rank_bindings(platform, {}) == nodes[:2]
     assert single_masks == [nodes[3], nodes[0], nodes[2]]
 
 
@@ -887,7 +905,7 @@ def test_node_share_counts_only_the_kv_workers_on_the_node(nodes, monkeypatch) -
     monkeypatch.delenv(_MAP, raising=False)
     numa_map = {_MAP: "a=0,b=0,c=0"}
     platform = CPUOmniPlatform()
-    specs = [_spawn_spec(numa_map) for _ in range(3)]
+    specs = [make_spawn_spec(numa_map) for _ in range(3)]
     for spec, name in zip(specs, "abc"):
         spec.process_name = name
         spec.stage_specs[0].stage_name = name
@@ -938,11 +956,11 @@ def test_a_stage_gpu_its_own_env_map_overrides_is_left_free(monkeypatch) -> None
     )
     monkeypatch.delenv(_BIND, raising=False)
     monkeypatch.delenv(_MAP, raising=False)
-    thinker = _spawn_spec({})
+    thinker = make_spawn_spec({})
     thinker.process_name = "thinker"
     thinker.stage_specs[0].stage_name = "thinker"
     thinker.stage_specs[0].holds_kv_cache = True
-    talker = _spawn_spec({cpu_numa.STAGE_NODES_ENV: "1", _MAP: "talker_ar=0"})
+    talker = make_spawn_spec({cpu_numa.STAGE_NODES_ENV: "1", _MAP: "talker_ar=0"})
     talker.process_name = "talker_ar"
     talker.stage_specs[0].stage_name = "talker_ar"
     talker.stage_specs[0].holds_kv_cache = True
@@ -956,6 +974,31 @@ def test_a_stage_gpu_its_own_env_map_overrides_is_left_free(monkeypatch) -> None
     }
 
 
+@pytest.mark.parametrize("pinned_first", [False, True])
+def test_global_map_overridden_by_stage_binding_does_not_reserve_node(
+    nodes, monkeypatch, pinned_first
+) -> None:
+    """A global map must not reserve a node overridden by a stage's explicit bind."""
+    monkeypatch.setattr(
+        cpu_numa_topology, "numa_nodes", lambda: {0: nodes[0], 1: nodes[1]}
+    )
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.setenv(_MAP, "pinned=0")
+    pinned = make_spawn_spec({_BIND: nodes[1]})
+    pinned.process_name = "pinned"
+    pinned.stage_specs[0].stage_name = "pinned"
+    pinned.stage_specs[0].holds_kv_cache = True
+    auto = make_spawn_spec({})
+    auto.process_name = "auto"
+    auto.stage_specs[0].stage_name = "auto"
+    auto.stage_specs[0].holds_kv_cache = True
+    platform = CPUOmniPlatform()
+
+    platform.plan_process_placement([pinned, auto] if pinned_first else [auto, pinned])
+
+    assert platform.numa_plan.nodes_by_process_name == {"pinned": [1], "auto": [0]}
+
+
 def test_only_kv_workers_sharing_a_node_are_warned_about(
     nodes, monkeypatch, caplog
 ) -> None:
@@ -963,7 +1006,7 @@ def test_only_kv_workers_sharing_a_node_are_warned_about(
     monkeypatch.delenv(_BIND, raising=False)
     monkeypatch.delenv(_MAP, raising=False)
     numa_map = {_MAP: "a=0,b=0,c=0,d=0"}
-    specs = [_spawn_spec(numa_map) for _ in range(4)]
+    specs = [make_spawn_spec(numa_map) for _ in range(4)]
     for spec, name in zip(specs, "abcd"):
         spec.process_name = name
         spec.stage_specs[0].stage_name = name
@@ -1010,7 +1053,7 @@ def test_only_stages_the_user_gave_a_static_fraction_keep_sglang_sizing() -> Non
     }
 
 
-def _numa_budget(
+def numa_budget_gib(
     monkeypatch: pytest.MonkeyPatch,
     *,
     node_free_gib: int,
@@ -1181,7 +1224,7 @@ def _numa_budget(
     ],
 )
 def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
-    assert _numa_budget(monkeypatch, **kwargs) == pytest.approx(expected_gib)
+    assert numa_budget_gib(monkeypatch, **kwargs) == pytest.approx(expected_gib)
 
 
 @pytest.mark.parametrize(
@@ -1192,7 +1235,7 @@ def test_numa_budget_logs_share_and_fraction(
     monkeypatch, caplog, declared_fraction, expected_fraction
 ) -> None:
     with caplog.at_level("INFO", logger=runner.__name__):
-        _numa_budget(
+        numa_budget_gib(
             monkeypatch,
             node_free_gib=200,
             share=0.5,
@@ -1214,7 +1257,7 @@ def test_numa_budget_falls_back_on_every_rank_when_one_is_unbound(
     reductions: list = []
 
     assert (
-        _numa_budget(
+        numa_budget_gib(
             monkeypatch,
             node_free_gib=200,
             share=1.0,
@@ -1252,7 +1295,7 @@ def test_numa_budget_failure_is_raised_after_the_ranks_agree(
     reductions: list = []
 
     with pytest.raises(RuntimeError, match=match):
-        _numa_budget(monkeypatch, reductions=reductions, **kwargs)
+        numa_budget_gib(monkeypatch, reductions=reductions, **kwargs)
 
     assert bool(reductions) == joins_reduction
 
@@ -1296,7 +1339,9 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
     if declared is not None:
         monkeypatch.setattr(runner, "get_process_gpu_memory_bytes", lambda _g: None)
 
-    result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+    result = runner.OmniKVCacheConfigurator._profile_available_bytes(
+        configurator, 0
+    )  # noqa: leading-underscore  # inherited interface
 
     assert result == expected
 
@@ -1351,7 +1396,9 @@ def test_container_cap_bounds_the_pools_sglang_sizes_first(
         )
     )
 
-    result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+    result = runner.OmniKVCacheConfigurator._profile_available_bytes(
+        configurator, 0
+    )  # noqa: leading-underscore  # inherited interface
 
     assert result == expected_gib * gib
     assert configurator.native_budget_cap_bytes is None
@@ -1383,7 +1430,8 @@ def test_unbound_stage_fraction_charges_resident_memory_to_the_container(
     )
 
     assert (
-        runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0) == 50
+        runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+        == 50  # noqa: leading-underscore  # inherited interface
     )
     assert charged == [20]
 
@@ -1425,7 +1473,9 @@ def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
         runner.OmniKVCacheConfigurator.shared_budget, configurator
     )
 
-    result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+    result = runner.OmniKVCacheConfigurator._profile_available_bytes(
+        configurator, 0
+    )  # noqa: leading-underscore  # inherited interface
 
     assert result == 30
     # The cap is reduced before SGLang's own collectives, and SGLang sizes the hybrid state
@@ -1471,7 +1521,9 @@ def test_explicit_static_fraction_failing_rank_still_joins_the_reduction(
     )
 
     with pytest.raises(RuntimeError, match="no headroom"):
-        runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+        runner.OmniKVCacheConfigurator._profile_available_bytes(
+            configurator, 0
+        )  # noqa: leading-underscore  # inherited interface
 
     assert reductions == [0]
 
@@ -1490,7 +1542,7 @@ def test_stage_gpus_become_numa_nodes_beneath_the_env_map(nodes, monkeypatch) ->
         ("talker_ar", "talker_ar", 1, 0),
         ("code2wav", "code2wav", 1, 0),
     ):
-        stage = _stage(name, tp_size, tp_rank)
+        stage = make_stage(name, tp_size, tp_rank)
         stage.env_defaults = {
             cpu_numa.STAGE_NODES_ENV: writes[
                 f"stages.{name}.env.{cpu_numa.STAGE_NODES_ENV}"
@@ -1514,7 +1566,7 @@ def test_env_map_of_a_logical_stage_beats_the_stage_gpus_of_its_replicas(
 ) -> None:
     specs = []
     for name in ("talker@r0", "talker@r1"):
-        stage = _stage(name)
+        stage = make_stage(name)
         stage.env_defaults = {cpu_numa.STAGE_NODES_ENV: "0"}
         specs.append(StageWorkerProcessSpec(process_name=name, stage_specs=[stage]))
     platform = CPUOmniPlatform()
@@ -1565,11 +1617,11 @@ def test_all_engine_binding_is_counted_for_placement_and_budget(
     monkeypatch.delenv(_MAP, raising=False)
     monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: [default_cpus])
     platform = CPUOmniPlatform()
-    default = _spawn_spec({_BIND: "all"})
+    default = make_spawn_spec({_BIND: "all"})
     default.process_name = "default"
     default.stage_specs[0].stage_name = "default"
     default.stage_specs[0].holds_kv_cache = True
-    auto = _spawn_spec({_MAP: f"auto={default_node}"} if overlap else {})
+    auto = make_spawn_spec({_MAP: f"auto={default_node}"} if overlap else {})
     auto.process_name = "auto"
     auto.stage_specs[0].stage_name = "auto"
     auto.stage_specs[0].holds_kv_cache = True
@@ -1603,15 +1655,15 @@ def test_all_engine_accounts_for_existing_worker_affinity(nodes, monkeypatch) ->
     monkeypatch.setattr(mp_runner, "cgroup_cpu_quota_count", lambda: None)
     affinity = frozenset(range(22, 27))
     monkeypatch.setattr(mp_runner, "gpu_local_affinity", lambda _ids: affinity)
-    masks = _allow_cpus(monkeypatch, range(40))
+    masks = mock_allowed_cpus(monkeypatch, range(40))
     platform = CPUOmniPlatform()
     monkeypatch.setattr(mp_runner, "current_platform", platform)
     monkeypatch.setattr(stage_workers, "current_platform", platform)
     monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "cpu")
-    default = _spawn_spec({_BIND: "all"})
+    default = make_spawn_spec({_BIND: "all"})
     default.process_name = "default"
     default.stage_specs[0].holds_kv_cache = True
-    peer = _spawn_spec({_MAP: "peer=2"})
+    peer = make_spawn_spec({_MAP: "peer=2"})
     peer.process_name = "peer"
     peer.stage_specs[0].stage_name = "peer"
     peer.stage_specs[0].holds_kv_cache = True
@@ -1632,7 +1684,7 @@ def test_all_binding_keeps_light_workers_unbound(nodes, monkeypatch) -> None:
     monkeypatch.delenv(_BIND, raising=False)
     monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-4"])
     platform = CPUOmniPlatform()
-    light = _spawn_spec({_BIND: "all"})
+    light = make_spawn_spec({_BIND: "all"})
     light.process_name = "light"
     platform.plan_process_placement([light])
 
@@ -1649,7 +1701,7 @@ def test_all_tp_ranks_share_the_effective_node_budget(nodes, monkeypatch) -> Non
     monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-4", "10-19"])
     specs = []
     for rank in range(2):
-        stage = _stage("thinker", tp_size=2, tp_rank=rank)
+        stage = make_stage("thinker", tp_size=2, tp_rank=rank)
         stage.env_defaults = {_BIND: "all"}
         stage.holds_kv_cache = True
         specs.append(StageWorkerProcessSpec(f"thinker_tp{rank}", [stage]))
@@ -1672,7 +1724,7 @@ def test_all_tp_ranks_resolve_their_own_affinity(nodes, monkeypatch) -> None:
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(40)))
     specs = []
     for rank in range(2):
-        stage = _stage("thinker", tp_size=2, tp_rank=rank)
+        stage = make_stage("thinker", tp_size=2, tp_rank=rank)
         stage.env_defaults = {_BIND: "all"}
         stage.holds_kv_cache = True
         affinity = frozenset(range(rank * 10, (rank + 2) * 10))
@@ -1696,10 +1748,10 @@ def test_all_engine_binding_counts_every_node_in_the_bind_range(
     monkeypatch.delenv(_BIND, raising=False)
     monkeypatch.delenv(_MAP, raising=False)
     monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-4,20-24"])
-    default = _spawn_spec({_BIND: "all"})
+    default = make_spawn_spec({_BIND: "all"})
     default.process_name = "default"
     default.stage_specs[0].holds_kv_cache = True
-    auto = _spawn_spec({_MAP: "auto=1"})
+    auto = make_spawn_spec({_MAP: "auto=1"})
     auto.process_name = "auto"
     auto.stage_specs[0].stage_name = "auto"
     auto.stage_specs[0].holds_kv_cache = True

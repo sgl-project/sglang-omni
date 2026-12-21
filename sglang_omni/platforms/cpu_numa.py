@@ -50,10 +50,12 @@ class NumaPlacementPlan:
         kv_process_names: frozenset[str] = frozenset(),
         stage_nodes: Mapping[str, tuple[int, ...]] | None = None,
         process_cpu_affinities: Mapping[str, frozenset[int] | None] | None = None,
+        reserve_unresolved_map_nodes: bool = True,
     ) -> None:
         self.kv_process_names = kv_process_names
         self.stage_nodes = dict(stage_nodes or {})
         self.process_cpu_affinities = dict(process_cpu_affinities or {})
+        self.reserve_unresolved_map_nodes = reserve_unresolved_map_nodes
         self.nodes_by_process_name: dict[str, list[int]] = {}
         self.node_usage: Counter[int] = Counter()
         self.tp_group_nodes: dict[str, list[int]] = {}
@@ -85,10 +87,12 @@ class NumaPlacementPlan:
         node_ids = sorted(topology)
         user_map = {**self.stage_nodes, **env_map}
         group = ",".join(stage_names)
-        # Planning reserves the nodes each stage resolves to; a command-line node another stage's env overrides is not one.
-        reserved = self.mapped_nodes | {
-            node for nodes in env_map.values() for node in nodes
-        }
+        # Unplanned calls need the raw map; a full plan has already resolved overrides.
+        reserved = self.mapped_nodes | (
+            {node for nodes in env_map.values() for node in nodes}
+            if self.reserve_unresolved_map_nodes
+            else set()
+        )
         free_nodes = [n for n in node_ids if n not in reserved] or node_ids
         by_load = sorted(free_nodes, key=lambda n: (self.node_usage[n], n))
         requested: dict[str, int] = {}

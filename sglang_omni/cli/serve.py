@@ -258,6 +258,8 @@ def explicit_stage_gpus(
             and patch.value is not None
         ):
             stage_gpus[parts[1]] = patch.value
+        else:
+            pass
     return stage_gpus
 
 
