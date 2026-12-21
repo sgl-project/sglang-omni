@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -313,13 +313,16 @@ def check_npu_chunk_graph(n_timesteps: int) -> None:
             {name: tensor.to(device) for name, tensor in cache.items()}
             for cache in caches
         ]
-        captured.decoder.capture_chunk_graphs(
-            stream_counts=(1,),
-            frame_counts=(UP_RATE * 10, UP_RATE * (WINDOW_TOKENS - 1)),
-            history_capacity=PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES,
-            convolution_cache=caches[0]["estimator_convolution_cache"],
-            attention_cache=caches[0]["estimator_attention_cache"],
-        )
+        with patch.object(torch.npu, "graph", wraps=torch.npu.graph) as capture_graph:
+            captured.decoder.capture_chunk_graphs(
+                stream_counts=(1,),
+                frame_counts=(UP_RATE * 10, UP_RATE * (WINDOW_TOKENS - 1)),
+                history_capacity=PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES,
+                convolution_cache=caches[0]["estimator_convolution_cache"],
+                attention_cache=caches[0]["estimator_attention_cache"],
+            )
+        assert capture_graph.call_count == 2
+        assert all("stream" not in call.kwargs for call in capture_graph.call_args_list)
         graphs = captured.decoder.chunk_graphs
         assert len(graphs) == 2
         assert graphs[0].attention_window.untyped_storage().data_ptr() == (
@@ -371,14 +374,52 @@ def check_npu_chunk_graph(n_timesteps: int) -> None:
         assert replay.call_count == 2
 
         # note (GitWJW): Replaying three rows after a full batch must ignore the previous fourth row.
-        wide_flow = tiny_flow().to(device)
-        wide_flow.decoder.capture_chunk_graphs(
-            stream_counts=(1, 2, 4),
-            frame_counts=(UP_RATE * CODEC_CHUNK_SIZE, UP_RATE * (WINDOW_TOKENS - 1)),
-            history_capacity=PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES,
-            convolution_cache=caches[0]["estimator_convolution_cache"],
-            attention_cache=caches[0]["estimator_attention_cache"],
+        wide_vocoder = tiny_token2wav().to(device)
+        wide_vocoder.device = device
+        wide_flow = wide_vocoder.flow
+        prompt = SpeakerPrompt(
+            prompt_tokens=random_token_ids(PROMPT_TOKENS, 0).to(device),
+            prompt_token_lengths=torch.tensor([PROMPT_TOKENS], device=device),
+            speaker_embedding=speakers[0],
+            prompt_mel=prompt_mel(0).to(device),
         )
+        caller_stream = torch.npu.current_stream(device)
+        caller_limits = torch.npu.get_stream_limit(caller_stream)
+        vector_cores = max(1, caller_limits["vector_core_num"] // 2)
+        capture_streams: list[torch.Stream] = []
+        original_graph = torch.npu.graph
+
+        def checked_graph_capture(
+            npu_graph: torch.npu.NPUGraph,
+            *,
+            pool: tuple[int, int],
+            stream: torch.Stream | None = None,
+        ) -> torch.npu.graph:
+            assert stream is not None
+            assert stream != caller_stream
+            assert torch.npu.get_stream_limit(stream) == {
+                **caller_limits,
+                "vector_core_num": vector_cores,
+            }
+            assert torch.npu.get_stream_limit(caller_stream) == caller_limits
+            capture_streams.append(stream)
+            return original_graph(npu_graph=npu_graph, pool=pool, stream=stream)
+
+        with patch.object(torch.npu, "graph", side_effect=checked_graph_capture):
+            wide_vocoder.capture_chunk_graphs(
+                prompt,
+                (caches[0], {}),
+                stream_counts=(1, 2, 4),
+                frame_counts=(
+                    UP_RATE * CODEC_CHUNK_SIZE,
+                    UP_RATE * (WINDOW_TOKENS - 1),
+                ),
+                chunk_npu_graph_vector_cores=vector_cores,
+            )
+        assert len(capture_streams) == 6
+        assert all(stream is capture_streams[0] for stream in capture_streams)
+        assert torch.npu.get_stream_limit(capture_streams[0]) == caller_limits
+        assert torch.npu.get_stream_limit(caller_stream) == caller_limits
         wide_graphs = wide_flow.decoder.chunk_graphs
         assert len(wide_graphs) == 6
         attention_window_storage_addresses = {
