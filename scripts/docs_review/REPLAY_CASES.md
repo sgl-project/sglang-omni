@@ -575,6 +575,19 @@ otherwise the first one, and the others are dropped. `views.json` lists
 findings of different sources on overlapping lines as
 `duplicate_candidates` for a person; they merge nothing.
 
+### Evidence and label sources
+
+`provenance.py` records both. An evidence reference names its kind, what
+it points at, and the commit or the time it was read; a reference read
+after the case's cutoff, or pinned to a commit other than the case's base,
+head or merge base, is reported as unavailable to a historical review. A
+report finding may carry `evidence_refs`; a finding without them is
+`not_recorded`. A label may list several sources (a review comment, a
+person's adjudication, a reviewer run), and the private benchmark's
+`human:`, `comment:` and `reviewer:<version>/<run id>` notation converts
+both ways. A label whose only source is the evaluated run itself is named,
+so that it can be kept out of that run's held-out score.
+
 ## Growing the dataset
 
 ```
