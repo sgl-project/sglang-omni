@@ -107,6 +107,55 @@ import Testing
         #expect(k.channel.state()?.phase == .ready && k.channel.state()?.listening == nil)
     }
 
+    /// 12-20 16:45:38: Voxt woke from idle with no press (the microphone held again) and the next beat let it go again
+    /// two seconds later: the idle period still counted from before the idle, so the press after it found an idle app
+    /// that iOS then suspended. A wake starts a whole idle period.
+    @Test func aWakeWithoutAPressHoldsTheMicrophoneForAWholeIdlePeriod() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        k.host.beat = .milliseconds(10)
+        k.host.idleTimeout = .milliseconds(1500)
+        k.host.end()
+        await k.host.activate()
+        await eventually { k.channel.state()?.phase == .idle }
+        await k.host.activate()  // Voxt opened again: woke, no command
+        #expect(k.channel.state()?.phase == .ready && k.recorder.isHeld)
+        try await Task.sleep(for: .milliseconds(200))  // many beats
+        #expect(k.channel.state()?.phase == .ready && k.recorder.isHeld, "let go again within the idle period")
+        await eventually { k.channel.state()?.phase == .idle }  // a whole period later it rests again
+        #expect(!k.recorder.isHeld)
+    }
+
+    /// A press that arrives while Voxt wakes from idle: both open the microphone, the press records once and the wake
+    /// that finishes after it neither resets the state nor runs the press again.
+    @Test func aPressDuringAWakeRecordsOnce() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        k.host.beat = .milliseconds(10)
+        k.host.idleTimeout = .milliseconds(100)
+        k.host.end()
+        await k.host.activate()
+        await eventually { k.channel.state()?.phase == .idle }
+        k.recorder.gatesHold = true
+        let wake = Task { await k.host.activate() }
+        await eventually { k.recorder.waitingHolds == 1 }
+        k.keyboard.press()
+        let request = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        await eventually { k.recorder.waitingHolds == 2 }
+        k.recorder.openHold()  // the wake's
+        await wake.value
+        k.recorder.openHold()  // the press's
+        try await require { k.channel.state()?.listening == request }
+        k.host.handleCommand()
+        #expect(k.recorder.started == 1 && k.session.state == .recording)
+        k.keyboard.refresh()
+        #expect(k.keyboard.isRecording)
+        k.keyboard.cancel()
+        k.host.handleCommand()
+        #expect(k.recorder.started == 1 && k.session.state != .recording)
+    }
+
     /// Diagnostics name each step of a press after idle by its request, on both sides, so the next phone run shows the
     /// step it stopped at: the press with the age of the app's last beat, the app reading it, listening, the first audio,
     /// the cancel, a rebuilt keyboard giving a press up, and Voxt opened again.

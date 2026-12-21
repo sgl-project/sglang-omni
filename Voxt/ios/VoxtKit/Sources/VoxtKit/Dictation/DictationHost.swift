@@ -56,6 +56,8 @@ public final class DictationHost: ObservableObject {
     private var pendingStart: Task<Void, Never>?
     /// Which start pendingStart is: a cancelled one ending later leaves a newer one in place.
     private var startGeneration: UInt = 0
+    /// Since when the session has been unused: the heartbeat lets the microphone go once it is idleTimeout old.
+    private var idleSince = ContinuousClock.now
     private var pendingStopAfterStart = false
     /// The request (DictationCommand.request) the session is working for: the answer it gives is named for it.
     private var work: String?
@@ -221,6 +223,7 @@ public final class DictationHost: ObservableObject {
             Task { @MainActor in self?.lost(error) }
         })
         holding = true
+        idleSince = .now  // a hold is use: a wake (Voxt opened, a press) gets a whole idle period before rest() lets go again
     }
 
     private static func problem(_ error: Error) -> SessionProblem {
@@ -642,7 +645,7 @@ public final class DictationHost: ObservableObject {
         let maxRecordingDuration = self.maxRecordingDuration
         heartbeat = Task { [weak self] in
             let clock = ContinuousClock()
-            var idleSince = clock.now
+            self?.idleSince = clock.now
             var recordingSince: ContinuousClock.Instant?
             var seenCommand = self?.lastCommand ?? 0
             while !Task.isCancelled {
@@ -663,9 +666,9 @@ public final class DictationHost: ObservableObject {
                     recordingSince = nil
                 }
                 if self.session.isBusy || self.lastCommand != seenCommand {
-                    idleSince = clock.now
+                    self.idleSince = clock.now
                     seenCommand = self.lastCommand
-                } else if self.holding && idleSince.duration(to: clock.now) >= idleTimeout {
+                } else if self.holding && self.idleSince.duration(to: clock.now) >= idleTimeout {
                     self.rest()
                 }
                 if self.state.phase != .recording && self.state.partial != nil {
