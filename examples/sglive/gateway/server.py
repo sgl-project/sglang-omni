@@ -24,7 +24,7 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
-from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.executor import CONTEXT, DESKTOP, IGNORED, MACOS, STYLE, Executor, Tabs
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, instant, route_request
 from playwright.async_api import async_playwright
@@ -42,6 +42,9 @@ EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
 EXECUTOR_MODEL = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
 VISION_MODEL = os.environ.get("VISION_MODEL", EXECUTOR_MODEL)
+# note (luojiaxuan): with EXECUTOR_STYLE=tick every request goes to the tick policy's server, without the router.
+TICK_URL = os.environ.get("TICK_BASE_URL", "http://127.0.0.1:28904/v1")
+TICK_MODEL = os.environ.get("TICK_MODEL", "gui-duplex-agent-tick")
 ASR_URL = os.environ.get("ASR_BASE_URL", "http://127.0.0.1:28902/v1")
 ASR_MODEL = os.environ.get("ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")
 FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
@@ -94,6 +97,9 @@ BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_w
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = os.environ.get("SPECULATE") == "1"
+# note (luojiaxuan): the phone page of the tick style renders at three device pixels per CSS pixel; the client
+# gets CSS-sized frames, the size action positions are given in.
+FRAME_SCALE = {} if DESKTOP else {"scale": "css"}
 
 
 class Gateway:
@@ -322,9 +328,13 @@ class Gateway:
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.speech_end, self.last_action_t = since, None
+        if STYLE == "tick":
+            url, model = TICK_URL, TICK_MODEL
+        else:
+            url, model = EXECUTOR_URL, VISION_MODEL if vision else EXECUTOR_MODEL
         self.executor = executor or Executor(
-            EXECUTOR_URL,
-            VISION_MODEL if vision else EXECUTOR_MODEL,
+            url,
+            model,
             self.tabs,
             self.on_executor_event,
             self.ask_confirm,
@@ -373,7 +383,14 @@ class Gateway:
             pending.set_result(approved)
             if approved or NO_WORDS.search(text):
                 return
-        if not await self.dictate(text, since, final):
+        if STYLE == "tick" and not self.dictating and not DICTATION_ON.match(text):
+            # note (luojiaxuan): the tick policy reads the request as its task, word for word.
+            await final.wait()
+            await self.begin_task(text, since, vision=True)
+            self.memory.record(EventKind.INSTRUCTION, text)
+            await self.broadcast({"type": "task", "text": text, "route": "tick"})
+            await self.executor.run(text)
+        elif not await self.dictate(text, since, final):
             started = time.perf_counter()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
@@ -683,7 +700,7 @@ class Gateway:
                 continue
             try:
                 shot = await self.tabs.page.screenshot(
-                    type="jpeg", quality=55, timeout=2000
+                    type="jpeg", quality=55, timeout=2000, **FRAME_SCALE
                 )
                 titles = await self.tabs.titles()
             except Exception:
@@ -780,7 +797,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else []
     )
     browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
-    context = await browser.new_context(viewport=VIEWPORT)
+    context = await browser.new_context(**CONTEXT)
     pages = []
     for url in START_URL.split(","):
         pages.append(await context.new_page())
