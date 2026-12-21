@@ -87,6 +87,25 @@ import Testing
         await waitUntil(seconds: 10) { k.recorder.cancelled >= 1 }
         #expect(k.session.state != .recording && k.channel.state()?.listening == nil)
     }
+
+    /// The app reads a press in time but its recorder starts only after the press's deadline, and the keyboard that
+    /// pressed is gone (its process ended, so no cancel comes): the app does not keep recording for nobody.
+    @Test func aStartThatRecordsAfterItsDeadlineWithTheKeyboardGoneStops() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        k.keyboard.handshakeTimeout = 8  // long enough for a loaded test machine to reach the recorder before it
+        k.recorder.holds = true
+        k.keyboard.press()
+        let deadline = try #require(k.channel.command()?.deadline)
+        k.host.handleCommand()
+        await waitUntil(seconds: 10) { k.recorder.isHolding }
+        try #require(k.recorder.started == 1)
+        try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.1))  // the keyboard never reads again
+        k.recorder.finishStart()
+        await waitUntil(seconds: 10) { k.recorder.cancelled >= 1 }
+        #expect(k.recorder.started == 1 && k.recorder.cancelled == 1 && k.session.state != .recording, "\(k.session.state)")
+        #expect(k.channel.state()?.phase == .ready && k.channel.state()?.listening == nil)
+    }
 }
 
 extension LocalEnginesTests {

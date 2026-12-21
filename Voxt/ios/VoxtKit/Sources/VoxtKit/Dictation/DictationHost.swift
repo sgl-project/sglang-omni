@@ -407,6 +407,10 @@ public final class DictationHost: ObservableObject {
                     if self.pendingStopAfterStart {
                         self.pendingStopAfterStart = false
                         self.session.stop()
+                    } else if command.expired(at: Date()), self.startGeneration == generation, self.session.state == .recording {
+                        // Recording only after the press's deadline: its keyboard gave up, and may be gone, so no cancel comes.
+                        self.eventStream?.append("expired", id: command.id, ["request": command.request ?? NSNull(), "from": "start"])
+                        self.session.cancel()
                     }
                 }
             }
