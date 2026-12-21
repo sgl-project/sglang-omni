@@ -160,10 +160,7 @@ public enum LocalEngines {
 
     /// `cleanup`: the loader brings the 4B too. The user's choice goes to `readiness` as it is.
     @discardableResult private static func start(_ s: AppSettings.Speech, busy: Bool, cleanup: Bool) -> Task<Loaded, Error>? {
-        guard available, s.engine == .local else {
-            stateLock.withLock { heldSpeech = nil }  // a held install for a local choice the user has left starts nothing
-            return nil
-        }
+        guard available, s.engine == .local else { return nil }
         update { $0.cleanupWanted = s.localCleanup }
         // H3: the chosen ASR is still being installed; the install loads it when done. P0 LOAD: an install goes ahead
         // under a take or a load (it only moves files in), so a downloaded part is not left waiting; its load waits.
@@ -189,37 +186,9 @@ public enum LocalEngines {
         if p.isLowPowerModeEnabled { return .lowPower }
         return p.thermalState == .serious || p.thermalState == .critical ? .hot : nil
     }
-    /// H4: the strain that holds back the early clean-ups while recording and the auto-install, or nil. `saveEnergy`
+    /// H4: the strain that holds back the early clean-ups while recording, or nil. `saveEnergy`
     /// is the loader's switch (on by default); off, nothing is held back. The final clean-up always runs.
     public static func strain(saveEnergy: Bool = true) -> Strain? { saveEnergy ? deviceStrain() : nil }
-    /// H4, set by the loader: the strain that held back the last auto-install of the 4B, so the card and a recording
-    /// without it can say why (it is part of `readiness`). nil when no install was held.
-    public static var installHeld: Strain? {
-        get { readiness.installHeld }
-        set { update { $0.installHeld = newValue } }
-    }
-    /// H4, the loader's hold: the install for `s` starts by itself once the thermal state or Low Power Mode changes and
-    /// the strain has passed. A download that ends on a screen left alone gets no other preload (phone run 12-20:
-    /// the 4B stayed not installed with every file downloaded).
-    public static func holdInstall(_ strain: Strain, for s: AppSettings.Speech) {
-        _ = strainWatch
-        stateLock.withLock { heldSpeech = s }
-        installHeld = strain
-        // the strain may have passed since the loader read it, before the observer was there: look again, off the
-        // loader's call (it runs inside `prepare`)
-        DispatchQueue.global(qos: .utility).async { strainChanged() }
-    }
-    nonisolated(unsafe) private static var heldSpeech: AppSettings.Speech?
-    private static let strainWatch = [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange].map {
-        NotificationCenter.default.addObserver(forName: $0, object: nil, queue: nil) { _ in strainChanged() }
-    }
-    /// Resumes the held install once: the first caller after the strain passed takes the held settings.
-    static func strainChanged() {
-        guard installHeld != nil, strain() == nil,
-              let s = stateLock.withLock({ () -> AppSettings.Speech? in defer { heldSpeech = nil }; return heldSpeech }) else { return }
-        preload(s, busy: true)  // the install only: its end loads the 4B
-    }
-
     /// Set by the loader: forgets past load failures, so the next load tries at once instead of waiting out its backoff.
     nonisolated(unsafe) public static var forgetFailures: (@Sendable () -> Void)?
     /// The settings page's prepare, repair and try-again entry: forget the failures and load now, the 4B included
@@ -276,8 +245,6 @@ public struct LocalReadiness: Equatable, Sendable {
     public var cleanup: Model
     /// The user's choice of the 4B, apart from whether it can run.
     public var cleanupWanted: Bool
-    /// H4: the strain holding back the 4B's install (LocalEngines.installHeld).
-    public var installHeld: LocalEngines.Strain?
     /// Why newer model files on disk were refused while the models in use keep working (a bad or half-copied swap).
     public var refusedUpdate: String?
     /// When a 4B let go for low memory may load again (the loader's backoff); nil once it is not let go for memory.
@@ -436,7 +403,7 @@ public struct LocalSwitchCore: CoreService {
         if model is RecognitionOnly {
             let called = result.local?.source != "not_called"  // the core needed no model: nothing was lost
             result.local?.source = s.localCleanup ? "not_attached" : "raw_only"
-            result.local?.skip = s.localCleanup && called ? LocalEngines.installHeld.map(CleanupSkip.held) ?? .notLoaded : nil
+            result.local?.skip = s.localCleanup && called ? CleanupSkip.notLoaded : nil
             result.local?.cleanup = s.localCleanup && called ? cleanup.logKey : nil  // still loading, or let go (backoff)
         }
         return result

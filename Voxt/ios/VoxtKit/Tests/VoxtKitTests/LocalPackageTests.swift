@@ -298,41 +298,6 @@ extension LocalEnginesTests {
     }
 }
 extension LocalEnginesTests {
-    /// H4: in Low Power Mode (or heat) a missing 4B is not auto-installed, and a recording can say why; with the ASR
-    /// missing the install goes ahead (nothing works without it); once the strain passes, the next preload installs.
-    @Test func lowPowerHoldsTheCleanupInstallButNotTheASR() throws {
-        let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Import")
-        defer { try? fm.removeItem(at: root) }
-        try fm.createDirectory(at: models, withIntermediateDirectories: true)
-        try makeSplitPackage(models)  // the ASR is ready, the 4B missing
-        try fm.createDirectory(at: src, withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: src.appendingPathComponent("manifest.json"))
-        let real = LocalEngines.deviceStrain
-        LocalInstall.register(models: models, incoming: src)
-        defer { LocalEngines.deviceStrain = real; LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
-        func installing() -> Bool { if case .installing = LocalEngines.readiness.cleanup { true } else { false } }
-        var s = AppSettings().speech
-        s.engine = .local
-        s.localCleanup = true
-
-        LocalEngines.deviceStrain = { .lowPower }
-        #expect(LocalEngines.prepare?(s) == false)
-        #expect(!installing(), "no install started")
-        #expect(LocalEngines.installHeld == .lowPower)
-
-        LocalEngines.deviceStrain = { nil }
-        #expect(LocalEngines.prepare?(s) == false)
-        #expect(LocalEngines.installHeld == nil, "the strain passed: the install starts")
-        for _ in 0..<200 where fm.fileExists(atPath: src.path) { Thread.sleep(forTimeInterval: 0.01) }  // done: nothing left in Import
-
-        try fm.createDirectory(at: src, withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: src.appendingPathComponent("manifest.json"))
-        try fm.removeItem(at: models.appendingPathComponent("qasr06am"))
-        LocalEngines.deviceStrain = { .lowPower }  // the ASR missing: its install is never held
-        #expect(LocalEngines.prepare?(s) == true)
-        #expect(LocalEngines.installHeld == nil)
-    }
-
     /// P0 UI: an install from Import says how far it is while it runs, then what it left: the ASR installed and not
     /// loaded, the 4B (not in this set) not installed.
     @Test func anImportSaysHowFarItIsThenWhatItInstalled() throws {

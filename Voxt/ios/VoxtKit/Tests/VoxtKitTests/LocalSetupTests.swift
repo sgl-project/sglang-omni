@@ -65,16 +65,12 @@ import Testing
     }
 
     /// Phone run 3 of 12-20: every file downloaded, the 4B never installed and the card said nothing. A 4B that the
-    /// download brought and that has not started installing says why (heat, Low Power Mode, or stalled) and offers
+    /// download brought and that has not started installing says so and offers
     /// Try again; with recognition only chosen it is not asked for.
     @Test func a4BThatDoesNotInstallAfterTheDownloadSaysWhyAndRetries() {
-        var r = R(asr: .ready, cleanup: .notInstalled)
+        let r = R(asr: .ready, cleanup: .notInstalled)
         #expect(make(download(.ready), r, speech(.local))?.lines.last == L("The 4B cleanup has not started installing."))
         #expect(make(download(.ready), r, speech(.local))?.actions == [.retryModels])
-        r.installHeld = .hot
-        #expect(make(download(.ready), r, speech(.local))?.lines.last == L("The 4B cleanup installs once the iPhone cools down."))
-        r.installHeld = .lowPower
-        #expect(make(download(.ready), r, speech(.local))?.lines.last == L("The 4B cleanup installs once Low Power Mode is off."))
         #expect(make(download(.ready), r, speech(.local, cleanup: false))?.actions.contains(.retryModels) != true, "recognition only")
         #expect(make(download(.downloading, done: 1), R(asr: .ready, cleanup: .notInstalled), speech(.local))?.actions == [.pause], "still on its way")
         #expect(make(download(.ready), R(asr: .ready, cleanup: .installing(nil)), speech(.local))?.actions == [], "installing")
@@ -724,16 +720,15 @@ extension LocalEnginesTests {
     }
 }
 extension LocalEnginesTests {
-    /// Phone run 3 of 12-20: the download ended while the iPhone was strained (heat or Low Power Mode), so the 4B's
-    /// install was held, and nothing asked again on a screen left alone: it stayed not installed. The card says why,
-    /// and the install starts by itself once the strain passes, with no other preload or tap.
-    @MainActor @Test func a4BHeldForHeatInstallsWhenTheIPhoneCools() async throws {
+    /// Phone run 3 of 12-20: a phone on a charger sat at the serious thermal state and the 4B never installed. The
+    /// install is one-time: heat or Low Power Mode at the end of the download holds nothing back, and the 4B installs
+    /// and becomes ready with no other event.
+    @MainActor @Test(arguments: [LocalEngines.Strain.hot, .lowPower])
+    func the4BInstallsWhateverTheHeatOrPowerMode(_ now: LocalEngines.Strain) async throws {
         let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
         let strain = LocalEngines.deviceStrain
-        final class Strain: @unchecked Sendable { let lock = NSLock(); var now: LocalEngines.Strain? = .hot }
-        let device = Strain()
-        defer { try? fm.removeItem(at: dir); LocalEngines.deviceStrain = strain; LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
-        LocalEngines.deviceStrain = { device.lock.withLock { device.now } }
+        defer { try? fm.removeItem(at: dir); LocalEngines.deviceStrain = strain; LocalEngines.factory = nil; LocalEngines.prepare = nil }
+        LocalEngines.deviceStrain = { now }
         let fixture = try makeModelsFixture(dir, files: try makeDownloadableModels(dir.appendingPathComponent("package")))
         let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
         LocalInstall.register(models: models, downloaded: downloader.readyFolder)
@@ -746,50 +741,9 @@ extension LocalEnginesTests {
         let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
         app.attach(downloader, models: models)
         app.perform(.prepare)
-        await waitUntil(seconds: 10) { downloader.state.phase == .ready && LocalEngines.readiness.asr == .ready && LocalEngines.installHeld == .hot }
-        #expect(LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup == .notInstalled, "the ASR is never held")
-        #expect(LocalEngines.installHeld == .hot)
-        await waitUntil(seconds: 2) { app.localSetup?.lines.last == L("The 4B cleanup installs once the iPhone cools down.") }
-        #expect(app.localSetup?.lines.last == L("The 4B cleanup installs once the iPhone cools down.") && app.localSetup?.actions == [.retryModels])
-
-        device.lock.withLock { device.now = nil }
-        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
         await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
-        #expect(LocalEngines.readiness.cleanup == .ready && LocalEngines.installHeld == nil)
-        downloader.invalidate()
-    }
-
-    /// A 4B install held for heat, and the 4B cleanup turned off before the iPhone cools: the install that resumes
-    /// keeps that choice (recognition only), not the one from when it was held.
-    @MainActor @Test func aHeld4BInstallResumesWithTheChoiceMadeMeanwhile() async throws {
-        let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
-        let strain = LocalEngines.deviceStrain
-        final class Strain: @unchecked Sendable { let lock = NSLock(); var now: LocalEngines.Strain? = .hot }
-        let device = Strain()
-        defer { try? fm.removeItem(at: dir); LocalEngines.deviceStrain = strain; LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
-        LocalEngines.deviceStrain = { device.lock.withLock { device.now } }
-        let fixture = try makeModelsFixture(dir, files: try makeDownloadableModels(dir.appendingPathComponent("package")))
-        let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
-        LocalInstall.register(models: models, downloaded: downloader.readyFolder)
-        LocalEngines.factory = { _ in
-            if let why = LocalInstall.problem(models, [LocalInstall.asr]) { throw LocalEngineError.unavailable(why) }
-            let clean = LocalInstall.problem(models, LocalInstall.cleanParts) == nil
-            LocalEngines.update { $0.cleanup = clean ? .ready : .notInstalled }
-            return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: clean ? FixedAnswer(answer: LocalAnswer(text: "ok", finishReason: "stop")) : nil)
-        }
-        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
-        app.attach(downloader, models: models)
-        app.perform(.prepare)
-        await waitUntil(seconds: 10) { downloader.state.phase == .ready && LocalEngines.readiness.asr == .ready && LocalEngines.installHeld == .hot }
-        #expect(LocalEngines.installHeld == .hot && LocalEngines.readiness.cleanupWanted)
-        app.settings.speech.localCleanup = false
-        await waitUntil(seconds: 2) { !LocalEngines.readiness.cleanupWanted }
-
-        device.lock.withLock { device.now = nil }
-        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
-        await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
-        #expect(LocalEngines.readiness.cleanup == .ready && LocalEngines.installHeld == nil)
-        #expect(!LocalEngines.readiness.cleanupWanted, "the choice made while held")
+        #expect(downloader.state.phase == .ready && LocalEngines.readiness.asr == .ready)
+        #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts) == nil, "\(now)")
         downloader.invalidate()
     }
 

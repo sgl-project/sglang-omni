@@ -155,12 +155,7 @@ struct LocalSetup: Equatable {
             out.lines.append(L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
         }
         if downloaded, cleanup, r.asr == .ready, r.cleanup == .notInstalled {
-            let why = switch r.installHeld {
-            case .lowPower?: L("The 4B cleanup installs once Low Power Mode is off.")
-            case .hot?: L("The 4B cleanup installs once the iPhone cools down.")
-            case nil: L("The 4B cleanup has not started installing.")
-            }
-            out.lines.append(why)
+            out.lines.append(L("The 4B cleanup has not started installing."))
             failed = true
         }
         if failed { out.actions.append(.retryModels) }

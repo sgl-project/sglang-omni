@@ -142,7 +142,7 @@ public struct LocalOutcome: Codable, Equatable, Sendable {
 public enum CleanupSkip: Codable, Equatable, Sendable {
     /// The 4B was not loaded: recognition only.
     case notLoaded
-    /// The 4B is not installed yet: its auto-install waits out Low Power Mode or the heat.
+    /// Builds before 12-20 held the 4B's install for Low Power Mode or heat; kept so their history still decodes.
     case held(LocalEngines.Strain)
     /// A release rule refused the clean-up; the recognised wording was kept.
     case refused(Guard)

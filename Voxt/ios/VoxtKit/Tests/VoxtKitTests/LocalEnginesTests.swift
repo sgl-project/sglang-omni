@@ -1166,10 +1166,9 @@ struct FixedAnswer: LocalLanguageModel {
 }
 
 extension LocalEnginesTests {
-    /// H4: each way a local result falls short of the full clean-up gets its reason: the 4B not loaded (or its install
-    /// held back by Low Power Mode or heat), a guard that refused the answer, an answer cut at its limit, a failure.
+    /// H4: each way a local result falls short of the full clean-up gets its reason: the 4B not loaded, a guard that refused the answer, an answer cut at its limit, a failure.
     @Test func aLocalResultSaysWhyItIsNotTheFullCleanup() async throws {
-        defer { LocalEngines.factory = nil; LocalEngines.installHeld = nil }
+        defer { LocalEngines.factory = nil }
         func skip(_ cleanup: LocalLanguageModel?, cleanupOn: Bool = true, degraded: Bool = false, noModel: Bool = false) async throws -> CleanupSkip? {
             LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: cleanup)
             let core = RoutingCore()
@@ -1188,10 +1187,6 @@ extension LocalEnginesTests {
         #expect(try await skip(nil, degraded: true) == .notLoaded)
         #expect(try await skip(nil, noModel: true) == nil, "the core needed no model: nothing was lost")
         #expect(try await skip(nil, cleanupOn: false, degraded: true) == nil, "cleanup off is the user's choice")
-        LocalEngines.installHeld = .lowPower
-        #expect(try await skip(nil, degraded: true) == .held(.lowPower))
-        LocalEngines.installHeld = .hot
-        #expect(try await skip(nil, degraded: true) == .held(.hot))
     }
 
     /// H4: every reason Dictation.insertText gives falls in a guard family (the reason strings are pinned here).
@@ -1318,41 +1313,5 @@ extension LocalEnginesTests {
             #expect(ContinuousClock.now - t0 < .seconds(5), "\(state) \(wasReady) \(chosen)")
             #expect(out.local?.skip == (chosen ? .notLoaded : nil))
         }
-    }
-}
-
-extension LocalEnginesTests {
-    /// H4: the strain passes between the loader's read and the hold (the observer never fires): the hold looks again
-    /// and the install starts once, also when a notification follows. A hold whose user then chose a remote engine
-    /// starts nothing when the strain passes.
-    @Test func aStrainThatPassesWhileTheHoldIsSetStillInstalls() async throws {
-        final class Device: @unchecked Sendable { let lock = NSLock(); var reads = 0; var installs = 0; var hotReads = 1 }
-        let device = Device(), real = LocalEngines.deviceStrain
-        LocalEngines.deviceStrain = { device.lock.withLock { device.reads += 1; return device.reads <= device.hotReads ? .hot : nil } }
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
-        LocalEngines.prepare = { s in  // the loader's 4B install: held under strain, else started
-            LocalEngines.installHeld = nil
-            if let strain = LocalEngines.strain() { LocalEngines.holdInstall(strain, for: s); return false }
-            device.lock.withLock { device.installs += 1 }
-            return false
-        }
-        defer { LocalEngines.deviceStrain = real; LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
-        func installs() -> Int { device.lock.withLock { device.installs } }
-        LocalEngines.preload(settings(.local).speech, busy: true)
-        for _ in 0..<100 where installs() == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
-        #expect(installs() == 1, "the strain had passed: the install starts with no notification")
-        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
-        try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(installs() == 1, "once")
-
-        device.lock.withLock { device.reads = 0; device.hotReads = .max }  // hot until it passes below
-        LocalEngines.preload(settings(.local).speech, busy: true)
-        try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(installs() == 1 && LocalEngines.installHeld == .hot)
-        LocalEngines.preload(settings(.remote).speech)  // the user chose a remote engine
-        device.lock.withLock { device.hotReads = 0 }
-        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
-        try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(installs() == 1, "a remote engine chosen since: no install")
     }
 }

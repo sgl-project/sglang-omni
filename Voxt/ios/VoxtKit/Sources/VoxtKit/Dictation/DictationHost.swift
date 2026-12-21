@@ -595,7 +595,6 @@ public final class DictationHost: ObservableObject {
         // a "failed" with no reason left the 12-20 relaunch's 4B failure undecidable
         fields["asr_why"] = readiness.asr.reason
         fields["cleanup_why"] = readiness.cleanup.reason
-        fields["held"] = readiness.installHeld?.rawValue  // a 4B install waiting for heat or Low Power Mode to pass
         appearSettled(readiness, ended: false)
         fields["since_appear_ms"] = restoreAskedAt.map { Int((ProcessInfo.processInfo.systemUptime - $0) * 1000) }
         #if os(iOS)

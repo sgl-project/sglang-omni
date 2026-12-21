@@ -235,7 +235,6 @@ public enum LocalInstall {
             $0.cleanup = onDisk(disk, cleanParts)
         }
         LocalEngines.prepare = { s in
-            LocalEngines.installHeld = nil
             let notReady = missing(folder), source: URL, need: [String], from: String
             /// Whether `source` brings part `p`: its manifest lists it and the part is there (an installed part's files have moved out).
             func brings(_ source: URL, _ m: [String: (Int, String)]?, _ p: String) -> Bool {
@@ -255,11 +254,6 @@ public enum LocalInstall {
                 (source, need) = (downloaded, whole ? ready : [])
             } else { return false }
             guard !need.isEmpty else { return false }
-            // H4: only the 4B waits for the strain to pass; without the ASR nothing works, so its install goes ahead
-            if !need.contains(asr), let strain = LocalEngines.strain() {
-                if preparer.progress == nil { LocalEngines.holdInstall(strain, for: s); CoreMLDecoder.trace?("import held: \(strain.rawValue)") }
-                return false
-            }
             let asrNeeded = need.contains(asr), cleanupNeeded = need.contains(where: cleanParts.contains)
             preparer.start({ progress in
                 // installing from the start: hashing the first file takes seconds, and the card reads notInstalled as stalled
