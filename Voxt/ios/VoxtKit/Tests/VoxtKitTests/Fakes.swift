@@ -246,6 +246,15 @@ func waitUntil(seconds: Double, _ done: () -> Bool) async {
     }
 }
 
+/// A keyboard for tests. Every press waits for the app's listening until its deadline; 30 s here, so parallel tests that
+/// hold the main actor for seconds do not run out the app's copy of it. Tests about the deadline set their own.
+@MainActor
+func testKeyboard(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void) -> KeyboardModel {
+    let keyboard = KeyboardModel(channel: channel, input: input, openApp: openApp)
+    keyboard.handshakeTimeout = 30
+    return keyboard
+}
+
 /// Waits up to seconds for done(), then requires it: a step that never comes fails the test instead of hanging it.
 @MainActor
 func require(within seconds: Double = 10, _ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {

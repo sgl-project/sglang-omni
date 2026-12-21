@@ -80,14 +80,14 @@ import Testing
         let names = { try FileManager.default.contentsOfDirectory(atPath: k.channel.directory.path).filter { $0.hasPrefix("events-") } }
         #expect(try names().isEmpty && k.keyboard.eventStream == nil && !k.host.diagnostics)
         k.host.diagnostics = true
-        #expect(k.channel.diagnostics && KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream != nil)
+        #expect(k.channel.diagnostics && testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream != nil)
         let app = try String(contentsOf: k.channel.directory.appendingPathComponent("events-app.jsonl"), encoding: .utf8)
         #expect(app.split(separator: "\n").count == 1 && app.contains(#""e":"launch""#) && app.contains(#""uptime":"#), "\(app)")
-        let loaded = try #require(KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream)
+        let loaded = try #require(testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream)
         loaded.append("pressed", id: 1)
         k.host.diagnostics = false
         #expect(!k.channel.diagnostics && k.host.eventStream == nil)
-        #expect(KeyboardModel(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream == nil)
+        #expect(testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream == nil)
         // off deletes both files, and a keyboard that loaded while it was on writes nothing more
         loaded.append("pressed", id: 2)
         let left = try names()

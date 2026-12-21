@@ -80,7 +80,7 @@ struct KeyboardInsertionEvalTests {
         let resolvedInput = input ?? HostileHostInput()
         let initial = initialState ?? KeyboardModelTests.alive(.ready)
         try! channel.publish(initial)
-        let model = KeyboardModel(channel: channel, input: resolvedInput, openApp: { _ in })
+        let model = testKeyboard(channel: channel, input: resolvedInput, openApp: { _ in })
         model.insertionVerifyDelay = .milliseconds(40)
         return (model, channel, resolvedInput)
     }
@@ -191,7 +191,7 @@ struct KeyboardInsertionEvalTests {
 
         // Fresh KeyboardModel simulating iOS killing & restarting the keyboard extension process.
         let input = HostileHostInput()
-        let reloaded = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        let reloaded = testKeyboard(channel: channel, input: input, openApp: { _ in })
         #expect(input.text == "", "cold reload must not blindly auto-type into an unknown field")
         #expect(reloaded.recoveryText == "扩展重载后找回的句子")
 
@@ -200,7 +200,7 @@ struct KeyboardInsertionEvalTests {
         #expect(input.text == "扩展重载后找回的句子" && reloaded.recoveryText == nil && channel.acknowledgedResultID() == 5)
 
         // Subsequent reload sees resultID 5 already acknowledged -> clean slate.
-        let nextReload = KeyboardModel(channel: channel, input: HostileHostInput(), openApp: { _ in })
+        let nextReload = testKeyboard(channel: channel, input: HostileHostInput(), openApp: { _ in })
         #expect(nextReload.recoveryText == nil)
     }
 }

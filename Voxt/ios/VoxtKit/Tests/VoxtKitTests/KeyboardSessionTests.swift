@@ -71,7 +71,7 @@ import Testing
         k.host.end()
         await k.host.activate()
         let other = FakeInput()
-        let b = KeyboardModel(channel: k.channel, input: other, openApp: { _ in })
+        let b = testKeyboard(channel: k.channel, input: other, openApp: { _ in })
         k.core.answer = ProcessResult(text: "B.", latencyMillis: 1)
         b.press()
         let startB = try #require(k.channel.command())
@@ -98,7 +98,7 @@ import Testing
     @Test func aPressOnLateBeatsReachesABusyAppWithoutOpeningVoxt() async throws {
         let k = await KeyboardAndHost()
         let opened = Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         var late = try #require(k.channel.state())
         late.aliveUntil = Date().addingTimeInterval(-2)
         try k.channel.publish(late)
@@ -165,7 +165,7 @@ import Testing
         let input = FakeInput()
         input.text = "Typed by hand"
         input.caret = input.text.count
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: channel, input: input, openApp: { opened.urls.append($0) })
         keyboard.eventStream = EventStream(url: url)
         keyboard.handshakeTimeout = 0
         keyboard.press()

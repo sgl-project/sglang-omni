@@ -36,10 +36,7 @@ struct KeyboardAndHost {
                              describe: { "problem: \($0)" })
         host.beat = .seconds(3600)  // the tests read and write the state themselves
         await host.activate()
-        keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
-        // Every press waits for the app's listening until its deadline: 30 s, so a machine that stalls the test process
-        // for a few seconds does not run the app's copy of it out (the deadline tests set their own).
-        keyboard.handshakeTimeout = 30
+        keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
     }
 
     /// Press, the finger lifts, the tap that finishes; the app takes each command at once. The keyboard has not read
@@ -155,7 +152,7 @@ struct KeyboardAndHost {
     @Test func aRebuiltKeyboardTypesItsOwnAnswerOnce() async {
         let k = await KeyboardAndHost()
         await k.record("Earlier.")
-        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
         rebuilt.refresh()
         await k.session.settled()
         rebuilt.refresh()
@@ -170,7 +167,7 @@ struct KeyboardAndHost {
         let k = await KeyboardAndHost()
         await k.record("Landed.")
         await k.session.settled()
-        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
         rebuilt.refresh()
         rebuilt.refresh()
         #expect(k.input.typed == ["Landed."] && rebuilt.recoveryText == nil)
@@ -182,7 +179,7 @@ struct KeyboardAndHost {
         let k = await KeyboardAndHost()
         await k.record("Earlier.")
         try FileManager.default.removeItem(at: k.channel.directory.appendingPathComponent("requests"))
-        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
         rebuilt.refresh()
         await k.session.settled()
         rebuilt.refresh()
@@ -214,7 +211,7 @@ struct KeyboardAndHost {
         #expect(k.input.typed == ["Typed."] && k.channel.acknowledgedResultID() == 0)
         k.host.handleCommand()
         k.keyboard.refresh()
-        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
         rebuilt.refresh()
         #expect(k.input.typed == ["Typed."] && rebuilt.recoveryText == "Typed.")
         try FileManager.default.removeItem(at: ack)
@@ -269,7 +266,7 @@ struct KeyboardAndHost {
         let k = await KeyboardAndHost()
         k.core.answer = ProcessResult(text: "Cut.", latencyMillis: 1)
         let opened = KeyboardModelTests.Setup.Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         keyboard.press()
         k.host.handleCommand()
         await waitUntil(seconds: 10) { k.session.state == .recording }
@@ -410,7 +407,7 @@ extension LocalEnginesTests {
     @Test func aLostMicrophoneIsRetriedFromTheKeyboardAndTypesOnce() async {
         let k = await KeyboardAndHost()
         let opened = Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         k.recorder.loseMicrophone(RecorderError.noInput)
         await waitUntil { k.channel.state()?.phase == .failed }
         keyboard.refresh()
@@ -433,7 +430,7 @@ extension LocalEnginesTests {
     @Test func theFirstDictationAfterACallRecordsWithoutOpeningVoxt() async {
         let k = await KeyboardAndHost()
         let opened = Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         let call = NSError(domain: NSOSStatusErrorDomain, code: 561_017_449)
         k.recorder.loseMicrophone(call)
         await waitUntil { k.channel.state()?.phase == .failed }
@@ -478,7 +475,7 @@ extension LocalEnginesTests {
     @Test func aRetryThatNeedsVoxtOnScreenOffersToOpenIt() async {
         let k = await KeyboardAndHost()
         let opened = Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         k.recorder.loseMicrophone(RecorderError.noInput)
         await waitUntil { k.channel.state()?.phase == .failed }
         k.recorder.holdError = RecorderError.noInput  // reopening in the background fails too

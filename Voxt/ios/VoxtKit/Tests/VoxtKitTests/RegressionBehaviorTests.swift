@@ -308,7 +308,7 @@ import Testing
         defer { host.end() }
 
         let input = FakeTextInput()
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
         keyboard.disappearGrace = .milliseconds(50)
         keyboard.appear()
         keyboard.press()

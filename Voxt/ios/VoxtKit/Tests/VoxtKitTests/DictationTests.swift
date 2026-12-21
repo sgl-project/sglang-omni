@@ -165,7 +165,7 @@ import Testing
         await s.host.activate()
         defer { s.host.end() }
         let input = FakeInput()
-        let keyboard = KeyboardModel(channel: s.channel, input: input, openApp: { _ in })
+        let keyboard = testKeyboard(channel: s.channel, input: input, openApp: { _ in })
         s.harness.core.error = CoreError(code: CoreError.untranslated, message: "unchanged")
         try await s.dictate(1, .translate)
         let take = try #require(takes.takes().first)
@@ -192,14 +192,14 @@ import Testing
         let s = Setup(takes: TakeStore(directory: scratchDirectory()))
         await s.host.activate()
         defer { s.host.end() }
-        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        let keyboard = testKeyboard(channel: s.channel, input: FakeInput(), openApp: { _ in })
         s.harness.core.error = CoreError(code: CoreError.untranslated, message: "unchanged")
         try await s.dictate(1, .translate)
         keyboard.refresh()
         s.harness.core.error = nil
         keyboard.retry()
         let other = FakeInput()
-        let rebuilt = KeyboardModel(channel: s.channel, input: other, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: s.channel, input: other, openApp: { _ in })
         s.host.handleCommand()
         await waitUntil { s.state.phase == .done }
         rebuilt.refresh()
@@ -211,7 +211,7 @@ import Testing
         let s = Setup(takes: takes)
         await s.host.activate()
         defer { s.host.end() }
-        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        let keyboard = testKeyboard(channel: s.channel, input: FakeInput(), openApp: { _ in })
         keyboard.press()
         s.host.handleCommand()
         await waitUntil(seconds: 10) { s.session.state == .recording }
@@ -226,7 +226,7 @@ import Testing
         #expect(s.state.phase == .ready && s.state.take == take.id)
         keyboard.refresh()
         #expect(keyboard.saved == take.id)
-        let other = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        let other = testKeyboard(channel: s.channel, input: FakeInput(), openApp: { _ in })
         #expect(other.saved == nil, "only the keyboard that cancelled shows the notice")
         keyboard.keptNotice = 0
         keyboard.refresh()
@@ -249,7 +249,7 @@ import Testing
         await s.host.activate()
         defer { s.host.end() }
         try await s.dictate(1, .transcribe)
-        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        let keyboard = testKeyboard(channel: s.channel, input: FakeInput(), openApp: { _ in })
         #expect(s.session.state == .failed(.noSpeech) && s.session.kept == nil && s.state.take == nil)
         #expect(keyboard.status == .failed("problem: noSpeech") && keyboard.saved == nil)
     }
@@ -565,7 +565,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let s = Setup(takes: TakeStore(directory: dir))
         s.host.eventStream = EventStream(url: dir.appendingPathComponent("app.jsonl"))
-        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        let keyboard = testKeyboard(channel: s.channel, input: FakeInput(), openApp: { _ in })
         keyboard.eventStream = EventStream(url: dir.appendingPathComponent("keyboard.jsonl"))
         await s.host.activate()
         defer { s.host.end() }
@@ -780,7 +780,7 @@ final class FakeInput: TextInput {
                 try! channel?.publish(state)
             }
             let opened = self.opened
-            model = KeyboardModel(channel: channel, input: input, openApp: { opened.urls.append($0) })
+            model = testKeyboard(channel: channel, input: input, openApp: { opened.urls.append($0) })
         }
 
         func publish(_ state: DictationState) {

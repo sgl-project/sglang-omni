@@ -233,7 +233,7 @@ struct StreamingAndScenarioTests {
         defer { host.end() }
 
         let input = FakePartialTextInput()
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
         keyboard.appear()
         keyboard.press()
         host.handleCommand()
@@ -282,7 +282,7 @@ struct StreamingAndScenarioTests {
         defer { host.end() }
 
         let input = FakePartialTextInput()
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
         keyboard.appear()
         keyboard.press()
         host.handleCommand()

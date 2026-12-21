@@ -38,7 +38,7 @@ import Testing
     func deliver(_ result: String, into host: Host, id: Int) async -> KeyboardModel {
         let channel = testChannel()
         try! channel.publish(KeyboardModelTests.alive(.ready))
-        let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
+        let model = testKeyboard(channel: channel, input: host, openApp: { _ in })
         model.insertionVerifyDelay = .milliseconds(40)
         model.appear()
         try! channel.publish(KeyboardModelTests.alive(.done, resultID: id, result: result, command: 1).named(model.ask(channel)))
@@ -70,7 +70,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url) }
         let channel = testChannel(), host = Host()
         try channel.publish(KeyboardModelTests.alive(.ready))
-        let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
+        let model = testKeyboard(channel: channel, input: host, openApp: { _ in })
         let asked = model.ask(channel)  // its press and release lines are not insert events
         model.eventStream = EventStream(url: url)
         model.insertionVerifyDelay = .milliseconds(40)
@@ -174,7 +174,7 @@ import Testing
         let channel = DictationChannel(directory: dir, name: "dev.voxt.tests.\(UUID().uuidString)")
         try channel.publish(KeyboardModelTests.alive(.ready))
         let host = Host()
-        let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
+        let model = testKeyboard(channel: channel, input: host, openApp: { _ in })
         model.appear()
         try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1).named(model.ask(channel)))
         model.refresh()
@@ -184,7 +184,7 @@ import Testing
 
         let reloaded = Host()
         reloaded.text = Self.answer
-        let again = KeyboardModel(channel: channel, input: reloaded, openApp: { _ in })
+        let again = testKeyboard(channel: channel, input: reloaded, openApp: { _ in })
         again.appear()
         again.refresh()
         await eventually { again.recoveryText != nil }
@@ -197,7 +197,7 @@ import Testing
         let channel = testChannel()
         try channel.publish(KeyboardModelTests.alive(.ready))
         let host = Host()
-        let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
+        let model = testKeyboard(channel: channel, input: host, openApp: { _ in })
         model.appear()
         let second = "另一句话，第二次录音。"
         try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1).named(model.ask(channel)))
@@ -217,7 +217,7 @@ import Testing
         let channel = testChannel()
         try channel.publish(KeyboardModelTests.alive(.ready))
         let host = Host()
-        let model = KeyboardModel(channel: channel, input: host, openApp: { _ in })
+        let model = testKeyboard(channel: channel, input: host, openApp: { _ in })
         model.appear()
         let asked = model.ask(channel)
         try channel.publish(KeyboardModelTests.alive(.done, resultID: 2, result: Self.answer, command: 1).named(asked))

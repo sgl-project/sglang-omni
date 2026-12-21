@@ -32,7 +32,7 @@ import Testing
         #expect(s.input.typed.isEmpty && s.model.recoveryText == "Left by the older app.")
 
         s.input.id = UUID()  // another field
-        let rebuilt = KeyboardModel(channel: s.channel, input: s.input, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: s.channel, input: s.input, openApp: { _ in })
         rebuilt.refresh()
         rebuilt.refresh()
         #expect(s.input.typed.isEmpty && rebuilt.recoveryText == nil, "acknowledged: not offered twice")
@@ -62,7 +62,7 @@ import Testing
         s.model.cancel()
         let answer = KeyboardModelTests.alive(.done, resultID: 1, result: "Cancelled.").named(DictationCommand(id: 3, action: .stop, request: request))
         s.publish(answer)
-        let rebuilt = KeyboardModel(channel: s.channel, input: s.input, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: s.channel, input: s.input, openApp: { _ in })
         rebuilt.refresh()
         #expect(s.input.typed.isEmpty)
     }

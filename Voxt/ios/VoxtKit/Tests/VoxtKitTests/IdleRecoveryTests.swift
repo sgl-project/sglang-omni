@@ -203,7 +203,7 @@ import Testing
         let k = await idle()
         defer { k.host.end() }
         let opened = Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         keyboard.eventStream = EventStream(url: url)
         keyboard.refresh()
         #expect(keyboard.status == .ready)
@@ -240,7 +240,7 @@ import Testing
         let k = await idle()
         defer { k.host.end() }
         let opened = Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         keyboard.eventStream = EventStream(url: url)
         keyboard.handshakeTimeout = 0
         keyboard.press()
@@ -364,7 +364,7 @@ import Testing
         defer { k.host.end() }
         k.keyboard.press()
         let request = try #require(k.channel.command()?.request)
-        let rebuilt = KeyboardModel(channel: k.channel, input: k.input, openApp: { _ in })
+        let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
         #expect(k.channel.command()?.action == .cancel && k.channel.command()?.request == request)
         k.host.handleCommand()
         try await Task.sleep(for: .milliseconds(20))
@@ -377,7 +377,7 @@ import Testing
     @Test func aRefusedMicrophoneShowsOpenVoxtWithoutSwitching() async throws {
         let k = await idle()
         let opened = Opened()
-        let keyboard = KeyboardModel(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
+        let keyboard = testKeyboard(channel: k.channel, input: k.input, openApp: { opened.urls.append($0) })
         k.recorder.holdError = RecorderError.noInput
         keyboard.press()
         k.host.handleCommand()
