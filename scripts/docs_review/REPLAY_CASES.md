@@ -575,6 +575,27 @@ otherwise the first one, and the others are dropped. `views.json` lists
 findings of different sources on overlapping lines as
 `duplicate_candidates` for a person; they merge nothing.
 
+### Audit labels
+
+`audit_only` needs labels of the audit's own rules, kept apart from the
+technical labels in `audit_labels.json` (schema `audit-labels/1`): the
+declared sample, how it was drawn, and for each sampled case and rule
+(`CONTRIBUTOR_CHECKLIST`, `PERFORMANCE_EVIDENCE`) whether the rule should
+fire, should not, did not apply, or is pending, under which rule version,
+decided by whom. A case scores per rule: the audit fired on it or did not.
+A rule that did not apply is left out of the denominators and listed when
+the audit fired anyway. Until every sampled case and rule has a final label
+that names who decided it, every `audit_only` metric is `not_computable`;
+`--allow-partial-audit` computes the final ones and marks the result
+partial. A sample drawn to cover edge cases is not the audit's overall
+rate, and the output repeats how it was drawn.
+
+Whether a rule version applies to a case follows the revision, not the
+date the pull request was opened: it applies when the commit that
+introduced it is in the merge base, does not apply when it is in neither
+the merge base nor the head and the review cutoff precedes it, and is
+transitional otherwise.
+
 ### Evidence and label sources
 
 `provenance.py` records both. An evidence reference names its kind, what

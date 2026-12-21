@@ -39,6 +39,7 @@ from scripts.docs_review.adjudicate import (
     write_rows,
 )
 from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST
+from scripts.docs_review.audit_labels import load_audit_labels
 from scripts.docs_review.evaluate import (
     EvaluationSample,
     EvaluationThresholds,
@@ -219,6 +220,17 @@ def run_command(argv: list[str] | None) -> int:
     )
     add_scoring_argument(views_parser)
     views_parser.add_argument("--allow-unverified-inputs", action="store_true")
+    views_parser.add_argument(
+        "--audit-labels",
+        type=Path,
+        help="audit_labels.json; audit_only metrics are computed only when every "
+        "sampled case and rule has a final label.",
+    )
+    views_parser.add_argument(
+        "--allow-partial-audit",
+        action="store_true",
+        help="Compute audit_only on the final labels only, marked partial.",
+    )
     views_parser.add_argument(
         "--match-decisions", type=Path, action="append", default=[]
     )
@@ -727,6 +739,12 @@ def run_views_command(parsed: argparse.Namespace) -> int:
         duplicate_groups=load_duplicate_groups(parsed.duplicates),
         allow_unverified_inputs=parsed.allow_unverified_inputs,
         dataset=dataset_version(parsed.cases, cases),
+        audit_labels=(
+            load_audit_labels(parsed.audit_labels)
+            if parsed.audit_labels is not None
+            else None
+        ),
+        allow_partial_audit=parsed.allow_partial_audit,
     )
     parsed.output_directory.mkdir(parents=True, exist_ok=True)
     (parsed.output_directory / "views.json").write_text(

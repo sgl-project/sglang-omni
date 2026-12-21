@@ -1,0 +1,284 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Audit labels and rule applicability; synthetic data only."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from scripts.docs_review.audit_labels import (
+    AuditLabel,
+    AuditLabelSet,
+    PolicyRule,
+    blank_audit_labels,
+    load_audit_labels,
+    rule_applicability,
+    score_audit,
+)
+from scripts.docs_review.matching import LINES_V1
+from scripts.docs_review.replay import ReplayCase
+from scripts.docs_review.views import score_views
+from tests.unit_test.scripts.test_docs_review_provenance import PERSON
+from tests.unit_test.scripts.test_docs_review_views import (
+    HEAD,
+    THRESHOLDS,
+    audit_cc,
+    audit_pe,
+    figure,
+    make_case,
+    make_report,
+    model,
+    write_run,
+)
+
+
+def label(
+    sample_id: str,
+    rule_id: str,
+    expectation: str,
+    status: str = "final",
+    head: str = HEAD,
+) -> AuditLabel:
+    return AuditLabel(
+        sample_id=sample_id,
+        head_commit_sha=head,
+        rule_id=rule_id,  # type: ignore[arg-type]
+        expectation=expectation,  # type: ignore[arg-type]
+        policy_version="R1",
+        status=status,  # type: ignore[arg-type]
+        sources=[PERSON] if status == "final" else [],
+    )
+
+
+def label_set(labels: list[AuditLabel], sample: list[str]) -> AuditLabelSet:
+    return AuditLabelSet(
+        sampling="synthetic: every outcome once",
+        sample=[(s, HEAD) for s in sample],
+        labels=labels,
+    )
+
+
+CC, PE = "CONTRIBUTOR_CHECKLIST", "PERFORMANCE_EVIDENCE"
+
+
+def test_the_audit_scores_per_case_and_rule_and_leaves_out_rules_that_did_not_apply() -> (
+    None
+):
+    labels = label_set(
+        [
+            label("right", PE, "should_trigger"),
+            label("wrong", PE, "should_not_trigger"),
+            label("missed", PE, "should_trigger"),
+            label("quiet", PE, "should_not_trigger"),
+            label("old", PE, "not_applicable"),
+        ],
+        ["right", "wrong", "missed", "quiet", "old"],
+    )
+    fired = {
+        ("right", HEAD): {PE},
+        ("wrong", HEAD): {PE},
+        ("missed", HEAD): set(),
+        ("quiet", HEAD): set(),
+        ("old", HEAD): {PE},
+    }
+
+    score = score_audit(labels, fired, rule_id="PERFORMANCE_EVIDENCE")
+
+    assert (
+        score.true_positive_count,
+        score.false_positive_count,
+        score.false_negative_count,
+        score.true_negative_count,
+    ) == (1, 1, 1, 1)
+    assert score.precision.value == 0.5 and score.recall.value == 0.5
+    assert score.not_applicable_count == 1
+    assert score.fired_where_not_applicable == ["old PERFORMANCE_EVIDENCE"]
+    assert score.complete_coverage
+
+
+def test_a_label_that_is_not_final_blocks_every_metric_unless_partial_is_asked() -> (
+    None
+):
+    labels = label_set(
+        [
+            label("a", PE, "should_trigger"),
+            label("b", PE, "should_not_trigger", "proposed"),
+        ],
+        ["a", "b"],
+    )
+    fired = {("a", HEAD): {PE}, ("b", HEAD): {PE}}
+
+    blocked = score_audit(labels, fired, rule_id="PERFORMANCE_EVIDENCE")
+    partial = score_audit(
+        labels, fired, rule_id="PERFORMANCE_EVIDENCE", allow_partial=True
+    )
+
+    assert blocked.precision.value == "not_computable"
+    assert "1 of 2" in blocked.precision.reason
+    assert blocked.true_positive_count is None
+    assert blocked.missing_labels == ["b PERFORMANCE_EVIDENCE"]
+    assert partial.partial and partial.precision.value == 1.0
+
+
+def test_a_sampled_case_without_a_complete_review_is_missing_not_clean() -> None:
+    labels = label_set([label("a", PE, "should_not_trigger")], ["a"])
+
+    score = score_audit(labels, {}, rule_id="PERFORMANCE_EVIDENCE")
+
+    assert score.precision.value == "not_computable"
+    assert score.missing_labels == ["a: no complete review in the run"]
+
+
+def test_a_final_label_needs_a_person_and_a_label_needs_to_be_sampled(
+    tmp_path: Path,
+) -> None:
+    unsigned = label("a", PE, "should_trigger").model_copy(update={"sources": []})
+    path = tmp_path / "labels.json"
+    path.write_text(label_set([unsigned], ["a"]).model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="without a final source"):
+        load_audit_labels(path)
+
+    path.write_text(
+        label_set([label("b", PE, "should_trigger")], ["a"]).model_dump_json(),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="not in the sample"):
+        load_audit_labels(path)
+
+
+def test_a_blank_label_set_is_pending_for_every_case_and_rule() -> None:
+    blank = blank_audit_labels([make_case("a"), make_case("b")], "pilot", "R2")
+
+    assert len(blank.labels) == 4
+    assert {l.expectation for l in blank.labels} == {"pending"}
+    assert {l.status for l in blank.labels} == {"proposed"}
+
+
+def test_audit_only_becomes_computable_with_final_labels(tmp_path: Path) -> None:
+    fired_case, quiet_case = make_case("fired"), make_case("quiet")
+    run = write_run(
+        tmp_path / "run",
+        [
+            (
+                fired_case,
+                make_report([audit_cc(), audit_pe(), model("OTHER", 9, "x y z w")]),
+            ),
+            (quiet_case, make_report([])),
+        ],
+    )
+    labels = label_set(
+        [
+            label("fired", CC, "should_trigger"),
+            label("fired", PE, "should_not_trigger"),
+            label("quiet", CC, "should_trigger"),
+            label("quiet", PE, "not_applicable"),
+        ],
+        ["fired", "quiet"],
+    )
+
+    with_labels = figure(
+        score_views(
+            [fired_case, quiet_case], run, THRESHOLDS, LINES_V1, audit_labels=labels
+        ).figures,
+        "audit_only",
+        "held_out",
+    )
+    without = figure(
+        score_views([fired_case, quiet_case], run, THRESHOLDS, LINES_V1).figures,
+        "audit_only",
+        "held_out",
+    )
+
+    # CC fired once rightly and was missed once; PE fired where it should not.
+    assert (
+        with_labels.true_positive_count,
+        with_labels.false_positive_count,
+        with_labels.false_negative_count,
+    ) == (1, 1, 1)
+    assert with_labels.audit_detail is not None
+    assert with_labels.audit_detail["not_applicable_count"] == 1
+    assert any("sampled as" in w for w in with_labels.warnings)
+    assert without.precision.value == "not_computable"
+
+
+def git(repository: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repository), *arguments],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def commit(repository: Path, name: str, when: datetime) -> str:
+    (repository / name).write_text(name, encoding="utf-8")
+    git(repository, "add", name)
+    stamp = when.isoformat()
+    subprocess.run(
+        ["git", "-C", str(repository), "commit", "-q", "-m", name],
+        check=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_DATE": stamp,
+            "GIT_COMMITTER_DATE": stamp,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com",
+        },
+    )
+    return git(repository, "rev-parse", "HEAD")
+
+
+def test_applicability_follows_the_revision_not_the_creation_date(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    git(repository, "init", "-q", "-b", "main")
+    t0 = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    old_base = commit(repository, "base.md", t0)
+    rule_commit = commit(repository, "rule.md", t0 + timedelta(days=5))
+    rule = PolicyRule(
+        name="R1", commit_sha=rule_commit, introduced_at=t0 + timedelta(days=5)
+    )
+    git(repository, "checkout", "-q", "-b", "early", old_base)
+    early_head = commit(repository, "early.md", t0 + timedelta(days=1))
+    git(repository, "checkout", "-q", "-b", "late", rule_commit)
+    late_head = commit(repository, "late.md", t0 + timedelta(days=6))
+
+    def case(base: str, head: str, cutoff: datetime) -> ReplayCase:
+        return ReplayCase(
+            sample_id="c",
+            pull_request_number=1,
+            base_commit_sha=base,
+            head_commit_sha=head,
+            review_cutoff_time=cutoff,
+        )
+
+    assert (
+        rule_applicability(
+            case(old_base, early_head, t0 + timedelta(days=2)), rule, repository
+        )
+        == "does_not_apply"
+    )
+    # Reviewed after the rule existed, on a revision that predates it.
+    assert (
+        rule_applicability(
+            case(old_base, early_head, t0 + timedelta(days=7)), rule, repository
+        )
+        == "transitional"
+    )
+    assert (
+        rule_applicability(
+            case(rule_commit, late_head, t0 + timedelta(days=7)), rule, repository
+        )
+        == "applies"
+    )
+
+
+# Provenance

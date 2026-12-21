@@ -30,6 +30,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from scripts.docs_review.audit_labels import AuditLabelSet, AuditMetric, score_audit
 from scripts.docs_review.evaluate import (
     EvaluationReport,
     EvaluationThresholds,
@@ -102,6 +103,8 @@ class ViewFigures(BaseModel):
     merged_duplicate_count: int
     finding_count_by_source: dict[str, int]
     warnings: list[str] = Field(default_factory=list)
+    # audit_only with audit labels: the sampling, coverage and per-rule detail.
+    audit_detail: dict[str, object] | None = None
 
 
 @dataclass(kw_only=True)
@@ -117,6 +120,8 @@ class ViewCase:
     unknown: list[str] = field(default_factory=list)
     merged: dict[str, str] = field(default_factory=dict)
     by_source: dict[str, int] = field(default_factory=dict)
+    head_commit_sha: str = ""
+    fired_rules: set[str] = field(default_factory=set)
 
 
 def metric(numerator: float, denominator: float, what: str) -> Metric:
@@ -212,6 +217,7 @@ def score_view_case(
         split=case.split,
         complete=report.execution == "complete",
         result=None,
+        head_commit_sha=case.head_commit_sha,
     )
     kept: list[Finding] = []
     for finding, record in zip(report.findings, sources):
@@ -225,6 +231,7 @@ def score_view_case(
             pass
         if place == "scored":
             kept.append(finding)
+            view_case.fired_rules.add(finding.rule_id)
         elif place == "out_of_scope":
             view_case.out_of_scope.append(record.finding_id)
         elif place == "pending_scope":
@@ -255,11 +262,17 @@ def score_view_case(
     return view_case
 
 
+def as_metric(value: AuditMetric) -> Metric:
+    return Metric(value=value.value, reason=value.reason)
+
+
 def figures_of(
     view: ViewName,
     split: Split | Literal["total"],
     cases: list[ViewCase],
     thresholds: EvaluationThresholds,
+    audit_labels: AuditLabelSet | None = None,
+    allow_partial_audit: bool = False,
 ) -> ViewFigures:
     complete = [c for c in cases if c.complete and c.result is not None]
     by_source: dict[str, int] = {}
@@ -299,7 +312,47 @@ def figures_of(
         merged_duplicate_count=sum(len(c.merged) for c in cases),
         finding_count_by_source=by_source,
     )
-    if view == "audit_only":
+    if view == "audit_only" and audit_labels is not None:
+        in_split = {(c.sample_id, c.head_commit_sha) for c in cases}
+        restricted = audit_labels.model_copy(
+            update={"sample": [key for key in audit_labels.sample if key in in_split]}
+        )
+        fired = {
+            (c.sample_id, c.head_commit_sha): c.fired_rules for c in cases if c.complete
+        }
+        score = score_audit(restricted, fired, allow_partial=allow_partial_audit)
+        if score.partial:
+            warnings.append(
+                f"audit metrics cover {score.final_label_count} of "
+                f"{score.expected_label_count} sampled case-rule labels"
+            )
+        else:
+            pass
+        warnings.append(f"audit labels sampled as: {score.sampling}")
+        return ViewFigures(
+            **common,
+            true_positive_count=score.true_positive_count,
+            false_positive_count=score.false_positive_count,
+            false_negative_count=score.false_negative_count,
+            precision=as_metric(score.precision),
+            recall=as_metric(score.recall),
+            f1=as_metric(score.f1),
+            false_positives_per_case=Metric(
+                value="not_computable",
+                reason="audit labels are scored per sampled case and rule",
+            ),
+            warnings=warnings,
+            audit_detail={
+                "sampled_case_count": score.sampled_case_count,
+                "final_label_count": score.final_label_count,
+                "expected_label_count": score.expected_label_count,
+                "true_negative_count": score.true_negative_count,
+                "not_applicable_count": score.not_applicable_count,
+                "fired_where_not_applicable": score.fired_where_not_applicable,
+                "missing_labels": score.missing_labels,
+            },
+        )
+    elif view == "audit_only":
         missing = Metric(
             value="not_computable",
             reason="no labels of the audit's rules: the technical labels do not judge pull request process",
@@ -414,6 +467,8 @@ def score_views(
     allow_unverified_inputs: bool = False,
     dataset: dict[str, object] | None = None,
     require_rule: bool | None = None,
+    audit_labels: AuditLabelSet | None = None,
+    allow_partial_audit: bool = False,
 ) -> ViewsResult:
     """Every view of a saved run, on the same cases and the same reports.
 
@@ -534,9 +589,20 @@ def score_views(
                     split,
                     [c for c in per_view[view] if c.split == split],
                     thresholds,
+                    audit_labels,
+                    allow_partial_audit,
                 )
             )
-        figures.append(figures_of(view, "total", per_view[view], thresholds))
+        figures.append(
+            figures_of(
+                view,
+                "total",
+                per_view[view],
+                thresholds,
+                audit_labels,
+                allow_partial_audit,
+            )
+        )
     check_same_denominators(figures)
     run_id = baseline.get("run_id")
     return ViewsResult(
