@@ -80,6 +80,14 @@ import Testing
         #expect(make(download(.ready), R(asr: .ready, cleanup: .installing(nil)), speech(.local))?.actions == [], "installing")
     }
 
+    /// Phone run 12-20: VoiceOver read only the card's title. The status is one element whose label has every line and
+    /// the progress (the bar itself is hidden from VoiceOver, so it is not read twice).
+    @Test func voiceOverReadsTheStatusWithItsProgress() {
+        let quarter = make(download(.downloading, done: total / 4), nil, speech(.local))
+        #expect(quarter?.spoken == [L("Downloading"), L("%@ of %@", LocalSetup.bytes(total / 4), LocalSetup.bytes(total)), L("Progress") + " 25%"].joined(separator: ", "))
+        #expect(make(download(.idle))?.spoken == make(download(.idle))?.lines.joined(separator: ", "), "no progress: the lines")
+    }
+
     /// While it downloads: the bytes, the phase, pause or resume, and the network choice.
     @Test func theDownloadShowsItsBytesAndCanPause() {
         let half = total / 2, of = L("%@ of %@", LocalSetup.bytes(half), LocalSetup.bytes(total))

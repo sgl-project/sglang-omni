@@ -17,11 +17,12 @@ struct LocalSetupCard: View {
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(setup.spoken)
                 .accessibilityIdentifier("localSetup.status")
                 if let fraction = setup.fraction {
                     ProgressView(value: fraction)
-                        .accessibilityLabel(L("Progress"))
+                        .accessibilityHidden(true)  // the status above says it
                 }
                 if setup.network {
                     Toggle(L("Use cellular data"), isOn: Binding(get: { model.download?.cellularAllowed ?? false },
@@ -40,6 +41,8 @@ struct LocalSetupCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+            // a container: without it the card's identifier covered its children's, and VoiceOver read only the title
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("localSetup")
         }
     }
@@ -66,6 +69,11 @@ struct LocalSetup: Equatable {
     /// The cellular choice is shown.
     var network = false
     var actions: [Action] = []
+
+    /// What VoiceOver reads for the status: its lines and the progress, as one element.
+    var spoken: String {
+        (lines + [fraction.map { L("Progress") + " \(Int(($0 * 100).rounded()))%" }].compactMap { $0 }).joined(separator: ", ")
+    }
 
     /// nil: nothing to show. `download` nil: this build has no download source. `installed`: every file of the catalog's
     /// version is in Models with its size (ModelCatalog.isInstalled), not only listed in its manifest.json. `started`: the user asked for the download once (ModelDownloader.wasStarted).
