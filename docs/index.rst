@@ -217,6 +217,7 @@ Community & Resources
    cookbook/companies/soul_ai_lab.md
    cookbook/companies/tencent.md
    cookbook/companies/zyphra.md
+   cookbook/companies/amphion.md
    cookbook/companies/other.md
 
 .. toctree::

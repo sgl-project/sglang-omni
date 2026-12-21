@@ -104,6 +104,7 @@ from sglang_omni.scheduling.omni_scheduler import (
     PendingDecode,
 )
 from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
+from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -286,11 +287,14 @@ def test_route_session_input_records_authoritative_ar_bypass(
         request=OmniRequest(inputs={}),
         data={"input_done": True},
     )
+    adapter = ARSessionAdapter()
+    monkeypatch.setattr(adapter, "finish_input", Mock(return_value=eos_payload))
     bridge = SimpleNamespace(
+        continuation_for_append=Mock(return_value=None),
         accept=Mock(return_value=unit),
         prepare_unit=Mock(return_value=bypass_generation),
         complete=Mock(),
-        adapter=SimpleNamespace(finish_input=Mock(return_value=eos_payload)),
+        adapter=adapter,
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.session_bridge = bridge
@@ -818,10 +822,13 @@ def test_take_deferred_request_payloads_is_event_driven() -> None:
     assert scheduler.deferred_request_payloads == {"req-deferred": payload}
     init_sync_request_build_state(scheduler)
     assert scheduler.active_request_ids() == ["req-deferred"]
+    scheduler.max_queued_requests = 1
+    assert scheduler.waiting_queue_is_full()
 
     OmniScheduler.on_stream_chunk(scheduler, "req-deferred", "chunk-1")
     assert scheduler.dirty_deferred_request_ids == {"req-deferred"}
     assert scheduler.take_deferred_request_payloads() == [payload]
+    assert not scheduler.waiting_queue_is_full()
     assert scheduler.deferred_request_payloads == {}
     assert scheduler.dirty_deferred_request_ids == set()
 
@@ -1460,13 +1467,19 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     scheduler.request_kv_capacity_error = lambda req, **kwargs: (
         capacity_checks.append((req, kwargs)) or None
     )
-    unit = SimpleNamespace(is_enqueued=False, is_draft=False)
+    unit = SimpleNamespace(
+        is_enqueued=False,
+        is_draft=False,
+        is_continuation=False,
+        waiting_request_id=None,
+    )
     session_request = admission_req("req-append", [1, 2, 3])
 
     def create_session_request(payload, request_data) -> None:
         request_data.req = session_request
 
     scheduler.session_bridge = SimpleNamespace(
+        sessions={},
         units_by_request_id={"req-append": unit},
         create_session_request=create_session_request,
         check_session_capacity=lambda request_id, request_data: None,
@@ -1499,7 +1512,7 @@ def test_batch_selection_ends_the_session_unit_the_prefill_budget_refused(
     scheduler.enable_plain_fallback = False
     scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
     scheduler.last_batch = None
-    scheduler.session_bridge = SimpleNamespace(units_by_request_id={})
+    scheduler.session_bridge = SimpleNamespace(sessions={}, units_by_request_id={})
     scheduler.waiting_queue = [
         SimpleNamespace(
             rid=request_id,
@@ -1550,8 +1563,14 @@ def test_enqueue_built_request_reports_a_full_session_capacity_as_overload(
         request_data.req = session_request
 
     scheduler.session_bridge = SimpleNamespace(
+        sessions={},
         units_by_request_id={
-            "req-append": SimpleNamespace(is_enqueued=False, is_draft=False)
+            "req-append": SimpleNamespace(
+                is_enqueued=False,
+                is_draft=False,
+                is_continuation=False,
+                waiting_request_id=None,
+            )
         },
         create_session_request=create_session_request,
         check_session_capacity=lambda request_id, request_data: capacity_message,
@@ -4643,7 +4662,7 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
         scheduler.scheduler_thread_id = threading.get_ident()
         if has_session_bridge:
             scheduler.session_bridge = SimpleNamespace(
-                cancelling_request_id=None, units_by_request_id={}
+                sessions={}, cancelling_request_id=None, units_by_request_id={}
             )
         else:
             pass
@@ -6970,7 +6989,12 @@ def test_a_draft_unit_reports_no_error_to_the_client() -> None:
     scheduler.is_entry_rank = True
     scheduler.outbox = Queue()
     scheduler.session_bridge = SimpleNamespace(
-        units_by_request_id={"draft": SimpleNamespace(is_draft=True)}
+        sessions={},
+        units_by_request_id={
+            "draft": SimpleNamespace(
+                is_draft=True, is_continuation=False, waiting_request_id=None
+            )
+        },
     )
     error = RuntimeError("forward failed")
 

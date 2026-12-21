@@ -16,7 +16,8 @@ tests/
 │   ├── test_asr_ci_seedtts.py
 │   ├── test_asr_ci_realtime.py
 │   ├── test_fun_asr_realtime.py
-│   └── test_haru_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py

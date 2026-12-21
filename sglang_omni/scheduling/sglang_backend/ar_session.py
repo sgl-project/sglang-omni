@@ -105,6 +105,8 @@ class BridgeScheduler(Protocol):
     token_to_kv_pool_allocator: TokenToKVPoolAllocator
     model_config: ModelVocabulary
     waiting_queue: IndexedReqList
+    deferred_request_payloads: dict[str, StagePayload]
+    dirty_deferred_request_ids: set[str]
     max_running_requests: int
     max_req_len: int
 
@@ -174,8 +176,11 @@ class ARSessionPreparation:
 class ARSessionAdapter:
     """Convert unit inputs and outputs without mutating streaming session state."""
 
-    def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        """Initialize auxiliary model history after the streaming session is created."""
+    def open(
+        self, session_identity: SessionIdentity, request: OmniRequest
+    ) -> TimedChunk | None:
+        """Return an optional opening unit whose completion acknowledges the session."""
+        return None
 
     def close(self, session_identity: SessionIdentity) -> None:
         """Release auxiliary history after streaming session work and KV are released."""
@@ -263,6 +268,16 @@ class ARSessionAdapter:
         """Re-encode each cached key distances[i] positions earlier, in its dtype."""
         raise NotImplementedError
 
+    def early_result(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> StagePayload | None:
+        """Optionally answer a nonterminal stage while its request continues decoding."""
+        return None
+
+    def finish_continuation(self, request_data: SGLangARRequestData) -> None:
+        """Commit internal decode output for the next append without sending a second result."""
+        raise NotImplementedError
+
     def result(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> StagePayload:
@@ -298,6 +313,9 @@ class SessionUnit:
     # Note (Junnan Li): A deferred payload passes through routing again; the unit is prepared once.
     is_prepared: bool = False
     is_enqueued: bool = False
+    is_opening: bool = False
+    is_continuation: bool = False
+    waiting_request_id: str | None = None
     # note (Junnan Li): Only completed units commit their spans to retained history.
     embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     native_offset: int = 0
@@ -310,6 +328,7 @@ class SessionUnit:
 class BridgeSession:
     session_identity: SessionIdentity
     unit: SessionUnit | None = None
+    continuation_failure: str | None = None
     # note (Junnan Li): KV rebuilds need embeddings from every completed unit.
     embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     # The session's read; an AR stage emits only inside appends, so the close answers it.
@@ -359,10 +378,24 @@ class ARSessionBridge:
             elif len(self.sessions) >= self.bridge_scheduler.max_running_requests:
                 raise QueueFullError()
             elif self.open_streaming_session(session_identity.id):
-                self.sessions[session_identity.id] = BridgeSession(
-                    session_identity=session_identity
-                )
-                self.adapter.open(session_identity, payload.request)
+                session = BridgeSession(session_identity=session_identity)
+                self.sessions[session_identity.id] = session
+                try:
+                    opening_chunk = self.adapter.open(session_identity, payload.request)
+                except Exception:
+                    self.close_session(session)
+                    raise
+                if isinstance(opening_chunk, TimedChunk):
+                    unit = self.accept(
+                        payload,
+                        SessionOperation(
+                            "append", session_identity, operation.stages, opening_chunk
+                        ),
+                    )
+                    unit.is_opening = True
+                    return []
+                else:
+                    pass
                 payload.data = {"opened": True}
                 return [payload]
             else:
@@ -394,6 +427,45 @@ class ARSessionBridge:
         else:
             raise ValueError("unknown session operation")
 
+    def continuation_for_append(self, identity: SessionIdentity) -> SessionUnit | None:
+        session = self.sessions.get(identity.id)
+        if session is None or session.session_identity != identity:
+            return None
+        elif session.unit is None or not session.unit.is_continuation:
+            return None
+        elif (
+            session.unit.waiting_request_id
+            in self.bridge_scheduler.deferred_request_payloads
+        ):
+            raise ValueError("session already has a pending append")
+        else:
+            return session.unit
+
+    def defer_append(self, unit: SessionUnit, payload: StagePayload) -> None:
+        unit.waiting_request_id = payload.request_id
+        self.bridge_scheduler.deferred_request_payloads[payload.request_id] = payload
+
+    def take_waiting_request_id(self, unit: SessionUnit) -> str | None:
+        request_id = unit.waiting_request_id
+        unit.waiting_request_id = None
+        if (
+            request_id is not None
+            and request_id in self.bridge_scheduler.deferred_request_payloads
+        ):
+            return request_id
+        else:
+            return None
+
+    def fail_continuation(self, unit: SessionUnit, error: Exception) -> str | None:
+        # note (bianyutong): A failed continuation invalidates history even when a waiting append receives the error.
+        self.sessions[unit.session_identity.id].continuation_failure = str(error)
+        waiting_request_id = self.take_waiting_request_id(unit)
+        if waiting_request_id is not None:
+            self.bridge_scheduler.abort(waiting_request_id)
+        else:
+            pass
+        return waiting_request_id
+
     def accept(self, payload: StagePayload, operation: SessionOperation) -> SessionUnit:
         chunk = operation.chunk
         assert (
@@ -403,6 +475,10 @@ class ARSessionBridge:
         session = self.sessions.get(session_identity.id)
         if session is None or session_identity != session.session_identity:
             raise ValueError("unknown or stale session open index")
+        elif session.continuation_failure is not None:
+            raise ValueError(
+                f"Session continuation failed: {session.continuation_failure}"
+            )
         else:
             session.draft_source_unit = None
             # note (bianyutong): Drafts only fill time no unit needs, so an input stops every running draft, which keeps what it generated.
@@ -710,7 +786,17 @@ class ARSessionBridge:
                 streaming_session.abort_req()
             else:
                 pass
-            self.sessions[unit.session_identity.id].unit = None
+            session = self.sessions[unit.session_identity.id]
+            session.unit = None
+            waiting_request_id = self.take_waiting_request_id(unit)
+            if waiting_request_id is not None:
+                self.bridge_scheduler.abort(waiting_request_id)
+            else:
+                pass
+            if unit.is_opening:
+                self.close_session(session)
+            else:
+                pass
         else:
             pass
 
@@ -1044,6 +1130,11 @@ class ARSessionBridge:
             else:
                 pass
             session.unit = None
+            waiting_request_id = self.take_waiting_request_id(unit)
+            if waiting_request_id is not None:
+                self.bridge_scheduler.dirty_deferred_request_ids.add(waiting_request_id)
+            else:
+                pass
             request = unit.session_request
             if self.draft_kv is not None and request is not None and request.output_ids:
                 record = self.bridge_scheduler.tree_cache.session_records().get(
@@ -1080,6 +1171,8 @@ class ARSessionBridge:
 
     def close_streaming_session(self, session: BridgeSession) -> None:
         if session.unit is not None:
+            # note (bianyutong): An interrupted opening must not recursively close the session.
+            session.unit.is_opening = False
             self.bridge_scheduler.abort(session.unit.request_id)
         else:
             pass
