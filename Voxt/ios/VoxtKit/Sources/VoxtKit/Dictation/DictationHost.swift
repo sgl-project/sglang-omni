@@ -457,7 +457,10 @@ public final class DictationHost: ObservableObject {
         var fields: [String: Any] = ["asr": r.asr.logKey, "cleanup": r.cleanup.logKey, "mic": holding ? "held" : "idle",
                                      "ms": Int(Date().timeIntervalSince(at) * 1000)]
         let busy = isBusy || LocalEngines.dictating?() == true
-        if restore == "asked" {
+        if restore == "asked" && LocalEngines.asrReleasedForMemoryLately {
+            restore = "skipped"  // let go for low memory just now: the press loads it, if one comes
+            fields["why"] = "asr released:memory"
+        } else if restore == "asked" {
             if let task = LocalEngines.preload(s, busy: busy) {
                 appearing = (r, ProcessInfo.processInfo.systemUptime, fields)
                 restoreAskedAt = nil

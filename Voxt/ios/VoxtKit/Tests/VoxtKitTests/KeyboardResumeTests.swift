@@ -53,10 +53,11 @@ final class HeadASR: StreamingSpeechEngine, @unchecked Sendable {
 /// P0 "keyboard appears, models come back; press, speak": the keyboard on screen asks the app to restore what a release
 /// let go, through the foreground's preload, once; a press during the restore records at once and keeps its head.
 extension LocalEnginesTests {
-    /// Both models were ready and a memory warning let them go.
-    func releasedByMemory() {
+    /// Both models were ready and a memory warning let them go, longer ago than the memory backoff unless `lately`.
+    func releasedByMemory(lately: Bool = false) {
         LocalEngines.update { $0.asr = .ready; $0.cleanup = .ready }
         LocalEngines.update { $0.asr = .released(.memory); $0.cleanup = .released(.memory) }
+        if !lately { LocalEngines.asrMemoryReleaseAt! -= LocalEngines.memoryBackoff }
     }
 
     func resetModels() {
@@ -125,6 +126,28 @@ extension LocalEnginesTests {
         #expect(seen.count == 1 && seen.first?["restore"] as? String == "skipped", "\(seen)")
         #expect(seen.first?["why"] as? String == "cleanup released:memory")
         #expect(try appEvents(k, "readiness").allSatisfy { $0["since_appear_ms"] == nil })
+    }
+
+    /// Let go for low memory just now, the keyboard appearing loads nothing back into the same pressure: the press
+    /// does. Once the memory backoff has passed, an appearance restores.
+    @MainActor @Test func anAppearanceRightAfterAMemoryReleaseLeavesTheLoadToThePress() async throws {
+        let loader = GatedLoader()
+        LocalEngines.factory = loader.factory
+        LocalEngines.prepare = nil
+        releasedByMemory(lately: true)
+        defer { loader.open(5); LocalEngines.factory = nil; resetModels() }
+        let local = settings(.local)
+        let k = await KeyboardAndHost(settings: { local }, diagnostics: true)
+        defer { k.host.end() }
+        appear(k)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(loader.loads.isEmpty)
+        let seen = try appEvents(k, "kb_appear")
+        #expect(seen.first?["restore"] as? String == "skipped" && seen.first?["why"] as? String == "asr released:memory", "\(seen)")
+        LocalEngines.asrMemoryReleaseAt! -= LocalEngines.memoryBackoff
+        appear(k)
+        await waitUntil(seconds: 5) { loader.loads.count == 1 }
+        #expect(loader.loads.count == 1)
     }
 
     /// A remote choice restores nothing; recognition only restores the ASR and never the 4B.

@@ -405,7 +405,7 @@ public enum LocalInstall {
         var now: @Sendable () -> Date = { Date() }
         /// Seconds to wait after `failures` failures in a row: the next request retries once at once, then 15 s doubling
         /// to 10 min. Retries come only from requests, never a timer, so nothing loops.
-        static func backoff(_ failures: Int) -> TimeInterval { failures <= 1 ? 0 : min(15 * pow(2, Double(failures - 2)), 600) }
+        static func backoff(_ failures: Int) -> TimeInterval { failures <= 1 ? 0 : min(LocalEngines.memoryBackoff * pow(2, Double(failures - 2)), 600) }
         private func waiting(_ at: Date, _ count: Int) -> Bool { now() < at + Cache.backoff(count) }
         /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once.
         private static func retryAt(_ at: Date, _ count: Int) -> Date? { backoff(count) > 0 ? at + backoff(count) : nil }

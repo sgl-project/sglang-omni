@@ -993,6 +993,7 @@ struct NegatedChangeTests {
         LocalEngines.relieveMemory?()  // the 4B first
         LocalEngines.relieveMemory?()  // then every model
         LocalEngines.forgetFailures?()
+        LocalEngines.asrMemoryReleaseAt! -= LocalEngines.memoryBackoff  // and the ASR's: an appearance inside it leaves the load to the press
         #expect(LocalEngines.readiness.asr == .released(.memory) && LocalEngines.readiness.cleanup == .released(.memory))
         let t0 = Date()
         k.keyboard.disappear()

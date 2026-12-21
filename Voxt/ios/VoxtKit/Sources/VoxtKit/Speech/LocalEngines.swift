@@ -47,6 +47,7 @@ public enum LocalEngines {
             var next = current
             change(&next)
             if next.cleanup == .ready { next.cleanupWasReady = true }
+            if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
             if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
             guard next != current else { return (nil, []) }
             current = next
@@ -56,6 +57,18 @@ public enum LocalEngines {
         }
         woken.forEach { $0.resume() }
         if let changed { readinessChanged?(changed) }
+    }
+
+    /// The loader's first wait after a failure, which a 4B let go for low memory also gets (LocalInstall.Cache.backoff).
+    public static let memoryBackoff: TimeInterval = 15
+    /// When (process uptime) the ASR was last let go for low memory; tests age it.
+    nonisolated(unsafe) static var asrMemoryReleaseAt: TimeInterval?
+    /// The ASR was let go for low memory within `memoryBackoff`: loading it back now would meet the same pressure, so
+    /// only a press does (the keyboard appearing alone does not).
+    static var asrReleasedForMemoryLately: Bool {
+        stateLock.withLock {
+            current.asr == .released(.memory) && asrMemoryReleaseAt.map { ProcessInfo.processInfo.systemUptime - $0 < memoryBackoff } == true
+        }
     }
 
     /// P0 LOAD: how long a take that chose the 4B waits, at its first clean-up, for a 4B coming back after a release.
