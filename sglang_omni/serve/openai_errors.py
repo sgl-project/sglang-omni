@@ -113,6 +113,16 @@ _BAD_REQUEST_PATTERNS = (
     ),
     re.compile(r"^Qwen3-TTS task_type must be one of "),
     re.compile(r"^Unsupported Qwen3-TTS CustomVoice speaker "),
+    re.compile(
+        r"^voxcpm2? (?:ref_text requires reference audio|accepts at most one reference audio)$"
+    ),
+    re.compile(r"^VoxCPM min_len must be >= 0 and below max_new_tokens$"),
+    re.compile(r"^VoxCPM inference_timesteps plus one must fit in int64$"),
+    re.compile(
+        r"^VoxCPM (?:temperature|cfg_value) must be non-negative and finite in FP32$"
+    ),
+    re.compile(r"^VoxCPM prompt is too long: \d+ > \d+$"),
+    re.compile(r"^VoxCPM prompt plus max_new_tokens exceeds model context: "),
 )
 
 
