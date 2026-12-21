@@ -14,6 +14,15 @@ from torch import nn
 
 from sglang_omni.models.dots_tts.codec import LatentNormalizer
 from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.models.dots_tts.tail import (
+    STAGING_SLOTS,
+    DotsTtsAcousticTail,
+    DotsTtsTailSpec,
+    PinnedHostRing,
+    fuse_dit_for_inference,
+)
+from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cuda_staging import PinnedTransferSlot
 
 if TYPE_CHECKING:
     from dots_tts.modules.backbone.dit_inference import DiTSolver, DiTSolverState
@@ -22,9 +31,14 @@ if TYPE_CHECKING:
         SemanticEncoderInference,
     )
 
-    from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
 else:
     pass
+
+
+@dataclass(eq=False)
+class DotsBatchedEosHandle:
+    flags: torch.Tensor
+    transfer: PinnedTransferSlot | None
 
 
 @dataclass
@@ -118,10 +132,8 @@ class DotsTTSFlowHead(nn.Module):
         self.batched_nfe: int | None = None
         self.eos_pinned: torch.Tensor | None = None
         self.eos_event: torch.cuda.Event | None = None
-        self.batched_eos_pinned: torch.Tensor | None = None
-        self.batched_eos_event: torch.cuda.Event | None = None
-        self.batched_eos_host: list[bool] | None = None
-        self.batched_eos_pending: int = 0
+        self.eos_transfers: list[PinnedTransferSlot] = []
+        self.pending_eos: list[DotsBatchedEosHandle] = []
 
     def bucket(self, requested: int) -> int:
         if requested <= 0:
@@ -196,12 +208,6 @@ class DotsTTSFlowHead(nn.Module):
         max_audio_patches: int,
         optimize: bool = False,
     ) -> None:
-        from sglang_omni.models.dots_tts.tail import (
-            DotsTtsAcousticTail,
-            DotsTtsTailSpec,
-            fuse_dit_for_inference,
-        )
-
         parameter = next(self.parameters())
         self.tail = DotsTtsAcousticTail(
             dit=fuse_dit_for_inference(self),
@@ -224,6 +230,12 @@ class DotsTTSFlowHead(nn.Module):
             null_hidden_row=self.hidden_proj.bias,
         )
         self.batched_nfe = int(nfe)
+        self.eos_threshold_ring = PinnedHostRing(
+            num_slots, torch.float32, parameter.device
+        )
+        self.guidance_scale_ring = PinnedHostRing(
+            num_slots, parameter.dtype, parameter.device
+        )
         self.prepare_batched_eos_staging(int(num_slots), parameter.device)
 
     def validate_request(
@@ -430,15 +442,15 @@ class DotsTTSFlowHead(nn.Module):
                 raise RuntimeError("dots.tts batched prompt state is incomplete")
             else:
                 pass
-            positions = prompt_span_positions.to(
-                device=hidden_states.device, dtype=torch.long
-            )
-            if positions.numel() != prompt_patches.size(1) or bool(
-                torch.any(positions <= 0)
+            if prompt_span_positions.numel() != prompt_patches.size(1) or bool(
+                torch.any(prompt_span_positions <= 0)
             ):
                 raise RuntimeError("dots.tts prompt spans do not match prompt latents")
             else:
                 pass
+            positions = prompt_span_positions.to(
+                device=hidden_states.device, dtype=torch.long
+            )
             hidden_rows = self.hidden_proj(hidden_states[0, positions - 1])
             latent_rows = self.latent_proj(prompt_patches[0])
             prompt_fm_rows = torch.cat(
@@ -647,7 +659,6 @@ class DotsTTSFlowHead(nn.Module):
             emit=emit,
         )
 
-    @torch.inference_mode()
     def decode_batch(
         self,
         states: list[DotsFlowState],
@@ -659,6 +670,29 @@ class DotsTTSFlowHead(nn.Module):
         eos_thresholds: list[float],
         append_hidden: bool,
     ) -> list[DotsFlowStep]:
+        steps, _ = self.decode_batch_with_eos(
+            states,
+            hidden_states=hidden_states,
+            num_steps=num_steps,
+            ode_methods=ode_methods,
+            guidance_scales=guidance_scales,
+            eos_thresholds=eos_thresholds,
+            append_hidden=append_hidden,
+        )
+        return steps
+
+    @torch.inference_mode()
+    def decode_batch_with_eos(
+        self,
+        states: list[DotsFlowState],
+        *,
+        hidden_states: torch.Tensor,
+        num_steps: list[int],
+        ode_methods: list[str],
+        guidance_scales: list[float],
+        eos_thresholds: list[float],
+        append_hidden: bool,
+    ) -> tuple[list[DotsFlowStep], DotsBatchedEosHandle | None]:
         if not self.is_batched:
             if len(states) != 1:
                 raise RuntimeError("dots.tts single-stream tail received a batch")
@@ -673,19 +707,18 @@ class DotsTTSFlowHead(nn.Module):
                 self.append_hidden(states[0], hidden)
             else:
                 pass
-            return [
-                self.decode_next(
-                    states[0],
-                    hidden_states=hidden,
-                    num_steps=num_steps[0],
-                    ode_method=ode_methods[0],
-                    guidance_scale=guidance_scales[0],
-                    eos_threshold=eos_thresholds[0],
-                )
-            ]
+            step = self.decode_next(
+                states[0],
+                hidden_states=hidden,
+                num_steps=num_steps[0],
+                ode_method=ode_methods[0],
+                guidance_scale=guidance_scales[0],
+                eos_threshold=eos_thresholds[0],
+            )
+            return [step], None
         else:
             pass
-        if self.has_pending_batched_eos:
+        if len(self.pending_eos) == STAGING_SLOTS:
             raise RuntimeError(
                 "dots.tts batched EOS staging overwritten before resolve_batched_eos"
             )
@@ -695,25 +728,33 @@ class DotsTTSFlowHead(nn.Module):
             self.validate_request(num_steps=steps, ode_method=method)
         hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
         probabilities = self.eos_proj(hidden).softmax(dim=-1)[:, 1]
-        eos_hits = probabilities.gt(probabilities.new_tensor(eos_thresholds))
-        for row, state in enumerate(states):
-            if state.suppress_first_eos_check and state.decoded_patches == 0:
-                eos_hits[row] = False
-            else:
-                pass
+        effective_thresholds = [
+            (
+                2.0
+                if state.suppress_first_eos_check and state.decoded_patches == 0
+                else float(threshold)
+            )
+            for state, threshold in zip(states, eos_thresholds, strict=True)
+        ]
+        thresholds = self.eos_threshold_ring.upload(effective_thresholds).to(
+            probabilities.dtype
+        )
+        eos_hits = probabilities.gt(thresholds)
         slots = [state.slot for state in states]
         if any((slot is None for slot in slots)):
             raise RuntimeError("dots.tts batched request is missing its tail slot")
         else:
             pass
+        if self.mode == "flow_matching":
+            guidance_tensor = self.guidance_scale_ring.upload(guidance_scales).to(
+                hidden.dtype
+            )
+        else:
+            guidance_tensor = None
         normalized_patches = self.tail.sample_patches(
             slots,
             fm_hidden_rows=self.hidden_proj(hidden),
-            guidance_scales=(
-                hidden.new_tensor(guidance_scales)
-                if self.mode == "flow_matching"
-                else None
-            ),
+            guidance_scales=guidance_tensor,
         )
         latent_patches = self.io.denormalize(normalized_patches)
         encoder_input = (
@@ -725,7 +766,6 @@ class DotsTTSFlowHead(nn.Module):
             slots, encoder_input.to(dtype=next(self.patch_encoder.parameters()).dtype)
         )
         self.tail.note_decode_cycle()
-        self.stage_batched_eos(eos_hits)
         results = []
         for row, state in enumerate(states):
             emit = not state.drop_regenerated_prompt_patch
@@ -739,84 +779,77 @@ class DotsTTSFlowHead(nn.Module):
                     emit=emit,
                 )
             )
-        return results
+        return results, self.stage_batched_eos(eos_hits)
 
     @property
     def has_pending_batched_eos(self) -> bool:
-        return self.batched_eos_pending > 0
+        return bool(self.pending_eos)
 
-    def resolve_batched_eos(self) -> list[bool]:
-        """Return staged batched EOS flags. Call before the next decode_batch."""
-        n = int(self.batched_eos_pending)
-        if n <= 0:
+    def retire_batched_eos(self, handle: DotsBatchedEosHandle) -> None:
+        if handle not in self.pending_eos:
+            return
+        else:
+            self.pending_eos.remove(handle)
+        if handle.transfer is not None and not handle.transfer.query():
+            handle.transfer.synchronize()
+        else:
+            pass
+
+    def resolve_batched_eos(
+        self, handle: DotsBatchedEosHandle | None = None
+    ) -> list[bool]:
+        if not self.pending_eos:
+            return []
+        elif handle is None:
+            handle = self.pending_eos[0]
+        elif handle not in self.pending_eos:
             return []
         else:
             pass
-        if self.batched_eos_host is not None:
-            flags = self.batched_eos_host
-            self.batched_eos_host = None
-        else:
-            assert self.batched_eos_event is not None
-            assert self.batched_eos_pinned is not None
-            self.batched_eos_event.synchronize()
-            flags = [bool(value) for value in self.batched_eos_pinned[:n].tolist()]
-        self.batched_eos_pending = 0
-        return flags
+        self.retire_batched_eos(handle)
+        return handle.flags.tolist()
 
     def prepare_batched_eos_staging(self, capacity: int, device: torch.device) -> None:
-        """Reset pending EOS staging and size the pinned buffer at init."""
-        self.batched_eos_pending = 0
-        self.batched_eos_host = None
-        if device.type != "cuda" or capacity <= 0:
-            self.batched_eos_pinned = None
-            self.batched_eos_event = None
-            return
-        else:
-            pass
-        self.ensure_batched_eos_capacity(capacity, device)
+        while self.pending_eos:
+            self.retire_batched_eos(self.pending_eos[-1])
+        self.eos_transfers = (
+            [
+                PinnedTransferSlot(device, torch.bool, initial_capacity=capacity)
+                for _ in range(STAGING_SLOTS)
+            ]
+            if device.type == "cuda" and current_platform.is_cuda()
+            else []
+        )
 
-    def ensure_batched_eos_capacity(self, capacity: int, device: torch.device) -> None:
-        if device.type != "cuda" or capacity <= 0:
-            return
-        else:
-            pass
-        if (
-            self.batched_eos_pinned is None
-            or int(self.batched_eos_pinned.numel()) < capacity
-        ):
-            self.batched_eos_pinned = torch.zeros(
-                capacity, dtype=torch.bool, pin_memory=True
-            )
-            self.batched_eos_event = torch.cuda.Event()
-        else:
-            pass
-
-    def stage_batched_eos(self, eos_hits: torch.Tensor) -> None:
+    def stage_batched_eos(self, eos_hits: torch.Tensor) -> DotsBatchedEosHandle | None:
         if eos_hits.ndim != 1:
             raise RuntimeError(
                 f"dots.tts batched EOS flags must be rank-1, got {tuple(eos_hits.shape)}"
             )
-        else:
-            pass
-        n = int(eos_hits.shape[0])
-        if n <= 0:
-            self.batched_eos_pending = 0
-            self.batched_eos_host = None
-            return
-        else:
-            pass
-        if eos_hits.device.type == "cuda":
-            self.ensure_batched_eos_capacity(n, eos_hits.device)
-            assert self.batched_eos_pinned is not None
-            assert self.batched_eos_event is not None
-            self.batched_eos_pinned[:n].copy_(
-                eos_hits.to(dtype=torch.bool), non_blocking=True
+        elif not eos_hits.numel():
+            return None
+        elif len(self.pending_eos) == STAGING_SLOTS:
+            raise RuntimeError(
+                "dots.tts batched EOS staging overwritten before resolve_batched_eos"
             )
-            self.batched_eos_event.record()
-            self.batched_eos_host = None
         else:
-            self.batched_eos_host = [bool(value) for value in eos_hits.tolist()]
-        self.batched_eos_pending = n
+            pass
+        if self.eos_transfers:
+            transfer = next(
+                slot
+                for slot in self.eos_transfers
+                if all(slot is not handle.transfer for handle in self.pending_eos)
+            )
+            transfer.ensure_capacity(eos_hits.numel())
+            flags = transfer.view(eos_hits.numel())
+            flags.copy_(eos_hits, non_blocking=True)
+            transfer.record(None)
+        else:
+            transfer = None
+            flags = eos_hits.to(device="cpu", dtype=torch.bool, copy=True)
+        handle = DotsBatchedEosHandle(flags, transfer)
+        self.pending_eos.append(handle)
+        return handle
 
     def release_request(self, state: DotsFlowState | None) -> None:
         if state is not None and state.slot is not None and (self.tail is not None):

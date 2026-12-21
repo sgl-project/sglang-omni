@@ -506,12 +506,14 @@ def create_sglang_latent_engine_executor(
     *,
     precision: str = "bfloat16",
     optimize: bool = True,
+    enable_async_decode: bool | None = None,
     max_generate_length: int = 500,
     num_steps: int | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[DotsTTSSGLangRequestData]:
+    """Set latent_engine.factory.enable_async_decode to false to keep other optimizations without decode lookahead."""
     from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
 
     concrete_device = resolve_concrete_device(device, gpu_id)
@@ -521,6 +523,7 @@ def create_sglang_latent_engine_executor(
         pass
     return DotsTTSEngineBuilder(
         optimize=optimize,
+        enable_async_decode=enable_async_decode,
         num_steps=num_steps,
         max_audio_patches=max_generate_length,
     ).build(

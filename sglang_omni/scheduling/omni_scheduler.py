@@ -4434,12 +4434,14 @@ class OmniScheduler(Generic[RequestDataT]):
                     pass
             finally:
                 self.emit_remaining_model_path_ends(status=model_path_status)
-                self.scheduler_thread_id = None
                 try:
                     self.shutdown_request_build_executor()
                 finally:
-                    self.discard_pending_request_admissions()
-                    self.shutdown_resources()
+                    try:
+                        self.discard_pending_request_admissions()
+                        self.shutdown_resources()
+                    finally:
+                        self.scheduler_thread_id = None
 
     def event_loop(self) -> None:
         self.start()
@@ -4465,10 +4467,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         self.running = False
-        retains_scheduler_thread = (
-            self.session_bridge is not None and self.scheduler_thread_id is not None
-        )
-        if retains_scheduler_thread:
+        if self.scheduler_thread_id is not None:
             # note (Junnan Li): Cleanup runs on the scheduler thread after it drains GPU work.
             return
         else:
@@ -4493,10 +4492,14 @@ class OmniScheduler(Generic[RequestDataT]):
             worker.shutdown()
         else:
             pass
-        if callback is not None:
-            callback()
-        else:
-            pass
+        try:
+            if callback is not None:
+                callback()
+            else:
+                pass
+        finally:
+            self.async_pending = None
+            self.previous_pending_decode = None
 
     def shutdown_request_build_executor(self) -> None:
         executor = self.request_build_executor
