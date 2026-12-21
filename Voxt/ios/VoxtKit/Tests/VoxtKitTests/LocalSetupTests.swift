@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import VoxtKit
 @testable import VoxtUI
@@ -226,6 +227,52 @@ extension ModelDownloaderTests {
         }
     }
     #endif
+}
+
+extension LocalEnginesTests {
+    /// An iPhone without the memory for the 4B gets recognition only: the download holds no 4B file, the saved choice of
+    /// the 4B does not apply, "Try again" does not load it, and the settings page says why. An 8 GB and a 12 GB iPhone
+    /// read a little under their size.
+    @MainActor @Test func aPhoneTooSmallForThe4BGetsRecognitionOnly() async throws {
+        #expect(!LocalEngines.fitsCleanup(8 << 30) && LocalEngines.fitsCleanup(11 << 30))
+        let dir = scratchDirectory(), fixture = try makeModelsFixture(dir, files: sampleModels), asked = OSAllocatedUnfairLock(initialState: [Bool]())
+        LocalEngines.runsCleanup = false
+        LocalEngines.factory = { s in
+            asked.withLock { $0.append(s.localCleanup) }
+            return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil)
+        }
+        defer {
+            LocalEngines.runsCleanup = true
+            LocalEngines.factory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChunkServer.self]
+        let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: "https://models.example/m",
+                                                               models: dir.appendingPathComponent("Models"),
+                                                               root: dir.appendingPathComponent("staging"), configuration: configuration))
+        #expect(Set(downloader.catalog.files.map(\.part)) == [ModelCatalog.firstPart])
+        #expect(downloader.snapshot.bytesTotal == 16 && downloader.catalog.version == fixture.catalog.version)
+
+        var chose4B = AppSettings()
+        chose4B.speech.engine = .local
+        _ = try SettingsStore(directory: dir).save(chose4B)
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
+                           saveDelay: .zero, channel: nil, microphoneAllowed: { true })
+        #expect(!app.settings.speech.localCleanup)
+        LocalEngines.retry(chose4B.speech)
+        try await require { asked.withLock { !$0.isEmpty } && LocalEngines.readiness.asr == .ready }
+        #expect(asked.withLock { $0 } == [false], "Try again brings the 4B on other phones")
+        LocalEngines.update { $0.cleanup = .notInstalled }
+        #expect(LocalEngines.readiness.cleanup.logKey == "unsupported")
+        #expect(SpeechSettings.advice(LocalEngines.readiness)?.contains("12 GB") == true && SpeechSettings.action(LocalEngines.readiness) == nil)
+        var d = DownloadState()
+        d.bytesTotal = 16
+        let offer = LocalSetup.make(download: d, installed: false, started: false, shortfall: 0,
+                                    readiness: LocalReadiness(asr: .notInstalled), speech: app.settings.speech)
+        #expect(offer?.lines.first == L("Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.", LocalSetup.bytes(16)))
+    }
 }
 
 extension LocalEnginesTests {

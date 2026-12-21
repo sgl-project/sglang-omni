@@ -212,8 +212,10 @@ struct SpeechSettings: View {
                 Section {
                     choice(L("Recognition only"), detail: L("Qwen3-ASR 0.6B types what it heard."), chosen: !wanted,
                            enabled: readiness.asr == .ready, identifier: "speech.localRecognitionOnly") { model.settings.speech.localCleanup = false }
-                    choice(L("Recognition and 4B cleanup"), detail: Self.cleanupDetail(readiness.cleanup), chosen: wanted,
-                           enabled: readiness.cleanup == .ready, identifier: "speech.localCleanup") { model.settings.speech.localCleanup = true }
+                    if LocalEngines.runsCleanup {
+                        choice(L("Recognition and 4B cleanup"), detail: Self.cleanupDetail(readiness.cleanup), chosen: wanted,
+                               enabled: readiness.cleanup == .ready, identifier: "speech.localCleanup") { model.settings.speech.localCleanup = true }
+                    }
                 } footer: {
                     if wanted && readiness.asr == .ready && readiness.cleanup != .ready {
                         Text(Self.stage(readiness) != nil
@@ -535,7 +537,7 @@ extension SpeechSettings {
             switch model {
             case .notInstalled: return PackageProblem.missing.message
             case .damaged(let why), .failed(let why, _): return PackageProblem(why).message
-            case .unsupported(let why): return why
+            case .unsupported: return L("The 4B cleanup needs an iPhone with at least 12 GB of memory. Recordings are typed as recognised.")
             case .released(.memory): return L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now.")
             default: continue
             }

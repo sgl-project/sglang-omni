@@ -350,6 +350,7 @@ public enum LocalInstall {
         LocalEngines.update {
             $0.asr = onDisk(disk, [asr])
             $0.cleanup = onDisk(disk, cleanParts)
+            if $0.cleanup == .released(.idle), let why = killedLoads(folder) { $0.cleanup = .failed(why, retryAt: nil) }
         }
         LocalEngines.prepare = { s in
             let notReady = missing(folder), source: URL, need: [String], from: String
@@ -402,7 +403,10 @@ public enum LocalInstall {
             }
             return asrNeeded  // a ready ASR loads now; only the 4B waits for the install
         }
-        LocalEngines.forgetFailures = { cache.forgetFailures() }
+        LocalEngines.forgetFailures = {
+            cache.forgetFailures()
+            try? FileManager.default.removeItem(at: loadMark(folder))
+        }
         LocalEngines.relieveMemory = { cache.shed() }
         LocalEngines.factory = { s in
             let models: LocalModels
@@ -412,6 +416,17 @@ public enum LocalInstall {
             }
             return LocalEngines.Loaded(speech: LocalSpeechEngine(models: models, cleanup: s.localCleanup), cleanup: models.clean == nil ? nil : LocalCleanupModel(models: models))
         }
+    }
+
+    /// How many 4B loads in a row started and never returned. The file is there only while a load runs, so one found
+    /// before a load is from a process that ended during it, as when the system ends an app over its memory limit.
+    static func loadMark(_ folder: URL) -> URL { folder.appendingPathComponent(".4b-loads") }
+    static func unfinishedLoads(_ folder: URL) -> Int { (try? String(contentsOf: loadMark(folder), encoding: .utf8)).flatMap { Int($0) } ?? 0 }
+    /// Why the 4B is not loaded again without Try again, nil when it may load. After two such loads, not one: a first
+    /// load compiles for minutes, and the user or the system may well end the app once in that time.
+    static func killedLoads(_ folder: URL) -> String? {
+        let n = unfinishedLoads(folder)
+        return n < 2 ? nil : "load failed: the app was ended during each of the last \(n) 4B loads"
     }
 
     /// The parts that are not ready in `folder`.
@@ -585,6 +600,11 @@ public enum LocalInstall {
                 CoreMLDecoder.trace?("4B retry waits: failed \(f.count)x")
                 return
             }
+            if let why = LocalInstall.killedLoads(folder) {
+                CoreMLDecoder.trace?("4B not loaded: \(why)")
+                LocalEngines.update { $0.cleanup = .failed(why, retryAt: nil) }
+                return
+            }
             cleanup = .loading
             generation += 1
             loadInFlight = true
@@ -604,6 +624,9 @@ public enum LocalInstall {
                     ended = "4B not loaded: \(why)"
                     return
                 }
+                let mark = LocalInstall.loadMark(folder)
+                try? "\(LocalInstall.unfinishedLoads(folder) + 1)".write(to: mark, atomically: true, encoding: .utf8)
+                defer { try? FileManager.default.removeItem(at: mark) }
                 do {
                     let c = try LocalModels.cleanup(folder.appendingPathComponent(cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path)
                     // a load a newer state superseded leaves that state's backoff as it is

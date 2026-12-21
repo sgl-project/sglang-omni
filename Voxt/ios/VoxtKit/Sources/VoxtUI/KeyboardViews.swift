@@ -55,8 +55,12 @@ struct KeyboardSettings: View {
                         model.objectWillChange.send()
                     }))
                     .accessibilityIdentifier("keyboard.diagnostics")
+                    if host.diagnostics {
+                        ShareLink(items: host.eventFiles) { Label(L("Share the diagnostics log"), systemImage: "square.and.arrow.up") }
+                            .accessibilityIdentifier("keyboard.shareDiagnostics")
+                    }
                 } footer: {
-                    Text(L("Keeps the steps of each dictation and their times on this iPhone, to find why one was lost. Never what you said or typed, and nothing is sent."))
+                    Text(L("Keeps the steps of each dictation and their times on this iPhone, to find why one was lost. Never what you said or typed, and nothing is sent unless you share it."))
                 }
             }
             #if os(iOS)

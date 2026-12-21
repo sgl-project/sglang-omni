@@ -23,6 +23,17 @@ public enum LocalEngines {
 
     public static var available: Bool { factory != nil }
 
+    /// Whether this iPhone has the memory for the 4B: 12 GB or more (it reads as a little less). Loaded, the 4B and the
+    /// recognition took at least 4 GB of the 6.1 GB a 12 GB iPhone allows the app. Below it the app offers, downloads and
+    /// loads recognition only. The installed memory, not os_proc_available_memory, whose changes between launches would
+    /// change what to download. A Mac runs it only in tests, which set their own.
+    #if os(iOS)
+    nonisolated(unsafe) public static var runsCleanup = fitsCleanup(ProcessInfo.processInfo.physicalMemory)
+    #else
+    nonisolated(unsafe) public static var runsCleanup = true
+    #endif
+    static func fitsCleanup(_ memory: UInt64) -> Bool { memory >= 10 << 30 }
+
     /// ENG-014: the messages the final clean-up would send for `text`, prepared by the Go core with the settings of the
     /// moment, so an early clean-up while recording works on the same request. Set by LocalSwitchCore; nil: no early pass.
     nonisolated(unsafe) public static var earlyParts: (@Sendable (String) async -> [[CoreMessage]]?)?
@@ -46,6 +57,7 @@ public enum LocalEngines {
             if let load, load != started { return (nil, []) }
             var next = current
             change(&next)
+            if !runsCleanup { next.cleanup = .unsupported("not enough memory") }
             if next.cleanup == .ready { next.cleanupWasReady = true }
             if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
@@ -187,7 +199,7 @@ public enum LocalEngines {
         if prepare?(s) == true { return nil }
         guard !busy, !loading else { return nil }
         var load = s
-        load.localCleanup = cleanup
+        load.localCleanup = cleanup && runsCleanup
         return shared(load)
     }
 

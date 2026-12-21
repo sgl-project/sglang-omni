@@ -104,7 +104,10 @@ struct LocalSetup: Equatable {
 
     /// Before the first tap: the exact download, the network and the room it needs.
     private static func offer(_ d: DownloadState, shortfall: Int64) -> LocalSetup {
-        LocalSetup(lines: [L("Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.", bytes(d.bytesTotal - d.bytesDone)),
+        let size = bytes(d.bytesTotal - d.bytesDone)
+        return LocalSetup(lines: [LocalEngines.runsCleanup
+                               ? L("Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.", size)
+                               : L("Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.", size),
                            shortfall > 0 ? L("Not enough space: free up %@ more.", bytes(shortfall)) : L("Enough free space.")],
                    network: true, actions: [.prepare])
     }

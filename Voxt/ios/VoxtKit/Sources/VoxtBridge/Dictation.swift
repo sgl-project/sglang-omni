@@ -381,10 +381,15 @@ public final class DictationChannel: @unchecked Sendable {
                 FileManager.default.createFile(atPath: diagnosticsURL.path, contents: nil)
             } else {  // off also deletes what was kept: the marker first, so a writer past its check sees it gone afterwards
                 try? FileManager.default.removeItem(at: diagnosticsURL)
-                let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-                names.filter { $0.hasPrefix("events-") }.forEach { try? FileManager.default.removeItem(at: directory.appendingPathComponent($0)) }
+                eventFiles.forEach { try? FileManager.default.removeItem(at: $0) }
             }
         }
+    }
+
+    /// Both processes' event files, for the user to share.
+    public var eventFiles: [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { $0.hasPrefix("events-") && $0 != diagnosticsURL.lastPathComponent }.sorted().map(directory.appendingPathComponent)
     }
 
     /// This process's event file ("app", "keyboard") while diagnostics are on, else nil.

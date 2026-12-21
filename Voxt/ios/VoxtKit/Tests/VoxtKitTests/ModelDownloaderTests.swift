@@ -430,6 +430,20 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         await waitFor(downloader) { $0.phase == .ready }
     }
 
+    /// The room asked for before a download covers the 4B's first compile, which fails as out of storage under 4 GB free;
+    /// recognition alone needs less.
+    @Test func theReserveCoversTheCompile() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        func shortfall(_ catalog: ModelCatalog) -> Int64 {
+            ModelDownloader(catalog: catalog, baseURL: fixture.base, root: dir.appendingPathComponent("staging"), configuration: .ephemeral,
+                            maximumConcurrentChunks: 0, freeBytes: { _ in 0 }).shortfall
+        }
+        #expect(shortfall(fixture.catalog) == 37 + (4 << 30))
+        #expect(shortfall(fixture.catalog.recognitionOnly) == 16 + (1 << 30))
+    }
+
     /// A new catalog fetches only the files that changed: the others come from the previous version's ready folder. Once
     /// it is ready, the folders of other versions are removed.
     @Test func anUpgradeReusesUnchangedFilesAndDropsOtherVersions() async throws {

@@ -126,6 +126,20 @@ public final class DictationHost: ObservableObject {
         }
     }
 
+    /// The files the switch keeps, for the user to share.
+    public var eventFiles: [URL] { channel.eventFiles }
+
+    /// What a shared log needs to be read without asking its sender: the phone, its memory and storage, the versions.
+    private var device: [String: Any] {
+        var name = utsname()
+        uname(&name)
+        let info = ProcessInfo.processInfo
+        return ["model": withUnsafeBytes(of: &name.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) },
+                "memory_mb": info.physicalMemory >> 20, "os": info.operatingSystemVersionString,
+                "build": Bundle.main.infoDictionary?["CFBundleVersion"] ?? NSNull(), "free_mb": freeMB]
+    }
+    private var freeMB: Any { LocalEngines.freeStorage().map { $0 >> 20 } ?? NSNull() }
+
     private func attachDiagnostics() {
         eventStream = channel.events("app")
         // AU2: the recorder's lines come from its queue; the main queue keeps them in order with the host's own
@@ -134,7 +148,7 @@ public final class DictationHost: ObservableObject {
         }
         (microphone as? MicRecorder)?.trace = eventStream == nil ? nil : trace
         // the device clock at launch: each later line's "m" minus this is how long the process had run
-        eventStream?.append("launch", id: state.command, ["uptime": launched])
+        eventStream?.append("launch", id: state.command, device.merging(["uptime": launched]) { $1 })
     }
 
     /// Handles the keyboard's link: turns the session on. False when url
@@ -629,6 +643,7 @@ public final class DictationHost: ObservableObject {
         #if os(iOS)
         fields["avail_mb"] = os_proc_available_memory() >> 20  // headroom before the app's memory limit
         #endif
+        if readiness.asr == .ready || readiness.cleanup == .ready { fields["free_mb"] = freeMB }  // what the compile took
         eventStream?.append("readiness", id: state.command, fields)
         asrLoading = readiness.asr == .loading
         cleanupRestoring = readiness.restoringCleanup

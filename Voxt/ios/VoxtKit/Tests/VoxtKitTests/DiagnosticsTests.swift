@@ -83,6 +83,9 @@ import Testing
         #expect(k.channel.diagnostics && testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream != nil)
         let app = try String(contentsOf: k.channel.directory.appendingPathComponent("events-app.jsonl"), encoding: .utf8)
         #expect(app.split(separator: "\n").count == 1 && app.contains(#""e":"launch""#) && app.contains(#""uptime":"#), "\(app)")
+        #expect(["model", "memory_mb", "os", "build", "free_mb"].allSatisfy { app.contains("\"\($0)\":") }, "a shared log says which phone: \(app)")
+        let shared = k.host.eventFiles.map(\.lastPathComponent)
+        #expect(shared == ["events-app.jsonl", "events-keyboard.jsonl"], "the log, not the switch's marker: \(shared)")
         let loaded = try #require(testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in }).eventStream)
         loaded.append("pressed", id: 1)
         k.host.diagnostics = false

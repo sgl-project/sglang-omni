@@ -121,7 +121,8 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. 点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
 "Ready when Voxt opens" = "打开 Voxt 时就绪";
 "Diagnostics log" = "诊断日志";
-"Keeps the steps of each dictation and their times on this iPhone, to find why one was lost. Never what you said or typed, and nothing is sent." = "在这台 iPhone 上记下每次听写经过的步骤和时间，用来查明某次听写为什么丢了。不记你说的话和输入的内容，也不会发送出去。";
+"Keeps the steps of each dictation and their times on this iPhone, to find why one was lost. Never what you said or typed, and nothing is sent unless you share it." = "在这台 iPhone 上记下每次听写经过的步骤和时间，用来查明某次听写为什么丢了。不记你说的话和输入的内容；除非你自己分享，否则不会发送出去。";
+"Share the diagnostics log" = "分享诊断日志";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "关闭后：第一次点键盘上的麦克风时，会打开 Voxt 来开启麦克风。";
 "Voxt's models on this iPhone (experimental)" = "本机运行 Voxt 模型（实验）";
 "Transcribe runs on this iPhone: its recognition and cleanup send nothing to a server. Translate and Rewrite still use the language model in Settings. A new model is used from the next recording." = "转录在这台 iPhone 上运行，识别和润色都不发往服务器。翻译和改写仍使用设置里的语言模型。换模型后从下一次录音起生效。";
@@ -193,6 +194,8 @@
 /* P0 UI: "Use Voxt on this iPhone", the local models' download on the Voice screen */
 "Use Voxt on this iPhone" = "在本机使用 Voxt";
 "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt 的语音识别和润色在这台 iPhone 上运行，不需要 API 密钥。下载量：%@。";
+"Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Voxt 的语音识别在这台 iPhone 上运行，不需要 API 密钥。下载量：%@。";
+"The 4B cleanup needs an iPhone with at least 12 GB of memory. Recordings are typed as recognised." = "4B 润色需要内存至少 12 GB 的 iPhone。录音会按识别结果直接输入。";
 "Not enough space: free up %@ more." = "空间不足：还需腾出 %@。";
 "Enough free space." = "空间足够。";
 "Use cellular data" = "使用蜂窝数据";

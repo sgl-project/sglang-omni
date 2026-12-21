@@ -36,7 +36,7 @@ public struct ModelCatalog: Sendable {
     public let version: String
     public let chunkBytes: Int64
     /// In download order: the first part, then the rest by path.
-    public let files: [File]
+    public private(set) var files: [File]
 
     private struct Wire: Decodable {
         struct Entry: Decodable {
@@ -68,6 +68,13 @@ public struct ModelCatalog: Sendable {
         self.version = Self.hex(SHA256.hash(data: data))
         self.chunkBytes = wire.chunkBytes
         self.files = files.sorted { ($0.part == Self.firstPart ? 0 : 1, $0.path) < ($1.part == Self.firstPart ? 0 : 1, $1.path) }
+    }
+
+    /// This version without the 4B's files, for an iPhone that cannot run it (LocalEngines.runsCleanup).
+    var recognitionOnly: ModelCatalog {
+        var catalog = self
+        catalog.files.removeAll { $0.part != Self.firstPart }
+        return catalog
     }
 
     /// A relative path of plain components (no hidden ones, as pack_beta.py); manifest.json is the local manifest's own name.

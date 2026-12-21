@@ -5,6 +5,7 @@ import Testing
 import VoxtBridge
 @testable import VoxtKit
 @testable import VoxtLocal
+@testable import VoxtUI
 
 /// MEM-04: a split ASR package (dec_0-14, dec_14-21, dec_21-28, three-byte weights) and Models/manifest.json listing it,
 /// as models_manifest.py writes it.
@@ -360,6 +361,58 @@ extension LocalEnginesTests {
         #expect(retryAt() == t + 15)
         #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
         #expect(retryAt() == t + 15, "inside the wait")
+    }
+
+    /// An app ended while the 4B loads (over the memory limit of a phone nobody tested) must not load it again at every
+    /// launch. One such load may be the user closing the app during a long first compile, so it is tried again; after
+    /// two, the launch leaves the 4B out until Try again.
+    @Test func aLaunchAfterTwoKilled4BLoadsLeavesItOut() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), clean = dir.appendingPathComponent("coreml-4b-am")
+        defer {
+            try? fm.removeItem(at: dir)
+            LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+        }
+        try makeASRPackage(dir.appendingPathComponent("qasr06am"))
+        for i in 0..<6 {
+            let d = clean.appendingPathComponent("dec_\(i).mlmodelc")
+            try fm.createDirectory(at: d.appendingPathComponent("weights"), withIntermediateDirectories: true)
+            for f in ["coremldata.bin", "model.mil"] { try Data([1]).write(to: d.appendingPathComponent(f)) }
+        }
+        try Data([1]).write(to: clean.appendingPathComponent("embed.f16"))
+        try Data([1]).write(to: dir.appendingPathComponent("q4b.gguf"))
+        func launch(killed: Int) throws -> LocalReadiness.Model {
+            try "\(killed)".write(to: LocalInstall.loadMark(dir), atomically: true, encoding: .utf8)
+            LocalInstall.register(models: dir)
+            return LocalEngines.readiness.cleanup
+        }
+        #expect(try launch(killed: 1) == .released(.idle))
+        let left = try launch(killed: 2)
+        #expect(left.logKey == "failed" && left.reason?.contains("ended during") == true)
+        #expect(SpeechSettings.action(LocalEngines.readiness) == L("Try again"))
+        LocalEngines.forgetFailures?()  // Try again
+        #expect(LocalInstall.killedLoads(dir) == nil && LocalInstall.unfinishedLoads(dir) == 0)
+    }
+
+    /// The same on real models: a load marks itself while it runs and clears the mark when it returns, and a mark of two
+    /// keeps the 4B out while recognition loads.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func a4BLoadIsMarkedWhileItRuns() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!), mark = LocalInstall.loadMark(folder)
+        defer { try? FileManager.default.removeItem(at: mark) }
+        try "2".write(to: mark, atomically: true, encoding: .utf8)
+        let cache = LocalInstall.Cache()
+        _ = try cache.models(folder: folder, cleanup: true)
+        #expect(LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup.logKey == "failed" && !cache.loadInFlight)
+        try "1".write(to: mark, atomically: true, encoding: .utf8)
+        _ = try cache.models(folder: folder, cleanup: true)
+        var most = 0
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading || cache.loadInFlight {
+            most = max(most, LocalInstall.unfinishedLoads(folder))
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        #expect(most == 2 && LocalEngines.readiness.cleanup == .ready)
+        #expect(LocalInstall.unfinishedLoads(folder) == 0, "a load that returned leaves no mark")
     }
 
     /// Device 12-21: a compile that runs out of storage still leaves ~1.3 GB of system data outside the app, and retries

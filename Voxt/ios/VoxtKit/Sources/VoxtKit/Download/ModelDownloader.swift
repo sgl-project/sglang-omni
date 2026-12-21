@@ -34,9 +34,12 @@ public struct DownloadState: Equatable, Sendable {
 public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDelegate, @unchecked Sendable {
     public enum Network: Sendable { case unknown, offline, wifi, cellular }
 
-    /// Room kept free beyond the download itself: the Core ML compile cache and LocalInstall's rollback copy.
+    /// Room kept free beyond the download itself: the Core ML compile cache and LocalInstall's rollback copy. With the
+    /// 4B, the 4 GB under which its failed compile reads as out of storage (LocalEngines.loadFailure).
     /// shortcut: a guess until a clean device measures the 4B's first compile; raise it if installs run out of room.
-    public static let defaultReserveBytes: Int64 = 1 << 30
+    static func defaultReserveBytes(_ catalog: ModelCatalog) -> Int64 {
+        catalog.files.allSatisfy { $0.part == ModelCatalog.firstPart } ? 1 << 30 : 4 << 30
+    }
     static let maximumBackoffSeconds: TimeInterval = 300
     static let maximumCorruptArrivals = 3
     static let readBlockBytes = 1 << 20
@@ -96,7 +99,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// - Parameters:
     ///   - reuseFolders: folders with a manifest.json (the installed Models) whose matching files are cloned instead of fetched.
     public init(catalog: ModelCatalog, baseURL: URL, root: URL, configuration: URLSessionConfiguration,
-                maximumConcurrentChunks: Int = 3, reserveBytes: Int64 = defaultReserveBytes,
+                maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
                 reuseFolders: [URL] = [],
                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) },
                 after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, work in
@@ -111,7 +114,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         readyFolder = root.appendingPathComponent(catalog.version, isDirectory: true)
         settingsURL = root.appendingPathComponent("settings.json")
         self.maximumConcurrentChunks = maximumConcurrentChunks
-        self.reserveBytes = reserveBytes
+        self.reserveBytes = reserveBytes ?? Self.defaultReserveBytes(catalog)
         self.reuseFolders = reuseFolders
         self.freeBytes = freeBytes
         self.after = after
@@ -149,11 +152,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The app's downloader for this build (`catalog`: its catalog.json, `baseURL`: VoxtModelBaseURL); nil without
     /// both, or with a base that is not HTTPS: the app then says downloads are not available. `models`, the installed
     /// Models, is reused: after an install moved the files out, a relaunch clones them back instead of fetching.
-    /// `root` and `configuration`: tests only; the app's are the defaults of `background`.
+    /// Recognition only on an iPhone that cannot run the 4B. `root` and `configuration`: tests only; the app's are the
+    /// defaults of `background`.
     public static func forBuild(catalog: Data?, baseURL: String?, models: URL, root: URL? = nil,
                                 configuration: URLSessionConfiguration? = nil) -> ModelDownloader? {
         guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
-              let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
+              let full = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
+        let catalog = LocalEngines.runsCleanup ? full : full.recognitionOnly
         guard let root, let configuration else { return background(catalog: catalog, baseURL: base, reuseFolders: [models]) }
         return ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration, reuseFolders: [models])
     }
