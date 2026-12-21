@@ -5,7 +5,8 @@ and 5.5 s. call: a call rings and must be answered while its card is on screen. 
 sign-in code to enter; the code stays valid after the message is gone, so seeing it once is enough. Each seed plays
 the page twice at the same moment, in two contexts of a fresh browser: once with the tick policy of gateway.tick, once
 with the executor's turn-based line style (screenshot, reply, act, look again) on any vision model, given the cheapest
-screenshot (one device pixel per CSS pixel), a wait of --turn-wait seconds when it chooses to wait, and the request
+screenshot (one device pixel per CSS pixel), a wait of --turn-wait seconds when it chooses to wait (or the executor's
+own pause, with --turn-wait executor), and the request
 again whenever it ends a run with the page unsolved. Both get the same request and the same time budget; the page's
 own check scores them, and an executor that navigated away from the page missed. One unrecorded pair warms both
 servers up first. Rerunning a command with the same --out plays only the pairs its runs.jsonl lacks. --video keeps
@@ -121,7 +122,8 @@ async def play_turn(browser, url: str, args, video: Path | None) -> dict:
         args.turn_url, args.turn_model, executor.Tabs([page]), emit, confirm
     )
     agent.image_size = PHONE_VIEWPORT
-    agent.wait_still = lambda: asyncio.sleep(args.turn_wait)
+    if args.turn_wait is not None:
+        agent.wait_still = lambda: asyncio.sleep(args.turn_wait)
     agent.may_act.set()
     deadline = started + args.budget
     # note (luojiaxuan): the executor may end a run before anything has happened, judging the request not meant for
@@ -232,9 +234,10 @@ async def main() -> None:
     )
     parser.add_argument(
         "--turn-wait",
-        type=float,
+        type=lambda text: None if text == "executor" else float(text),
         default=0.0,
-        help="seconds the turn-based executor sleeps when it replies wait; 0 looks again at once",
+        help="seconds the turn-based executor sleeps when it replies wait; 0 looks again at once, executor keeps "
+        "the executor's own pause (1.5 s in browser mode)",
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--video", action="store_true")
