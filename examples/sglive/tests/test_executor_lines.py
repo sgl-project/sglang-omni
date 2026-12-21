@@ -1,0 +1,266 @@
+"""The screenshot executor's line commands, run against a local page with scripted model replies."""
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from gateway import executor
+from gateway.executor import Executor, Tabs
+from playwright.async_api import async_playwright
+
+PAGE = """<ul><li style="padding:8px 8px 8px 100px"><a href="javascript:void(0)" onclick="document.title='pricing'">Pricing</a></li></ul>
+<select id=size><option>Small</option><option>Large</option></select><p id=text>Hello</p>"""
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def reject(*args, **kwargs) -> None:
+        pytest.fail("Unit tests must not contact model services")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+
+
+def run_script(monkeypatch: pytest.MonkeyPatch, replies: list[str], check) -> None:
+    """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=executor.VIEWPORT)
+            await page.set_content(PAGE)
+            events: list[dict] = []
+
+            async def emit(event: dict) -> None:
+                events.append(event)
+
+            runner = Executor("", "local", Tabs([page]), emit, lambda action: True)
+            runner.may_act.set()
+            try:
+                answer = await asyncio.wait_for(runner.run("request"), timeout=30)
+                await check(page, runner, answer, texts)
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["scroll DY", "click the Send button", "select 10 20"])
+def test_malformed_line_is_a_failed_step(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "fixed"
+        assert "not a valid command" in texts[1]
+
+    run_script(monkeypatch, [line + "\n", "done fixed"], check)
+
+
+def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "first line\nsecond line"
+
+    run_script(monkeypatch, ["done first line\nsecond line\n"], check)
+
+
+def test_select_off_a_dropdown_is_a_failed_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "gave up"
+        assert "no dropdown" in texts[1]
+
+    run_script(monkeypatch, ["select 990 990 Large\n", "done gave up"], check)
+
+
+def test_click_beside_a_named_link_snaps_onto_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "pricing"
+
+    # The padding of the li sits left of the link, so this click hits the li, not the link.
+    run_script(monkeypatch, ["click 80 30 Pricing link\n", "done"], check)
+
+
+def test_grid_sentence_is_replaceable() -> None:
+    # The Claude prompt and bench/sts_steps.py swap this sentence for pixels; a reworded prompt would silently keep the grid.
+    assert executor.GRID_COORDS in executor.SYSTEM_PROMPT
+
+
+def test_snap_needs_every_word_of_the_name() -> None:
+    # A miss named "Save draft" used to land on the nearer "Delete draft", which shares one word.
+    target = {"tag": "button", "control": True, "text": "x"}
+    words = executor.name_words("Save draft")
+    assert not executor.hits_named(words, {**target, "text": "Delete draft"})
+    assert executor.hits_named(words, {**target, "text": "Save draft"})
+    assert executor.hits_named(words, {"tag": "canvas", "control": False, "text": ""})
+
+
+def test_malformed_numbered_click_is_a_failed_step() -> None:
+    runner = Executor("", "local", Tabs([None]), None, None)
+    assert runner.read_action("click #send") == {"action": "unreadable"}
+
+
+def test_snap_matches_whole_words() -> None:
+    words = executor.name_words("Save draft")
+    target = {"tag": "button", "control": True, "text": "delete-unsaved-draft"}
+    assert not executor.hits_named(words, target)
+    assert executor.hits_named(
+        executor.name_words("发送"), {**target, "text": "发送邮件"}
+    )
+
+
+def test_done_survives_a_dropped_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def deltas(self, client, image: str, text: str):
+        yield "done all good\n"
+        raise httpx.ReadError("connection dropped")
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+
+    async def run() -> list[dict]:
+        runner = Executor("", "local", Tabs([AsyncMock()]), None, None)
+        return [a async for a, line in runner.ask_model(None, "t", [], "", b"")]
+
+    assert asyncio.run(run()) == [{"action": "done", "answer": "all good"}]
+
+
+def test_snap_prefers_the_exact_name_to_a_nearer_longer_one() -> None:
+    page_html = (
+        '<button style="position:fixed;left:100px;top:100px">Save as template</button>'
+        '<button style="position:fixed;left:100px;top:160px">Save</button>'
+    )
+
+    async def run() -> dict:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=executor.VIEWPORT)
+            await page.set_content(page_html)
+            runner = Executor("", "local", Tabs([page]), None, None)
+            # Blank space just below "Save as template", 30 px above "Save".
+            action = {"action": "click", "element": "Save", "x": 90, "y": 166}
+            await runner.snap(action)
+            x, y = runner.pixel(action)
+            label = await page.evaluate(
+                "([x,y])=>document.elementFromPoint(x,y).innerText", [x, y]
+            )
+            await browser.close()
+            return label
+
+    assert asyncio.run(run()) == "Save"
+
+
+ROWS = (
+    "<ul>"
+    + "".join(
+        f'<li><input type="checkbox" id="{key}"> <a href="#{key}">{name}</a></li>'
+        for key, name in (
+            ("milk", "Buy milk"),
+            ("mom", "Call mom"),
+            ("rent", "Pay rent"),
+        )
+    )
+    + '</ul><a id="save" href="#saved" style="position:fixed;left:400px;top:300px">Save</a>'
+)
+
+
+def snapped(html: str, action: dict) -> str:
+    """Where the click lands after snap: the id of the element there, with the tag before it."""
+
+    async def run() -> str:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=executor.VIEWPORT)
+            await page.set_content(html)
+            runner = Executor("", "local", Tabs([page]), None, None)
+            box = await page.locator("#mom").bounding_box()
+            width, height = runner.image_size
+            action.update(
+                x=round(
+                    (box["x"] + box["width"] / 2 + action.pop("dx")) * 1000 / width
+                ),
+                y=round(
+                    (box["y"] + box["height"] / 2 + action.pop("dy")) * 1000 / height
+                ),
+            )
+            await runner.snap(action)
+            found = await page.evaluate(
+                "([x,y])=>{const e=document.elementFromPoint(x,y);return e.tagName.toLowerCase()+' '+(e.id||e.hash)}",
+                list(runner.pixel(action)),
+            )
+            await browser.close()
+            return found
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "name,dx,dy,found",
+    [
+        # The box carries no text of its own; its name is the link beside it.
+        ("Call mom checkbox", 0, 0, "input mom"),
+        # deepseek-flash wrote this box 9 px low, on the li: the click belongs on the box, not on the link.
+        ("Call mom checkbox", 1, 9, "input mom"),
+        ("Call mom link", 0, 0, "a #mom"),
+        ("Pay rent checkbox", 0, 0, "input rent"),
+    ],
+)
+def test_a_role_word_in_the_name_picks_the_kind_of_control(
+    name: str, dx: int, dy: int, found: str
+) -> None:
+    action = {"action": "click", "element": name, "dx": dx, "dy": dy}
+    assert snapped(ROWS, action) == found
+
+
+def test_a_role_word_no_control_answers_to_does_not_move_the_click() -> None:
+    # "Save" is drawn as a button and written as a link: the click on it stays.
+    html = ROWS.replace('id="mom"', 'id="other"').replace('id="save"', 'id="mom"')
+    action = {"action": "click", "element": "Save button", "dx": 0, "dy": 0}
+    assert snapped(html, action) == "a mom"
+
+
+@pytest.mark.parametrize(
+    "html,name",
+    [
+        (
+            '<div style="display:flex;gap:8px"><div><input type="checkbox" id="mom" aria-label="Select row">'
+            '</div><a href="#call">Call mom</a></div>',
+            "Call mom checkbox",
+        ),
+        (
+            '<div style="display:flex;gap:8px"><div><input type="radio" id="mom" name="plan">'
+            '</div><a href="#pro">Pro Plan</a></div>',
+            "Pro Plan radio button",
+        ),
+    ],
+)
+def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
+    html: str, name: str
+) -> None:
+    action = {"action": "click", "element": name, "dx": 0, "dy": 0}
+    assert snapped(html, action) == "input mom"
+
+
+def test_role_words_name_a_kind() -> None:
+    assert executor.name_kind("Pro Plan radio button") == executor.KINDS["radio"]
+    assert executor.name_kind("Call mom checkbox") == executor.KINDS["checkbox"]
+    assert executor.name_kind("Pricing link") == executor.KINDS["link"]
+    assert executor.name_kind("Call mom") == ""
+    assert executor.name_words("Dark mode radio") == ["dark", "mode"]

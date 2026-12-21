@@ -17,14 +17,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import anthropic  # noqa: E402
 import httpx  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
-from gateway.executor import SYSTEM_PROMPT, is_command, parse_action  # noqa: E402
+from gateway.executor import (  # noqa: E402
+    GRID_COORDS,
+    SYSTEM_PROMPT,
+    is_command,
+    parse_action,
+)
 from PIL import Image  # noqa: E402
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 W, H = 1280, 800
 REQUEST = "帮我玩杀戮尖塔，一直往前打"
 PIXEL_PROMPT = SYSTEM_PROMPT.replace(
-    "X and Y are integers 0-1000 relative to the screenshot.",
+    GRID_COORDS,
     f"X and Y are pixel coordinates in the {W}x{H} screenshot.",
 )
 
