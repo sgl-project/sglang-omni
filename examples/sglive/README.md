@@ -68,18 +68,20 @@ The page is a 360 x 800 phone screen with touch input, the screen the policy was
 python -m sglang.launch_server --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
     --served-model-name gui-duplex-agent-tick --dtype bfloat16 --mem-fraction-static 0.3 \
     --context-length 65536 --max-running-requests 16 --host 127.0.0.1 --port 28904
-EXECUTOR_STYLE=tick START_URL="file://$PWD/testpage/code.html" python -m uvicorn gateway.server:app --port 8900
+EXECUTOR_STYLE=tick START_URL="file://$PWD/testpage/call.html" python -m uvicorn gateway.server:app --port 8900
 ```
 
 Without the gateway, on any page:
 
 ```bash
-python -m gateway.tick "Enter the sign-in code from the text message and press Verify." \
-    --start-url testpage/code.html --base-url http://127.0.0.1:28904/v1 --out episode.json
+python -m gateway.tick "The courier will call any second now. Answer the call." \
+    --start-url testpage/call.html --base-url http://127.0.0.1:28904/v1 --out episode.json
 ```
 
-`testpage/code.html` shows its sign-in code for 1.2 s. `bench/tick_vs_turn.py` plays it with the tick policy and the
-turn-based executor at the same time over several seeds and records them side by side.
+`testpage/call.html` rings `?at=` milliseconds after it loads (3000 by default) and can be answered only while the
+call is on screen, `?for=` milliseconds (1200). `bench/tick_vs_turn.py` plays it with the tick policy and the
+turn-based executor at the same time over several seeds and records them side by side; `testpage/code.html`, a
+sign-in code shown for a moment, is its other page.
 
 ## Desktop setup
 
