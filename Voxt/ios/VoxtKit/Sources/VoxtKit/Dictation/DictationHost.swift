@@ -451,15 +451,49 @@ public final class DictationHost: ObservableObject {
     private func keyboardAppeared(_ at: Date) {
         let r = LocalEngines.readiness, s = session.settings().speech
         let missing = r.asr != .ready || s.localCleanup && r.cleanup != .ready
-        let restore = !LocalEngines.available || s.engine != .local || !missing ? "none"
-            : r.asr == .loading || r.cleanup == .loading ? "in_flight" : "started"
-        if restore == "started" {
-            LocalEngines.preload(s, busy: isBusy || LocalEngines.dictating?() == true)
-        }
-        restoreAskedAt = restore == "none" ? nil : ProcessInfo.processInfo.systemUptime
+        var restore = !LocalEngines.available || s.engine != .local || !missing ? "none"
+            : r.asr == .loading || r.cleanup == .loading ? "in_flight" : "asked"
         // what the keyboard found: models let go (asr/cleanup), the microphone let go after idling (mic), both or neither
-        eventStream?.append("kb_appear", id: state.command, ["asr": r.asr.logKey, "cleanup": r.cleanup.logKey, "mic": holding ? "held" : "idle",
-                                                             "restore": restore, "ms": Int(Date().timeIntervalSince(at) * 1000)])
+        var fields: [String: Any] = ["asr": r.asr.logKey, "cleanup": r.cleanup.logKey, "mic": holding ? "held" : "idle",
+                                     "ms": Int(Date().timeIntervalSince(at) * 1000)]
+        let busy = isBusy || LocalEngines.dictating?() == true
+        if restore == "asked" {
+            if let task = LocalEngines.preload(s, busy: busy) {
+                appearing = (r, ProcessInfo.processInfo.systemUptime, fields)
+                restoreAskedAt = nil
+                Task { [weak self] in
+                    _ = try? await task.value
+                    self?.appearSettled(LocalEngines.readiness, ended: true)
+                }
+                return
+            }
+            restore = "skipped"
+            fields["why"] = busy ? "busy" : LocalEngines.loading ? "load_running" : "installing"
+        }
+        restoreAskedAt = restore == "in_flight" ? ProcessInfo.processInfo.systemUptime : nil
+        fields["restore"] = restore
+        eventStream?.append("kb_appear", id: state.command, fields)
+    }
+
+    /// P0: a keyboard appearance whose preload has not shown yet whether it loads anything: the readiness before it,
+    /// when it was asked and its `kb_appear` fields. The loader may start nothing (a backoff, an install, a damaged 4B).
+    private var appearing: (before: LocalReadiness, at: TimeInterval, fields: [String: Any])?
+
+    /// Logs `kb_appear` once the preload shows a model loading or back (started), or ends with none (skipped, with
+    /// what the missing models say).
+    private func appearSettled(_ now: LocalReadiness, ended: Bool) {
+        guard var a = appearing else { return }
+        func loads(_ was: LocalReadiness.Model, _ is: LocalReadiness.Model) -> Bool { was != `is` && (`is` == .loading || `is` == .ready) }
+        let started = loads(a.before.asr, now.asr) || loads(a.before.cleanup, now.cleanup)
+        guard started || ended else { return }
+        appearing = nil
+        a.fields["restore"] = started ? "started" : "skipped"
+        if started {
+            restoreAskedAt = a.at
+        } else {
+            a.fields["why"] = [("asr", now.asr), ("cleanup", now.cleanup)].filter { $0.1 != .ready }.map { "\($0.0) \($0.1.logKey)" }.joined(separator: ", ")
+        }
+        eventStream?.append("kb_appear", id: state.command, a.fields)
     }
 
     /// Mirrors the session into the keyboard's state.
@@ -513,6 +547,7 @@ public final class DictationHost: ObservableObject {
         fields["asr_why"] = readiness.asr.reason
         fields["cleanup_why"] = readiness.cleanup.reason
         fields["held"] = readiness.installHeld?.rawValue  // a 4B install waiting for heat or Low Power Mode to pass
+        appearSettled(readiness, ended: false)
         fields["since_appear_ms"] = restoreAskedAt.map { Int((ProcessInfo.processInfo.systemUptime - $0) * 1000) }
         #if os(iOS)
         fields["avail_mb"] = os_proc_available_memory() >> 20  // headroom before the app's memory limit

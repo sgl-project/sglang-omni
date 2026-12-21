@@ -99,10 +99,32 @@ extension LocalEnginesTests {
         #expect(loader.calls == 1, "ready: the loader is not even asked")
         #expect(k.recorder.started == 0 && k.channel.state()?.phase == .ready && k.keyboard.status == .ready)
         let seen = try appEvents(k, "kb_appear")
-        #expect(seen.first?["restore"] as? String == "started" && seen.first?["asr"] as? String == "released:memory")
-        #expect(seen.first?["mic"] as? String == "held" && seen.last?["restore"] as? String == "none")
+        let started = seen.filter { $0["restore"] as? String == "started" }
+        #expect(started.count == 1 && started.first?["asr"] as? String == "released:memory" && started.first?["mic"] as? String == "held")
+        #expect(seen.count == 5 && seen.last?["restore"] as? String == "none")
         #expect(try appEvents(k, "appeared", process: "keyboard").first?["host"] as? String == "ready")
         #expect(try appEvents(k, "readiness").contains { $0["since_appear_ms"] != nil && $0["cleanup"] as? String == "ready" })
+    }
+
+    /// The keyboard appears with the ASR ready and the 4B let go, and the loader starts nothing (as inside the 4B's
+    /// memory backoff): the line says the restore was skipped and why, and later readiness lines carry no
+    /// since_appear_ms.
+    @MainActor @Test func anAppearanceWhosePreloadLoadsNothingSaysSkipped() async throws {
+        LocalEngines.factory = { s in LocalEngines.Loaded(speech: NamedSpeech(name: "heard"), cleanup: nil) }
+        LocalEngines.prepare = nil
+        LocalEngines.update { $0.asr = .ready; $0.cleanup = .released(.memory) }
+        defer { LocalEngines.factory = nil; resetModels() }
+        let local = settings(.local)
+        let k = await KeyboardAndHost(settings: { local }, diagnostics: true)
+        defer { k.host.end() }
+        LocalEngines.dictating = nil  // an AppModel of a test running beside this one may say it dictates
+        appear(k)
+        await waitUntil(seconds: 5) { (try? appEvents(k, "kb_appear").isEmpty) == false }
+        k.host.localReadinessChanged(LocalEngines.readiness)
+        let seen = try appEvents(k, "kb_appear")
+        #expect(seen.count == 1 && seen.first?["restore"] as? String == "skipped", "\(seen)")
+        #expect(seen.first?["why"] as? String == "cleanup released:memory")
+        #expect(try appEvents(k, "readiness").allSatisfy { $0["since_appear_ms"] == nil })
     }
 
     /// A remote choice restores nothing; recognition only restores the ASR and never the 4B.

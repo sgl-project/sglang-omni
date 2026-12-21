@@ -139,19 +139,22 @@ public enum LocalEngines {
     /// first recording does not wait minutes for the load (the build's loader keeps what it loaded). Errors are left
     /// to the recording, which reports them. Never while a load runs: the recording that needs other models loads them.
     /// `busy`: a dictation is in progress; it has its models, and a reload under it would hold two sets in memory.
-    public static func preload(_ s: AppSettings.Speech, busy: Bool = false) { start(s, busy: busy, cleanup: s.localCleanup) }
+    /// Returns the load it started or joined, nil when it started none.
+    @discardableResult public static func preload(_ s: AppSettings.Speech, busy: Bool = false) -> Task<Loaded, Error>? {
+        start(s, busy: busy, cleanup: s.localCleanup)
+    }
 
     /// `cleanup`: the loader brings the 4B too. The user's choice goes to `readiness` as it is.
-    private static func start(_ s: AppSettings.Speech, busy: Bool, cleanup: Bool) {
-        guard available, s.engine == .local else { return }
+    @discardableResult private static func start(_ s: AppSettings.Speech, busy: Bool, cleanup: Bool) -> Task<Loaded, Error>? {
+        guard available, s.engine == .local else { return nil }
         update { $0.cleanupWanted = s.localCleanup }
         // H3: the chosen ASR is still being installed; the install loads it when done. P0 LOAD: an install goes ahead
         // under a take or a load (it only moves files in), so a downloaded part is not left waiting; its load waits.
-        if prepare?(s) == true { return }
-        guard !busy, !loading else { return }
+        if prepare?(s) == true { return nil }
+        guard !busy, !loading else { return nil }
         var load = s
         load.localCleanup = cleanup
-        _ = shared(load)
+        return shared(load)
     }
 
     /// H3, set by the loader: when the models these settings need are not ready and a package set waits to be
