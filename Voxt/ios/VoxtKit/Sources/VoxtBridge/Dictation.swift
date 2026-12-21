@@ -357,6 +357,11 @@ public final class DictationChannel: @unchecked Sendable {
         read(ResultAck.self, from: ackURL)?.resultID ?? 0
     }
 
+    /// The request the last acknowledged answer was for. Unlike its number, it stays unique when the app's count starts over.
+    public func acknowledgedRequest() -> String? {
+        read(ResultAck.self, from: ackURL)?.request
+    }
+
     /// Stores the app's UI language preference ("", "en", "zh-Hans") so the
     /// keyboard extension follows it immediately, even when dictation is off.
     public func setLanguage(_ tag: String) throws {

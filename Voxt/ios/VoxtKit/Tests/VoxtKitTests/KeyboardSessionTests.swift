@@ -162,6 +162,33 @@ import Testing
         #expect(k.input.typed == (order == "a dismisses" ? [] : ["B's words."]))
     }
 
+    /// The user acts on the answer A offers before the app reads A's acknowledgment, so B still finds it: Insert types it
+    /// in A's field only, Dismiss nowhere, and an answer B typed first is not typed again. Neither B nor a rebuilt
+    /// keyboard offers it afterwards, and B's next take works.
+    @Test(arguments: ["a inserts", "a dismisses", "b types, a inserts"])
+    func anOfferIsHandledByOneKeyboard(_ order: String) async throws {
+        let k = await KeyboardAndHost()
+        let fieldA = FakeInput()
+        let a = testKeyboard(channel: k.channel, input: fieldA, openApp: { _ in })
+        await k.record("B's words.")
+        await k.session.settled()
+        a.refresh()
+        #expect(a.recoveryText == "B's words.")
+        if order.hasPrefix("b types") { k.keyboard.refresh() }
+        if order.hasSuffix("inserts") { a.insertRecovery() } else { a.dismissRecovery() }
+        k.keyboard.refresh()
+        #expect(fieldA.typed == (order == "a inserts" ? ["B's words."] : []))
+        #expect(k.input.typed == (order.hasPrefix("b types") ? ["B's words."] : []))
+        #expect(a.recoveryText == nil && k.keyboard.recoveryText == nil)
+        let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
+        rebuilt.refresh()
+        #expect(rebuilt.recoveryText == nil)
+        k.host.handleCommand()
+        let before = k.input.typed
+        await k.dictate("Next.")
+        #expect(k.input.typed.count == before.count + 1 && k.input.typed.last?.contains("Next.") == true)
+    }
+
     /// Keyboard A shows keyboard B's take X; B ends X and starts Y, and the app records Y before A reads it. A's Finish,
     /// still for X, neither stops Y nor turns it into a translation; B finishes Y and types its transcript.
     @Test func anOldTakesStopNeverEndsANewerTake() async throws {

@@ -88,6 +88,12 @@ struct LocalSetup: Equatable {
         }
         var out = LocalSetup()
         if let download {
+            // the iPhone could not run the 4B when the user asked for the download: its size needs their tap
+            if download.cleanupBytes > 0, installed || download.phase == .ready, speech.cleansLocally,
+               readiness.asr == .ready, readiness.cleanup == .notInstalled {
+                return LocalSetup(lines: [L("The 4B cleanup can run on this iPhone now. Download: %@.", bytes(download.cleanupBytes))],
+                                  network: true, actions: [.prepare])
+            }
             // a download that ended in this run and its models ready: say so until Done, instead of the card vanishing
             if download.phase == .ready && ready {
                 return acknowledged ? nil : LocalSetup(lines: [L("Ready: use the Voxt keyboard in any app.")], actions: [.dismiss])

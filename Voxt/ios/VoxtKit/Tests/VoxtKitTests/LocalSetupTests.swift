@@ -278,6 +278,68 @@ extension LocalEnginesTests {
 }
 
 extension LocalEnginesTests {
+    /// Models downloaded without the 4B, then a launch that may use more memory: nothing of the 4B is fetched until the
+    /// user accepts its size, and a pause made before the update holds. The next launch goes on with the whole download.
+    @MainActor @Test(arguments: [false, true]) func the4BIsNotDownloadedUntilTheUserAcceptsIt(paused: Bool) async throws {
+        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
+        defer {
+            LocalEngines.runsCleanup = true
+            LocalEngines.factory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let asr = Set(fixture.catalog.recognitionOnly.files.flatMap(\.chunks)), all = Set(fixture.catalog.files.flatMap(\.chunks))
+        func launch(runsCleanup: Bool) throws -> (AppModel, ModelDownloader) {
+            LocalEngines.runsCleanup = runsCleanup
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ChunkServer.self]
+            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
+                                                                   models: models, root: root, configuration: configuration))
+            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
+                               saveDelay: .zero, channel: nil, microphoneAllowed: { true })
+            app.settings.speech.engine = .local
+            app.attach(downloader, models: models)
+            return (app, downloader)
+        }
+        let (small, first) = try launch(runsCleanup: false)
+        if paused { first.pause() }
+        if paused { first.start() } else { small.perform(.prepare) }
+        await waitFor(first) { $0.phase == (paused ? .paused : .ready) }
+        first.invalidate()
+
+        let (app, second) = try launch(runsCleanup: true)
+        #expect(second.catalog.files == fixture.catalog.recognitionOnly.files)
+        await waitFor(second) { $0.phase == (paused ? .paused : .ready) }
+        #expect(Set(fixture.site.requests) == (paused ? [] : asr))
+        if paused {
+            app.perform(.resume)  // goes on with what was asked for, not with the 4B
+            await waitFor(second) { $0.phase == .ready }
+        }
+        #expect(Set(fixture.site.requests) == asr)
+        LocalEngines.update { $0 = LocalReadiness(asr: .ready, cleanup: .notInstalled) }
+        await waitUntil(seconds: 5) { app.download == second.snapshot }
+        #expect(app.download?.cleanupBytes == 21)
+        let offer = LocalSetup.make(download: app.download, installed: false, started: true, shortfall: 0,
+                                    readiness: LocalReadiness(asr: .ready, cleanup: .notInstalled), speech: app.settings.speech)
+        #expect(offer?.lines == [L("The 4B cleanup can run on this iPhone now. Download: %@.", LocalSetup.bytes(21))])
+        #expect(offer?.actions == [.prepare])
+
+        // accepted, and the app ends before the 4B arrives: the next launch goes on without asking again
+        fixture.site.lock.withLock { fixture.site.held = all.subtracting(asr) }
+        app.perform(.prepare)
+        await waitFor(second) { $0.phase == .downloading && $0.bytesTotal == 37 }
+        second.invalidate()
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        let (_, third) = try launch(runsCleanup: true)
+        await waitFor(third) { $0.phase == .ready }
+        #expect(third.snapshot.phase == .ready && Set(fixture.site.requests) == all && third.snapshot.cleanupBytes == 0)
+        third.invalidate()
+    }
+}
+
+extension LocalEnginesTests {
     /// P0 LOAD: a part that arrives while a take runs or a load is in flight installs at once (it only moves files in);
     /// the load waits for the next press.
     @Test func aPartThatArrivesInstallsUnderATakeOrALoad() async throws {

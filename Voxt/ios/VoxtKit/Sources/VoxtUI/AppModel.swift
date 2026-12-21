@@ -248,7 +248,9 @@ public final class AppModel: ObservableObject {
 
     func perform(_ action: LocalSetup.Action) {
         switch action {
-        case .prepare: useLocalModels()
+        case .prepare:
+            if downloader?.addCleanup() == true { modelsInstalled = false }
+            useLocalModels()
         case .pause: downloader?.pause()
         case .resume, .retryDownload: useLocalModels()
         case .retryModels: retryLocalModels()

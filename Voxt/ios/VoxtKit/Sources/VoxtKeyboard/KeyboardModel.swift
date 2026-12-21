@@ -202,6 +202,8 @@ public final class KeyboardModel: ObservableObject {
     private var lastTyped: Int
     /// The request the answer lastTyped is for.
     private var lastFor: String?
+    /// The answer recoveryText holds: lastTyped may move on while it is still offered.
+    private var offered: (id: Int, request: String?) = (0, nil)
     /// The start sent for this recording: the app's state after it tells
     /// whether the recording ended on the app's side.
     private var started = 0
@@ -282,6 +284,7 @@ public final class KeyboardModel: ObservableObject {
                 lastTyped = state.resultID
                 if state.resultID > acknowledged, !state.result.isEmpty, state.isAlive(at: clock()) {
                     recoveryText = state.result
+                    offered = (state.resultID, state.resultFor)
                 }
             }
         } else {
@@ -341,7 +344,7 @@ public final class KeyboardModel: ObservableObject {
                         // Let refresh() insert the answer at the caret immediately.
                     } else {
                         if recordingDocumentID != nil || awaitingStop != nil {
-                            recoveryText = state.result
+                            offer(state.result, (state.resultID, state.resultFor))
                         }
                         lastTyped = max(lastTyped, state.resultID)
                         acknowledge(state.resultID, request: state.resultFor)
@@ -522,20 +525,39 @@ public final class KeyboardModel: ObservableObject {
 
     /// Clears the recovery banner after the user copies or dismisses it.
     public func dismissRecovery() {
+        guard recoveryText != nil else { return }
         recoveryText = nil
-        if lastTyped > 0 {
-            try? channel?.acknowledge(lastTyped, request: lastFor)  // the user decided, so a rebuilt keyboard never offers it again
-        }
+        _ = settleOffer()
     }
 
     /// Inserts the recovered transcript at the current caret and clears the banner.
     public func insertRecovery() {
         guard let text = recoveryText, !text.isEmpty, input.isReadyForInput else { return }
         recoveryText = nil
-        insert(text, at: Field(input), allowRetryAndRecovery: false)
-        if lastTyped > 0 {
-            try? channel?.acknowledge(lastTyped, request: lastFor)  // as dismissRecovery
-        }
+        if settleOffer() { insert(text, at: Field(input), allowRetryAndRecovery: false) }
+    }
+
+    private func offer(_ text: String, _ answer: (id: Int, request: String?)) {
+        recoveryText = text
+        offered = answer
+    }
+
+    /// The user decided on the offer: takes its request, so that the keyboard it belongs to does not type it as well, and
+    /// acknowledges it, so that no rebuilt keyboard offers it again. False when another keyboard already handled it.
+    private func settleOffer() -> Bool {
+        guard let channel, offered.id > 0 else { return true }
+        // refresh acknowledged this keyboard's own answer when it offered it
+        guard channel.acknowledgedResultID() < offered.id else { return isOwn(offered.request) }
+        // Not there: its keyboard gave the request up or a newer press replaced it, so the text is still inserted.
+        // shortcut: a keyboard between taking the request and acknowledging it (one insertText) looks the same.
+        if let request = offered.request { _ = channel.takePendingRequest(request) }
+        try? channel.acknowledge(offered.id, request: offered.request)
+        return true
+    }
+
+    /// An answer for a request this keyboard waits for or gave up, or one named for no request.
+    private func isOwn(_ request: String?) -> Bool {
+        request.map { $0 == working || retired.contains($0) } ?? true
     }
 
     /// Acknowledges an answer unless it is another keyboard's take (named for a request this keyboard neither waits for
@@ -543,7 +565,7 @@ public final class KeyboardModel: ObservableObject {
     /// For the automatic paths only: an Insert or Dismiss of an offer acknowledges whoever owns it.
     @discardableResult
     private func acknowledge(_ resultID: Int, request: String?) -> Bool {
-        if let request, request != working, !retired.contains(request) { return false }
+        guard isOwn(request) else { return false }
         return (try? channel?.acknowledge(resultID, request: request)) != nil
     }
 
@@ -684,6 +706,7 @@ public final class KeyboardModel: ObservableObject {
     private func insert(_ text: String, at now: Field, allowRetryAndRecovery: Bool = true) {
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
+        let answer = (id: lastTyped, request: lastFor)
         input.insertText(text)
         let post = Field(input)
         // A read-back that already ended with the answer proves nothing: it must have changed (A3).
@@ -699,7 +722,7 @@ public final class KeyboardModel: ObservableObject {
         // Changed but not to the answer (part of it landed), or unchanged in a field that already ended with it
         // (dropped, or landed past a short read-back): a retry could type it twice, so offer it instead.
         if post != now || Self.answerAtCaret(readBack: post.before, answer: text) {
-            recoveryText = text
+            offer(text, answer)
             log(.offered, chars: text.count)
             return
         }
@@ -716,7 +739,7 @@ public final class KeyboardModel: ObservableObject {
                 return
             }
             if settled == now {
-                self.recoveryText = text
+                self.offer(text, answer)
                 self.log(.offered, chars: text.count)
             }
         }
@@ -847,11 +870,13 @@ public final class KeyboardModel: ObservableObject {
                     log(.received, chars: state.result.count)
                     if let request = state.resultFor, retired.contains(request) {
                         log(.late, chars: state.result.count)  // the user cancelled it, or its session is gone
+                    } else if state.resultFor != nil, channel.acknowledgedRequest() == state.resultFor {
+                        log(.late, chars: state.result.count, reason: "handled")  // inserted or dismissed in another keyboard
                     } else if let why = !own ? "owner" : recordingDocumentID != nil && field.id != recordingDocumentID ? "field"
                                 : !channel.takePendingRequest(state.resultFor ?? "") ? "taken" : nil {
                         // another dictation's (or one this keyboard cannot place), the user left the field, or another
                         // keyboard took it or it could not be taken (a rebuilt keyboard could type it again): offer it
-                        recoveryText = state.result
+                        offer(state.result, (state.resultID, state.resultFor))
                         log(.offered, chars: state.result.count, reason: why)
                     } else {
                         recoveryText = nil  // before the insert, which may offer this answer

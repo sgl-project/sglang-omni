@@ -23,6 +23,8 @@ public struct DownloadState: Equatable, Sendable {
     public var readyParts: Set<String> = []
     /// The user's choice to download over cellular data, saved across launches.
     public var cellularAllowed = false
+    /// The size of the 4B, when this iPhone can run it but the user asked for a download without it; 0 otherwise.
+    public var cleanupBytes: Int64 = 0
 }
 
 /// Downloads the catalog's models into Application Support, chunk by chunk, in the main app only (never the keyboard).
@@ -49,7 +51,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The assembled files and their manifest.json. Complete when the phase is ready; each part in readyParts is usable earlier.
     public let readyFolder: URL
 
-    public let catalog: ModelCatalog
+    /// What the user asked for. Changed only by addCleanup, on the main thread inside `queue`, so both may read it.
+    public private(set) var catalog: ModelCatalog
+    /// The catalog with the 4B, when `catalog` leaves it out (DownloadState.cleanupBytes).
+    private var withCleanup: ModelCatalog?
     private let baseURL: URL
     private let root: URL
     private let chunksFolder: URL
@@ -57,7 +62,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private let partialFolder: URL
     private let settingsURL: URL
     private let maximumConcurrentChunks: Int
-    private let reserveBytes: Int64
+    private let fixedReserveBytes: Int64?
+    private var reserveBytes: Int64 { fixedReserveBytes ?? Self.defaultReserveBytes(catalog) }
     private let reuseFolders: [URL]
     private let freeBytes: @Sendable (URL) -> Int64
     private let after: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
@@ -72,6 +78,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         var allowCellular = false
         /// switchesWhenReady; optional so that a settings.json from before it still decodes.
         var switchWhenReady: Bool?
+        /// The download the user asked for had no 4B: an iPhone that can run it later asks before fetching it.
+        var recognitionOnly: Bool?
     }
     private var current = DownloadState()
     private var settings = Settings()
@@ -114,7 +122,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         readyFolder = root.appendingPathComponent(catalog.version, isDirectory: true)
         settingsURL = root.appendingPathComponent("settings.json")
         self.maximumConcurrentChunks = maximumConcurrentChunks
-        self.reserveBytes = reserveBytes ?? Self.defaultReserveBytes(catalog)
+        fixedReserveBytes = reserveBytes
         self.reuseFolders = reuseFolders
         self.freeBytes = freeBytes
         self.after = after
@@ -122,8 +130,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         if let data = try? Data(contentsOf: settingsURL), let saved = try? JSONDecoder().decode(Settings.self, from: data) {
             settings = saved
         }
+        if settings.recognitionOnly == true, wasStarted, catalog.files != catalog.recognitionOnly.files {
+            withCleanup = catalog
+            self.catalog = catalog.recognitionOnly
+            current.cleanupBytes = catalog.files.reduce(0) { $0 + $1.bytes } - self.catalog.files.reduce(0) { $0 + $1.bytes }
+        }
         // the screen shows the size and the network choice before the first start
-        current.bytesTotal = catalog.files.reduce(0) { $0 + $1.bytes }
+        current.bytesTotal = self.catalog.files.reduce(0) { $0 + $1.bytes }
         current.cellularAllowed = settings.allowCellular
         state = current
         let delegateQueue = OperationQueue()
@@ -200,6 +213,22 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     /// Starts or continues the download; a user's pause stays until resume().
     public func start() { queue.async { self.begin() } }
+
+    /// The user accepted the 4B's download (DownloadState.cleanupBytes): from now on it belongs to what they asked for.
+    /// False when there is nothing to add. Main thread; resume() then starts it.
+    public func addCleanup() -> Bool {
+        let added = queue.sync {
+            guard let full = withCleanup else { return false }
+            withCleanup = nil
+            catalog = full
+            current.cleanupBytes = 0
+            settings.recognitionOnly = false
+            saveSettings()
+            return true
+        }
+        if added { repair() }  // a finished download opens again and reads what is there of the 4B
+        return added
+    }
 
     /// Try again on the models: the staged and installed files may have changed since this run read them, so it forgets
     /// what it knew of them, reads them again as a relaunch does (off the main thread) and fetches what is gone or damaged.
@@ -361,6 +390,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         guard !invalidated, !adopting else { return }  // adopt() begins once the tasks are known
         do {
             if !started {
+                if !wasStarted {
+                    settings.recognitionOnly = catalog.files == catalog.recognitionOnly.files
+                    saveSettings()
+                }
                 try openStaging()
                 started = true
                 adopting = true
