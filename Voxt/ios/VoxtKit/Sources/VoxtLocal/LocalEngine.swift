@@ -79,7 +79,7 @@ public final class LocalModels: @unchecked Sendable {
     /// On the queue: the recognition, loaded back first when the 4B had its turn.
     func recognizer() throws -> QwenASR {
         if let asr { return asr }
-        drop4B()
+        if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
         let back = try QwenASR(models: asrFolder, assets: asrFolder)
         asr = back
         return back
@@ -101,7 +101,7 @@ public final class LocalModels: @unchecked Sendable {
     }
 
     private func turn(_ folder: URL) throws -> CoreMLClean {
-        asr = nil
+        if asr != nil { LocalEngines.release { asr = nil } }
         if let mark { try? "\(LocalInstall.unfinishedLoads(mark.deletingLastPathComponent()) + 1)".write(to: mark, atomically: true, encoding: .utf8) }
         let c = try Self.cleanup(folder, vocab: vocab)
         cleanLock.withLock { _clean = c }

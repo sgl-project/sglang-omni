@@ -230,6 +230,25 @@ extension ModelDownloaderTests {
 }
 
 extension LocalEnginesTests {
+    /// The memory of a model let go comes back late: the next one waits for it, but not when it never comes or when the
+    /// system has no limit.
+    @Test func theNextModelWaitsForTheMemoryOfTheLast() {
+        func waits(_ megabytes: [Int]) -> (count: Int, memory: Int) {
+            var left = megabytes, now = left.removeFirst(), count = 0, gone = false
+            LocalEngines.release({ gone = true }, available: { now << 20 }, sleep: { _ in
+                #expect(gone)
+                count += 1
+                if !left.isEmpty { now = left.removeFirst() }
+            })
+            #expect(gone)
+            return (count, now)
+        }
+        #expect(waits([888, 888, 888, 1700, 3058]).memory == 3058, "not while it still rises")
+        #expect(waits([888, 888, 888, 1700, 3058]).count == 5)
+        #expect(waits([888, 890]).count == 50, "a second at most")
+        #expect(waits([0, 0]).count == 0)
+    }
+
     /// A 12 GB iPhone gives 3.4 GB to a build signed without increased-memory-limit, 5.8 GB or more to one with it: with
     /// the first, or an unknown amount, the models take turns, the first download asks for recognition alone, and the
     /// 4B is offered after it with its size and its risk. The user's choice of the 4B applies on every phone.

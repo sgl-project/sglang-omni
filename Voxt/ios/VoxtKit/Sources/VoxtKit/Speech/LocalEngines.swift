@@ -33,11 +33,30 @@ public enum LocalEngines {
     /// simulator and a Mac have no such limit.
     #if os(iOS) && !targetEnvironment(simulator)
     nonisolated(unsafe) public static var oneModelAtATime = !fitsBoth(os_proc_available_memory())
+    nonisolated(unsafe) public static var availableMemory: () -> Int = { os_proc_available_memory() }
     #else
     nonisolated(unsafe) public static var oneModelAtATime = false
+    nonisolated(unsafe) public static var availableMemory: () -> Int = { 0 }
     #endif
     /// Both took 4 GB on a phone (from samples, not a peak), so 5 GB.
     static func fitsBoth(_ available: Int) -> Bool { available >= 5 << 30 }
+
+    /// Lets a model go and waits, a second at most, until iOS has taken its memory back: that comes late (about 70 ms,
+    /// measured on an iPhone), and a model loaded before it is counted on top of the one let go. `available` reads 0 where the
+    /// system has no limit: no wait. Both models hold more than 512 MB.
+    public static func release(_ letGo: () -> Void, available: () -> Int = availableMemory,
+                               sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
+        let before = available()
+        letGo()
+        guard before > 0 else { return }
+        var last = before
+        for _ in 0..<50 {
+            sleep(0.02)
+            let now = available()
+            if now - before >= 512 << 20, now - last < 16 << 20 { return }
+            last = now
+        }
+    }
 
     /// ENG-014: the messages the final clean-up would send for `text`, prepared by the Go core with the settings of the
     /// moment, so an early clean-up while recording works on the same request. Set by LocalSwitchCore; nil: no early pass.

@@ -448,14 +448,20 @@ extension LocalEnginesTests {
 
         let request = [CoreMessage(role: "system", content: "Repeat the input."), CoreMessage(role: "user", content: "<input>one two</input>")]
         let loaded = try await LocalEngines.shared(speech).value
+        let memory = LocalEngines.availableMemory
+        defer { LocalEngines.availableMemory = memory }
+        nonisolated(unsafe) var waits = 0  // on the models' queue
+        LocalEngines.availableMemory = { waits += 1; return 0 }
         #expect(try await loaded.cleanup?.answer(request).finishReason != nil)
         #expect(try await inMemory() == [false, true])
+        #expect(waits == 1, "the 4B loads once the recognition's memory is back")
         #expect(LocalInstall.unfinishedLoads(folder) == 2)
         let core = RoutingCore()
         _ = try await LocalSwitchCore(base: core, settings: { chosen }).process(
             ProcessRequest(task: "transcribe", text: "one two", mainLanguage: "en", feature: CoreFeature(cleanup: true), provider: CoreProvider(preset: "custom")))
         #expect(core.answers.count == 1, "the 4B was asked")
         #expect(try await inMemory() == [true, false], "the recognition is back before the next press")
+        #expect(waits == 2, "the recognition loads once the 4B's memory is back")
         #expect(LocalInstall.unfinishedLoads(folder) == 0, "a take ended")
 
         // pressed while the 4B is in memory: the recording waits for the recognition and loses nothing
