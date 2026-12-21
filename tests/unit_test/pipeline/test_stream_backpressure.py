@@ -7,6 +7,7 @@ import asyncio
 import queue
 import threading
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -152,17 +153,24 @@ def stream_messages(
 
 
 async def deliver_stream(
-    producer: Stage, consumer: Stage, messages: list[OutgoingMessage]
+    producer: Stage,
+    consumer: Stage,
+    messages: list[OutgoingMessage],
+    after_routing: Callable[[], None] | None = None,
 ) -> None:
     """Route the producer's messages, then let the consumer stage finish receiving them.
 
-    The timeout turns a producer left waiting on the consumer into a failure.
+    The timeout turns a producer left waiting on the consumer into a failure. The hook runs once the producer has routed every message, before the consumer's unfinished receive work.
     """
     producer.active_requests.update(message.request_id for message in messages)
     put_messages(producer.scheduler.outbox, messages)
     producer.end_outbox_drain()
     async with asyncio.timeout(DELIVERY_TIMEOUT_S):
         await producer.drain_outbox_external()
+        if after_routing is not None:
+            after_routing()
+        else:
+            pass
         await asyncio.gather(*consumer.receive_tasks)
         await asyncio.gather(
             *(pending.task for pending in producer.comm.pending.values())
@@ -459,6 +467,68 @@ def test_producer_stage_uncounts_an_ended_request() -> None:
         )
         assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 0}
         assert backlog_limit.unconsumed_chunks_by_request == {CONSUMER_STAGE: {}}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("is_same_process", "chunk_bytes", "is_completed_in_receive_lane"),
+    [
+        (True, CHUNK_BYTES, False),
+        (False, CHUNK_BYTES, False),
+        (False, RELAY_CHUNK_BYTES, False),
+        (False, CHUNK_BYTES, True),
+        (False, RELAY_CHUNK_BYTES, True),
+    ],
+    ids=["local_object", "inline", "shm", "inline_in_lane", "shm_in_lane"],
+)
+def test_producer_stage_uncounts_the_chunks_a_consumer_stage_drops(
+    monkeypatch: pytest.MonkeyPatch,
+    is_same_process: bool,
+    chunk_bytes: int,
+    is_completed_in_receive_lane: bool,
+) -> None:
+    """A consumer stage drops the chunks of a request it has completed before its scheduler sees them, on arrival or after they waited behind its receive work, and reports each as taken; left counted, they would hold the producer for good."""
+    monkeypatch.setattr(
+        platforms.current_platform, "device_type", "cuda", raising=False
+    )
+
+    async def run() -> None:
+        producer, consumer = make_stream_pair(
+            is_same_process=is_same_process, max_unconsumed_chunks=4
+        )
+        backlog_limit = producer.stream_backlog_limit
+        lane_released = asyncio.Event()
+
+        async def hold_receive_lane(predecessor: asyncio.Future[None] | None) -> None:
+            await lane_released.wait()
+
+        def complete_request() -> None:
+            consumer.record_completed_request_id("request-completed")
+            lane_released.set()
+
+        if is_completed_in_receive_lane:
+            consumer.schedule_lane_task(
+                ("request-completed", PRODUCER_STAGE),
+                "held receive lane",
+                hold_receive_lane,
+            )
+        else:
+            complete_request()
+        await deliver_stream(
+            producer,
+            consumer,
+            stream_messages(["request-completed", "request-running"], 3, chunk_bytes),
+            after_routing=complete_request,
+        )
+        assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 6}
+
+        await take_stream_chunks(consumer, 0)
+
+        assert consumer.scheduler.inbox.qsize() == 3
+        assert backlog_limit.unconsumed_chunks_by_request == {
+            CONSUMER_STAGE: {"request-running": 3}
+        }
 
     asyncio.run(run())
 

@@ -250,10 +250,11 @@ class Stage:
             raise TypeError(
                 f"Stage {name!r} limits its unconsumed stream chunks, but its scheduler cannot wait for its stream consumers"
             )
-        if not stream_consumption_sources:
+        self.stream_consumption_sources = frozenset(stream_consumption_sources or ())
+        if not self.stream_consumption_sources:
             pass
         elif isinstance(scheduler, StreamConsumptionReportingScheduler):
-            scheduler.stream_consumption_sources = frozenset(stream_consumption_sources)
+            scheduler.stream_consumption_sources = self.stream_consumption_sources
         else:
             raise TypeError(
                 f"Stage {name!r} must report the stream chunks it takes from {sorted(stream_consumption_sources)}, but its scheduler does not report them"
@@ -697,7 +698,9 @@ class Stage:
             handler = self.on_stream_signal
             label = f"stream signal {msg.request_id}:{msg.from_stage}"
         elif is_stream_chunk:
-            if self.is_retired_stream_request(msg.request_id, msg.generation):
+            if self.drops_retired_stream_chunk(
+                msg.request_id, msg.from_stage, msg.generation
+            ):
                 self.schedule_lane_task(
                     (msg.request_id, msg.from_stage),
                     f"discard stream chunk {msg.request_id}:{msg.from_stage}:{msg.chunk_id}",
@@ -771,6 +774,10 @@ class Stage:
                     chunk_gen = raw_chunk_gen
                 else:
                     chunk_gen = 0
+                if self.is_retired_stream_request(request_id, chunk_gen):
+                    self.report_dropped_stream_chunk(request_id, msg.from_stage)
+                else:
+                    pass
                 previous_gen = failed_requests.get(request_id)
                 if previous_gen is None or chunk_gen > previous_gen:
                     failed_requests[request_id] = chunk_gen
@@ -791,7 +798,9 @@ class Stage:
             return
         for chunk in chunks:
             request_id = chunk.request_id
-            if self.is_retired_stream_request(request_id, chunk.generation):
+            if self.drops_retired_stream_chunk(
+                request_id, msg.from_stage, chunk.generation
+            ):
                 continue
             else:
                 pass
@@ -824,7 +833,9 @@ class Stage:
         predecessor: asyncio.Future[None] | None,
     ) -> None:
         await self.wait_for_receive_predecessor(predecessor)
-        if self.is_retired_stream_request(chunk.request_id, chunk.generation):
+        if self.drops_retired_stream_chunk(
+            chunk.request_id, from_stage, chunk.generation
+        ):
             return
         else:
             pass
@@ -1066,7 +1077,9 @@ class Stage:
     ) -> None:
         for chunk in chunks:
             request_id = chunk.request_id
-            if self.is_retired_stream_request(request_id, chunk.generation):
+            if self.drops_retired_stream_chunk(
+                request_id, from_stage, chunk.generation
+            ):
                 continue
             else:
                 pass
@@ -1169,7 +1182,7 @@ class Stage:
         predecessor: asyncio.Future[None] | None = None,
     ) -> None:
         request_id = msg.request_id
-        if self.is_retired_stream_request(request_id, msg.generation):
+        if self.drops_retired_stream_chunk(request_id, msg.from_stage, msg.generation):
             await self.discard_stream_chunk_data(msg)
             return
         else:
@@ -1190,12 +1203,19 @@ class Stage:
                     exc,
                 )
                 await self.wait_for_receive_predecessor(predecessor)
-                await self.queue_stream_error(
-                    request_id, msg.from_stage, exc, generation=msg.generation
-                )
+                if self.drops_retired_stream_chunk(
+                    request_id, msg.from_stage, msg.generation
+                ):
+                    pass
+                else:
+                    await self.queue_stream_error(
+                        request_id, msg.from_stage, exc, generation=msg.generation
+                    )
                 return
             await self.wait_for_receive_predecessor(predecessor)
-            if self.is_retired_stream_request(request_id, msg.generation):
+            if self.drops_retired_stream_chunk(
+                request_id, msg.from_stage, msg.generation
+            ):
                 return
             else:
                 pass
@@ -1248,14 +1268,19 @@ class Stage:
                 msg, data_ref, success=False, error=error_text(exc)
             )
             await self.wait_for_receive_predecessor(predecessor)
-            await self.queue_stream_error(
-                request_id, msg.from_stage, exc, generation=msg.generation
-            )
+            if self.drops_retired_stream_chunk(
+                request_id, msg.from_stage, msg.generation
+            ):
+                pass
+            else:
+                await self.queue_stream_error(
+                    request_id, msg.from_stage, exc, generation=msg.generation
+                )
             return
         await self.send_data_ack(msg, data_ref, success=True)
 
         await self.wait_for_receive_predecessor(predecessor)
-        if self.is_retired_stream_request(request_id, msg.generation):
+        if self.drops_retired_stream_chunk(request_id, msg.from_stage, msg.generation):
             return
         else:
             pass
@@ -1321,7 +1346,7 @@ class Stage:
     async def route_stream_item_or_fail(
         self, request_id: str, item: StreamItem, *, generation: int = 0
     ) -> None:
-        if self.is_retired_stream_request(request_id, generation):
+        if self.drops_retired_stream_chunk(request_id, item.from_stage, generation):
             return
         else:
             pass
@@ -1335,7 +1360,7 @@ class Stage:
             return
         else:
             pass
-        if self.is_retired_stream_request(request_id, generation):
+        if self.drops_retired_stream_chunk(request_id, item.from_stage, generation):
             return
         else:
             pass
@@ -3699,6 +3724,37 @@ class Stage:
             ids -= set(to_remove)
         else:
             pass
+
+    def drops_retired_stream_chunk(
+        self, request_id: str, from_stage: str, generation: int = 0
+    ) -> bool:
+        """Whether a stream chunk is for a request this stage retired, which makes the stage drop it and report the drop."""
+        if self.is_retired_stream_request(request_id, generation):
+            self.report_dropped_stream_chunk(request_id, from_stage)
+            return True
+        else:
+            return False
+
+    def report_dropped_stream_chunk(self, request_id: str, from_stage: str) -> None:
+        """Report a chunk this stage drops as taken, since its scheduler never takes it.
+
+        A source that limits its unconsumed chunks would count the chunk for good otherwise. It forgot an aborted request, so that drop needs no report.
+        """
+        source_stage = self.logical_source(from_stage)
+        if (
+            request_id in self.aborted
+            or source_stage not in self.stream_consumption_sources
+        ):
+            pass
+        else:
+            self.scheduler.outbox.put(
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="stream_consumed",
+                    data=1,
+                    target=source_stage,
+                )
+            )
 
     def forget_unconsumed_stream_chunks(self, request_id: str) -> None:
         """No target takes the chunks of a request that ended early, so they stop counting."""

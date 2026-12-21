@@ -185,6 +185,7 @@ No transport makes a stream producer wait for its consumer. A relay acknowledges
 
 - The producing stage counts a chunk when it routes it, on every transport.
 - The consuming scheduler puts a `stream_consumed` message on its outbox for each chunk it takes from a limited source, and its stage forwards a `StreamConsumedMessage` to the producing stage, which uncounts the chunk.
+- A consuming stage drops the late chunks of a request it has already completed before its scheduler sees them. It reports each of those chunks the same way, so they do not stay counted.
 - At the limit, the producing scheduler launches no work and keeps reading its inbox. Messages still in its outbox count as unconsumed.
 - An aborted or failed request stops counting at once. A request the producer has finished keeps counting until its chunks are taken.
 
