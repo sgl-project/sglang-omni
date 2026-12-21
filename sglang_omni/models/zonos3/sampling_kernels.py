@@ -310,6 +310,72 @@ def frame_embedding_kernel(
         pass
 
 
+@triton.jit
+def prompt_embedding_kernel(
+    rows_pointer,
+    table_addresses_pointer,
+    output_pointer,
+    row_stride,
+    hidden_size,
+    text_column_index: tl.constexpr,
+    context_codebook_count: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """Sum the text column and context codebook embeddings of one prompt row in float32, matching embed_rows' exact addition order, and store in output's dtype."""
+    token = tl.program_id(0).to(tl.int64)
+    offsets = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < hidden_size
+    row_pointer = rows_pointer + token * row_stride
+    text_table = tl.load(table_addresses_pointer + context_codebook_count).to(
+        tl.pointer_type(tl.bfloat16)
+    )
+    text_code = tl.load(row_pointer + text_column_index)
+    total = tl.load(text_table + text_code * hidden_size + offsets, mask=mask).to(
+        tl.float32
+    )
+    for column_index in tl.static_range(context_codebook_count):
+        table = tl.load(table_addresses_pointer + column_index).to(
+            tl.pointer_type(tl.bfloat16)
+        )
+        code = tl.load(row_pointer + column_index)
+        total = total + tl.load(table + code * hidden_size + offsets, mask=mask).to(
+            tl.float32
+        )
+    tl.store(
+        output_pointer + token * hidden_size + offsets,
+        total.to(output_pointer.dtype.element_ty),
+        mask=mask,
+    )
+
+
+@triton.jit
+def condition_embedding_kernel(
+    row_indices_pointer,
+    table_indices_pointer,
+    bucket_indices_pointer,
+    table_addresses_pointer,
+    output_pointer,
+    hidden_size,
+    BLOCK: tl.constexpr,
+):
+    """Overwrite each condition row in output with its condition table's bucket embedding."""
+    condition_item = tl.program_id(0).to(tl.int64)
+    offsets = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < hidden_size
+    target_row = tl.load(row_indices_pointer + condition_item)
+    table_index = tl.load(table_indices_pointer + condition_item)
+    bucket_index = tl.load(bucket_indices_pointer + condition_item)
+    table = tl.load(table_addresses_pointer + table_index).to(
+        tl.pointer_type(tl.bfloat16)
+    )
+    embedding = tl.load(table + bucket_index * hidden_size + offsets, mask=mask)
+    tl.store(
+        output_pointer + target_row * hidden_size + offsets,
+        embedding.to(output_pointer.dtype.element_ty),
+        mask=mask,
+    )
+
+
 def sample_code_rows(
     logits: torch.Tensor,
     slots: torch.Tensor,
@@ -405,5 +471,51 @@ def store_frame_embeddings(
         output,
         hidden_size,
         codebook_count=codebook_count,
+        BLOCK=EMBEDDING_BLOCK,
+    )
+
+
+def embed_prompt_rows(
+    rows: torch.Tensor,
+    table_addresses: torch.Tensor,
+    output: torch.Tensor,
+    *,
+    text_column_index: int,
+    context_codebook_count: int,
+) -> None:
+    """Compute fused prompt row embeddings [tokens, hidden] in one kernel, bit-identical to embed_rows().to(output.dtype)."""
+    token_count = rows.shape[0]
+    hidden_size = output.shape[1]
+    prompt_embedding_kernel[(token_count, triton.cdiv(hidden_size, EMBEDDING_BLOCK))](
+        rows,
+        table_addresses,
+        output,
+        rows.stride(0),
+        hidden_size,
+        text_column_index=text_column_index,
+        context_codebook_count=context_codebook_count,
+        BLOCK=EMBEDDING_BLOCK,
+    )
+
+
+def overwrite_condition_embeddings(
+    row_indices: torch.Tensor,
+    table_indices: torch.Tensor,
+    bucket_indices: torch.Tensor,
+    table_addresses: torch.Tensor,
+    output: torch.Tensor,
+) -> None:
+    """Overwrite output rows at row_indices with the corresponding condition table bucket embeddings in one kernel."""
+    condition_count = row_indices.shape[0]
+    hidden_size = output.shape[1]
+    condition_embedding_kernel[
+        (condition_count, triton.cdiv(hidden_size, EMBEDDING_BLOCK))
+    ](
+        row_indices,
+        table_indices,
+        bucket_indices,
+        table_addresses,
+        output,
+        hidden_size,
         BLOCK=EMBEDDING_BLOCK,
     )
