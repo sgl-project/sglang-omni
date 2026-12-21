@@ -159,7 +159,10 @@ public enum LocalEngines {
 
     /// `cleanup`: the loader brings the 4B too. The user's choice goes to `readiness` as it is.
     @discardableResult private static func start(_ s: AppSettings.Speech, busy: Bool, cleanup: Bool) -> Task<Loaded, Error>? {
-        guard available, s.engine == .local else { return nil }
+        guard available, s.engine == .local else {
+            stateLock.withLock { heldSpeech = nil }  // a held install for a local choice the user has left starts nothing
+            return nil
+        }
         update { $0.cleanupWanted = s.localCleanup }
         // H3: the chosen ASR is still being installed; the install loads it when done. P0 LOAD: an install goes ahead
         // under a take or a load (it only moves files in), so a downloaded part is not left waiting; its load waits.
@@ -201,13 +204,18 @@ public enum LocalEngines {
         _ = strainWatch
         stateLock.withLock { heldSpeech = s }
         installHeld = strain
+        // the strain may have passed since the loader read it, before the observer was there: look again, off the
+        // loader's call (it runs inside `prepare`)
+        DispatchQueue.global(qos: .utility).async { strainChanged() }
     }
     nonisolated(unsafe) private static var heldSpeech: AppSettings.Speech?
     private static let strainWatch = [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange].map {
         NotificationCenter.default.addObserver(forName: $0, object: nil, queue: nil) { _ in strainChanged() }
     }
+    /// Resumes the held install once: the first caller after the strain passed takes the held settings.
     static func strainChanged() {
-        guard installHeld != nil, strain() == nil, let s = stateLock.withLock({ heldSpeech }) else { return }
+        guard installHeld != nil, strain() == nil,
+              let s = stateLock.withLock({ () -> AppSettings.Speech? in defer { heldSpeech = nil }; return heldSpeech }) else { return }
         preload(s, busy: true)  // the install only: its end loads the 4B
     }
 

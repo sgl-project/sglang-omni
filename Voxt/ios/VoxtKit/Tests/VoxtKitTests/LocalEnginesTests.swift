@@ -1281,3 +1281,39 @@ extension LocalEnginesTests {
         }
     }
 }
+
+extension LocalEnginesTests {
+    /// H4: the strain passes between the loader's read and the hold (the observer never fires): the hold looks again
+    /// and the install starts once, also when a notification follows. A hold whose user then chose a remote engine
+    /// starts nothing when the strain passes.
+    @Test func aStrainThatPassesWhileTheHoldIsSetStillInstalls() async throws {
+        final class Device: @unchecked Sendable { let lock = NSLock(); var reads = 0; var installs = 0; var hotReads = 1 }
+        let device = Device(), real = LocalEngines.deviceStrain
+        LocalEngines.deviceStrain = { device.lock.withLock { device.reads += 1; return device.reads <= device.hotReads ? .hot : nil } }
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
+        LocalEngines.prepare = { s in  // the loader's 4B install: held under strain, else started
+            LocalEngines.installHeld = nil
+            if let strain = LocalEngines.strain() { LocalEngines.holdInstall(strain, for: s); return false }
+            device.lock.withLock { device.installs += 1 }
+            return false
+        }
+        defer { LocalEngines.deviceStrain = real; LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.installHeld = nil }
+        func installs() -> Int { device.lock.withLock { device.installs } }
+        LocalEngines.preload(settings(.local).speech, busy: true)
+        for _ in 0..<100 where installs() == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(installs() == 1, "the strain had passed: the install starts with no notification")
+        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(installs() == 1, "once")
+
+        device.lock.withLock { device.reads = 0; device.hotReads = .max }  // hot until it passes below
+        LocalEngines.preload(settings(.local).speech, busy: true)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(installs() == 1 && LocalEngines.installHeld == .hot)
+        LocalEngines.preload(settings(.remote).speech)  // the user chose a remote engine
+        device.lock.withLock { device.hotReads = 0 }
+        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(installs() == 1, "a remote engine chosen since: no install")
+    }
+}
