@@ -224,6 +224,17 @@ class DesktopPage:
             self.no_controls.add(window)
         return found
 
+    async def focused_label(self) -> str:
+        """The name of the focused control, for judging whether Enter or Space would send something."""
+        from gateway import uia
+
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.focused
+            )
+        except Exception:
+            return ""
+
     async def open_app(self, name: str) -> None:
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
