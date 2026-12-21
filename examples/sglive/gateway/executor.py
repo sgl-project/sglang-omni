@@ -358,18 +358,7 @@ class Tabs:
         return self.pages[self.index]
 
     async def titles(self) -> list[str]:
-        if len(self.pages) == 1:
-            return [await self.page.title() or self.page.url]
-        tasks = [asyncio.create_task(page.title()) for page in self.pages]
-        try:
-            titles = await asyncio.gather(*tasks)
-        finally:
-            pending = [task for task in tasks if not task.done()]
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-        return [title or page.url for title, page in zip(titles, self.pages)]
+        return [await page.title() or page.url for page in self.pages]
 
     async def describe(self) -> str:
         if DESKTOP:

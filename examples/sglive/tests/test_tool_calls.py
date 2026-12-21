@@ -1,6 +1,5 @@
 """Exercise Chat Completions routing and streamed actions without a model server."""
 
-import asyncio
 import io
 import json
 import os
@@ -21,46 +20,6 @@ def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
-    async def test_tab_titles_keep_order_when_reads_finish_out_of_order(self) -> None:
-        first, second = AsyncMock(), AsyncMock()
-        first.url = "https://example.org/"
-        ready = asyncio.Event()
-
-        async def untitled() -> str:
-            await ready.wait()
-            return ""
-
-        async def inbox() -> str:
-            ready.set()
-            return "Inbox"
-
-        first.title.side_effect = untitled
-        second.title.side_effect = inbox
-        tabs = Tabs([first, second], index=1)
-        self.assertEqual(await asyncio.wait_for(tabs.titles(), 2), [first.url, "Inbox"])
-
-    async def test_failed_tab_read_cancels_other_reads(self) -> None:
-        closed, slow = AsyncMock(), AsyncMock()
-        started = asyncio.Event()
-        finished = asyncio.Event()
-
-        async def fail() -> str:
-            await started.wait()
-            raise RuntimeError("tab closed")
-
-        async def pending() -> str:
-            started.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                finished.set()
-
-        closed.title.side_effect = fail
-        slow.title.side_effect = pending
-        with self.assertRaisesRegex(RuntimeError, "tab closed"):
-            await asyncio.wait_for(Tabs([closed, slow]).titles(), 2)
-        self.assertTrue(finished.is_set())
-
     async def test_wait_still_reuses_decoded_frames(self) -> None:
         """Compare every capture, decoding each distinct consecutive frame once."""
         for levels, expected_decodes in (((0, 2, 4, 5), 4), ((42, 42), 1)):
