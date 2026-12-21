@@ -100,6 +100,7 @@ class Zonos3VocoderStageConfig(StageConfig):
 class Zonos3PipelineConfig(PipelineConfig):
     architecture: ClassVar[str] = ARCHITECTURE
     architecture_aliases: ClassVar[tuple[str, ...]] = (
+        "Zonos3MiniForConditionalGeneration",
         "Zonos3SmallForConditionalGeneration",
     )
     requires_model_capabilities: ClassVar[bool] = True
