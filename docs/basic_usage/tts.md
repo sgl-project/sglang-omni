@@ -343,9 +343,9 @@ commit is valid: it flushes nothing and reports `segment_sentences: 0`.
 `input.done` performs the same final buffer flush, emits `session.done`, and
 closes the WebSocket.
 
-`split_granularity` defaults to `sentence`. Use `clause` for shorter segments or `commit` to disable automatic splitting. In `commit` mode, the server waits for `input.commit` or `input.done` and passes the buffered text, including leading and trailing spaces, to synthesis as one request. Whitespace-only segments produce no audio. Audio can still stream once synthesis starts.
-
-Unknown message types and malformed JSON return a WebSocket `error` event. Missing or invalid initial configuration returns an error and closes the session.
+`split_granularity` can be `sentence` or `clause`. Unknown message types and
+malformed JSON return a WebSocket `error` event. Missing or invalid initial
+configuration returns an error and closes the session.
 
 ## Voice Cloning
 

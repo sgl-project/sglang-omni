@@ -84,6 +84,7 @@ SPEED_OUTPUT_DIRS: dict[str, dict[int, str]] = {"non_stream": {}, "stream": {}}
 MODEL_NAME, TTS_CI_PRESET = select_tts_ci_preset()
 PRESET = TTS_CI_PRESET.model
 THRESHOLDS = TTS_CI_PRESET.thresholds
+assert not PRESET.gate_thresholds or THRESHOLDS is not None
 TTS_MODEL_PATH = PRESET.model_path
 
 SEEDTTS_50_DATASET_LABEL = format_benchmark_dataset_label(

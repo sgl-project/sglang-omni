@@ -10,14 +10,13 @@ from dataclasses import dataclass, field
 from queue import Queue
 
 import torch
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.voxcpm_common.engine_io import VoxCPMRequest
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
@@ -27,21 +26,10 @@ from sglang_omni.utils.audio_payload import audio_waveform_payload
 @dataclass
 class RequestRuntime:
     row: int
-    generated: list[torch.Tensor] = field(default_factory=list)
-    generated_feedback: list[torch.Tensor] = field(default_factory=list)
-    audio: list[torch.Tensor] = field(default_factory=list)
     pending_vae_latents: list[torch.Tensor] = field(default_factory=list)
     decoder_initialized: bool = False
     launched_steps: int = 0
     noise_generator: torch.Generator | None = None
-
-
-@dataclass
-class AsyncStep:
-    host_buffer: torch.Tensor
-    latent_shape: tuple[int, int]
-    audio_width: int
-    step_counts: list[int]
 
 
 class VoxCPMModelRunner(ModelRunner):
@@ -51,14 +39,8 @@ class VoxCPMModelRunner(ModelRunner):
         self,
         tp_worker: ModelWorker,
         output_processor: SGLangOutputProcessor,
-        *,
-        variant: str,
     ) -> None:
         super().__init__(tp_worker, output_processor)
-        self.variant = variant
-        self.supports_kv_replay = (
-            os.environ.get("SGLANG_VOXCPM_ENABLE_KV_REPLAY") == "1"
-        )
         self.request_states: dict[str, RequestRuntime] = {}
         self.stream_outbox: Queue[OutgoingMessage] | None = None
         self.collect_device_staging: torch.Tensor | None = None
@@ -72,44 +54,6 @@ class VoxCPMModelRunner(ModelRunner):
             raise RuntimeError("VoxCPM runner requires an attached streaming AudioVAE")
         else:
             pass
-
-    def begin_request_replay(self, request: Req) -> None:
-        assert isinstance(request, VoxCPMRequest)
-        runtime = self.request_states.get(request.rid)
-        if runtime is not None and runtime.generated:
-            request.begin_kv_replay(len(runtime.generated))
-        else:
-            pass
-
-    def request_replay_active(self, request: Req) -> bool:
-        return (
-            isinstance(request, VoxCPMRequest)
-            and request.replay_patch_cursor is not None
-        )
-
-    def prepare_replay_patch(self, request: Req) -> int:
-        assert isinstance(request, VoxCPMRequest)
-        assert request.replay_patch_cursor is not None
-        runtime = self.request_states[request.rid]
-        pool = self.model.model.state_pool
-        latent = runtime.generated[request.replay_patch_cursor].to(pool.latents)
-        if len(runtime.generated_feedback) != len(runtime.generated):
-            raise RuntimeError("KV replay requires retained generated feedback")
-        else:
-            feedback = runtime.generated_feedback[request.replay_patch_cursor]
-        pool.latents[runtime.row].copy_(latent)
-        pool.feedback[runtime.row].copy_(feedback)
-        return int(request.output_ids[request.replay_patch_cursor])
-
-    def advance_request_replay(self, request: Req) -> bool:
-        assert isinstance(request, VoxCPMRequest)
-        assert request.replay_patch_cursor is not None
-        if request.replay_patch_cursor == request.replay_patch_count - 1:
-            request.finish_kv_replay()
-            return True
-        else:
-            request.advance_kv_replay()
-            return False
 
     def set_stream_outbox(
         self,
@@ -187,10 +131,9 @@ class VoxCPMModelRunner(ModelRunner):
             prefix = int(req.prefix_len)
             extend = int(req.extend_len)
             stop = prefix + extend
-            runtime = self.request_states[sched_req.request_id]
 
             prompt_length = data.input_ids.shape[0]
-            if stop > prompt_length + len(runtime.generated):
+            if stop > prompt_length + len(data.generated_latents):
                 raise RuntimeError(
                     f"VoxCPM re-prefill range exceeds request history for {sched_req.request_id}"
                 )
@@ -200,7 +143,7 @@ class VoxCPMModelRunner(ModelRunner):
             audio_features = data.feat[prefix:stop]
             audio_mask = data.feat_mask[prefix:stop]
             if extend > 0 and stop > prompt_length:
-                patches = runtime.generated[
+                patches = data.generated_latents[
                     max(0, prefix - prompt_length) : stop - prompt_length
                 ]
                 generated_ids = ids.new_full(
@@ -275,49 +218,9 @@ class VoxCPMModelRunner(ModelRunner):
             dtype=torch.long,
             device=forward_batch.input_ids.device,
         )
-        if is_lookahead and rows.numel():
-            pool = self.model.model.state_pool
-            done = pool.done.index_select(0, rows)
-            rows = torch.where(
-                done,
-                torch.full_like(rows, int(pool.padding_row)),
-                rows,
-            )
-        else:
-            pass
         forward_batch.input_ids[: len(requests)].copy_(rows)
         forward_batch.input_ids = forward_batch.input_ids[: len(requests)]
         forward_batch.voxcpm_rows = rows
-
-    def custom_replay_decode_forward(
-        self,
-        forward_batch: ForwardBatch,
-        schedule_batch: ScheduleBatch,
-        requests: list[SchedulerRequest],
-    ) -> GenerationBatchResult:
-        """Rebuild decoder KV without diffusion, waveform decoding or sampling."""
-        assert forward_batch.input_ids.numel() == len(requests)
-        assert schedule_batch.forward_mode.is_decode()
-        backend = self.tp_worker.model_runner.attn_backend
-        backend.init_forward_metadata(forward_batch)
-        positions = (
-            forward_batch.mrope_positions
-            if forward_batch.mrope_positions is not None
-            else forward_batch.positions
-        )
-        with forward_context(
-            ForwardContext(attn_backend=backend), forward_batch=forward_batch
-        ):
-            output = self.model(
-                input_ids=forward_batch.input_ids,
-                positions=positions,
-                forward_batch=forward_batch,
-                input_embeds=None,
-                feat=None,
-                feat_mask=None,
-                row_ids=forward_batch.voxcpm_rows,
-            )
-        return GenerationBatchResult(logits_output=output, can_run_cuda_graph=False)
 
     def post_prefill(
         self,
@@ -340,93 +243,6 @@ class VoxCPMModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> None:
         self.collect_step(result, forward_batch, schedule_batch, requests)
-
-    def post_decode_launch(
-        self,
-        result: GenerationBatchResult,
-        forward_batch: ForwardBatch,
-        requests: list[SchedulerRequest],
-    ) -> AsyncStep | None:
-        if not requests:
-            return None
-        else:
-            pass
-        generated, step_counts = self.generate_step(
-            result,
-            requests,
-            rows=getattr(forward_batch, "voxcpm_rows", None),
-        )
-        staging, latent_shape, audio_width = self.decode_pack_gpu(
-            latents=generated["latents"],
-            stop_flags=generated["stop_flag"],
-            requests=requests,
-        )
-        host_buffer = self.next_host_staging(staging.shape, staging.dtype)
-        host_buffer[: len(requests)].copy_(staging, non_blocking=True)
-        return AsyncStep(
-            host_buffer=host_buffer,
-            latent_shape=latent_shape,
-            audio_width=audio_width,
-            step_counts=step_counts,
-        )
-
-    def post_decode_resolve(
-        self,
-        launch_buf: AsyncStep | None,
-        result: GenerationBatchResult,
-        forward_batch: ForwardBatch,
-        schedule_batch: ScheduleBatch,
-        requests: list[SchedulerRequest],
-    ) -> None:
-        del forward_batch, schedule_batch
-        if launch_buf is None:
-            return
-        else:
-            pass
-        active = [
-            index
-            for index, req in enumerate(requests)
-            if not req.data.req.finished()
-            and not bool(getattr(req.data.req, "is_retracted", False))
-        ]
-        if not active:
-            return
-        else:
-            pass
-        self.collect_host(
-            packed_cpu=launch_buf.host_buffer,
-            latent_shape=launch_buf.latent_shape,
-            audio_width=launch_buf.audio_width,
-            step_counts=[launch_buf.step_counts[index] for index in active],
-            requests=[requests[index] for index in active],
-            source_indices=active,
-        )
-
-    def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
-        if self.vae_decode_patch_count > 1:
-            return False
-        else:
-            pass
-        reqs = getattr(batch, "reqs", None) or []
-        if not reqs or len(reqs) > int(
-            getattr(self.model, "diffusion_graph_max_bs", 0)
-        ):
-            return False
-        else:
-            pass
-        default_steps = int(self.model.model.feat_decoder.inference_timesteps)
-        for req in reqs:
-            data = req.omni_data
-            if data is None:
-                continue
-            else:
-                pass
-            steps = int(data.state.generation_kwargs["inference_timesteps"])
-            if steps != default_steps or data.decode_whole_utterance:
-                return False
-            else:
-                pass
-        return super().lookahead_eligible(batch)
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
         batch = getattr(scheduler_output, "batch_data", None)
@@ -520,16 +336,6 @@ class VoxCPMModelRunner(ModelRunner):
             noise=noise,
             requests=requests,
         )
-        if self.supports_kv_replay:
-            feedback_rows = pool.feedback.index_select(0, rows).detach()
-            for index, request in enumerate(requests):
-                self.request_states[request.request_id].generated_feedback.append(
-                    feedback_rows[index]
-                    if len(requests) == 1
-                    else feedback_rows[index].clone()
-                )
-        else:
-            pass
         raw_stop = generated["stop_flag"].bool()
         # Compare in Python because a requested minimum can exceed int64 even after the budget is capped.
         can_stop = torch.tensor(
@@ -551,7 +357,6 @@ class VoxCPMModelRunner(ModelRunner):
         )
         finished = (raw_stop & can_stop) | reached_limit
         finished |= rows == int(pool.padding_row)
-        pool.done.index_copy_(0, rows, finished)
         stop_ids = torch.tensor(
             [int(req.data.stop_token_id) for req in requests],
             device=device,
@@ -601,7 +406,6 @@ class VoxCPMModelRunner(ModelRunner):
             audio_width=audio_width,
             step_counts=step_counts,
             requests=requests,
-            clone_rows=False,
         )
 
     def decode_and_collect_buffered(
@@ -647,7 +451,6 @@ class VoxCPMModelRunner(ModelRunner):
             data = sched_req.data
             runtime = self.request_states[sched_req.request_id]
             latent = packed_cpu[index, :latent_width].reshape(latent_shape)
-            runtime.generated.append(latent)
             data.generated_latents.append(latent)
             values = data.state.generation_kwargs
             stopped = bool(packed_cpu[index, -1]) and step_count - 1 > int(
@@ -704,7 +507,6 @@ class VoxCPMModelRunner(ModelRunner):
             for index, (sched_req, runtime) in enumerate(group):
                 runtime.pending_vae_latents.clear()
                 audio = audio_cpu[index].flatten()
-                runtime.audio.append(audio)
                 sched_req.data.generated_audio.append(audio)
                 if sched_req.data.is_streaming:
                     self.emit_audio(sched_req.request_id, audio)
@@ -787,30 +589,14 @@ class VoxCPMModelRunner(ModelRunner):
         audio_width: int,
         step_counts: list[int],
         requests: list[SchedulerRequest],
-        source_indices: list[int] | None = None,
-        clone_rows: bool = True,
     ) -> None:
         latent_width = latent_shape[0] * latent_shape[1]
-        if source_indices is None:
-            source_indices = list(range(len(requests)))
-        else:
-            pass
-        for index, (source_index, sched_req) in enumerate(
-            zip(source_indices, requests)
-        ):
+        for index, sched_req in enumerate(requests):
             data = sched_req.data
-            runtime = self.request_states[sched_req.request_id]
-            row = packed_cpu[source_index]
+            row = packed_cpu[index]
             latent = row[:latent_width].reshape(latent_shape)
             audio = row[latent_width : latent_width + audio_width]
-            if clone_rows:
-                latent = latent.clone()
-                audio = audio.clone()
-            else:
-                pass
             stop_flag = bool(row[-1])
-            runtime.generated.append(latent)
-            runtime.audio.append(audio)
             data.generated_latents.append(latent)
             data.generated_audio.append(audio)
             step_count = step_counts[index]

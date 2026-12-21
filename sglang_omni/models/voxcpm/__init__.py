@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""VoxCPM1.5 support."""
+"""VoxCPM 1.x support."""
 
 from sglang_omni.models.model_capabilities import ModelCapabilities
 

@@ -89,6 +89,7 @@ def test_request_id_conflicts_are_bad_requests() -> None:
     [
         "voxcpm2 ref_text requires reference audio",
         "voxcpm accepts at most one reference audio",
+        "ref_continuation requires VoxCPM2, reference audio and ref_text",
         "VoxCPM min_len must be >= 0 and below max_new_tokens",
         "VoxCPM inference_timesteps plus one must fit in int64",
         "VoxCPM temperature must be non-negative and finite in FP32",

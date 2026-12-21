@@ -116,6 +116,7 @@ _BAD_REQUEST_PATTERNS = (
     re.compile(
         r"^voxcpm2? (?:ref_text requires reference audio|accepts at most one reference audio)$"
     ),
+    re.compile(r"^ref_continuation requires VoxCPM2, reference audio and ref_text$"),
     re.compile(r"^VoxCPM min_len must be >= 0 and below max_new_tokens$"),
     re.compile(r"^VoxCPM inference_timesteps plus one must fit in int64$"),
     re.compile(

@@ -10,28 +10,6 @@ import torch
 from torch import nn
 
 
-def native_convolution(
-    module: nn.Conv1d | nn.ConvTranspose1d, samples: torch.Tensor
-) -> torch.Tensor:
-    """Bypass cuDNN for this decoder operation without changing process flags."""
-    transposed = isinstance(module, nn.ConvTranspose1d)
-    return torch.ops.aten._convolution.default(  # noqa: leading-underscore  # Per-call cuDNN selection.
-        samples,
-        module.weight,
-        module.bias,
-        module.stride,
-        module.padding,
-        module.dilation,
-        transposed,
-        module.output_padding,
-        module.groups,
-        False,
-        False,
-        False,
-        False,
-    )
-
-
 class BatchedStreamingVAEDecoder:
     """Patch causal layers so dynamically batched streams keep separate state."""
 
@@ -47,8 +25,6 @@ class BatchedStreamingVAEDecoder:
         self.layer_states: dict[int, dict[Hashable, torch.Tensor]] = {}
         self.active_stream_ids: Sequence[Hashable] | None = None
         self.initialized_stream_ids: set[Hashable] = set()
-        self.request_local_numerics = False
-        self.use_native_convolution = False
         self.decode_policy: Literal["stateful", "window", "zero_context"] = "stateful"
         self.window_history: dict[Hashable, torch.Tensor] = {}
         self.install()
@@ -166,24 +142,6 @@ class BatchedStreamingVAEDecoder:
                     self.window_history[stream_id] = history.clone()
                     outputs.append(torch.cat(audio_patches, dim=-1))
                 return torch.cat(outputs, dim=0)
-            elif self.request_local_numerics:
-                outputs = []
-                for index, stream_id in enumerate(stream_ids):
-                    chunk = chunks[index : index + 1]
-                    if (
-                        self.decode_policy == "zero_context"
-                        and patch_size is not None
-                        and chunk.size(-1) > patch_size
-                    ):
-                        # Keep convolution shapes independent of the stream emission interval.
-                        audio_patches = [
-                            self.decode_active_streams(patch, [stream_id])
-                            for patch in chunk.split(patch_size, dim=-1)
-                        ]
-                        outputs.append(torch.cat(audio_patches, dim=-1))
-                    else:
-                        outputs.append(self.decode_active_streams(chunk, [stream_id]))
-                return torch.cat(outputs, dim=0)
             else:
                 return self.decode_active_streams(chunks, stream_ids)
         except Exception:
@@ -268,10 +226,7 @@ class BatchedStreamingVAEDecoder:
             layer_states: dict[Hashable, torch.Tensor] = states,
         ) -> torch.Tensor:
             if self.active_stream_ids is None or not _padding:
-                if self.active_stream_ids is not None and self.use_native_convolution:
-                    return native_convolution(_module, x)
-                else:
-                    return type(_module).forward(_module, x)
+                return type(_module).forward(_module, x)
             else:
                 pass
             stream_ids = self.stream_ids_for_batch(x.shape[0])
@@ -287,10 +242,7 @@ class BatchedStreamingVAEDecoder:
             next_states = combined[..., -_padding:].detach()
             for index, rid in enumerate(stream_ids):
                 layer_states[rid] = next_states[index].clone()
-            if self.use_native_convolution:
-                return native_convolution(_module, combined)
-            else:
-                return nn.Conv1d.forward(_module, combined)
+            return nn.Conv1d.forward(_module, combined)
 
         module.forward = forward  # type: ignore[method-assign]
 
@@ -324,10 +276,7 @@ class BatchedStreamingVAEDecoder:
             next_states = combined[..., -_context:].detach()
             for index, rid in enumerate(stream_ids):
                 layer_states[rid] = next_states[index].clone()
-            if self.use_native_convolution:
-                output = native_convolution(_module, combined)
-            else:
-                output = nn.ConvTranspose1d.forward(_module, combined)
+            output = nn.ConvTranspose1d.forward(_module, combined)
             left = _context * _module.stride[0]
             return output[..., left:-_trim] if _trim else output[..., left:]
 

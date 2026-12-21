@@ -6,7 +6,6 @@ from __future__ import annotations
 import base64
 import io
 import time
-from array import array
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -20,9 +19,8 @@ from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import AutoTokenizer, PretrainedConfig, PreTrainedTokenizerBase
 
-from sglang_omni.models.voxcpm2.sglang_model import VoxCPM2SGLangModel
-from sglang_omni.models.voxcpm.sglang_model import VoxCPMSGLangModel
 from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE, AudioVAEV2
+from sglang_omni.models.voxcpm_common.model import VoxCPMModelBase
 from sglang_omni.models.voxcpm_common.payload_types import (
     DEFAULT_V1_PREFIX_PATCHES,
     DEFAULT_V2_PREFIX_PATCHES,
@@ -97,58 +95,6 @@ def load_voxcpm_tokenizer(checkpoint_dir: str) -> CJKSplitTokenizer:
     return CJKSplitTokenizer(
         AutoTokenizer.from_pretrained(checkpoint_dir, trust_remote_code=True)
     )
-
-
-class VoxCPMRequest(Req):
-    """Native request with an explicit, optional KV restoration input boundary."""
-
-    full_untruncated_fill_ids: array[int]
-    replay_input_end: int | None = None
-    replay_patch_cursor: int | None = None
-    replay_patch_count: int = 0
-
-    def begin_kv_replay(self, retained_patch_count: int) -> None:
-        if retained_patch_count < 1 or retained_patch_count != len(self.output_ids):
-            raise ValueError("KV replay requires matching committed acoustic history")
-        else:
-            pass
-        self.replay_patch_count = retained_patch_count
-        self.replay_patch_cursor = 0
-        self.replay_input_end = len(self.origin_input_ids)
-
-    def advance_kv_replay(self) -> None:
-        if self.replay_patch_cursor is None:
-            raise ValueError("KV replay is not active")
-        elif self.replay_patch_cursor >= self.replay_patch_count - 1:
-            raise ValueError("the final retained patch must resume generation")
-        else:
-            self.replay_patch_cursor += 1
-
-    def finish_kv_replay(self) -> None:
-        if self.replay_patch_cursor != self.replay_patch_count - 1:
-            raise ValueError("KV replay has not reached the final retained patch")
-        else:
-            pass
-        self.replay_input_end = None
-        self.replay_patch_cursor = None
-        self.replay_patch_count = 0
-
-    def refresh_fill_ids(self) -> None:
-        super().refresh_fill_ids()
-        if self.replay_input_end is None:
-            pass
-        elif (
-            not len(self.origin_input_ids)
-            <= self.replay_input_end
-            <= len(self.full_untruncated_fill_ids)
-        ):
-            raise ValueError(
-                "replay input boundary must cover the prompt within history"
-            )
-        else:
-            self.full_untruncated_fill_ids = self.full_untruncated_fill_ids[
-                : self.replay_input_end
-            ]
 
 
 @dataclass
@@ -404,12 +350,11 @@ class ResultAdapter(Protocol):
 
 def make_voxcpm_scheduler_adapters(
     *,
-    model: VoxCPMSGLangModel | VoxCPM2SGLangModel,
+    model: VoxCPMModelBase,
     tokenizer: CJKSplitTokenizer,
     vae: AudioVAE | AudioVAEV2,
     variant: Literal["voxcpm", "voxcpm2"],
     reset_request: ResetRequest,
-    context_capacity: int | None = None,
     decode_whole_utterance: bool = False,
 ) -> tuple[RequestBuilder, ResultAdapter]:
     def request_builder(payload: StagePayload) -> VoxCPMSGLangRequestData:
@@ -479,11 +424,7 @@ def make_voxcpm_scheduler_adapters(
             int(kwargs["max_new_tokens"]),
         )
         kwargs["max_new_tokens"] = max_new_tokens
-        max_model_len = (
-            int(config_value(config, "max_position_embeddings", 32768))
-            if context_capacity is None
-            else context_capacity
-        )
+        max_model_len = int(config_value(config, "max_position_embeddings", 32768))
         validate_prompt_length(int(input_ids.shape[0]), max_new_tokens, max_model_len)
         sampling = SamplingParams(
             max_new_tokens=max_new_tokens,
@@ -497,7 +438,7 @@ def make_voxcpm_scheduler_adapters(
             )
         )
         sampling.verify(vocab_size)
-        req = VoxCPMRequest(
+        req = Req(
             rid=payload.request_id,
             origin_input_text="",
             origin_input_ids=input_ids.tolist(),

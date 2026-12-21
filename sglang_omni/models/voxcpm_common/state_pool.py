@@ -38,7 +38,6 @@ class VoxCPMRequestStatePool:
         self.temperature = torch.ones(self.num_rows, device=device, dtype=torch.float32)
         self.cfg_value = torch.ones(self.num_rows, device=device, dtype=torch.float32)
         self.stop_flag = torch.zeros(self.num_rows, device=device, dtype=torch.long)
-        self.done = torch.zeros(self.num_rows, device=device, dtype=torch.bool)
         self.steps = torch.zeros(self.num_rows, device=device, dtype=torch.long)
         self.request_rows: dict[str, int] = {}
         self.free_rows = list(range(capacity - 1, -1, -1))
@@ -181,5 +180,4 @@ class VoxCPMRequestStatePool:
         self.temperature.index_fill_(0, rows, 1)
         self.cfg_value.index_fill_(0, rows, 1)
         self.stop_flag.index_fill_(0, rows, 0)
-        self.done.index_fill_(0, rows, False)
         self.steps.index_fill_(0, rows, 0)

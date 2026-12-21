@@ -63,7 +63,7 @@ class TtsCiLatencyPreset:
 @dataclass(frozen=True)
 class TtsCiPreset:
     model: TtsCiModelPreset
-    thresholds: TtsCiThresholdPreset
+    thresholds: TtsCiThresholdPreset | None
     # note (luojiaxuan): only the arms whose first-audio latency is being
     # worked on carry this; the stage skips the others.
     latency: TtsCiLatencyPreset | None = None
@@ -302,6 +302,19 @@ QWEN3_TTS_CUSTOM_VOICE_LATENCY_GATES = TtsCiLatencyPreset(
 
 
 TTS_CI_PRESETS: dict[str, TtsCiPreset] = {
+    **{
+        name: TtsCiPreset(
+            model=TtsCiModelPreset(
+                model_path=checkpoint, startup_timeout=300, gate_thresholds=False
+            ),
+            thresholds=None,
+        )
+        for name, checkpoint in {
+            "voxcpm1": "openbmb/VoxCPM-0.5B",
+            "voxcpm1-5": "OpenBMB/VoxCPM1.5",
+            "voxcpm2": "openbmb/VoxCPM2",
+        }.items()
+    },
     "higgs": TtsCiPreset(
         model=TtsCiModelPreset(
             model_path="bosonai/higgs-tts-3-4b",

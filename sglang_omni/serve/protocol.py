@@ -605,6 +605,7 @@ class CreateSpeechRequest(BaseModel):
     inference_timesteps: int | None = Field(default=None, gt=0)
     min_len: int | None = Field(default=None, ge=0)
     streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
 
     # Per-stage overrides (sglang-omni specific)
     stage_params: dict[str, dict[str, object]] | None = None
@@ -653,6 +654,7 @@ class SpeechBatchItem(BaseModel):
     inference_timesteps: object = None
     min_len: object = None
     streaming_prefix_len: object = None
+    reference_mode: object = None
     stage_params: object = None
 
 
@@ -697,6 +699,7 @@ class CreateSpeechBatchRequest(BaseModel):
     inference_timesteps: int | None = Field(default=None, gt=0)
     min_len: int | None = Field(default=None, ge=0)
     streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 
@@ -785,6 +788,7 @@ class SpeechStreamSessionConfig(BaseModel):
     inference_timesteps: int | None = Field(default=None, gt=0)
     min_len: int | None = Field(default=None, ge=0)
     streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 

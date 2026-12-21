@@ -51,7 +51,7 @@ MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION = (
 )
 SENTENCE_BOUNDARIES = frozenset(".!?。！？")
 CLAUSE_BOUNDARIES = frozenset(".!?。！？,，;；")
-SUPPORTED_SPLIT_GRANULARITIES = frozenset({"sentence", "clause", "commit"})
+SUPPORTED_SPLIT_GRANULARITIES = frozenset({"sentence", "clause"})
 SESSION_CONFIG_ENVELOPE_KEYS = frozenset({"type", "session"})
 
 
@@ -210,14 +210,10 @@ class SpeechWebSocketSession:
             await self.generate_sentence(sentence)
 
     async def flush_buffer(self) -> None:
-        assert self.config is not None
-        remaining = self.buffer
+        remaining = self.buffer.strip()
         self.buffer = ""
-        stripped = remaining.strip()
-        if stripped:
-            await self.generate_sentence(
-                remaining if self.config.split_granularity == "commit" else stripped
-            )
+        if remaining:
+            await self.generate_sentence(remaining)
         else:
             pass
 
@@ -510,10 +506,6 @@ class SpeechWebSocketSession:
 
     def pop_complete_segments(self) -> list[str]:
         assert self.config is not None
-        if self.config.split_granularity == "commit":
-            return []
-        else:
-            pass
         boundaries = (
             CLAUSE_BOUNDARIES
             if self.config.split_granularity == "clause"

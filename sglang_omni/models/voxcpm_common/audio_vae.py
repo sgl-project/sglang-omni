@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import io
 import math
-import os
 
 import torch
 import torch.nn.functional as F
@@ -57,18 +55,11 @@ class CausalConv1d(nn.Conv1d):
         )
         self.causal_padding_samples = padding
         self.causal_output_padding_samples = output_padding
-        self.project_windows = False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         padding = self.causal_padding_samples * 2 - self.causal_output_padding_samples
         padded = F.pad(x, (padding, 0))
-        if not self.project_windows:
-            return super().forward(padded)
-        else:
-            # Keep reference projections independent of cuDNN convolution selection.
-            windows = padded.unfold(-1, self.kernel_size[0], self.stride[0])
-            projected = windows.transpose(1, 2).flatten(2) @ self.weight.flatten(1).T
-            return projected.transpose(1, 2).contiguous() + self.bias[None, :, None]
+        return super().forward(padded)
 
 
 class CausalTransposeConv1d(nn.ConvTranspose1d):
@@ -161,54 +152,13 @@ def snake(x: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
     return x.reshape(shape)
 
 
-@torch.jit.script
-def scripted_snake(x: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
-    shape = x.shape
-    x = x.reshape(shape[0], shape[1], -1)
-    x = x + (alpha + 1e-9).reciprocal() * torch.sin(alpha * x).pow(2)
-    return x.reshape(shape)
-
-
-compiled_snake = (
-    torch.compile(
-        snake,
-        dynamic=True,
-        mode="max-autotune-no-cudagraphs",
-    )
-    if os.environ.get("SGLANG_VOXCPM_ENABLE_VAE_COMPILE") == "1"
-    else None
-)
-
-
 class Snake1d(nn.Module):
     def __init__(self, channels: int) -> None:
         super().__init__()
         self.alpha = nn.Parameter(torch.ones(1, channels, 1))
-        self.request_local_numerics = False
-        self.encoder_script: torch.jit.ScriptModule | None = None
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.encoder_script is not None:
-            return self.encoder_script(x, self.alpha)
-        elif self.request_local_numerics:
-            return scripted_snake(x, self.alpha)
-        elif x.device.type == "cuda" and compiled_snake is not None:
-            return compiled_snake(x, self.alpha)
-        else:
-            return snake(x, self.alpha)
-
-
-def isolate_encoder_snake(encoder: nn.Module) -> None:
-    """Give the reference encoder a separate JIT executor before warmup."""
-    archive = io.BytesIO()
-    torch.jit.save(scripted_snake, archive)
-    archive.seek(0)
-    script = torch.jit.load(archive)
-    for module in encoder.modules():
-        if isinstance(module, Snake1d):
-            module.encoder_script = script
-        else:
-            pass
+        return snake(x, self.alpha)
 
 
 class CausalResidualUnit(nn.Module):
@@ -285,23 +235,6 @@ class CausalEncoder(nn.Module):
         self.fc_logvar = weight_normalized_conv(
             dim, latent_dim, kernel_size=3, padding=1
         )
-
-    def enable_window_projections(self) -> None:
-        """Use explicit windows for dense downsampling and reference projections."""
-        for module in self.modules():
-            if isinstance(module, CausalConv1d):
-                module.project_windows = (
-                    module.groups == 1
-                    and module.dilation == (1,)
-                    and module.bias is not None
-                    and (
-                        module.stride[0] > 1
-                        or module.kernel_size == (1,)
-                        or module is self.fc_mu
-                    )
-                )
-            else:
-                pass
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
         hidden = self.block(x)

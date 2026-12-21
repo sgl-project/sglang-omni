@@ -99,6 +99,9 @@ CI_STAGES: tuple[CiStage, ...] = (
             "run-qwen3-tts-12hz-1.7b-base": "qwen3-tts",
             "run-qwen3-tts-12hz-1.7b-customvoice": "qwen3-tts-custom-voice",
             "run-fun-cosyvoice3-0.5b-2512": "cosyvoice3",
+            "run-voxcpm1": "voxcpm1",
+            "run-voxcpm1-5": "voxcpm1-5",
+            "run-voxcpm2": "voxcpm2",
         },
         # note (chenyang): qwen3-tts-custom-voice gates nothing until it is
         # calibrated on the CI host, so only its model label selects it.
@@ -216,6 +219,9 @@ MODEL_DIRECTORIES_BY_PRESET = {
     "qwen3-tts": ("qwen3_tts",),
     "qwen3-tts-custom-voice": ("qwen3_tts",),
     "cosyvoice3": ("fun_cosyvoice3",),
+    "voxcpm1": ("voxcpm", "voxcpm_common"),
+    "voxcpm1-5": ("voxcpm", "voxcpm_common"),
+    "voxcpm2": ("voxcpm2", "voxcpm_common"),
     "qwen3-omni": ("qwen3_omni",),
     "minicpmo": ("minicpm_o",),
 }

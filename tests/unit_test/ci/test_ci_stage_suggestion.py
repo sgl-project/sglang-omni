@@ -238,6 +238,15 @@ def test_every_preset_a_stage_runs_names_existing_model_directories(
             )
 
 
+def test_voxcpm_requires_an_explicit_model_label(resolver: ModuleType) -> None:
+    stage = next(stage for stage in resolver.CI_STAGES if stage.name == "tts")
+    for preset in ("voxcpm1", "voxcpm1-5", "voxcpm2"):
+        plan = resolver.resolve_ci_plan(frozenset({f"run-{preset}"}), seed="test")
+        assert plan.preset_by_stage_name == {"tts": preset}
+        assert not plan.runs_tts_serving
+        assert preset not in stage.random_presets
+
+
 def test_a_change_to_ark_asr_gets_the_asr_stage_suggested(
     resolver: ModuleType,
 ) -> None:

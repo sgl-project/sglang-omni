@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stage factories shared by VoxCPM1.5 and VoxCPM2."""
+"""Stage factories shared by VoxCPM 1.x and VoxCPM2."""
 
 from __future__ import annotations
 

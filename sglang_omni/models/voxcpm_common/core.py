@@ -16,14 +16,9 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from torch import nn
 from transformers import PretrainedConfig
 
-from sglang_omni.models.voxcpm_common.numerical_attention import (
-    VoxCPMNumericalAttention,
-    flash_attention,
-)
 from sglang_omni.models.voxcpm_common.payload_types import DEFAULT_V1_PREFIX_PATCHES
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
-from sglang_omni.models.voxcpm_common.tiled_attention import tiled_attention
 from sglang_omni.utils.json import JsonValue
 from sglang_omni.vendor.sglang.layers import (
     MergedColumnParallelLinear,
@@ -151,18 +146,6 @@ class MiniCPMLongRoPE(nn.Module):
         return apply(query), apply(key)
 
 
-def request_span_linear(
-    hidden_states: torch.Tensor,
-    weight: torch.Tensor,
-    bias: torch.Tensor | None,
-    token_lengths: tuple[int, ...],
-) -> torch.Tensor:
-    return torch.cat(
-        [F.linear(span, weight, bias) for span in hidden_states.split(token_lengths)],
-        dim=0,
-    )
-
-
 class CausalMiniCPMAttention(nn.Module):
     def __init__(
         self,
@@ -217,7 +200,6 @@ class CausalMiniCPMAttention(nn.Module):
             if self.q_norm is not None
             else None
         )
-        self.numerical_attention: VoxCPMNumericalAttention | None = None
         self.attn = RadixAttention(
             self.num_heads,
             self.head_dim,
@@ -232,25 +214,8 @@ class CausalMiniCPMAttention(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-        token_lengths: tuple[int, ...] | None = None,
     ) -> torch.Tensor:
-        if token_lengths is None:
-            qkv, _ = self.qkv_proj(hidden_states)
-        else:
-            shard_sizes = (self.q_size, self.kv_size, self.kv_size)
-            weights = self.qkv_proj.weight.split(shard_sizes, dim=0)
-            biases = (
-                self.qkv_proj.bias.split(shard_sizes, dim=0)
-                if self.qkv_proj.bias is not None
-                else (None, None, None)
-            )
-            qkv = torch.cat(
-                [
-                    request_span_linear(hidden_states, weight, bias, token_lengths)
-                    for weight, bias in zip(weights, biases)
-                ],
-                dim=-1,
-            )
+        qkv, _ = self.qkv_proj(hidden_states)
         q, k, v = qkv.split((self.q_size, self.kv_size, self.kv_size), dim=-1)
         if self.q_norm is not None:
             assert self.k_norm is not None
@@ -263,16 +228,7 @@ class CausalMiniCPMAttention(nn.Module):
         else:
             pass
         output = self.attn(q, k, v, forward_batch)
-        if self.numerical_attention is not None:
-            output = self.numerical_attention(q, k, v, forward_batch)
-        else:
-            pass
-        if token_lengths is None:
-            output, _ = self.o_proj(output)
-        else:
-            output = request_span_linear(
-                output, self.o_proj.weight, self.o_proj.bias, token_lengths
-            )
+        output, _ = self.o_proj(output)
         return output
 
 
@@ -302,24 +258,11 @@ class CausalMiniCPMMLP(nn.Module):
             prefix=f"{prefix}.down_proj",
         )
 
-    def forward(
-        self, hidden_states: torch.Tensor, token_lengths: tuple[int, ...] | None = None
-    ) -> torch.Tensor:
-        if token_lengths is None:
-            gate_up, _ = self.gate_up_proj(hidden_states)
-            gate, up = gate_up.chunk(2, dim=-1)
-            output, _ = self.down_proj(F.silu(gate) * up)
-            return output
-        else:
-            gate_weight, up_weight = self.gate_up_proj.weight.chunk(2, dim=0)
-            gate = request_span_linear(hidden_states, gate_weight, None, token_lengths)
-            up = request_span_linear(hidden_states, up_weight, None, token_lengths)
-            return request_span_linear(
-                F.silu(gate) * up,
-                self.down_proj.weight,
-                self.down_proj.bias,
-                token_lengths,
-            )
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        gate_up, _ = self.gate_up_proj(hidden_states)
+        gate, up = gate_up.chunk(2, dim=-1)
+        output, _ = self.down_proj(F.silu(gate) * up)
+        return output
 
 
 class CausalMiniCPMLayer(nn.Module):
@@ -355,26 +298,15 @@ class CausalMiniCPMLayer(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-        token_lengths: tuple[int, ...] | None = None,
     ) -> torch.Tensor:
-        if token_lengths is None:
-            residual = hidden_states
-            hidden_states = self.input_layernorm(hidden_states)
-            hidden_states = residual + self.self_attn(
-                positions, hidden_states, forward_batch
-            )
-            residual = hidden_states
-            hidden_states = self.post_attention_layernorm(hidden_states)
-            return residual + self.mlp(hidden_states)
-        else:
-            residual = hidden_states
-            hidden_states = self.input_layernorm(hidden_states, token_lengths)
-            hidden_states = residual + self.self_attn(
-                positions, hidden_states, forward_batch, token_lengths
-            )
-            residual = hidden_states
-            hidden_states = self.post_attention_layernorm(hidden_states, token_lengths)
-            return residual + self.mlp(hidden_states, token_lengths)
+        residual = hidden_states
+        hidden_states = self.input_layernorm(hidden_states)
+        hidden_states = residual + self.self_attn(
+            positions, hidden_states, forward_batch
+        )
+        residual = hidden_states
+        hidden_states = self.post_attention_layernorm(hidden_states)
+        return residual + self.mlp(hidden_states)
 
 
 class CausalMiniCPMModel(nn.Module):
@@ -424,19 +356,11 @@ class CausalMiniCPMModel(nn.Module):
         input_embeds: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        token_lengths: tuple[int, ...] | None = None,
     ) -> torch.Tensor:
         hidden_states = input_embeds
-        if token_lengths is None:
-            for layer in self.layers:
-                hidden_states = layer(positions, hidden_states, forward_batch)
-            return self.norm(hidden_states)
-        else:
-            for layer in self.layers:
-                hidden_states = layer(
-                    positions, hidden_states, forward_batch, token_lengths
-                )
-            return self.norm(hidden_states, token_lengths)
+        for layer in self.layers:
+            hidden_states = layer(positions, hidden_states, forward_batch)
+        return self.norm(hidden_states)
 
 
 class LocalRMSNorm(nn.Module):
@@ -445,16 +369,7 @@ class LocalRMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(hidden_size))
         self.variance_epsilon = eps
 
-    def forward(
-        self, hidden_states: torch.Tensor, token_lengths: tuple[int, ...] | None = None
-    ) -> torch.Tensor:
-        if token_lengths is not None:
-            return torch.cat(
-                [self.forward(span) for span in hidden_states.split(token_lengths)],
-                dim=0,
-            )
-        else:
-            pass
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         variance = hidden_states.float().square().mean(dim=-1, keepdim=True)
         normalized = (hidden_states * torch.rsqrt(variance + self.variance_epsilon)).to(
             hidden_states.dtype
@@ -490,11 +405,9 @@ class LocalMiniCPMModel(nn.Module):
         )
         self.norm = LocalRMSNorm(hidden, eps=eps)
 
-    def forward(
-        self, hidden_states: torch.Tensor, *, generated_feedback: bool = False
-    ) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         for layer in self.layers:
-            hidden_states = layer(hidden_states, generated_feedback=generated_feedback)
+            hidden_states = layer(hidden_states)
         return self.norm(hidden_states)
 
 
@@ -515,19 +428,13 @@ class LocalAttention(nn.Module):
         else:
             pass
         self.heads, self.kv_heads, self.head_dim = heads, kv_heads, head_dim
-        self.request_local_numerics = False
-        self.use_public_sdpa = False
-        self.use_acoustic_flash = False
-        self.use_tiled_attention = False
         self.q_proj = nn.Linear(hidden, heads * head_dim, bias=False)
         self.k_proj = nn.Linear(hidden, kv_heads * head_dim, bias=False)
         self.v_proj = nn.Linear(hidden, kv_heads * head_dim, bias=False)
         self.o_proj = nn.Linear(heads * head_dim, hidden, bias=False)
         self.rotary_emb = MiniCPMLongRoPE(config, version=version)
 
-    def forward(
-        self, x: torch.Tensor, *, generated_feedback: bool = False
-    ) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         batch, length, _ = x.shape
         query = self.q_proj(x)
         key = self.k_proj(x)
@@ -543,26 +450,13 @@ class LocalAttention(nn.Module):
         query = query.view(batch, length, self.heads, self.head_dim).transpose(1, 2)
         key = key.view(batch, length, self.kv_heads, self.head_dim).transpose(1, 2)
         value = value.view(batch, length, self.kv_heads, self.head_dim).transpose(1, 2)
-        if self.request_local_numerics:
-            query, key, value = query.contiguous(), key.contiguous(), value.contiguous()
-            if self.use_tiled_attention:
-                value = tiled_attention(query, key, value, is_causal=False)
-            elif self.use_acoustic_flash or (
-                generated_feedback and x.is_cuda and not self.use_public_sdpa
-            ):
-                value = flash_attention(query, key, value, is_causal=False)
-            else:
-                value = F.scaled_dot_product_attention(
-                    query, key, value, enable_gqa=True
-                )
+        if self.kv_heads != self.heads:
+            repeats = self.heads // self.kv_heads
+            key = key.repeat_interleave(repeats, dim=1)
+            value = value.repeat_interleave(repeats, dim=1)
         else:
-            if self.kv_heads != self.heads:
-                repeats = self.heads // self.kv_heads
-                key = key.repeat_interleave(repeats, dim=1)
-                value = value.repeat_interleave(repeats, dim=1)
-            else:
-                pass
-            value = F.scaled_dot_product_attention(query, key, value)
+            pass
+        value = F.scaled_dot_product_attention(query, key, value)
         return self.o_proj(value.transpose(1, 2).reshape(batch, length, -1))
 
 
@@ -595,12 +489,8 @@ class LocalLayer(nn.Module):
         self.input_layernorm = LocalRMSNorm(hidden, eps=eps)
         self.post_attention_layernorm = LocalRMSNorm(hidden, eps=eps)
 
-    def forward(
-        self, x: torch.Tensor, *, generated_feedback: bool = False
-    ) -> torch.Tensor:
-        x = x + self.self_attn(
-            self.input_layernorm(x), generated_feedback=generated_feedback
-        )
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.self_attn(self.input_layernorm(x))
         normed = self.post_attention_layernorm(x)
         return x + self.mlp.down_proj(
             F.silu(self.mlp.gate_proj(normed)) * self.mlp.up_proj(normed)
@@ -624,9 +514,6 @@ class VoxCPMLocEnc(nn.Module):
     def forward(
         self,
         feat: torch.Tensor,
-        *,
-        preserve_layout: bool = False,
-        generated_feedback: bool = False,
     ) -> torch.Tensor:
         if feat.ndim != 3:
             raise ValueError("features must have shape [tokens, patch, feat_dim]")
@@ -634,19 +521,8 @@ class VoxCPMLocEnc(nn.Module):
             pass
         tokens = feat.shape[0]
         special = self.special_token[0].expand(tokens, 1, -1)
-        if preserve_layout:
-            if generated_feedback:
-                projection_input = feat.transpose(1, 2).contiguous().transpose(1, 2)
-            else:
-                projection_input = feat
-            projected = self.in_proj(projection_input.unsqueeze(0)).squeeze(0)
-            hidden = torch.cat((special, projected), dim=1)
-            return self.encoder(hidden, generated_feedback=generated_feedback)[
-                :, 0
-            ].unsqueeze(0)
-        else:
-            hidden = torch.cat((special, self.in_proj(feat.contiguous())), dim=1)
-            return self.encoder(hidden)[:, 0].contiguous()
+        hidden = torch.cat((special, self.in_proj(feat.contiguous())), dim=1)
+        return self.encoder(hidden)[:, 0].contiguous()
 
 
 class ScalarQuantizationLayer(nn.Module):
@@ -854,7 +730,6 @@ class VoxCPMCore(nn.Module):
     ) -> None:
         super().__init__()
         self.config, self.version = config, version
-        self.request_local_numerics = False
         lm_cfg = cfg_get(config, "lm_config")
         if bool(cfg_get(lm_cfg, "use_mup", False)):
             raise ValueError("MiniCPM4 MuP inference is not supported")
@@ -983,27 +858,6 @@ class VoxCPMCore(nn.Module):
     def row_for(self, rid: str) -> int | None:
         return self.state_pool.row_for(rid)
 
-    def encode_audio_feedback(
-        self,
-        features: torch.Tensor,
-        *,
-        generated_feedback: bool,
-        token_lengths: tuple[int, ...],
-    ) -> torch.Tensor:
-        return torch.cat(
-            [
-                self.enc_to_lm_proj(
-                    self.feat_encoder(
-                        span,
-                        preserve_layout=True,
-                        generated_feedback=generated_feedback,
-                    )
-                ).squeeze(0)
-                for span in features.split(token_lengths)
-            ],
-            dim=0,
-        )
-
     def forward_backbone(
         self,
         input_ids: torch.Tensor,
@@ -1048,30 +902,8 @@ class VoxCPMCore(nn.Module):
             raise ValueError("feat must have shape [tokens, patch_size, feat_dim]")
         else:
             pass
-        token_lengths: tuple[int, ...] | None = None
-        if self.request_local_numerics:
-            if decode:
-                token_lengths = (1,) * base_inputs.shape[0]
-            else:
-                assert forward_batch.extend_seq_lens_cpu is not None
-                token_lengths = tuple(forward_batch.extend_seq_lens_cpu)
-                if (
-                    any(length < 1 for length in token_lengths)
-                    or sum(token_lengths) != base_inputs.shape[0]
-                ):
-                    raise ValueError(
-                        "VoxCPM request token spans do not match prefill inputs"
-                    )
-                else:
-                    pass
-        else:
-            pass
         if decode:
             feat_embeds = base_inputs
-        elif token_lengths is not None:
-            feat_embeds = self.encode_audio_feedback(
-                feat, generated_feedback=False, token_lengths=token_lengths
-            )
         else:
             feat_embeds = self.enc_to_lm_proj(self.feat_encoder(feat))
         feat_embeds = feat_embeds.masked_fill(~feat_mask[:, None], 0)
@@ -1079,40 +911,16 @@ class VoxCPMCore(nn.Module):
             base_inputs = torch.where(feat_mask[:, None], feat_embeds, base_inputs)
         else:
             pass
-        if token_lengths is None:
-            base_outputs = self.base_lm(base_inputs, positions, forward_batch)
-            quantized_outputs = self.fsq_layer(base_outputs)
-        else:
-            base_outputs = self.base_lm(
-                base_inputs, positions, forward_batch, token_lengths
-            )
-            quantized_outputs = torch.cat(
-                [self.fsq_layer(span) for span in base_outputs.split(token_lengths)],
-                dim=0,
-            )
+        base_outputs = self.base_lm(base_inputs, positions, forward_batch)
+        quantized_outputs = self.fsq_layer(base_outputs)
         base_outputs = torch.where(feat_mask[:, None], quantized_outputs, base_outputs)
         if self.version == "v1":
             residual_inputs = base_outputs + feat_embeds
         else:
             assert self.fusion_concat_proj is not None
             fusion_inputs = torch.cat((base_outputs, feat_embeds), dim=-1)
-            if token_lengths is None:
-                residual_inputs = self.fusion_concat_proj(fusion_inputs)
-            else:
-                residual_inputs = request_span_linear(
-                    fusion_inputs,
-                    self.fusion_concat_proj.weight,
-                    self.fusion_concat_proj.bias,
-                    token_lengths,
-                )
-        if token_lengths is None:
-            residual_outputs = self.residual_lm(
-                residual_inputs, positions, forward_batch
-            )
-        else:
-            residual_outputs = self.residual_lm(
-                residual_inputs, positions, forward_batch, token_lengths
-            )
+            residual_inputs = self.fusion_concat_proj(fusion_inputs)
+        residual_outputs = self.residual_lm(residual_inputs, positions, forward_batch)
         sample_indices = self.sample_indices(forward_batch, base_outputs.device)
         sampled_feat = feat.index_select(0, sample_indices)
         sampled = torch.cat(
@@ -1168,43 +976,6 @@ class VoxCPMCore(nn.Module):
             raise ValueError("hidden_states must be [batch, 2 * hidden_size]")
         else:
             pass
-        if self.request_local_numerics:
-            outputs = [
-                self.compute_diffusion_outputs(
-                    hidden_states[index : index + 1],
-                    cond[index : index + 1],
-                    temperature=temperature[index : index + 1],
-                    cfg_value=cfg_value[index : index + 1],
-                    z_noise=z_noise[index : index + 1],
-                    inference_timesteps=inference_timesteps,
-                )
-                for index in range(hidden_states.shape[0])
-            ]
-            return (
-                torch.cat([output[0] for output in outputs], dim=0),
-                torch.cat([output[1] for output in outputs], dim=0),
-                torch.cat([output[2] for output in outputs], dim=0),
-            )
-        else:
-            return self.compute_diffusion_outputs(
-                hidden_states,
-                cond,
-                temperature=temperature,
-                cfg_value=cfg_value,
-                z_noise=z_noise,
-                inference_timesteps=inference_timesteps,
-            )
-
-    def compute_diffusion_outputs(
-        self,
-        hidden_states: torch.Tensor,
-        cond: torch.Tensor,
-        *,
-        temperature: torch.Tensor,
-        cfg_value: torch.Tensor,
-        z_noise: torch.Tensor,
-        inference_timesteps: int,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         lm_hidden, residual_hidden = hidden_states.chunk(2, dim=-1)
         mu_left = self.lm_to_dit_proj(lm_hidden.contiguous())
         mu_right = self.res_to_dit_proj(residual_hidden.contiguous())
@@ -1223,12 +994,7 @@ class VoxCPMCore(nn.Module):
         )
         latents = decoded.transpose(1, 2)
         stop_flag = self.stop_head(self.stop_actn(self.stop_proj(lm_hidden))).argmax(-1)
-        if self.request_local_numerics:
-            feedback = self.encode_audio_feedback(
-                latents, generated_feedback=True, token_lengths=(1,) * latents.shape[0]
-            )
-        else:
-            feedback = self.enc_to_lm_proj(self.feat_encoder(latents))
+        feedback = self.enc_to_lm_proj(self.feat_encoder(latents))
         return latents, stop_flag, feedback
 
     @torch.no_grad()

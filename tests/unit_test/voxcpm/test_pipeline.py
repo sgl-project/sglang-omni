@@ -6,7 +6,6 @@ import os
 from types import SimpleNamespace
 
 import pytest
-import torch
 from transformers import AutoConfig
 
 from sglang_omni.client.client import Client
@@ -38,170 +37,6 @@ def isolate_voxcpm_policy(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
         else:
             pass
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"tp_size": 2},
-        {"quantization": "awq"},
-        {"kv_cache_dtype": "fp8_e4m3"},
-        {"speculative_algorithm": "EAGLE"},
-    ],
-)
-@pytest.mark.parametrize(
-    "policy_flag",
-    [
-        "SGLANG_VOXCPM_ENABLE_NUMERICAL_ATTENTION",
-        "SGLANG_VOXCPM_ENABLE_REQUEST_LOCAL_NUMERICS",
-    ],
-)
-def test_numerical_attention_rejects_unsupported_execution(
-    monkeypatch, overrides, policy_flag
-):
-    """The numerical candidate must reject unvalidated execution before loading."""
-    monkeypatch.setenv(policy_flag, "1")
-    builder = VoxCPMEngineBuilder(variant="voxcpm")
-    with pytest.raises(ValueError, match="single-GPU unquantized synchronous"):
-        builder.adjust_overrides(overrides)
-
-
-@pytest.mark.parametrize(
-    "missing_flag",
-    ["SGLANG_VOXCPM_ENABLE_REQUEST_LOCAL_NUMERICS", "SGLANG_VOXCPM_ENABLE_KV_REPLAY"],
-)
-def test_public_sdpa_rejects_incomplete_policy(
-    monkeypatch: pytest.MonkeyPatch, missing_flag: str
-) -> None:
-    monkeypatch.setenv("SGLANG_VOXCPM_USE_PUBLIC_SDPA", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_REQUEST_LOCAL_NUMERICS", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_KV_REPLAY", "1")
-    monkeypatch.delenv(missing_flag)
-    with pytest.raises(
-        ValueError, match="requires request-local numerics and KV replay"
-    ):
-        VoxCPMEngineBuilder(variant="voxcpm")
-
-
-@pytest.mark.parametrize(
-    "conflict", ["SGLANG_VOXCPM_BOUNDED_FOLD", "SGLANG_VOXCPM_FIXED_ORDER_DECODE"]
-)
-def test_native_gqa_rejects_conflicting_decode_policies(
-    monkeypatch: pytest.MonkeyPatch, conflict: str
-) -> None:
-    monkeypatch.setenv("SGLANG_VOXCPM_NATIVE_GQA", "1")
-    with pytest.raises(ValueError, match="requires public SDPA"):
-        VoxCPMEngineBuilder(variant="voxcpm")
-    monkeypatch.setenv("SGLANG_VOXCPM_USE_PUBLIC_SDPA", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_REQUEST_LOCAL_NUMERICS", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_KV_REPLAY", "1")
-    monkeypatch.setenv(conflict, "1")
-    with pytest.raises(ValueError, match="conflicts with other decode policies"):
-        VoxCPMEngineBuilder(variant="voxcpm")
-
-
-def test_v2_tiled_attention_rejects_incomplete_policy(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SGLANG_VOXCPM_V2_TILED_ATTENTION", "1")
-    with pytest.raises(ValueError, match="tiled attention requires striped decode"):
-        VoxCPMEngineBuilder(variant="voxcpm2")
-    monkeypatch.setenv("SGLANG_VOXCPM_STRIPED_DECODE", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_USE_PUBLIC_SDPA", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_REQUEST_LOCAL_NUMERICS", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_KV_REPLAY", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_USE_LOCAL_FLASH", "1")
-    with pytest.raises(ValueError, match="conflicts with local Flash"):
-        VoxCPMEngineBuilder(variant="voxcpm2")
-
-
-def test_v1_mass_rotation_requires_striped_decode(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SGLANG_VOXCPM_V1_ROTATE_MASS_PANELS", "1")
-    with pytest.raises(ValueError, match="mass rotation requires striped decode"):
-        VoxCPMEngineBuilder(variant="voxcpm")
-
-
-def test_striped_decode_requires_unambiguous_policy(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SGLANG_VOXCPM_STRIPED_DECODE", "1")
-    with pytest.raises(ValueError, match="striped decode requires public SDPA"):
-        VoxCPMEngineBuilder(variant="voxcpm2")
-    monkeypatch.setenv("SGLANG_VOXCPM_USE_PUBLIC_SDPA", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_REQUEST_LOCAL_NUMERICS", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_KV_REPLAY", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_NATIVE_GQA", "1")
-    with pytest.raises(ValueError, match="conflicts with striped decode"):
-        VoxCPMEngineBuilder(variant="voxcpm2")
-
-
-@pytest.mark.parametrize(
-    ("variant", "device", "dtype", "requirement"),
-    [
-        ("voxcpm", "cuda", torch.float16, "BF16"),
-        ("voxcpm2", "cpu", torch.bfloat16, "CUDA"),
-    ],
-)
-def test_striped_decode_rejects_unsupported_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-    variant: str,
-    device: str,
-    dtype: torch.dtype,
-    requirement: str,
-) -> None:
-    """Striped decode without tiled attention could silently use a different backend."""
-    monkeypatch.setenv("SGLANG_VOXCPM_STRIPED_DECODE", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_USE_PUBLIC_SDPA", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_REQUEST_LOCAL_NUMERICS", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_KV_REPLAY", "1")
-    builder = VoxCPMEngineBuilder(variant=variant)
-    embedding = torch.nn.Embedding(2, 4, dtype=dtype)
-    model = SimpleNamespace(eval=lambda: None, get_input_embeddings=lambda: embedding)
-    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
-    with pytest.raises(ValueError, match=f"striped decode requires {requirement}"):
-        builder.setup_model(
-            model_worker=worker,
-            checkpoint_dir="unused",
-            device=device,
-            gpu_id=0,
-            server_args=None,
-        )
-
-
-def test_numerical_attention_rejects_async_execution(monkeypatch):
-    """Async scheduling must not enter the synchronous numerical candidate."""
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_NUMERICAL_ATTENTION", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_ASYNC_DECODE", "1")
-    builder = VoxCPMEngineBuilder(variant="voxcpm")
-    with pytest.raises(ValueError, match="single-GPU unquantized synchronous"):
-        builder.adjust_overrides({})
-
-
-def test_kv_replay_rejects_async_configuration_before_scheduler_start(monkeypatch):
-    """Unsupported replay/async combinations must fail before a request retracts."""
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_KV_REPLAY", "1")
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_ASYNC_DECODE", "1")
-    builder = VoxCPMEngineBuilder(variant="voxcpm")
-    with pytest.raises(ValueError, match="does not support async"):
-        builder.extra_scheduler_kwargs()
-
-
-@pytest.mark.parametrize("algorithm", [None, "NONE", "EAGLE"])
-def test_kv_replay_rejects_speculative_configuration_before_loading(
-    monkeypatch, algorithm
-):
-    """A speculative replay configuration must not reach live request retraction."""
-    monkeypatch.setenv("SGLANG_VOXCPM_ENABLE_KV_REPLAY", "1")
-    builder = VoxCPMEngineBuilder(variant="voxcpm")
-    overrides = {"speculative_algorithm": algorithm}
-    if algorithm == "EAGLE":
-        with pytest.raises(ValueError, match="does not support speculative"):
-            builder.adjust_overrides(overrides)
-    else:
-        builder.adjust_overrides(overrides)
-        assert overrides["disable_overlap_schedule"] is True
 
 
 def speech_payload(
@@ -468,26 +303,6 @@ def test_invalid_reference_bytes_are_rejected(content: int | list[int]) -> None:
         )
 
 
-@pytest.mark.parametrize("transcript", ["", " "])
-@pytest.mark.parametrize("nested", [False, True])
-def test_voxcpm2_explicit_blank_transcript_is_continuation(
-    transcript: str, nested: bool
-) -> None:
-    """An explicit blank transcript incorrectly selected isolated reference encoding."""
-    audio = "data:audio/wav;base64,AAAA"
-    if nested:
-        payload = speech_payload()
-        payload.request.inputs = {
-            "text": "Hello",
-            "references": [{"audio": audio, "text": transcript}],
-        }
-    else:
-        payload = speech_payload(ref_audio=audio, ref_text=transcript)
-    state = build_voxcpm_state(payload, variant="voxcpm2")
-    assert state.reference_mode == "continuation"
-    assert state.reference_text == transcript
-
-
 @pytest.mark.parametrize("transcript", [None, "", " ", "prior "])
 def test_voxcpm2_speech_reference_lowering(transcript: str | None) -> None:
     """Nested and top-level speech references must preserve the same transcript and mode."""
@@ -512,19 +327,34 @@ def test_voxcpm2_speech_reference_lowering(transcript: str | None) -> None:
         assert audio_source(state.reference_audio) == b"RIFF"
 
 
-def test_voxcpm2_reference_modes():
-    isolated = build_voxcpm_state(
-        speech_payload(ref_audio="data:audio/wav;base64,AAAA"), variant="voxcpm2"
+def test_dual_reference_requires_voxcpm2_audio_and_transcript() -> None:
+    service = SpeechRequestValidator(default_model="voxcpm2")
+    fields = {
+        "input": "Hello",
+        "reference_mode": "ref_continuation",
+        "ref_text": "prior ",
+        "ref_audio": "data:audio/wav;base64,UklGRg==",
+    }
+    request = service.build_generate_request(service.parse_request(fields))
+    payload = StagePayload(
+        request_id="dual", request=Client.build_omni_request(request), data={}
     )
-    assert isolated.reference_mode == "isolated"
-    continuation = build_voxcpm_state(
-        speech_payload(
-            ref_audio="data:audio/wav;base64,AAAA",
-            ref_text="reference",
-        ),
-        variant="voxcpm2",
+    assert (
+        build_voxcpm_state(payload, variant="voxcpm2").reference_mode
+        == "ref_continuation"
     )
-    assert continuation.reference_mode == "continuation"
+    with pytest.raises(ValueError, match="ref_continuation requires"):
+        build_voxcpm_state(payload, variant="voxcpm")
+    for missing in ("ref_text", "ref_audio"):
+        invalid = speech_payload(
+            ref_audio=fields.get("ref_audio") if missing != "ref_audio" else None,
+            ref_text=fields.get("ref_text") if missing != "ref_text" else None,
+        )
+        invalid.request.metadata["tts_params"]["reference_mode"] = fields[
+            "reference_mode"
+        ]
+        with pytest.raises(ValueError, match="ref_continuation requires"):
+            build_voxcpm_state(invalid, variant="voxcpm2")
 
 
 @pytest.mark.parametrize(

@@ -142,6 +142,11 @@ The first two jobs, the model jobs, test the selected model. `run-tts-ci` runs a
 | `run-qwen3-tts-12hz-1.7b-base` | The model jobs | `Qwen/Qwen3-TTS-12Hz-1.7B-Base` | Yes |
 | `run-qwen3-tts-12hz-1.7b-customvoice` | The model jobs | `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | No |
 | `run-fun-cosyvoice3-0.5b-2512` | The model jobs | `FunAudioLLM/Fun-CosyVoice3-0.5B-2512` | Yes |
+| `run-voxcpm1` | The model jobs | `openbmb/VoxCPM-0.5B` | No |
+| `run-voxcpm1-5` | The model jobs | `OpenBMB/VoxCPM1.5` | No |
+| `run-voxcpm2` | The model jobs | `openbmb/VoxCPM2` | No |
+
+VoxCPM presets report metrics without gating until CI thresholds are calibrated.
 
 Qwen3-TTS CustomVoice uses a named voice instead of a reference clip, and its thresholds are not yet calibrated on the CI host. It reports its metrics without gating on them, and only its model label selects it.
 
@@ -295,7 +300,7 @@ Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more
 | `lint` | `run-lint-only` |
 | `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac`, `mac-metal` | That stage's label |
 | `moss-td-asr`, `ark-asr`, `fun-asr`, `qwen3-asr`, `whisper-asr` | That ASR model's label |
-| `higgs`, `moss`, `qwen3-tts`, `qwen3-tts-custom-voice`, `cosyvoice3` | That TTS model's label |
+| `higgs`, `moss`, `qwen3-tts`, `qwen3-tts-custom-voice`, `cosyvoice3`, `voxcpm1`, `voxcpm1-5`, `voxcpm2` | That TTS model's label |
 | `qwen3-omni`, `minicpmo` | That Omni model's label |
 | `mps-higgs`, `mps-moss` | `run-mps-ci` and the Higgs or MOSS model label |
 

@@ -98,6 +98,7 @@ class TTSParams(RequiredTTSParams, total=False):
     inference_timesteps: int
     min_len: int
     streaming_prefix_len: int
+    reference_mode: str
     prepend_silence: bool
     condition_buckets: dict[str, int | None]
     condition_values: dict[str, float | None]
@@ -1266,6 +1267,10 @@ def build_tts_params(
         pass
     if request.min_len is not None:
         tts_params["min_len"] = request.min_len
+    else:
+        pass
+    if request.reference_mode is not None:
+        tts_params["reference_mode"] = request.reference_mode
     else:
         pass
     if request.streaming_prefix_len is not None:

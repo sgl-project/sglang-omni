@@ -49,8 +49,15 @@ def build_voxcpm_state(payload: StagePayload, *, variant: str) -> VoxCPMState:
     else:
         pass
 
+    dual_reference = tts_params.get("reference_mode") == "ref_continuation"
     if reference_text is not None and not isinstance(reference_text, str):
         raise ValueError(f"{variant} ref_text must be a string")
+    elif dual_reference and (
+        variant != "voxcpm2" or reference is None or reference_text is None
+    ):
+        raise ValueError(
+            "ref_continuation requires VoxCPM2, reference audio and ref_text"
+        )
     elif reference is None and reference_text is not None:
         raise ValueError(f"{variant} ref_text requires reference audio")
     elif reference is None:
@@ -58,11 +65,8 @@ def build_voxcpm_state(payload: StagePayload, *, variant: str) -> VoxCPMState:
         reference_audio = None
     else:
         reference_audio = normalize_reference_audio(reference)
-        if tts_params.get("reference_mode") == "ref_continuation":
-            if variant != "voxcpm2" or reference_text is None:
-                raise ValueError("Dual conditioning requires VoxCPM2 and a transcript")
-            else:
-                reference_mode = "ref_continuation"
+        if dual_reference:
+            reference_mode = "ref_continuation"
         elif variant == "voxcpm" or reference_text is not None:
             reference_mode = "continuation"
         else:

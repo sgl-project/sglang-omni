@@ -350,36 +350,6 @@ def test_speech_websocket_streams_sentences_as_binary_frames() -> None:
     assert client_impl.generated_prompts == ["Hello.", "Second"]
 
 
-def test_speech_websocket_explicit_segments_preserve_prompt_boundaries() -> None:
-    """Automatic splitting broke decimal numbers and removed continuation separators."""
-    client_impl = StreamingSpeechClient()
-    client = TestClient(create_app(client_impl, model_name="voxcpm2"))
-    with client.websocket_connect("/v1/audio/speech/stream") as websocket:
-        websocket.send_json(
-            session_config(
-                response_format="pcm", stream_audio=True, split_granularity="commit"
-            )
-        )
-        assert websocket.receive_json()["type"] == "session.configured"
-        websocket.send_json({"type": "input.text", "text": " 3."})
-        websocket.send_json({"type": "input.text", "text": "14. Next! "})
-        websocket.send_json({"type": "input.commit"})
-        assert websocket.receive_json()["type"] == "audio.start"
-        assert websocket.receive_bytes()
-        assert websocket.receive_json()["type"] == "audio.done"
-        assert websocket.receive_json()["segment_sentences"] == 1
-        websocket.send_json({"type": "input.text", "text": "  "})
-        websocket.send_json({"type": "input.commit"})
-        assert websocket.receive_json()["segment_sentences"] == 0
-        websocket.send_json({"type": "input.text", "text": " again"})
-        websocket.send_json({"type": "input.done"})
-        assert websocket.receive_json()["type"] == "audio.start"
-        assert websocket.receive_bytes()
-        assert websocket.receive_json()["type"] == "audio.done"
-        assert websocket.receive_json()["total_sentences"] == 2
-    assert client_impl.generated_prompts == [" 3.14. Next! ", " again"]
-
-
 def test_speech_websocket_commit_flushes_segments_without_closing() -> None:
     client_impl = StreamingSpeechClient()
     client = TestClient(create_app(client_impl, model_name="tts"))
