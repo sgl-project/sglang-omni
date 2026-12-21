@@ -1101,6 +1101,8 @@ Qwen3-ASR takes 0.25 of its card, as in that script, with plain decoding. A Hub 
 
 Decode graphs are opt-in on XPU, so the 27B command turns them on. In interleaved A/B runs on fresh servers over four Arc Pro B60s, they cut decode from 87-127 ms to 48 ms per token and one screenshot step of the executor from 8.0-10.2 s to 5.2-5.3 s, with identical greedy output, 12 s of capture at startup and 0.07 GB more per card.
 
+The 27B command also selects the `intel_xpu` attention backend, which SGLang does not pick by default on XPU. With decode graphs on, in the same kind of A/B it cut decode from 48 ms to 37 ms per token, the executor step from 5.2 s to 4.1 s and its time to first token from 1.8 s to 1.5 s, with identical greedy output and 14 s of capture. It needs `--disable-radix-cache`: with the prefix cache on, this model's linear-attention state cache requires a KV page size of 1, which the backend cannot capture in a graph, and the server stops with `MambaComponent requires page_size=1 when mamba_extra_buffer is disabled, got 128`. Qwen3-ASR already defaults to `intel_xpu` attention, and the front's thinker and talker take it through their engine options, where it measured the same as Triton.
+
 `--served-model-name` and `--model-name` keep the Hub names the gateway asks for while the weights come from a local copy.
 
 **Launch**
@@ -1110,12 +1112,14 @@ Decode graphs are opt-in on XPU, so the 27B command turns them on. In interleave
 python -m sglang.launch_server \
   --model-path /path/to/Qwen3.8-27B --served-model-name Qwen/Qwen3.8-27B \
   --tp 4 --mem-fraction-static 0.85 --cuda-graph-backend-decode full \
+  --attention-backend intel_xpu --disable-radix-cache \
   --host 127.0.0.1 --port 28903
 
 # MiniCPM-o front: thinker on card 4, the other stages on card 5
 sgl-omni serve --model-path /path/to/MiniCPM-o-4_5 \
   --variant session --max_sessions 1 \
   --thinker.gpu 4 --perception.gpu 5 --talker.gpu 5 --speech.gpu 5 \
+  --thinker.engine.attention_backend intel_xpu --talker.engine.attention_backend intel_xpu \
   --enable-realtime --host 127.0.0.1 --port 28900
 
 # Qwen3-ASR on card 5
@@ -1125,7 +1129,7 @@ sgl-omni serve \
   --host 127.0.0.1 --port 28902
 ```
 
-Started together, the services were ready after 53 s for the 27B with a warm kernel cache (about 2.5 min cold), 88 s for Qwen3-ASR and 139 s for the front. The first 27B card then had 0.01 GiB free and the other three 1.55 GiB each; the thinker's card held 18.1 GiB and the shared card 15.5 GiB.
+Started together, the services were ready after 52 s for the 27B with a warm kernel cache (about 2.5 min cold), 54 s for Qwen3-ASR and 118 s for the front. The first 27B card then had 0.28 GiB free and the other three 1.17 GiB each; the thinker's card held 18.1 GiB and the shared card 15.6 GiB.
 
 **Gateway**
 
@@ -1142,7 +1146,7 @@ Only the default browser mode was validated, on the Linux XPU host, because `DES
 
 **Expected result:** The agent operates the bundled test pages in its own Chromium window. Played into the gateway's `/ws` socket as 16 kHz speech, "Please fill in the form. The name is Ada Lovelace, the email is ada at example dot com. Choose the Agents track, tick the vegetarian lunch box, then submit it." and then "确认" made `examples/sglive/testpage/form.html` show `SUBMITTED {"name":"Ada Lovelace","email":"ada@example.com","track":"Agents","lunch":true}`, while the front answered by voice. "等等" stopped a running task 0.5-0.6 s after the word began, with no action after the stop. The correction that followed, "名字改成 Grace Hopper，赛道选 Training", retyped the name and reselected the track. On `testpage/wiki/index.html`, "改搜 vLLM" redirected a running SGLang search, and the reply was the first paragraph of the vLLM page.
 
-End of speech to first action took 4.7-6.8 s over four tasks. ASR took about 0.5 s at p50 and routing about 2 s. An executor step reached its first token after 1.8 s for a 1,483-token prompt, and decode graphs do not shorten that prefill.
+End of speech to first action took 4.3-5.1 s over five tasks, against 5.0-6.4 s with the Triton attention backend on the same stack. ASR took about 0.2 s at p50 and routing 1.4 s. An executor step reached its first token after 1.5 s for a 1,483-token prompt, and decode graphs do not shorten that prefill.
 
 ### PersonaPlex (speech-to-speech, single XPU)
 
