@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5355 at commit 63353cc6df71. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/sophon_realtime.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/sophon_realtime.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>25 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><p class="empty">This page does not exist in the base build.</p></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-sophon-realtime">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5355 at commit 35ff64b68be5. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/sophon_realtime.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/sophon_realtime.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>26 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><p class="empty">This page does not exist in the base build.</p></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-sophon-realtime">
 <h1 class="mk mk-add" data-mk="h-69">Sophon-Realtime</h1>
 <p class="mk mk-add" data-mk="h-94"><a class="reference external" href="https://huggingface.co/adventists-ai/Sophon-Realtime-4B-Flash">adventists-ai/Sophon-Realtime-4B-Flash</a> is a 4B speech-to-speech model (Apache-2.0). A speech-native thinker (the Qwen3-ASR encoder, an Ultravox-style projector and a Qwen3-4B language model) hears the user and writes the reply, including sound tags such as <code class="docutils literal notranslate"><span class="pre">[laughter]</span></code> and <code class="docutils literal notranslate"><span class="pre">&lt;strong&gt;…&lt;/strong&gt;</span></code>. A Qwen3-TTS-based talker speaks the reply while it is being written, one codec frame every 80 ms, and the Qwen3-TTS codec decoder turns the frames into 24 kHz audio.</p>
 <p class="mk mk-add" data-mk="h-824">The thinker also answers the model’s own turn question: given the user’s speech so far, is the user finished, not finished, back-channeling or hesitating. A full-duplex client asks it at pauses to decide when to reply.</p>
@@ -63,17 +63,18 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 </pre></div>
 </div>
 <p class="mk mk-add" data-mk="h-1834">Everything runs on one GPU. The example below reserves about 30 GB on an H100; the model itself needs about 21 GB.</p>
+<p class="mk mk-add" data-mk="h-1956">For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#sophon-realtime-speech-to-speech-single-xpu"><span class="std std-ref">Sophon-Realtime XPU recipe</span></a>.</p>
 </section>
 <section id="h-serving-over-http">
-<h2 class="mk mk-add" data-mk="h-2000">Serving over HTTP</h2>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-2090"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>adventists-ai/Sophon-Realtime-4B-Flash<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<h2 class="mk mk-add" data-mk="h-2221">Serving over HTTP</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-2311"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>adventists-ai/Sophon-Realtime-4B-Flash<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.18<span class="w"> </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.16<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--tts_engine.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.14<span class="w"> </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.12<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--vocoder.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.06
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-3038"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> takes the conversation as messages. Each <code class="docutils literal notranslate"><span class="pre">input_audio</span></code> part is heard where it stands, so earlier user turns and earlier spoken replies can be audio. With <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;,</span> <span class="pre">&quot;audio&quot;]</span></code> the reply comes back as text and 24 kHz audio; with <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> both stream as they are produced.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-3859"><span></span>curl<span class="w"> </span>-s<span class="w"> </span>localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{</span>
+<p class="mk mk-add" data-mk="h-3259"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> takes the conversation as messages. Each <code class="docutils literal notranslate"><span class="pre">input_audio</span></code> part is heard where it stands, so earlier user turns and earlier spoken replies can be audio. With <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;,</span> <span class="pre">&quot;audio&quot;]</span></code> the reply comes back as text and 24 kHz audio; with <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> both stream as they are produced.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-4080"><span></span>curl<span class="w"> </span>-s<span class="w"> </span>localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">  "model": "adventists-ai/Sophon-Realtime-4B-Flash",</span>
 <span class="s1">  "messages": [</span>
 <span class="s1">    {"role": "system", "content": "You are a friendly voice assistant. Keep replies short."},</span>
@@ -86,59 +87,59 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <span class="s1">}'</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-4844">The <code class="docutils literal notranslate"><span class="pre">text</span></code> variant serves the thinker alone (speech in, text out), for transcription-style use and for the turn question: <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span> <span class="pre">--model-path</span> <span class="pre">adventists-ai/Sophon-Realtime-4B-Flash</span> <span class="pre">--variant</span> <span class="pre">text</span></code>.</p>
+<p class="mk mk-add" data-mk="h-5065">The <code class="docutils literal notranslate"><span class="pre">text</span></code> variant serves the thinker alone (speech in, text out), for transcription-style use and for the turn question: <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span> <span class="pre">--model-path</span> <span class="pre">adventists-ai/Sophon-Realtime-4B-Flash</span> <span class="pre">--variant</span> <span class="pre">text</span></code>.</p>
 </section>
 <section id="h-request-parameters">
-<h2 class="mk mk-add" data-mk="h-5374">Request parameters</h2>
-<p class="mk mk-add" data-mk="h-5402">Options without a request field of their own go under <code class="docutils literal notranslate"><span class="pre">stage_params.thinker</span></code> or <code class="docutils literal notranslate"><span class="pre">stage_params.talker</span></code>. The request’s own <code class="docutils literal notranslate"><span class="pre">temperature</span></code> and <code class="docutils literal notranslate"><span class="pre">top_p</span></code> sample the reply text; the talker samples speech with its own settings.</p>
+<h2 class="mk mk-add" data-mk="h-5595">Request parameters</h2>
+<p class="mk mk-add" data-mk="h-5623">Options without a request field of their own go under <code class="docutils literal notranslate"><span class="pre">stage_params.thinker</span></code> or <code class="docutils literal notranslate"><span class="pre">stage_params.talker</span></code>. The request’s own <code class="docutils literal notranslate"><span class="pre">temperature</span></code> and <code class="docutils literal notranslate"><span class="pre">top_p</span></code> sample the reply text; the talker samples speech with its own settings.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="mk mk-add row-odd" data-mk="h-5994"><th class="head"><p>Parameter</p></th>
+<tr class="mk mk-add row-odd" data-mk="h-6215"><th class="head"><p>Parameter</p></th>
 <th class="head"><p>Stage</p></th>
 <th class="head"><p>Effect</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="mk mk-add row-even" data-mk="h-6147"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code> (or a system message)</p></td>
+<tr class="mk mk-add row-even" data-mk="h-6368"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code> (or a system message)</p></td>
 <td><p>thinker</p></td>
 <td><p>The system prompt.</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-6359"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
+<tr class="mk mk-add row-odd" data-mk="h-6580"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
 <td><p>thinker</p></td>
 <td><p>Text placed before the speech in the user turn, for single-clip requests.</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-6597"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<tr class="mk mk-add row-even" data-mk="h-6818"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
 <td><p>thinker</p></td>
 <td><p>Reply sampling; defaults greedy, 240 tokens.</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-6985"><td><p><code class="docutils literal notranslate"><span class="pre">assistant_prefix</span></code></p></td>
+<tr class="mk mk-add row-odd" data-mk="h-7206"><td><p><code class="docutils literal notranslate"><span class="pre">assistant_prefix</span></code></p></td>
 <td><p>thinker</p></td>
 <td><p>Words the assistant already said; the reply continues after them.</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-7225"><td><p><code class="docutils literal notranslate"><span class="pre">say</span></code></p></td>
+<tr class="mk mk-add row-even" data-mk="h-7446"><td><p><code class="docutils literal notranslate"><span class="pre">say</span></code></p></td>
 <td><p>thinker</p></td>
 <td><p>The reply is exactly this text, spoken in the session’s voice.</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-7450"><td><p><code class="docutils literal notranslate"><span class="pre">turn_question</span></code>, <code class="docutils literal notranslate"><span class="pre">language</span></code>, <code class="docutils literal notranslate"><span class="pre">assistant_said</span></code></p></td>
+<tr class="mk mk-add row-odd" data-mk="h-7671"><td><p><code class="docutils literal notranslate"><span class="pre">turn_question</span></code>, <code class="docutils literal notranslate"><span class="pre">language</span></code>, <code class="docutils literal notranslate"><span class="pre">assistant_said</span></code></p></td>
 <td><p>thinker</p></td>
 <td><p>Ask the turn question instead of replying. The reply text is JSON with the answer letter and the probabilities of finished, not finished, back-channel and hesitating.</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-7964"><td><p><code class="docutils literal notranslate"><span class="pre">voice</span></code></p></td>
+<tr class="mk mk-add row-even" data-mk="h-8185"><td><p><code class="docutils literal notranslate"><span class="pre">voice</span></code></p></td>
 <td><p>talker</p></td>
 <td><p>A voice in <code class="docutils literal notranslate"><span class="pre">voices/</span></code>: <code class="docutils literal notranslate"><span class="pre">chelsie</span></code> and <code class="docutils literal notranslate"><span class="pre">brand</span></code> (x-vectors for zh and en) or a 1–15 s reference clip placed there. Default <code class="docutils literal notranslate"><span class="pre">chelsie</span></code>.</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-8549"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<tr class="mk mk-add row-odd" data-mk="h-8770"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
 <td><p>talker</p></td>
 <td><p>Speech language, two letters; default from the checkpoint config.</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-8780"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
+<tr class="mk mk-add row-even" data-mk="h-9001"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
 <td><p>talker</p></td>
 <td><p>Talker sampling; defaults from <code class="docutils literal notranslate"><span class="pre">talker/generation_config.json</span></code>.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p class="mk mk-add" data-mk="h-9451">Sound tags in the reply are kept for the talker, while markdown, bracketed asides and <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> blocks are never spoken.</p>
+<p class="mk mk-add" data-mk="h-9672">Sound tags in the reply are kept for the talker, while markdown, bracketed asides and <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> blocks are never spoken.</p>
 </section>
 </section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
 (function () {
