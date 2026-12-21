@@ -160,7 +160,8 @@ The Omni native runtime on Windows (<install dir>/omni)
   carries:
   - NVIDIA CUDA Toolkit 13.5 redistributables: cuBLASLt
     (cublasLt64_13.dll), NVRTC (nvrtc64_130_0.dll,
-    nvrtc-builtins64_135.dll) and the CUDA headers NVRTC compiles MLX's
+    nvrtc-builtins64_135.dll), cuFFT (cufft64_12.dll) and the CUDA
+    headers NVRTC compiles MLX's
     kernels against (nvidia/cu13/include), under the NVIDIA CUDA Toolkit
     End User License Agreement (LICENSES/omni/windows/cuda.EULA.txt)
   - MLX's CUDA kernel headers (bin/include): CUTLASS and CuTe 4.9.0,

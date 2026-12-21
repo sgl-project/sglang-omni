@@ -104,10 +104,12 @@ Invoke-Native cmake --build $cmakeDir
 Invoke-Native cmake --install $cmakeDir
 
 # What the servers load beyond the NVIDIA driver: cuBLASLt and NVRTC (MLX's matmuls
-# and JIT kernels), the CUDA headers NVRTC compiles against, and the MSVC runtime.
+# and JIT kernels), cuFFT (MLX's FFTs: Whisper's and Parakeet's features), the CUDA
+# headers NVRTC compiles against, and the MSVC runtime. mlx.dll delay-loads the CUDA
+# libraries, so a missing one fails only when a model first calls it.
 $bin = Join-Path $Output 'bin'
-Remove-Item (Join-Path $bin 'cublasLt64_*.dll'), (Join-Path $bin 'nvrtc*.dll') -ErrorAction SilentlyContinue
-foreach ($pattern in 'cublasLt64_*.dll', 'nvrtc64_*.dll', 'nvrtc-builtins64_*.dll') {
+Remove-Item (Join-Path $bin 'cublasLt64_*.dll'), (Join-Path $bin 'nvrtc*.dll'), (Join-Path $bin 'cufft64_*.dll') -ErrorAction SilentlyContinue
+foreach ($pattern in 'cublasLt64_*.dll', 'nvrtc64_*.dll', 'nvrtc-builtins64_*.dll', 'cufft64_*.dll') {
   $found = @(Get-ChildItem (Join-Path $cudaBin $pattern))
   if ($found.Count -ne 1) { throw "expected one $pattern in $cudaBin, found $($found.Count)" }
   Copy-Item $found[0].FullName $bin -Force
