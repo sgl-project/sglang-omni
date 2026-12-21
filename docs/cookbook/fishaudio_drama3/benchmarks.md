@@ -64,42 +64,38 @@ Table 4 compares the layouts under [Tensor Parallelism](tuning.md#tensor-paralle
 
 The two RTX 5090 tensor-parallel rows above predate enabling Triton codebook and head sampling on compute capability 12.0.
 
-## Single RTX 5090 Streaming and Quality
+## Single RTX 5090 Streaming
 
-`stateful_decode` also covers SM120, where the FA3-based incremental path
-(`--vocoder.factory.stream_decode incremental`) is unavailable and otherwise
-falls back to overlap decoding. Measured with all 1,088 SeedTTS English
-prompts, streaming and cloning each prompt's own reference, on one RTX 5090:
+The shipped RTX 5090 profile uses the default overlap decoder at c8; stateful
+decode is not enabled. Measured with all 1,088 SeedTTS English prompts,
+streaming and cloning each prompt's own reference, on one RTX 5090:
 
-| Concurrency | Stateful throughput (audio s/s) | Overlap throughput (audio s/s) | Stateful first audio | Overlap first audio |
-|---:|---:|---:|---:|---:|
-| 1 | 7.12 | 7.15 | 74 ms | 74 ms |
-| 8 | 27.16 | 27.41 | 112 ms | 109 ms |
-| 16 | 38.86 | 37.68 | 144 ms | 204 ms |
+| Concurrency | Overlap throughput (audio s/s) | Mean first audio |
+|---:|---:|---:|
+| 1 | 7.15 | 74 ms |
+| 8 | 27.41 | 109 ms |
 
-*Table 5. Drama 3 int4 streaming throughput and mean time to first audio on one
-RTX 5090.*
+*Table 5. Drama 3 int4 overlap streaming throughput and mean time to first
+audio on one RTX 5090.*
 
-Stateful and overlap are within 1% at concurrency 1 and 8. At 16 stateful is
-3.1% faster and its first-audio tail is much shorter (p99 0.29 s versus 4.83 s).
-Stateful costs about 1.7 GiB more GPU memory (31,732 MiB versus 30,072 MiB peak
-at concurrency 8).
+Quality on the same prompts, one run:
 
-Quality on the same 1,088 prompts, one run per path:
-
-| Metric | Stateful | Overlap |
-|---|---:|---:|
-| WER (corpus) | 1.52% | 1.95% |
-| WER, excluding samples above 50% | 1.45% | 1.79% |
-| Speaker similarity | 63.25 | 63.15 |
-| UTMOS | 3.905 | 3.895 |
+| Metric | Overlap |
+|---|---:|
+| WER (corpus) | 1.95% |
+| WER, excluding samples above 50% | 1.79% |
+| Speaker similarity | 63.15 |
+| UTMOS | 3.895 |
 
 *Table 6. Drama 3 int4 quality on SeedTTS English, one RTX 5090.*
 
-The two paths are within stochastic sampling noise: stateful has slightly lower
-WER and slightly higher speaker similarity and UTMOS. Rare requests can end at
-the first frame (`Drama 3 generated no audio frames`, HTTP 500); both paths
-showed this in 0-1 of 1,088 requests per run, on different prompts.
+The stateful decoder measured within run-to-run noise at c1/c8 (7.12 vs 7.15
+audio s/s at c1, 27.16 vs 27.41 at c8) while costing ~1.7 GiB and a separate
+vocoder process; it is therefore not shipped. At c16 stateful improves the
+first-audio p99 (0.29 s vs 4.83 s), but that requires a separate c16 budget
+(16 requests, vocoder 0.15, `max_new_tokens` 1000). Rare requests can end at
+the first frame (`Drama 3 generated no audio frames`, HTTP 500); the overlap
+path showed this in 0-1 of 1,088 requests per run.
 
 ## Native MLX Parity and Performance
 

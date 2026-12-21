@@ -41,9 +41,10 @@ Each GPU then holds 18.5 GB of engine weights, and 9.7 GB with `--tts_engine.tp_
 
 ### Single 32 GB GPU: RTX 5090
 
-A single RTX 5090 (SM120, 32 GB) fits the int4 checkpoint with incremental
-streaming on the stateful codec decoder. The shipping config sizes the three
-stages to leave the preprocessing reserve and the vocoder their memory:
+A single RTX 5090 (SM120, 32 GB) fits the int4 checkpoint with the default
+overlap streaming decode. The shipped config sizes the three stages to leave
+the preprocessing reserve and the vocoder their memory, while keeping the
+engine's default 8-request cap:
 
 ```bash
 sgl-omni serve \
@@ -53,21 +54,23 @@ sgl-omni serve \
 ```
 
 The config gives the engine 0.70 of the GPU and the vocoder 0.16, caps requests
-at 8, and reserves 3 GiB for preprocessing. It sets `stateful_decode` and keeps
-only the streaming window CUDA graphs (`non_streaming_cuda_graph_max_frames 0`).
-The engine's weights take 20.6 GiB and leave a 25,872-token KV cache and 8 mamba
-slots; the vocoder holds 2.63 GiB of weights and graphs in its 5.02 GiB share,
-which fits one non-streaming decode of up to 1,211 padded frames. The whole
-pipeline idles at about 31,690 MiB of the card's 32,607 MiB, so
-`max_new_tokens` 1024 fits and 2048 does not. Raise `max_new_tokens` only after
-measuring the vocoder share on your card.
+at 8, and reserves 3 GiB for preprocessing. Because 3 GiB covers references up
+to roughly 30 seconds, it also sets
+`preprocessing.factory.max_reference_audio_seconds: 30` so a longer reference
+is rejected with HTTP 400 before it can run out of memory in the encoder.
+It keeps only the streaming window CUDA graphs.
 
-For 16 concurrent requests, raise `max_running_requests` to 16 and change the
-budget: engine 0.70, vocoder 0.15, `max_new_tokens` 1000. A 0.16 vocoder share
-left too little headroom on 32 GB and startup ran out of memory in repeated
-attempts, and at 0.15 with 1024 frames the share holds only 1,020 padded
-frames. The official prompts generate about 90
-tokens, so the lower cap does not bind.
+The engine's weights take about 20.6 GiB and leave a 25,872-token KV cache and
+8 mamba slots. With stateful decode off, the vocoder shares the engine's
+process; the whole pipeline peaks at about 29.4 GiB of the card's 31.84 GiB,
+and `max_new_tokens` 1536 fits. 2048 does not: the vocoder share leaves room for
+about 1,581 padded frames per decode.
+
+`stateful_decode` is intentionally not enabled here. On the full 1,088-prompt
+Seed-TTS set it is parity or slightly slower at c1/c8, costs about 1.7 GiB more,
+and needs a separate vocoder process. Its only clear win is the c16 first-audio
+p99 (0.29 s versus 4.83 s), which is not the shipped c8 profile; a separate c16
+profile would use 16 requests, vocoder 0.15, and `max_new_tokens` 1000.
 
 ### High Concurrency
 
@@ -139,4 +142,4 @@ Drama 3 tower fused layers: off, untested GPU sm_86
 ## Incremental streaming codec
 
 The incremental codec is opt-in: set `--vocoder.factory.stateful_decode true` to reuse per-request convolution and attention history. While it is on, it replaces the vocoder's default batched incremental stream decoding (`--vocoder.factory.stream_decode incremental`). GEMM upsampling, folded codebooks, Snake/history fusion and compiled attention follow this setting unless individually overridden. Slot capacity follows `tts_engine.engine.max_running_requests` when set, otherwise `tts_engine.factory.max_running_requests`; it does not add an HTTP admission limit. Streams that cannot acquire a slot use window decoding for their entire lifetime. Fixed routing, single replicas, a dedicated TP1 vocoder process and zero crossfade are required. Enabling the feature adds state memory and compilation/capture startup cost. It targets sustained concurrent workloads, especially shared-GPU deployments; benefits with a dedicated vocoder GPU are workload-dependent.
-It is also the incremental streaming path on SM120: the default `stream_decode incremental` path needs FA3, which is gated to compute capability 8.x and 9.x, so on an RTX 5090 it falls back to overlap decoding while `stateful_decode` runs the incremental decoder. See [Single 32 GB GPU: RTX 5090](#single-32-gb-gpu-rtx-5090) for the validated int4 config and measurements.
+On SM120 the default `stream_decode incremental` path needs FA3, which is gated to compute capability 8.x and 9.x, so an RTX 5090 uses overlap decoding; the shipped RTX 5090 profile uses that path. See [Single 32 GB GPU: RTX 5090](#single-32-gb-gpu-rtx-5090) for the validated int4 config.
