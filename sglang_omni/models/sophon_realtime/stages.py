@@ -54,8 +54,10 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         nccl_port: int | None,
         context_length: int,
         speech_pipeline: bool,
+        spoken_decode_pause_ms: float,
     ) -> None:
         self.speech_pipeline = speech_pipeline
+        self.spoken_decode_pause_ms = spoken_decode_pause_ms
         self.max_running_requests = max_running_requests
         self.max_new_tokens = max_new_tokens
         self.mem_fraction_static = mem_fraction_static
@@ -108,7 +110,11 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
     def make_model_runner(
         self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor
     ) -> SophonThinkerModelRunner:
-        return SophonThinkerModelRunner(model_worker, output_proc)
+        return SophonThinkerModelRunner(
+            model_worker,
+            output_proc,
+            spoken_decode_pause_seconds=self.spoken_decode_pause_ms / 1000.0,
+        )
 
     def make_adapters(
         self, model: torch.nn.Module
@@ -139,6 +145,7 @@ def create_sophon_thinker_executor(
     nccl_port: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
     speech_pipeline: bool = False,
+    spoken_decode_pause_ms: float = 0.0,
 ) -> OmniScheduler[SophonThinkerRequestData]:
     register_sophon_realtime_hf_config()
     return SophonThinkerEngineBuilder(
@@ -150,6 +157,7 @@ def create_sophon_thinker_executor(
         nccl_port=nccl_port,
         context_length=context_length,
         speech_pipeline=speech_pipeline,
+        spoken_decode_pause_ms=spoken_decode_pause_ms,
     ).build(
         model_path,
         device=device,

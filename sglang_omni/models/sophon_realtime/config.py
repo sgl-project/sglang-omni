@@ -17,11 +17,14 @@ from sglang_omni.config.schema import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.models.qwen3_tts.config import (
     Qwen3TTSPipelineConfig,
     Qwen3TTSStageFactoryKwargs,
 )
 from sglang_omni.models.sophon_realtime.routing import DECODE, TALKER, THINKER, VOCODER
+from sglang_omni.pipeline.replicas import expand_replica_stages
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 PACKAGE = "sglang_omni.models.sophon_realtime"
@@ -30,6 +33,8 @@ PREPROCESSING = "preprocessing"
 THINKER_MAX_NEW_TOKENS = 240
 THINKER_MAX_RUNNING_REQUESTS = 16
 THINKER_CONTEXT_LENGTH = 16384
+# Measured on Arc Pro B60: the talker's 23 ms decode step ends inside the pause, and the pause plus the thinker's step stays under the 80 ms codec frame.
+XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS = 40.0
 
 
 def checkpoint_subdirectory(model_path: str, config_key: str, default: str) -> str:
@@ -152,11 +157,33 @@ class SophonRealtimeSpeechPipelineConfig(Qwen3TTSPipelineConfig):
 
     def stage_factory_kwargs(self, stage_name: str) -> Qwen3TTSStageFactoryKwargs:
         if stage_name in (THINKER, DECODE):
-            return {
+            kwargs = {
                 "model_path": checkpoint_subdirectory(
                     self.model_path, "thinker_subdir", "thinker"
                 )
             }
+            # Two processes on one Intel XPU run their kernels in turn, so a talker step that overlaps the thinker's takes 310 to 400 ms on Arc Pro B60 against 23 ms alone, and speech stalls until the reply is written.
+            if stage_name == THINKER and current_platform.is_xpu():
+                plan, stages = compile_logical_processes(self)
+                stages, topology = expand_replica_stages(stages, plan)
+                cards: dict[str, set[int]] = {THINKER: set(), TALKER: set()}
+                for stage in stages:
+                    logical_name = topology.logical_name(stage.name)
+                    if logical_name in cards and stage.gpu is not None:
+                        cards[logical_name].update(
+                            [stage.gpu] if isinstance(stage.gpu, int) else stage.gpu
+                        )
+                    else:
+                        pass
+                if not cards[THINKER].isdisjoint(cards[TALKER]):
+                    kwargs["spoken_decode_pause_ms"] = (
+                        XPU_SHARED_CARD_SPOKEN_DECODE_PAUSE_MS
+                    )
+                else:
+                    pass
+            else:
+                pass
+            return kwargs
         elif stage_name == PREPROCESSING:
             return {}
         else:

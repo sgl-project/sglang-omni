@@ -34,6 +34,7 @@ from sglang_omni.models.sophon_realtime.routing import (
     content_parts,
     stream_targets,
     thinker_params,
+    wants_speech,
 )
 from sglang_omni.models.sophon_realtime.turn_question import (
     answer_probabilities,
@@ -70,6 +71,8 @@ class SophonThinkerRequestData(SGLangARRequestData):
     turn_top_logprobs: list[tuple[int, float]] | None = None
     # A said text: the model runner allows only these tokens, in order
     forced_token_ids: list[int] | None = None
+    # The talker speaks this reply while it is written
+    is_spoken: bool = False
     engine_start_seconds: float = 0.0
 
 
@@ -320,6 +323,7 @@ class SophonThinkerRequestBuilder:
             is_turn_question=is_turn_question,
             option_order=prompt.option_order,
             forced_token_ids=forced_token_ids,
+            is_spoken=wants_speech(payload),
             engine_start_seconds=time.perf_counter(),
         )
 
