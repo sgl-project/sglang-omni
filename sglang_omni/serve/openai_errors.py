@@ -12,6 +12,7 @@ _BAD_REQUEST_MARKERS = (
     "Unsupported language:",
     "repetition_penalty must be in (0, 2]",
     "beam_width",
+    "keyterms cannot extend a prompt",
     "beam_search_diversity_rate",
     "beam_search_diversity_mode",
     "beam_search_length_penalty",
