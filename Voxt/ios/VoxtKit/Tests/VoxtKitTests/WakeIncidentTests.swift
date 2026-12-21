@@ -156,6 +156,50 @@ import Testing
         #expect(k.recorder.started == 1 && k.session.state != .recording)
     }
 
+    /// The app reads a press in time but its recorder starts only after the press's deadline, with the keyboard still
+    /// there: no state the app publishes says listening for that press (a keyboard reading it would show a recording
+    /// that the app then cancels), and the recording stops.
+    @Test func aStartThatRecordsAfterItsDeadlineIsNeverAdvertisedAsListening() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        final class Seen: @unchecked Sendable { var listening: [String?] = [] }
+        let seen = Seen()
+        k.channel.published = { seen.listening.append($0.listening) }
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        k.host.clock = { clock.now }
+        k.recorder.holds = true
+        let id = (k.channel.state()?.command ?? 0) + 1
+        let deadline = clock.now.addingTimeInterval(6)
+        try k.channel.send(DictationCommand(id: id, action: .start, request: "late", deadline: deadline))
+        k.host.handleCommand()
+        try await require { k.recorder.isHolding }
+        clock.now = deadline + 1
+        k.recorder.finishStart()
+        try await require { k.recorder.cancelled >= 1 }
+        #expect(k.session.state != .recording && k.channel.state()?.phase == .ready)
+        #expect(!seen.listening.contains("late"), "\(seen.listening)")
+    }
+
+    /// The other side: a recording that starts before its press's deadline says listening, and the keyboard that reads
+    /// it only after the deadline (a late notification) still shows it and the app keeps recording.
+    @Test func anOnTimeStartReadAfterTheDeadlineStillRecords() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        k.keyboard.clock = { clock.now }
+        k.keyboard.press()
+        let request = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        try await require { k.channel.state()?.listening == request }
+        clock.now += k.keyboard.handshakeTimeout + 1
+        k.keyboard.refresh()
+        #expect(k.keyboard.isRecording && k.session.state == .recording && k.recorder.cancelled == 0)
+        k.keyboard.cancel()
+        k.host.handleCommand()
+    }
+
     /// Diagnostics name each step of a press after idle by its request, on both sides, so the next phone run shows the
     /// step it stopped at: the press with the age of the app's last beat, the app reading it, listening, the first audio,
     /// the cancel, a rebuilt keyboard giving a press up, and Voxt opened again.

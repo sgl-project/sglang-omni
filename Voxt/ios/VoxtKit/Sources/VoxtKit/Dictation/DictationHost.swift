@@ -44,6 +44,8 @@ public final class DictationHost: ObservableObject {
     /// microphone cannot stay hot indefinitely if the keyboard extension is killed
     /// by iOS while dismissed.
     var maxRecordingDuration: Duration = .seconds(600)
+    /// Now, for a press's deadline (tests move it past the deadline instead of sleeping).
+    var clock: () -> Date = Date.init
 
     private var state: DictationState
     private var lastCommand: Int
@@ -61,6 +63,10 @@ public final class DictationHost: ObservableObject {
     private var pendingStopAfterStart = false
     /// The request (DictationCommand.request) the session is working for: the answer it gives is named for it.
     private var work: String?
+    /// The deadline of the press work is for (nil for a retry), and whether its recording began only after it: a press its
+    /// keyboard gave up is never advertised as listening, and the start that finds it so cancels it.
+    private var workDeadline: Date?
+    private var startedLate = false
     private var watching: Set<AnyCancellable> = []
     /// AU2: whether the microphone is held; false after it could not open or was lost, so the next start opens it again
     /// first (mixable, as a hold is) instead of reporting a ready that cannot record.
@@ -362,7 +368,7 @@ public final class DictationHost: ObservableObject {
             return
         }
         switch command.action {
-        case .start where command.expired(at: Date()):
+        case .start where command.expired(at: clock()):
             // The keyboard gave up on this press (and cancels it): recording now would be for nobody.
             eventStream?.append("expired", id: command.id, ["request": command.request ?? NSNull(), "from": state.phase.rawValue])
         case .start:
@@ -373,6 +379,7 @@ public final class DictationHost: ObservableObject {
                 takeChoseCleanup = speech.engine == .local && speech.localCleanup
                 session.feature = .transcribe // until the stop names it
                 work = command.request
+                workDeadline = command.deadline
                 // Recording from now on: the keyboard must not read this
                 // command's id beside the last answer's phase.
                 state.phase = .recording
@@ -405,7 +412,7 @@ public final class DictationHost: ObservableObject {
                         }
                         return
                     }
-                    guard !command.expired(at: Date()) else {
+                    guard !command.expired(at: self.clock()) else {
                         self.eventStream?.append("expired", id: command.id, ["request": command.request ?? NSNull(), "from": "hold"])
                         self.sessionChanged(self.session.state)  // ready, holding the microphone again
                         return
@@ -414,7 +421,7 @@ public final class DictationHost: ObservableObject {
                     if self.pendingStopAfterStart {
                         self.pendingStopAfterStart = false
                         self.session.stop()
-                    } else if command.expired(at: Date()), self.startGeneration == generation, self.session.state == .recording {
+                    } else if self.startedLate, self.startGeneration == generation, self.session.state == .recording {
                         // Recording only after the press's deadline: its keyboard gave up, and may be gone, so no cancel comes.
                         self.eventStream?.append("expired", id: command.id, ["request": command.request ?? NSNull(), "from": "start"])
                         self.session.cancel()
@@ -450,6 +457,7 @@ public final class DictationHost: ObservableObject {
         case .retry:
             if !session.isBusy, let id = command.take {
                 work = command.request
+                workDeadline = nil
                 state.phase = .processing
                 state.take = nil
                 dropDeliveredResult()
@@ -537,8 +545,10 @@ public final class DictationHost: ObservableObject {
     /// Mirrors the session into the keyboard's state.
     private func sessionChanged(_ new: SessionState) {
         guard active else { return }
-        state.listening = new == .recording ? work : nil
-        if new == .recording { eventStream?.append("listening", id: state.command, ["request": work ?? NSNull()]) }
+        if new == .recording { startedLate = workDeadline.map { $0 <= clock() } ?? false }
+        let listening = new == .recording && !startedLate
+        state.listening = listening ? work : nil
+        if listening { eventStream?.append("listening", id: state.command, ["request": work ?? NSNull()]) }
         switch new {
         case .idle:
             state.phase = holding ? .ready : .idle  // a cancel at idle leaves the microphone let go: the next press wakes it

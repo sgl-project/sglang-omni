@@ -238,8 +238,12 @@ public final class DictationChannel: @unchecked Sendable {
 
     public func publish(_ state: DictationState) throws {
         try write(state, to: stateURL)
+        published?(state)
         post(.state)
     }
+
+    /// Tests only: sees every state the app publishes, which a later read of state.json may have replaced already.
+    var published: ((DictationState) -> Void)?
 
     public func state() -> DictationState? {
         read(DictationState.self, from: stateURL)
