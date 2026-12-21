@@ -1,0 +1,314 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: developer_reference/rl_admin_control.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5392 at commit 4c49cd113249. Nothing here is an approval.</div><div class="toolbar"><div><h1>developer_reference/rl_admin_control.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../developer_reference/rl_admin_control.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>12 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-rl-admin-control">
+<h1 data-eq="1">RL Admin Control</h1>
+<p data-eq="2">SGLang-Omni exposes a small administrative API for inference-side RL workflows.
+The contract follows the SGLang and Miles control surface while preserving the
+Omni pipeline boundary:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="3"><span></span>Worker HTTP API -&gt; Client -&gt; Coordinator -&gt; Stage -&gt; Scheduler -&gt; ModelWorker
+</pre></div>
+</div>
+<p data-eq="4">The control plane carries only metadata and small result summaries. Tensor
+payloads and bulk checkpoint data must be moved through disk, a distributed
+group, or another data plane.</p>
+<section id="b-authentication">
+<h2 data-eq="5">Authentication</h2>
+<p data-eq="6">Admin endpoints are unauthenticated by default for backward compatibility. They
+require <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">Bearer</span> <span class="pre">&lt;key&gt;</span></code> when either of these is set:</p>
+<ul class="simple">
+<li><p data-eq="7"><code class="docutils literal notranslate"><span class="pre">admin_api_key</span></code> passed to the worker <code class="docutils literal notranslate"><span class="pre">create_app(...)</span></code></p></li>
+<li><p data-eq="8"><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_ADMIN_KEY</span></code> in the environment</p></li>
+</ul>
+<p data-eq="9">Send administrative requests directly to the worker endpoints. The Omni Router does not expose these APIs or broadcast administrative requests.</p>
+</section>
+<section id="b-worker-endpoints">
+<h2 data-eq="10">Worker Endpoints</h2>
+<p data-eq="11">The worker server supports:</p>
+<ul class="simple">
+<li><p data-eq="12"><code class="docutils literal notranslate"><span class="pre">GET|POST</span> <span class="pre">/model_info</span></code></p></li>
+<li><p data-eq="13"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/pause_generation</span></code></p></li>
+<li><p data-eq="14"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/continue_generation</span></code></p></li>
+<li><p data-eq="15"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update_weights_from_disk</span></code></p></li>
+<li><p data-eq="16"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update_weights_from_tensor</span></code></p></li>
+<li><p data-eq="17"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/init_weights_update_group</span></code></p></li>
+<li><p data-eq="18"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/destroy_weights_update_group</span></code></p></li>
+<li><p data-eq="19"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update_weights_from_distributed</span></code></p></li>
+<li><p data-eq="20"><code class="docutils literal notranslate"><span class="pre">GET|POST</span> <span class="pre">/weights_checker</span></code></p></li>
+</ul>
+<p data-eq="21"><code class="docutils literal notranslate"><span class="pre">/update_weights_from_disk</span></code> is the primary implemented update path. It pauses
+the target scheduler, optionally aborts active requests, calls the underlying
+SGLang model runner update method, optionally flushes cache, and resumes unless
+<code class="docutils literal notranslate"><span class="pre">keep_pause=true</span></code>. From-disk updates run on the scheduler thread. If active
+requests are present, the update is rejected unless the request sets
+<code class="docutils literal notranslate"><span class="pre">abort_all_requests=true</span></code> or generation was already paused with <code class="docutils literal notranslate"><span class="pre">mode=retract</span></code>.</p>
+<p data-eq="22"><code class="docutils literal notranslate"><span class="pre">/init_weights_update_group</span></code> and <code class="docutils literal notranslate"><span class="pre">/destroy_weights_update_group</span></code> manage the
+SGLang/Miles distributed update process group. <code class="docutils literal notranslate"><span class="pre">/update_weights_from_distributed</span></code>
+then sends metadata (<code class="docutils literal notranslate"><span class="pre">names</span></code>, <code class="docutils literal notranslate"><span class="pre">dtypes</span></code>, <code class="docutils literal notranslate"><span class="pre">shapes</span></code>, <code class="docutils literal notranslate"><span class="pre">group_name</span></code>, and optional
+<code class="docutils literal notranslate"><span class="pre">load_format</span></code> / <code class="docutils literal notranslate"><span class="pre">weight_version</span></code>) through the admin control plane while the
+actual tensors move over the distributed group. The distributed update path uses
+the same scheduler-thread lifecycle as disk updates: active requests must be
+aborted or safely retracted, cache is flushed by default, and the visible
+<code class="docutils literal notranslate"><span class="pre">weight_version</span></code> is updated after a successful runner update. If the distributed
+update fails, the scheduler remains paused because SGLang may have partially
+updated the model weights; recover by reloading or otherwise repairing the
+worker before calling <code class="docutils literal notranslate"><span class="pre">continue_generation</span></code>.</p>
+<p data-eq="23"><code class="docutils literal notranslate"><span class="pre">/update_weights_from_tensor</span></code> is still reserved for a future tensor data-plane
+integration and returns HTTP 501 from the worker HTTP API. Once
+enabled, a failed tensor update leaves the scheduler paused because tensor
+loading is non-transactional; repair the worker before calling
+<code class="docutils literal notranslate"><span class="pre">continue_generation</span></code>.</p>
+</section>
+<section id="b-stage-and-tp-behavior">
+<h2 data-eq="24">Stage and TP Behavior</h2>
+<p data-eq="25">The Coordinator sends one admin operation to each target stage and waits for
+stage results. For TP stages, rank 0 fans the operation out to follower ranks,
+collects one result per rank, and returns a stage-level aggregate result with
+<code class="docutils literal notranslate"><span class="pre">rank_results</span></code>.</p>
+<p data-eq="26">Stages without an admin-capable scheduler return a successful skipped result so
+mixed pipelines can broadcast model info or pause commands without failing on
+pre/post-processing stages.</p>
+</section>
+<section id="b-weight-checker">
+<h2 data-eq="27">Weight Checker</h2>
+<p data-eq="28"><code class="docutils literal notranslate"><span class="pre">/weights_checker</span></code> supports <code class="docutils literal notranslate"><span class="pre">snapshot</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_tensors</span></code>, <code class="docutils literal notranslate"><span class="pre">compare</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">checksum</span></code>. The Omni checker computes strict SHA256 digests from each tensor’s
+name, dtype, shape, and raw bytes, then derives a per-rank checksum from the
+sorted tensor digests. Full-model SHA256 checks block inference on that worker
+until the digest completes.</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-rl-admin-control">
+<h1 data-eq="1">RL Admin Control</h1>
+<p data-eq="2">SGLang-Omni exposes a small administrative API for inference-side RL workflows.
+The contract follows the SGLang and Miles control surface while preserving the
+Omni pipeline boundary:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="3"><span></span>Worker HTTP API -&gt; Client -&gt; Coordinator -&gt; Stage -&gt; Scheduler -&gt; ModelWorker
+</pre></div>
+</div>
+<p data-eq="4">The control plane carries only metadata and small result summaries. Tensor
+payloads and bulk checkpoint data must be moved through disk, a distributed
+group, or another data plane.</p>
+<section id="h-authentication">
+<h2 data-eq="5">Authentication</h2>
+<p data-eq="6">Admin endpoints are unauthenticated by default for backward compatibility. They
+require <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">Bearer</span> <span class="pre">&lt;key&gt;</span></code> when either of these is set:</p>
+<ul class="simple">
+<li><p data-eq="7"><code class="docutils literal notranslate"><span class="pre">admin_api_key</span></code> passed to the worker <code class="docutils literal notranslate"><span class="pre">create_app(...)</span></code></p></li>
+<li><p data-eq="8"><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_ADMIN_KEY</span></code> in the environment</p></li>
+</ul>
+<p data-eq="9">Send administrative requests directly to the worker endpoints. The Omni Router does not expose these APIs or broadcast administrative requests.</p>
+</section>
+<section id="h-worker-endpoints">
+<h2 data-eq="10">Worker Endpoints</h2>
+<p data-eq="11">The worker server supports:</p>
+<ul class="simple">
+<li><p data-eq="12"><code class="docutils literal notranslate"><span class="pre">GET|POST</span> <span class="pre">/model_info</span></code></p></li>
+<li><p data-eq="13"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/pause_generation</span></code></p></li>
+<li><p data-eq="14"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/continue_generation</span></code></p></li>
+<li><p data-eq="15"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update_weights_from_disk</span></code></p></li>
+<li><p data-eq="16"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update_weights_from_tensor</span></code></p></li>
+<li><p data-eq="17"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/init_weights_update_group</span></code></p></li>
+<li><p data-eq="18"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/destroy_weights_update_group</span></code></p></li>
+<li><p data-eq="19"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update_weights_from_distributed</span></code></p></li>
+<li><p data-eq="20"><code class="docutils literal notranslate"><span class="pre">GET|POST</span> <span class="pre">/weights_checker</span></code></p></li>
+<li><p class="mk mk-add" data-mk="h-2968"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code></p></li>
+<li><p class="mk mk-add" data-mk="h-3102"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code></p></li>
+</ul>
+<p data-eq="21"><code class="docutils literal notranslate"><span class="pre">/update_weights_from_disk</span></code> is the primary implemented update path. It pauses
+the target scheduler, optionally aborts active requests, calls the underlying
+SGLang model runner update method, optionally flushes cache, and resumes unless
+<code class="docutils literal notranslate"><span class="pre">keep_pause=true</span></code>. From-disk updates run on the scheduler thread. If active
+requests are present, the update is rejected unless the request sets
+<code class="docutils literal notranslate"><span class="pre">abort_all_requests=true</span></code> or generation was already paused with <code class="docutils literal notranslate"><span class="pre">mode=retract</span></code>.</p>
+<p data-eq="22"><code class="docutils literal notranslate"><span class="pre">/init_weights_update_group</span></code> and <code class="docutils literal notranslate"><span class="pre">/destroy_weights_update_group</span></code> manage the
+SGLang/Miles distributed update process group. <code class="docutils literal notranslate"><span class="pre">/update_weights_from_distributed</span></code>
+then sends metadata (<code class="docutils literal notranslate"><span class="pre">names</span></code>, <code class="docutils literal notranslate"><span class="pre">dtypes</span></code>, <code class="docutils literal notranslate"><span class="pre">shapes</span></code>, <code class="docutils literal notranslate"><span class="pre">group_name</span></code>, and optional
+<code class="docutils literal notranslate"><span class="pre">load_format</span></code> / <code class="docutils literal notranslate"><span class="pre">weight_version</span></code>) through the admin control plane while the
+actual tensors move over the distributed group. The distributed update path uses
+the same scheduler-thread lifecycle as disk updates: active requests must be
+aborted or safely retracted, cache is flushed by default, and the visible
+<code class="docutils literal notranslate"><span class="pre">weight_version</span></code> is updated after a successful runner update. If the distributed
+update fails, the scheduler remains paused because SGLang may have partially
+updated the model weights; recover by reloading or otherwise repairing the
+worker before calling <code class="docutils literal notranslate"><span class="pre">continue_generation</span></code>.</p>
+<p data-eq="23"><code class="docutils literal notranslate"><span class="pre">/update_weights_from_tensor</span></code> is still reserved for a future tensor data-plane
+integration and returns HTTP 501 from the worker HTTP API. Once
+enabled, a failed tensor update leaves the scheduler paused because tensor
+loading is non-transactional; repair the worker before calling
+<code class="docutils literal notranslate"><span class="pre">continue_generation</span></code>.</p>
+</section>
+<section id="h-stage-and-tp-behavior">
+<h2 data-eq="24">Stage and TP Behavior</h2>
+<p data-eq="25">The Coordinator sends one admin operation to each target stage and waits for
+stage results. For TP stages, rank 0 fans the operation out to follower ranks,
+collects one result per rank, and returns a stage-level aggregate result with
+<code class="docutils literal notranslate"><span class="pre">rank_results</span></code>.</p>
+<p data-eq="26">Stages without an admin-capable scheduler return a successful skipped result so
+mixed pipelines can broadcast model info or pause commands without failing on
+pre/post-processing stages.</p>
+</section>
+<section id="h-weight-checker">
+<h2 data-eq="27">Weight Checker</h2>
+<p data-eq="28"><code class="docutils literal notranslate"><span class="pre">/weights_checker</span></code> supports <code class="docutils literal notranslate"><span class="pre">snapshot</span></code>, <code class="docutils literal notranslate"><span class="pre">reset_tensors</span></code>, <code class="docutils literal notranslate"><span class="pre">compare</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">checksum</span></code>. The Omni checker computes strict SHA256 digests from each tensor’s
+name, dtype, shape, and raw bytes, then derives a per-rank checksum from the
+sorted tensor digests. Full-model SHA256 checks block inference on that worker
+until the digest completes.</p>
+</section>
+<section id="h-cache-administration">
+<h2 class="mk mk-add" data-mk="h-7506">Cache Administration</h2>
+<p class="mk mk-add" data-mk="h-7536">The worker API exposes <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code> and <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code> on every app built with <code class="docutils literal notranslate"><span class="pre">create_app(...)</span></code> via <code class="docutils literal notranslate"><span class="pre">register_admin</span></code>.</p>
+<blockquote>
+<div><p class="mk mk-add" data-mk="h-8033"><strong>Security recommendation:</strong> Set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_ADMIN_KEY</span></code> (or pass <code class="docutils literal notranslate"><span class="pre">admin_api_key</span></code> to <code class="docutils literal notranslate"><span class="pre">create_app(...)</span></code>) in any shared or production deployment. <code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code> is cheap to call and costly to absorb because it drops cached KV prefixes, encoder outputs, reference prompts, and speaker artifacts across the server. When configured, both endpoints require <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">Bearer</span> <span class="pre">&lt;key&gt;</span></code>.</p>
+</div></blockquote>
+<section id="h-post-flush-cache">
+<span id="h-post-flush_cache"></span><h3 class="mk mk-add" data-mk="h-8943"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code></h3>
+<p class="mk mk-add" data-mk="h-9070"><code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code> clears the Omni scheduler prefix cache and reusable caches registered with stages or the API server, including uploaded-voice artifacts, between idle runs (such as benchmark iterations). Native engine KV caches such as Cosmos3 Reasoner’s and unregistered model caches such as Nemotron Transcribe’s multimodal embedding cache are outside this interface. A stage reports <code class="docutils literal notranslate"><span class="pre">prefix_cache:</span> <span class="pre">&quot;not_applicable&quot;</span></code> when it does not expose a prefix-cache flush.</p>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-9745"><strong>Up-front refusal and single-round commit (<code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">400</span></code>):</strong> The coordinator first rejects the request before messaging stages if it tracks in-flight requests, pending completions, abort tasks, open sessions, session graphs, or busy API-process caches. Otherwise it dispatches one <code class="docutils literal notranslate"><span class="pre">flush_cache</span></code> round without holding an admission gate. Each stage checks its active requests, receive tasks, in-flight aborted scheduler work (including <code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code> request-build threads, <code class="docutils literal notranslate"><span class="pre">SimpleScheduler</span></code>, and <code class="docutils literal notranslate"><span class="pre">ThreadedSimpleScheduler</span></code>), and cache busy state; a busy stage refuses without clearing its own caches, and the response carries per-stage receipts (<code class="docutils literal notranslate"><span class="pre">prefix_cache</span></code>, <code class="docutils literal notranslate"><span class="pre">cleared_stage_caches</span></code>, <code class="docutils literal notranslate"><span class="pre">busy_stage_caches</span></code>, and <code class="docutils literal notranslate"><span class="pre">cleared_process_caches</span></code> / <code class="docutils literal notranslate"><span class="pre">busy_process_caches</span></code> on cache owners) showing what each stage cleared or skipped. API-process caches are cleared only when all stages succeed. New traffic can refill evicted caches immediately.</p></li>
+<li><p class="mk mk-add" data-mk="h-11459"><strong>Deadline enforcement and partial timeout receipts (<code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">504</span></code>):</strong> One monotonic <code class="docutils literal notranslate"><span class="pre">_deadline</span></code> spans the coordinator admin-lock wait and IPC dispatch and is checked when a stage or queued scheduler action picks up the request. On TP stages, ranks agree on expiry and readiness over the TP CPU process group; uniform errors across every rank return <code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">400</span></code> like TP1, while only diverged TP reset outcomes (or an unavailable outcome collective) terminate the worker. Timeouts or expired actions return <code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">504</span></code> carrying <code class="docutils literal notranslate"><span class="pre">{&quot;detail&quot;:</span> <span class="pre">&lt;AdminResponse&gt;}</span></code> with every stage receipt received before the deadline and timeout rows for missing stages.</p></li>
+<li><p class="mk mk-add" data-mk="h-12612"><strong>Busy cache IDs:</strong> Any cache that refuses a clear is reported by its stable registry ID (<code class="docutils literal notranslate"><span class="pre">&lt;name&gt;:&lt;id&gt;</span></code>), matching the keys returned by <code class="docutils literal notranslate"><span class="pre">/cache_stats</span></code>.</p></li>
+</ul>
+</section>
+<section id="h-get-cache-stats">
+<span id="h-get-cache_stats"></span><h3 class="mk mk-add" data-mk="h-13029"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code></h3>
+<p class="mk mk-add" data-mk="h-13155"><code class="docutils literal notranslate"><span class="pre">/cache_stats</span></code> returns lifetime counters and current occupancy (<code class="docutils literal notranslate"><span class="pre">entries</span></code>, <code class="docutils literal notranslate"><span class="pre">bytes</span></code>, <code class="docutils literal notranslate"><span class="pre">evictions</span></code>, and wrapper <code class="docutils literal notranslate"><span class="pre">hits</span></code>/<code class="docutils literal notranslate"><span class="pre">misses</span></code>/<code class="docutils literal notranslate"><span class="pre">merged</span></code> where tracked; unavailable counters are <code class="docutils literal notranslate"><span class="pre">null</span></code>) for each stage’s <code class="docutils literal notranslate"><span class="pre">stage_caches</span></code>, each worker process’s shared <code class="docutils literal notranslate"><span class="pre">process_caches</span></code> (reported once by its <code class="docutils literal notranslate"><span class="pre">process_cache_owner</span></code>), and the API server process (<code class="docutils literal notranslate"><span class="pre">stage=&quot;api_server&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">role=&quot;api_server&quot;</span></code>). A null <code class="docutils literal notranslate"><span class="pre">prefix_cache</span></code> means that the stage does not report prefix-cache statistics. Prefix-cache counters (<code class="docutils literal notranslate"><span class="pre">new_tokens</span></code>, <code class="docutils literal notranslate"><span class="pre">cached_tokens</span></code>, <code class="docutils literal notranslate"><span class="pre">cached_share</span></code>) persist across <code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code>; benchmark clients should take deltas around their measurement window.</p>
+</section>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

@@ -1,0 +1,499 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: developer_reference/mlx/index.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5392 at commit 4c49cd113249. Nothing here is an approval.</div><div class="toolbar"><div><h1>developer_reference/mlx/index.html</h1><p class="links"><a href="../../../index.html">All changed pages</a> &middot; <a href="../../../../developer_reference/mlx/index.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>2 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>4 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-mlx-path">
+<h1 data-eq="1">MLX Path</h1>
+<div class="toctree-wrapper compound">
+</div>
+<p data-eq="2">Rules for Apple Silicon work. They write down what the native runtime PRs under
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/issues/2537">#2537</a> already do.</p>
+<section id="b-layout">
+<h2 data-eq="3">Layout</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="4"><th class="head"><p>Path</p></th>
+<th class="head"><p>Contents</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-chg row-even" data-mk="b-554"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/</span></code></p></td>
+<td><p>C++ runtime on MLX: one server binary per model, a parity CLI per model in <code class="docutils literal notranslate"><span class="pre">tools/</span></code>. Each model’s code is in <code class="docutils literal notranslate"><span class="pre">src/&lt;model&gt;/</span></code>; code shared across models (<code class="docutils literal notranslate"><span class="pre">audio</span></code>, <code class="docutils literal notranslate"><span class="pre">campplus</span></code>, <code class="docutils literal notranslate"><span class="pre">form</span></code>, <code class="docutils literal notranslate"><span class="pre">layers</span></code>, <code class="docutils literal notranslate"><span class="pre">npz</span></code>, <code class="docutils literal notranslate"><span class="pre">reference_audio</span></code>, <code class="docutils literal notranslate"><span class="pre">tokenizer</span></code>, built as the <code class="docutils literal notranslate"><span class="pre">common</span></code> library, plus <code class="docutils literal notranslate"><span class="pre">swift_port</span></code> and <code class="docutils literal notranslate"><span class="pre">http</span></code>) is in <code class="docutils literal notranslate"><span class="pre">src/common/</span></code>. The shared ASR server code (<code class="docutils literal notranslate"><span class="pre">asr_service</span></code>, <code class="docutils literal notranslate"><span class="pre">worker</span></code>, <code class="docutils literal notranslate"><span class="pre">realtime</span></code>) is still in <code class="docutils literal notranslate"><span class="pre">src/qwen3_asr/</span></code>, and so is the <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> API that <code class="docutils literal notranslate"><span class="pre">voxtral_tts_server</span></code>, <code class="docutils literal notranslate"><span class="pre">fishaudio_drama3_server</span></code>, <code class="docutils literal notranslate"><span class="pre">fish_s2_pro_server</span></code>, <code class="docutils literal notranslate"><span class="pre">ming_tts_server</span></code> and <code class="docutils literal notranslate"><span class="pre">auk_server</span></code> share (<code class="docutils literal notranslate"><span class="pre">speech_service</span></code>), built on <code class="docutils literal notranslate"><span class="pre">asr_service</span></code>. <code class="docutils literal notranslate"><span class="pre">ming3_audio_server</span></code> serves <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> from its own service in <code class="docutils literal notranslate"><span class="pre">src/ming3_audio/</span></code>.</p></td>
+</tr>
+<tr class="row-odd" data-eq="5"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/ci/</span></code></p></td>
+<td><p>Model pins, the 392-clip corpus, golden outputs, server API tests and the <a class="reference internal" href="../../../../developer_reference/mlx/long_audio.html"><span class="std std-doc">long-recording benchmark</span></a>.</p></td>
+</tr>
+<tr class="row-even" data-eq="6"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/&lt;model&gt;/</span></code></p></td>
+<td><p>Python MLX servers, e.g. the Qwen3-ASR reference server.</p></td>
+</tr>
+<tr class="row-odd" data-eq="7"><td><p><code class="docutils literal notranslate"><span class="pre">Voxt/</span></code></p></td>
+<td><p>Voxt, the macOS app that runs the native servers. See <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md"><code class="docutils literal notranslate"><span class="pre">Voxt/README.md</span></code></a>.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="b-rule-1-mlx-is-a-separate-path">
+<h2 data-eq="8">Rule 1: MLX is a separate path</h2>
+<p data-eq="9">MLX code is not abstracted together with the CUDA path in <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code>.</p>
+<ul class="simple">
+<li><p data-eq="10">New MLX models, kernels and servers go under <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code>.</p></li>
+<li><p data-eq="11">Do not add MLX branches, workers or platform hooks to <code class="docutils literal notranslate"><span class="pre">sglang_omni/</span></code>.</p></li>
+<li><p data-eq="12">No shared backend interface, base class or registry across the two paths.
+Share code freely inside the MLX path, not across paths.</p></li>
+<li><p data-eq="13">The paths meet only at the OpenAI-style HTTP API (<code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>, <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code>, <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>, <code class="docutils literal notranslate"><span class="pre">/health</span></code>).</p></li>
+</ul>
+<p data-eq="14">Why:</p>
+<ul class="simple">
+<li><p data-eq="15"><strong>Runtimes differ.</strong> <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code> is a multi-process CUDA pipeline on
+PyTorch; the MLX path is one process per model on unified memory, shipped as
+C++ binaries. An interface over both hides what makes each fast.</p></li>
+<li><p data-eq="16"><strong>Dependencies differ.</strong> SGLang’s wheel pulls CUDA. Keeping MLX out lets Voxt
+run without CUDA, PyTorch or Python.</p></li>
+<li><p data-eq="17"><strong>CI differs.</strong> Mac CI only runs on <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/**</span></code> and the app’s Swift packages, and
+GPU CI never runs on a Mac. A shared layer would break one side without CI
+noticing.</p></li>
+</ul>
+<p data-eq="18">The legacy MLX code in <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code> (<code class="docutils literal notranslate"><span class="pre">mlx_model_worker.py</span></code>,
+<code class="docutils literal notranslate"><span class="pre">MlxTpModelWorker</span></code>, the per-model <code class="docutils literal notranslate"><span class="pre">mlx/</span></code> packages) is removed in
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/2725">#2725</a>; do not add it
+back. If a change really needs a cross-path abstraction, open an issue and
+agree on it with a maintainer first.</p>
+</section>
+<section id="b-speculative-decoding">
+<h2 data-eq="19">Speculative decoding</h2>
+<p data-eq="20"><code class="docutils literal notranslate"><span class="pre">qwen3_asr_server</span></code> and <code class="docutils literal notranslate"><span class="pre">qwen3_asr_transcribe</span></code> take <code class="docutils literal notranslate"><span class="pre">--draft-model-path</span> <span class="pre">DIR</span></code> (and <code class="docutils literal notranslate"><span class="pre">--draft-bits</span> <span class="pre">4|6|8</span></code> to quantize the draft at load). The Qwen3-ASR target then verifies a DFlash draft’s block of proposals each step and keeps its own greedy transcript; the parity tool reports <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> per clip. The draft is a Speculators-layout DFlash checkpoint (<code class="docutils literal notranslate"><span class="pre">aux_hidden_state_layer_ids</span></code>, <code class="docutils literal notranslate"><span class="pre">block_size</span></code>, <code class="docutils literal notranslate"><span class="pre">mask_token_id</span></code>, <code class="docutils literal notranslate"><span class="pre">transformer_layer_config</span></code>; weights <code class="docutils literal notranslate"><span class="pre">fc</span></code>, <code class="docutils literal notranslate"><span class="pre">hidden_norm</span></code>, <code class="docutils literal notranslate"><span class="pre">layers.*</span></code>, <code class="docutils literal notranslate"><span class="pre">norm</span></code>, <code class="docutils literal notranslate"><span class="pre">lm_head</span></code>, <code class="docutils literal notranslate"><span class="pre">d2t</span></code>) checked against the target at load: size, the layers it reads (in order), the <code class="docutils literal notranslate"><span class="pre">fc</span></code>, <code class="docutils literal notranslate"><span class="pre">lm_head</span></code> and <code class="docutils literal notranslate"><span class="pre">d2t</span></code> shapes, <code class="docutils literal notranslate"><span class="pre">d2t</span></code> landing inside the target’s vocabulary, and a causal block; one that does not fit is refused at load. A request that sets <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> decodes without the draft.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="21"><th class="head"><p>Target</p></th>
+<th class="head"><p>Draft</p></th>
+<th class="head"><p>Golden</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">mlx-community/Qwen3-ASR-0.6B-4bit</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-ASR-0.6B-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/golden/qwen3-asr-0.6b-4bit-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="23"><td><p><code class="docutils literal notranslate"><span class="pre">mlx-community/Qwen3-ASR-1.7B-{6bit,8bit}</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-ASR-1.7B-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/golden/qwen3-asr-1.7b-8bit-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="24"><td><p><code class="docutils literal notranslate"><span class="pre">OpenMOSS-Team/MOSS-Transcribe-Diarize</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/MOSS-Transcribe-Diarize-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/model_golden/moss-transcribe-diarize-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="25"><td><p><code class="docutils literal notranslate"><span class="pre">Edge0/ARK-ASR-3B</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/ARK-ASR-3B-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/model_golden/arkasr-3b-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="26"><td><p><code class="docutils literal notranslate"><span class="pre">FunAudioLLM/Fun-ASR-Nano-2512-hf</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Fun-ASR-Nano-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/model_golden/fun-asr-nano-2512-dflash.json</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="mk mk-chg" data-mk="b-11861">The Qwen3-ASR drafts are pinned in <code class="docutils literal notranslate"><span class="pre">ci/models.json</span></code>; the MOSS-TD, ARK-ASR and Fun-ASR-Nano drafts are pinned in <code class="docutils literal notranslate"><span class="pre">ci/model_pins.json</span></code>. A draft for another target is one pin and one golden whose request names it under <code class="docutils literal notranslate"><span class="pre">draft_model_path</span></code>. Verifying a block moves the target’s low-precision logits slightly, so a few percent of clips differ from plain decoding in punctuation or a near-tie word; the goldens hold each chip’s draft outputs like any other.</p>
+<p data-eq="27"><code class="docutils literal notranslate"><span class="pre">moss_transcribe_diarize_server</span></code> and <code class="docutils literal notranslate"><span class="pre">moss_transcribe</span></code> take the same draft flags; the CLI’s <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> sums over audio chunks.</p>
+<p data-eq="28"><code class="docutils literal notranslate"><span class="pre">arkasr_server</span></code> and <code class="docutils literal notranslate"><span class="pre">arkasr_transcribe</span></code> take the same draft flags as MOSS-TD. Each 30 s window decodes with the draft under the request’s one token budget, so stop rules, budget and window joining are plain decoding’s; the draft counts and the CLI’s <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> sum over windows. ARK-ASR decodes greedily only, so every request uses the draft.</p>
+<p data-eq="29"><code class="docutils literal notranslate"><span class="pre">funasr_server</span></code> and <code class="docutils literal notranslate"><span class="pre">funasr_transcribe</span></code> take the same draft flags. Each 30 s window decodes with the draft under the request’s one token budget, and the draft counts and the CLI’s <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> sum over windows; a request that sets <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> decodes without the draft.</p>
+<p data-eq="30">Qwen3-ASR uses adaptive backoff by default: after warmup and two four-round windows, a five-token plain probe measures cost per committed token. If both windows are over 5% slower, the request continues with plain decoding and the existing target KV cache. Otherwise speculation resumes. A winning plain measurement expires after 64 post-warmup draft rounds; an observed slowdown can trigger an earlier recheck.</p>
+<p data-eq="31">The probe and fallback batch single-row affine projections to avoid MLX 0.32.3’s scalar/batched rounding discontinuity on M5. Only matrix rows are padded: each step still advances the target KV cache by one real token. Standalone plain decoding is unchanged.</p>
+<p data-eq="32"><code class="docutils literal notranslate"><span class="pre">--draft-policy</span> <span class="pre">fixed</span></code> preserves always-draft behavior; the exact golden checker uses it because adaptive switching can change low-precision near-ties. MOSS-TD, ARK-ASR and Fun-ASR-Nano draft fixed unless given <code class="docutils literal notranslate"><span class="pre">--draft-policy</span> <span class="pre">adaptive</span></code>: on Apple M5, adaptive gave ARK-ASR and Fun-ASR-Nano the same corpus outputs as fixed and was slower overall and on every long recording.</p>
+<p data-eq="33"><code class="docutils literal notranslate"><span class="pre">whisper_server</span></code> and <code class="docutils literal notranslate"><span class="pre">whisper_transcribe</span></code> take <code class="docutils literal notranslate"><span class="pre">--draft-model-path</span> <span class="pre">DIR</span></code> and <code class="docutils literal notranslate"><span class="pre">--draft-steps</span> <span class="pre">N</span></code> (proposals per round, 7 by default). The draft is a distil Whisper decoder: each round it proposes N tokens and the target verifies them in one pass, so a greedy request keeps the target’s transcript; a request with a positive <code class="docutils literal notranslate"><span class="pre">temperature</span></code> samples without the draft. The draft decodes the target’s encoder states, so only its decoder is loaded, in the target’s dtype, after its width, vocabulary and text positions are checked against the target. For <code class="docutils literal notranslate"><span class="pre">mlx-community/whisper-large-v3-mlx</span></code>, convert <code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Whisper-large-v3-distil-draft</span></code> (pinned in <code class="docutils literal notranslate"><span class="pre">ci/model_pins.json</span></code>) with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">ci/convert_whisper_draft.py</span> <span class="pre">HF_DIRECTORY</span> <span class="pre">NATIVE_DIRECTORY</span></code>. The CLI reports <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code>, <code class="docutils literal notranslate"><span class="pre">proposed_draft_token_count</span></code> and <code class="docutils literal notranslate"><span class="pre">accepted_draft_token_count</span></code> per file.</p>
+<p class="mk mk-chg" data-mk="b-17173">A drafted request that sets <code class="docutils literal notranslate"><span class="pre">include_generation_metadata</span></code> also gets <code class="docutils literal notranslate"><span class="pre">verify_round_count</span></code>, <code class="docutils literal notranslate"><span class="pre">proposed_draft_token_count</span></code> and <code class="docutils literal notranslate"><span class="pre">accepted_draft_token_count</span></code> in its done event’s <code class="docutils literal notranslate"><span class="pre">generation_metadata</span></code>, for every server above; the target’s own token each round counts in neither token count.
+Under adaptive drafting, the draft counts cover speculative rounds only; plain probes and fallback tokens do not contribute.</p>
+</section>
+<section id="b-rule-2-contribution-requirements">
+<h2 data-eq="34">Rule 2: Contribution requirements</h2>
+<p data-eq="35"><strong>Placement and reuse</strong></p>
+<ul class="simple">
+<li><p data-eq="36">A native model adds <code class="docutils literal notranslate"><span class="pre">src/&lt;model&gt;/</span></code> with <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;_model</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;_transcriber</span></code>
+and a server on the shared <code class="docutils literal notranslate"><span class="pre">asr_service</span></code> (a speech model’s on
+<code class="docutils literal notranslate"><span class="pre">speech_service</span></code>), a CLI in <code class="docutils literal notranslate"><span class="pre">tools/</span></code>, and CMake
+targets: a library for the model’s own sources that links what it reuses
+(<code class="docutils literal notranslate"><span class="pre">common</span></code>, <code class="docutils literal notranslate"><span class="pre">swift_port</span></code>, <code class="docutils literal notranslate"><span class="pre">silero_vad</span></code>, <code class="docutils literal notranslate"><span class="pre">sortformer</span></code>, <code class="docutils literal notranslate"><span class="pre">fish_dac</span></code>). Shared code goes in
+<code class="docutils literal notranslate"><span class="pre">src/common/</span></code>, not in another model’s directory or library. Include project
+headers by their path under <code class="docutils literal notranslate"><span class="pre">src/</span></code>, e.g. <code class="docutils literal notranslate"><span class="pre">#include</span> <span class="pre">&quot;common/layers.h&quot;</span></code>.</p></li>
+<li><p data-eq="37">Shared audio, checkpoint/layer, tokenizer and multipart APIs use the <code class="docutils literal notranslate"><span class="pre">omni_common</span></code> namespace and the <code class="docutils literal notranslate"><span class="pre">common</span></code> library. HTTP helpers use <code class="docutils literal notranslate"><span class="pre">omni_server</span></code> and the <code class="docutils literal notranslate"><span class="pre">common_http</span></code> library; neither library depends on a model. Whisper-style log-mel extraction is <code class="docutils literal notranslate"><span class="pre">omni_common::LogMel</span></code> in <code class="docutils literal notranslate"><span class="pre">common/audio.h</span></code>; the Kaldi fbank pieces (Kaldi’s mel filters, the symmetric Hamming window, the fbank on MLX and its low frame rate stacking) that CAM++, SenseVoice and Fun-ASR-Nano share are in <code class="docutils literal notranslate"><span class="pre">common/kaldi_fbank.h</span></code>, and the SAN-M encoder SenseVoice and Fun-ASR-Nano share (under SenseVoice’s weight names) is <code class="docutils literal notranslate"><span class="pre">common/sanm_encoder.h</span></code>; Qwen3-ASR audio layouts and encoder token counts belong to <code class="docutils literal notranslate"><span class="pre">qwen3_asr/qwen3_audio.h</span></code>. Shared decoder and ASR serving types still live under <code class="docutils literal notranslate"><span class="pre">qwen3_asr/</span></code>; their extraction is separate from the common primitive APIs.</p></li>
+<li><p data-eq="38">Reuse <code class="docutils literal notranslate"><span class="pre">layers</span></code>, <code class="docutils literal notranslate"><span class="pre">swift_port</span></code>, the Sortformer front end, the Silero VAD
+port and the Fish DAC. If your code duplicates something on <code class="docutils literal notranslate"><span class="pre">main</span></code>, move it into the shared
+file in the same PR.</p></li>
+</ul>
+<p data-eq="39"><strong>Parity</strong></p>
+<ul class="simple">
+<li><p data-eq="40">Name the reference (mlx-audio-swift at a pinned commit,
+or a Python MLX reference) and use the same weights and MLX version.</p></li>
+<li><p data-eq="41">Keep the reference’s behavior. Behavior changes go in a separate PR.</p></li>
+<li><p data-eq="42">Report English WER, Chinese CER and mixed MER on the 392-clip corpus,
+reference vs native, plus the count of identical clips. Explain where
+differing clips diverge. Report silence and noise separately: for each, count
+clips whose rendered transcript contains a letter or number. On an unrecorded
+chip neither count may exceed the reference chip’s count. Recorded chips
+still require exact matches.</p></li>
+</ul>
+<p data-eq="43"><strong>Golden and pins</strong></p>
+<ul class="simple">
+<li><p data-eq="44">Pin every checkpoint file by revision and SHA-256 in <code class="docutils literal notranslate"><span class="pre">ci/model_pins.json</span></code>.</p></li>
+<li><p data-eq="45">Add a golden under <code class="docutils literal notranslate"><span class="pre">ci/model_golden/</span></code>: record a chip’s outputs with
+<code class="docutils literal notranslate"><span class="pre">check_model_golden.py</span> <span class="pre">--outputs</span></code> and add them with <code class="docutils literal notranslate"><span class="pre">--import</span></code>. Mac CI does
+not run it, so give its result on your Mac in the PR. A speech model’s
+golden holds seeded requests’ codes (<code class="docutils literal notranslate"><span class="pre">ci/speech_golden.py</span></code>).</p></li>
+<li><p data-eq="46">Add a second golden for paths the corpus misses (long-audio chunking, VAD).</p></li>
+</ul>
+<p data-eq="47"><strong>Tests</strong></p>
+<ul class="simple">
+<li><p data-eq="48">Real-model server tests in <code class="docutils literal notranslate"><span class="pre">ci/test_model_servers.py</span></code>, or in the model’s
+own <code class="docutils literal notranslate"><span class="pre">ci/test_&lt;model&gt;_api.py</span></code> once that file would pass ~400 lines, run by
+hand: JSON, SSE and realtime success paths; every invalid input returns 400;
+session-state errors and cancel on disconnect.</p></li>
+<li><p data-eq="49">Assert structure, not one chip’s exact text; exact text lives in the golden.</p></li>
+<li><p class="mk mk-chg" data-mk="b-23922">Mac CI runs <code class="docutils literal notranslate"><span class="pre">tests/</span></code> with no checkpoint. List a new server and its model
+kinds in <code class="docutils literal notranslate"><span class="pre">tests/test_runtime_binaries.py</span></code>, with a row for each flag its
+startup rejects. A change to the shared protocol (<code class="docutils literal notranslate"><span class="pre">common/service.cpp</span></code>,
+<code class="docutils literal notranslate"><span class="pre">qwen3_asr/asr_service.cpp</span></code>, <code class="docutils literal notranslate"><span class="pre">speech_service.cpp</span></code>, <code class="docutils literal notranslate"><span class="pre">realtime.cpp</span></code>) gets a
+case against <code class="docutils literal notranslate"><span class="pre">tests/stub_server.cpp</span></code>.</p></li>
+</ul>
+<p data-eq="50"><strong>Robustness</strong></p>
+<ul class="simple">
+<li><p data-eq="51">Check the checkpoint config at load, so bad checkpoints fail at load, not
+mid-request.</p></li>
+<li><p data-eq="52">Validate requests before they reach the worker.</p></li>
+<li><p data-eq="53">Streaming sessions use bounded memory: trim consumed audio, cap session
+length, clear the MLX cache.</p></li>
+</ul>
+<p data-eq="54"><strong>Performance</strong></p>
+<ul class="simple">
+<li><p data-eq="55">Mac CI checks neither outputs nor speed. Report total time, realtime
+factor, peak memory and load time against the reference, with the device
+stated.</p></li>
+</ul>
+<p data-eq="56"><strong>CI and style</strong></p>
+<ul class="simple">
+<li><p data-eq="57">Target <code class="docutils literal notranslate"><span class="pre">main</span></code> (stacked PRs get no Mac CI), non-draft, with the <code class="docutils literal notranslate"><span class="pre">run-mac-ci</span></code> label. Both Mac CI jobs must pass on a real run.</p></li>
+<li><p data-eq="58">Run pre-commit and follow
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/.claude/skills/code-review/coding-style.md">coding-style.md</a>.</p></li>
+<li><p data-eq="59">Follow the PR format of
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/2676">#2676</a> or</p></li>
+</ul>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-mlx-path">
+<h1 data-eq="1">MLX Path</h1>
+<div class="toctree-wrapper compound">
+</div>
+<p data-eq="2">Rules for Apple Silicon work. They write down what the native runtime PRs under
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/issues/2537">#2537</a> already do.</p>
+<section id="h-layout">
+<h2 data-eq="3">Layout</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="4"><th class="head"><p>Path</p></th>
+<th class="head"><p>Contents</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-chg row-even" data-mk="h-554"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/</span></code></p></td>
+<td><p>C++ runtime on MLX: one server binary per model, a parity CLI per model in <code class="docutils literal notranslate"><span class="pre">tools/</span></code>. Each model’s code is in <code class="docutils literal notranslate"><span class="pre">src/&lt;model&gt;/</span></code>; code shared across models (<code class="docutils literal notranslate"><span class="pre">audio</span></code>, <code class="docutils literal notranslate"><span class="pre">campplus</span></code>, <code class="docutils literal notranslate"><span class="pre">form</span></code>, <code class="docutils literal notranslate"><span class="pre">layers</span></code>, <code class="docutils literal notranslate"><span class="pre">npz</span></code>, <code class="docutils literal notranslate"><span class="pre">reference_audio</span></code>, <code class="docutils literal notranslate"><span class="pre">tokenizer</span></code>, built as the <code class="docutils literal notranslate"><span class="pre">common</span></code> library, plus <code class="docutils literal notranslate"><span class="pre">swift_port</span></code> and <code class="docutils literal notranslate"><span class="pre">http</span></code>) is in <code class="docutils literal notranslate"><span class="pre">src/common/</span></code>. The shared server code is there too: <code class="docutils literal notranslate"><span class="pre">asr_service</span></code>, <code class="docutils literal notranslate"><span class="pre">worker</span></code>, and <code class="docutils literal notranslate"><span class="pre">speech_service</span></code>, the <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> API the TTS servers share. Only Qwen3-ASR’s <code class="docutils literal notranslate"><span class="pre">realtime</span></code> is in <code class="docutils literal notranslate"><span class="pre">src/qwen3_asr/</span></code>. <code class="docutils literal notranslate"><span class="pre">ming3_audio_server</span></code> serves <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> from its own service in <code class="docutils literal notranslate"><span class="pre">src/ming3_audio/</span></code>.</p></td>
+</tr>
+<tr class="row-odd" data-eq="5"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/ci/</span></code></p></td>
+<td><p>Model pins, the 392-clip corpus, golden outputs, server API tests and the <a class="reference internal" href="../../../../developer_reference/mlx/long_audio.html"><span class="std std-doc">long-recording benchmark</span></a>.</p></td>
+</tr>
+<tr class="row-even" data-eq="6"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/&lt;model&gt;/</span></code></p></td>
+<td><p>Python MLX servers, e.g. the Qwen3-ASR reference server.</p></td>
+</tr>
+<tr class="row-odd" data-eq="7"><td><p><code class="docutils literal notranslate"><span class="pre">Voxt/</span></code></p></td>
+<td><p>Voxt, the macOS app that runs the native servers. See <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md"><code class="docutils literal notranslate"><span class="pre">Voxt/README.md</span></code></a>.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="h-rule-1-mlx-is-a-separate-path">
+<h2 data-eq="8">Rule 1: MLX is a separate path</h2>
+<p data-eq="9">MLX code is not abstracted together with the CUDA path in <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code>.</p>
+<ul class="simple">
+<li><p data-eq="10">New MLX models, kernels and servers go under <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code>.</p></li>
+<li><p data-eq="11">Do not add MLX branches, workers or platform hooks to <code class="docutils literal notranslate"><span class="pre">sglang_omni/</span></code>.</p></li>
+<li><p data-eq="12">No shared backend interface, base class or registry across the two paths.
+Share code freely inside the MLX path, not across paths.</p></li>
+<li><p data-eq="13">The paths meet only at the OpenAI-style HTTP API (<code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>, <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code>, <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>, <code class="docutils literal notranslate"><span class="pre">/health</span></code>).</p></li>
+</ul>
+<p data-eq="14">Why:</p>
+<ul class="simple">
+<li><p data-eq="15"><strong>Runtimes differ.</strong> <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code> is a multi-process CUDA pipeline on
+PyTorch; the MLX path is one process per model on unified memory, shipped as
+C++ binaries. An interface over both hides what makes each fast.</p></li>
+<li><p data-eq="16"><strong>Dependencies differ.</strong> SGLang’s wheel pulls CUDA. Keeping MLX out lets Voxt
+run without CUDA, PyTorch or Python.</p></li>
+<li><p data-eq="17"><strong>CI differs.</strong> Mac CI only runs on <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/**</span></code> and the app’s Swift packages, and
+GPU CI never runs on a Mac. A shared layer would break one side without CI
+noticing.</p></li>
+</ul>
+<p data-eq="18">The legacy MLX code in <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code> (<code class="docutils literal notranslate"><span class="pre">mlx_model_worker.py</span></code>,
+<code class="docutils literal notranslate"><span class="pre">MlxTpModelWorker</span></code>, the per-model <code class="docutils literal notranslate"><span class="pre">mlx/</span></code> packages) is removed in
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/2725">#2725</a>; do not add it
+back. If a change really needs a cross-path abstraction, open an issue and
+agree on it with a maintainer first.</p>
+</section>
+<section id="h-speculative-decoding">
+<h2 data-eq="19">Speculative decoding</h2>
+<p data-eq="20"><code class="docutils literal notranslate"><span class="pre">qwen3_asr_server</span></code> and <code class="docutils literal notranslate"><span class="pre">qwen3_asr_transcribe</span></code> take <code class="docutils literal notranslate"><span class="pre">--draft-model-path</span> <span class="pre">DIR</span></code> (and <code class="docutils literal notranslate"><span class="pre">--draft-bits</span> <span class="pre">4|6|8</span></code> to quantize the draft at load). The Qwen3-ASR target then verifies a DFlash draft’s block of proposals each step and keeps its own greedy transcript; the parity tool reports <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> per clip. The draft is a Speculators-layout DFlash checkpoint (<code class="docutils literal notranslate"><span class="pre">aux_hidden_state_layer_ids</span></code>, <code class="docutils literal notranslate"><span class="pre">block_size</span></code>, <code class="docutils literal notranslate"><span class="pre">mask_token_id</span></code>, <code class="docutils literal notranslate"><span class="pre">transformer_layer_config</span></code>; weights <code class="docutils literal notranslate"><span class="pre">fc</span></code>, <code class="docutils literal notranslate"><span class="pre">hidden_norm</span></code>, <code class="docutils literal notranslate"><span class="pre">layers.*</span></code>, <code class="docutils literal notranslate"><span class="pre">norm</span></code>, <code class="docutils literal notranslate"><span class="pre">lm_head</span></code>, <code class="docutils literal notranslate"><span class="pre">d2t</span></code>) checked against the target at load: size, the layers it reads (in order), the <code class="docutils literal notranslate"><span class="pre">fc</span></code>, <code class="docutils literal notranslate"><span class="pre">lm_head</span></code> and <code class="docutils literal notranslate"><span class="pre">d2t</span></code> shapes, <code class="docutils literal notranslate"><span class="pre">d2t</span></code> landing inside the target’s vocabulary, and a causal block; one that does not fit is refused at load. A request that sets <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> decodes without the draft.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="21"><th class="head"><p>Target</p></th>
+<th class="head"><p>Draft</p></th>
+<th class="head"><p>Golden</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">mlx-community/Qwen3-ASR-0.6B-4bit</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-ASR-0.6B-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/golden/qwen3-asr-0.6b-4bit-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="23"><td><p><code class="docutils literal notranslate"><span class="pre">mlx-community/Qwen3-ASR-1.7B-{6bit,8bit}</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-ASR-1.7B-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/golden/qwen3-asr-1.7b-8bit-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="24"><td><p><code class="docutils literal notranslate"><span class="pre">OpenMOSS-Team/MOSS-Transcribe-Diarize</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/MOSS-Transcribe-Diarize-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/model_golden/moss-transcribe-diarize-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="25"><td><p><code class="docutils literal notranslate"><span class="pre">Edge0/ARK-ASR-3B</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/ARK-ASR-3B-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/model_golden/arkasr-3b-dflash.json</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="26"><td><p><code class="docutils literal notranslate"><span class="pre">FunAudioLLM/Fun-ASR-Nano-2512-hf</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Fun-ASR-Nano-dflash</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/model_golden/fun-asr-nano-2512-dflash.json</span></code></p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-11291"><td><p><code class="docutils literal notranslate"><span class="pre">mlx-community/Fun-CosyVoice3-0.5B-2512-fp16</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ci/model_golden/fun-cosyvoice3-0.5b-2512-dspark.json</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="mk mk-chg" data-mk="h-11760">The Qwen3-ASR drafts are pinned in <code class="docutils literal notranslate"><span class="pre">ci/models.json</span></code>; the MOSS-TD, ARK-ASR, Fun-ASR-Nano and Fun-CosyVoice3 drafts are pinned in <code class="docutils literal notranslate"><span class="pre">ci/model_pins.json</span></code>. A draft for another target is one pin and one golden whose request names it under <code class="docutils literal notranslate"><span class="pre">draft_model_path</span></code>. Verifying a block moves the target’s low-precision logits slightly, so a few percent of clips differ from plain decoding in punctuation or a near-tie word; the goldens hold each chip’s draft outputs like any other.</p>
+<p data-eq="27"><code class="docutils literal notranslate"><span class="pre">moss_transcribe_diarize_server</span></code> and <code class="docutils literal notranslate"><span class="pre">moss_transcribe</span></code> take the same draft flags; the CLI’s <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> sums over audio chunks.</p>
+<p data-eq="28"><code class="docutils literal notranslate"><span class="pre">arkasr_server</span></code> and <code class="docutils literal notranslate"><span class="pre">arkasr_transcribe</span></code> take the same draft flags as MOSS-TD. Each 30 s window decodes with the draft under the request’s one token budget, so stop rules, budget and window joining are plain decoding’s; the draft counts and the CLI’s <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> sum over windows. ARK-ASR decodes greedily only, so every request uses the draft.</p>
+<p data-eq="29"><code class="docutils literal notranslate"><span class="pre">funasr_server</span></code> and <code class="docutils literal notranslate"><span class="pre">funasr_transcribe</span></code> take the same draft flags. Each 30 s window decodes with the draft under the request’s one token budget, and the draft counts and the CLI’s <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code> sum over windows; a request that sets <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> decodes without the draft.</p>
+<p class="mk mk-add" data-mk="h-13966"><code class="docutils literal notranslate"><span class="pre">cosyvoice3_server</span></code> and <code class="docutils literal notranslate"><span class="pre">cosyvoice3_synthesize</span></code> take the same draft flags for a DSpark draft: the same draft network with a first-order (<code class="docutils literal notranslate"><span class="pre">vanilla</span></code>) Markov head over the speech tokens. Its checkpoint indexes a unified text-and-speech vocabulary, which is remapped onto the LLM’s 6,761 speech and control ids at load, after its type, Markov head, mask id and table shapes are checked. The LLM samples, so each round it verifies the draft’s block on the GPU by rejection sampling against its own sampler’s distribution (stop suppression, repetition penalty, top-k, top-p and the repetition-aware redraw), and the speech tokens are distributed as plain sampling’s; a greedy request keeps the LLM’s argmax. It drafts fixed unless given <code class="docutils literal notranslate"><span class="pre">--draft-policy</span> <span class="pre">adaptive</span></code>, and the CLI reports <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code>, <code class="docutils literal notranslate"><span class="pre">proposed_draft_token_count</span></code> and <code class="docutils literal notranslate"><span class="pre">accepted_draft_token_count</span></code>.</p>
+<p data-eq="30">Qwen3-ASR uses adaptive backoff by default: after warmup and two four-round windows, a five-token plain probe measures cost per committed token. If both windows are over 5% slower, the request continues with plain decoding and the existing target KV cache. Otherwise speculation resumes. A winning plain measurement expires after 64 post-warmup draft rounds; an observed slowdown can trigger an earlier recheck.</p>
+<p data-eq="31">The probe and fallback batch single-row affine projections to avoid MLX 0.32.3’s scalar/batched rounding discontinuity on M5. Only matrix rows are padded: each step still advances the target KV cache by one real token. Standalone plain decoding is unchanged.</p>
+<p data-eq="32"><code class="docutils literal notranslate"><span class="pre">--draft-policy</span> <span class="pre">fixed</span></code> preserves always-draft behavior; the exact golden checker uses it because adaptive switching can change low-precision near-ties. MOSS-TD, ARK-ASR and Fun-ASR-Nano draft fixed unless given <code class="docutils literal notranslate"><span class="pre">--draft-policy</span> <span class="pre">adaptive</span></code>: on Apple M5, adaptive gave ARK-ASR and Fun-ASR-Nano the same corpus outputs as fixed and was slower overall and on every long recording.</p>
+<p data-eq="33"><code class="docutils literal notranslate"><span class="pre">whisper_server</span></code> and <code class="docutils literal notranslate"><span class="pre">whisper_transcribe</span></code> take <code class="docutils literal notranslate"><span class="pre">--draft-model-path</span> <span class="pre">DIR</span></code> and <code class="docutils literal notranslate"><span class="pre">--draft-steps</span> <span class="pre">N</span></code> (proposals per round, 7 by default). The draft is a distil Whisper decoder: each round it proposes N tokens and the target verifies them in one pass, so a greedy request keeps the target’s transcript; a request with a positive <code class="docutils literal notranslate"><span class="pre">temperature</span></code> samples without the draft. The draft decodes the target’s encoder states, so only its decoder is loaded, in the target’s dtype, after its width, vocabulary and text positions are checked against the target. For <code class="docutils literal notranslate"><span class="pre">mlx-community/whisper-large-v3-mlx</span></code>, convert <code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Whisper-large-v3-distil-draft</span></code> (pinned in <code class="docutils literal notranslate"><span class="pre">ci/model_pins.json</span></code>) with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">ci/convert_whisper_draft.py</span> <span class="pre">HF_DIRECTORY</span> <span class="pre">NATIVE_DIRECTORY</span></code>. The CLI reports <code class="docutils literal notranslate"><span class="pre">verify_rounds</span></code>, <code class="docutils literal notranslate"><span class="pre">proposed_draft_token_count</span></code> and <code class="docutils literal notranslate"><span class="pre">accepted_draft_token_count</span></code> per file.</p>
+<p class="mk mk-chg" data-mk="h-18489">A drafted request that sets <code class="docutils literal notranslate"><span class="pre">include_generation_metadata</span></code> also gets <code class="docutils literal notranslate"><span class="pre">verify_round_count</span></code>, <code class="docutils literal notranslate"><span class="pre">proposed_draft_token_count</span></code> and <code class="docutils literal notranslate"><span class="pre">accepted_draft_token_count</span></code> in its done event’s <code class="docutils literal notranslate"><span class="pre">generation_metadata</span></code>, for every server above but <code class="docutils literal notranslate"><span class="pre">cosyvoice3_server</span></code>; the target’s own token each round counts in neither token count.
+Under adaptive drafting, the draft counts cover speculative rounds only; plain probes and fallback tokens do not contribute.</p>
+</section>
+<section id="h-rule-2-contribution-requirements">
+<h2 data-eq="34">Rule 2: Contribution requirements</h2>
+<p data-eq="35"><strong>Placement and reuse</strong></p>
+<ul class="simple">
+<li><p data-eq="36">A native model adds <code class="docutils literal notranslate"><span class="pre">src/&lt;model&gt;/</span></code> with <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;_model</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;_transcriber</span></code>
+and a server on the shared <code class="docutils literal notranslate"><span class="pre">asr_service</span></code> (a speech model’s on
+<code class="docutils literal notranslate"><span class="pre">speech_service</span></code>), a CLI in <code class="docutils literal notranslate"><span class="pre">tools/</span></code>, and CMake
+targets: a library for the model’s own sources that links what it reuses
+(<code class="docutils literal notranslate"><span class="pre">common</span></code>, <code class="docutils literal notranslate"><span class="pre">swift_port</span></code>, <code class="docutils literal notranslate"><span class="pre">silero_vad</span></code>, <code class="docutils literal notranslate"><span class="pre">sortformer</span></code>, <code class="docutils literal notranslate"><span class="pre">fish_dac</span></code>). Shared code goes in
+<code class="docutils literal notranslate"><span class="pre">src/common/</span></code>, not in another model’s directory or library. Include project
+headers by their path under <code class="docutils literal notranslate"><span class="pre">src/</span></code>, e.g. <code class="docutils literal notranslate"><span class="pre">#include</span> <span class="pre">&quot;common/layers.h&quot;</span></code>.</p></li>
+<li><p data-eq="37">Shared audio, checkpoint/layer, tokenizer and multipart APIs use the <code class="docutils literal notranslate"><span class="pre">omni_common</span></code> namespace and the <code class="docutils literal notranslate"><span class="pre">common</span></code> library. HTTP helpers use <code class="docutils literal notranslate"><span class="pre">omni_server</span></code> and the <code class="docutils literal notranslate"><span class="pre">common_http</span></code> library; neither library depends on a model. Whisper-style log-mel extraction is <code class="docutils literal notranslate"><span class="pre">omni_common::LogMel</span></code> in <code class="docutils literal notranslate"><span class="pre">common/audio.h</span></code>; the Kaldi fbank pieces (Kaldi’s mel filters, the symmetric Hamming window, the fbank on MLX and its low frame rate stacking) that CAM++, SenseVoice and Fun-ASR-Nano share are in <code class="docutils literal notranslate"><span class="pre">common/kaldi_fbank.h</span></code>, and the SAN-M encoder SenseVoice and Fun-ASR-Nano share (under SenseVoice’s weight names) is <code class="docutils literal notranslate"><span class="pre">common/sanm_encoder.h</span></code>; Qwen3-ASR audio layouts and encoder token counts belong to <code class="docutils literal notranslate"><span class="pre">qwen3_asr/qwen3_audio.h</span></code>. Shared decoder and ASR serving types still live under <code class="docutils literal notranslate"><span class="pre">qwen3_asr/</span></code>; their extraction is separate from the common primitive APIs.</p></li>
+<li><p data-eq="38">Reuse <code class="docutils literal notranslate"><span class="pre">layers</span></code>, <code class="docutils literal notranslate"><span class="pre">swift_port</span></code>, the Sortformer front end, the Silero VAD
+port and the Fish DAC. If your code duplicates something on <code class="docutils literal notranslate"><span class="pre">main</span></code>, move it into the shared
+file in the same PR.</p></li>
+</ul>
+<p data-eq="39"><strong>Parity</strong></p>
+<ul class="simple">
+<li><p data-eq="40">Name the reference (mlx-audio-swift at a pinned commit,
+or a Python MLX reference) and use the same weights and MLX version.</p></li>
+<li><p data-eq="41">Keep the reference’s behavior. Behavior changes go in a separate PR.</p></li>
+<li><p data-eq="42">Report English WER, Chinese CER and mixed MER on the 392-clip corpus,
+reference vs native, plus the count of identical clips. Explain where
+differing clips diverge. Report silence and noise separately: for each, count
+clips whose rendered transcript contains a letter or number. On an unrecorded
+chip neither count may exceed the reference chip’s count. Recorded chips
+still require exact matches.</p></li>
+</ul>
+<p data-eq="43"><strong>Golden and pins</strong></p>
+<ul class="simple">
+<li><p data-eq="44">Pin every checkpoint file by revision and SHA-256 in <code class="docutils literal notranslate"><span class="pre">ci/model_pins.json</span></code>.</p></li>
+<li><p data-eq="45">Add a golden under <code class="docutils literal notranslate"><span class="pre">ci/model_golden/</span></code>: record a chip’s outputs with
+<code class="docutils literal notranslate"><span class="pre">check_model_golden.py</span> <span class="pre">--outputs</span></code> and add them with <code class="docutils literal notranslate"><span class="pre">--import</span></code>. Mac CI does
+not run it, so give its result on your Mac in the PR. A speech model’s
+golden holds seeded requests’ codes (<code class="docutils literal notranslate"><span class="pre">ci/speech_golden.py</span></code>).</p></li>
+<li><p data-eq="46">Add a second golden for paths the corpus misses (long-audio chunking, VAD).</p></li>
+</ul>
+<p data-eq="47"><strong>Tests</strong></p>
+<ul class="simple">
+<li><p data-eq="48">Real-model server tests in <code class="docutils literal notranslate"><span class="pre">ci/test_model_servers.py</span></code>, or in the model’s
+own <code class="docutils literal notranslate"><span class="pre">ci/test_&lt;model&gt;_api.py</span></code> once that file would pass ~400 lines, run by
+hand: JSON, SSE and realtime success paths; every invalid input returns 400;
+session-state errors and cancel on disconnect.</p></li>
+<li><p data-eq="49">Assert structure, not one chip’s exact text; exact text lives in the golden.</p></li>
+<li><p class="mk mk-chg" data-mk="h-25335">Mac CI runs <code class="docutils literal notranslate"><span class="pre">tests/</span></code> with no checkpoint. List a new server and its model
+kinds in <code class="docutils literal notranslate"><span class="pre">tests/test_runtime_binaries.py</span></code>, with a row for each flag its
+startup rejects. A change to the shared protocol (<code class="docutils literal notranslate"><span class="pre">common/service.cpp</span></code>,
+<code class="docutils literal notranslate"><span class="pre">common/asr_service.cpp</span></code>, <code class="docutils literal notranslate"><span class="pre">common/speech_service.cpp</span></code>, <code class="docutils literal notranslate"><span class="pre">qwen3_asr/realtime.cpp</span></code>) gets a
+case against <code class="docutils literal notranslate"><span class="pre">tests/stub_server.cpp</span></code>.</p></li>
+</ul>
+<p data-eq="50"><strong>Robustness</strong></p>
+<ul class="simple">
+<li><p data-eq="51">Check the checkpoint config at load, so bad checkpoints fail at load, not
+mid-request.</p></li>
+<li><p data-eq="52">Validate requests before they reach the worker.</p></li>
+<li><p data-eq="53">Streaming sessions use bounded memory: trim consumed audio, cap session
+length, clear the MLX cache.</p></li>
+</ul>
+<p data-eq="54"><strong>Performance</strong></p>
+<ul class="simple">
+<li><p data-eq="55">Mac CI checks neither outputs nor speed. Report total time, realtime
+factor, peak memory and load time against the reference, with the device
+stated.</p></li>
+</ul>
+<p data-eq="56"><strong>CI and style</strong></p>
+<ul class="simple">
+<li><p data-eq="57">Target <code class="docutils literal notranslate"><span class="pre">main</span></code> (stacked PRs get no Mac CI), non-draft, with the <code class="docutils literal notranslate"><span class="pre">run-mac-ci</span></code> label. Both Mac CI jobs must pass on a real run.</p></li>
+<li><p data-eq="58">Run pre-commit and follow
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/.claude/skills/code-review/coding-style.md">coding-style.md</a>.</p></li>
+<li><p data-eq="59">Follow the PR format of
+<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/2676">#2676</a> or</p></li>
+</ul>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-554", "b-554"], ["h-11760", "b-11861"], ["h-18489", "b-17173"], ["h-25335", "b-23922"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

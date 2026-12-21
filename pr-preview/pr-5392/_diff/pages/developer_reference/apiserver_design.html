@@ -1,0 +1,652 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: developer_reference/apiserver_design.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5392 at commit 4c49cd113249. Nothing here is an approval.</div><div class="toolbar"><div><h1>developer_reference/apiserver_design.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../developer_reference/apiserver_design.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>2 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-api-server-design">
+<h1 data-eq="1">API Server Design</h1>
+<p data-eq="2">This page explains the API server at the level that is most useful for maintenance: where it sits in the system, which files matter, and how requests are mapped into the runtime.</p>
+<p data-eq="3">If you only want to launch the server and call it, start with <a class="reference internal" href="../../../get_started/quickstart.html"><span class="std std-doc">API Server Quickstart</span></a>.</p>
+<section id="b-launch-commands">
+<h2 data-eq="4">Launch commands</h2>
+<p data-eq="5">Run <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span> <span class="pre">--help</span></code> for CLI options. If your SGLang installation supports serve backend plugins, you can also run <code class="docutils literal notranslate"><span class="pre">sglang</span> <span class="pre">serve</span> <span class="pre">MODEL_PATH</span> <span class="pre">--model-type</span> <span class="pre">omni</span></code> with the same options. To launch from a config that already sets <code class="docutils literal notranslate"><span class="pre">model_path</span></code>, use <code class="docutils literal notranslate"><span class="pre">--config</span> <span class="pre">path/to/config.yaml</span></code> in place of the model path.</p>
+</section>
+<section id="b-role-in-the-system">
+<h2 data-eq="6">Role in the System</h2>
+<p data-eq="7">The API server is the outer protocol layer on top of the <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> pipeline runtime.</p>
+<p data-eq="8">At a high level, the built-in server startup path is:</p>
+<p data-eq="9"><code class="docutils literal notranslate"><span class="pre">CLI</span> <span class="pre">/</span> <span class="pre">Python</span> <span class="pre">entrypoint</span></code> → <code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> → <code class="docutils literal notranslate"><span class="pre">Pipeline</span> <span class="pre">Startup</span></code> → <code class="docutils literal notranslate"><span class="pre">Coordinator</span></code> → <code class="docutils literal notranslate"><span class="pre">Client</span></code> → <code class="docutils literal notranslate"><span class="pre">FastAPI</span></code></p>
+<p data-eq="10">After startup, the request path is:</p>
+<p data-eq="11"><code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">request</span></code> → <code class="docutils literal notranslate"><span class="pre">FastAPI</span> <span class="pre">route</span></code> → <code class="docutils literal notranslate"><span class="pre">Client</span></code> → <code class="docutils literal notranslate"><span class="pre">Coordinator</span></code> → <code class="docutils literal notranslate"><span class="pre">Stage</span> <span class="pre">pipeline</span></code> → <code class="docutils literal notranslate"><span class="pre">Client</span> <span class="pre">aggregation</span></code> → <code class="docutils literal notranslate"><span class="pre">HTTP/SSE</span> <span class="pre">response</span></code></p>
+<p data-eq="12">That split keeps responsibilities clean:</p>
+<ul class="simple">
+<li><p data-eq="13">the pipeline runtime handles orchestration and execution</p></li>
+<li><p data-eq="14">the <code class="docutils literal notranslate"><span class="pre">Client</span></code> layer submits requests and assembles results</p></li>
+<li><p data-eq="15">the API server translates between HTTP/OpenAI-style payloads and those internal abstractions</p></li>
+</ul>
+</section>
+<section id="b-key-files">
+<h2 data-eq="16">Key Files</h2>
+<p data-eq="17">For the current server implementation, these are the files that matter most.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="18"><th class="head"><p>File</p></th>
+<th class="head"><p>Role</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/serve/openai_api.py</span></code></p></td>
+<td><p>Defines the FastAPI app, routes, request conversion, and response formatting</p></td>
+</tr>
+<tr class="row-odd" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/serve/protocol.py</span></code></p></td>
+<td><p>Defines request and response schemas</p></td>
+</tr>
+<tr class="row-even" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/serve/launcher.py</span></code></p></td>
+<td><p>Compiles the pipeline, starts the runtime, mounts the app, and runs Uvicorn</p></td>
+</tr>
+<tr class="row-odd" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/client/client.py</span></code></p></td>
+<td><p>Submits requests to the coordinator and aggregates text, audio, and stream results</p></td>
+</tr>
+<tr class="row-even" data-eq="23"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/cli/serve.py</span></code></p></td>
+<td><p>Defines the current CLI surface for <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="24">If you are tracing endpoint behavior, <code class="docutils literal notranslate"><span class="pre">openai_api.py</span></code> and <code class="docutils literal notranslate"><span class="pre">client.py</span></code> are usually the best places to start.</p>
+</section>
+<section id="b-create-app-vs-launch-server">
+<span id="b-create_app-vs-launch_server"></span><h2 data-eq="25"><code class="docutils literal notranslate"><span class="pre">create_app()</span></code> vs <code class="docutils literal notranslate"><span class="pre">launch_server()</span></code></h2>
+<p data-eq="26">This is the most important distinction in the serving code.</p>
+<section id="b-create-app-client-model-name">
+<span id="b-create_appclient-model_name"></span><h3 data-eq="27"><code class="docutils literal notranslate"><span class="pre">create_app(client,</span> <span class="pre">model_name=...)</span></code></h3>
+<p data-eq="28"><code class="docutils literal notranslate"><span class="pre">create_app()</span></code> only builds the FastAPI app and registers the core routes.</p>
+<p data-eq="29">It does <strong>not</strong>:</p>
+<ul class="simple">
+<li><p data-eq="30">compile the pipeline</p></li>
+<li><p data-eq="31">start the runtime</p></li>
+<li><p data-eq="32">create the coordinator</p></li>
+<li><p data-eq="33">mount profiling routes</p></li>
+<li><p data-eq="34">run Uvicorn</p></li>
+</ul>
+<p data-eq="35">Use it when you already have a live <code class="docutils literal notranslate"><span class="pre">Client</span></code> and want to embed the HTTP layer yourself.</p>
+</section>
+<section id="b-launch-server-pipeline-config">
+<span id="b-launch_serverpipeline_config-"></span><h3 data-eq="36"><code class="docutils literal notranslate"><span class="pre">launch_server(pipeline_config,</span> <span class="pre">...)</span></code></h3>
+<p data-eq="37"><code class="docutils literal notranslate"><span class="pre">launch_server()</span></code> is the full built-in server lifecycle.</p>
+<p data-eq="38">It:</p>
+<ul class="simple">
+<li><p data-eq="39">compiles the pipeline config</p></li>
+<li><p data-eq="40">starts the pipeline runtime</p></li>
+<li><p data-eq="41">creates the <code class="docutils literal notranslate"><span class="pre">Client</span></code></p></li>
+<li><p data-eq="42">creates the FastAPI app</p></li>
+<li><p data-eq="43">mounts profiling routes on the single-process path</p></li>
+<li><p data-eq="44">runs Uvicorn</p></li>
+<li><p data-eq="45">stops the runtime on shutdown</p></li>
+</ul>
+<p data-eq="46">Use it when you want the standard out-of-the-box server path.</p>
+</section>
+</section>
+<section id="b-route-surface">
+<h2 data-eq="47">Route Surface</h2>
+<p data-eq="48">The current server exposes these main routes:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="49"><th class="head"><p>Method</p></th>
+<th class="head"><p>Path</p></th>
+<th class="head"><p>Notes</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="50"><td><p><code class="docutils literal notranslate"><span class="pre">GET</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/health</span></code></p></td>
+<td><p>Health status from <code class="docutils literal notranslate"><span class="pre">client.health()</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="51"><td><p><code class="docutils literal notranslate"><span class="pre">GET</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/models</span></code></p></td>
+<td><p>Single-model listing for the active pipeline</p></td>
+</tr>
+<tr class="row-even" data-eq="52"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code></p></td>
+<td><p>Chat completions, including streaming and optional audio</p></td>
+</tr>
+<tr class="row-odd" data-eq="53"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code></p></td>
+<td><p>Text-to-speech, raw audio response or raw PCM chunks when <code class="docutils literal notranslate"><span class="pre">stream=true</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="54"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/start_profile</span></code></p></td>
+<td><p>Torch trace + (optional) request-level events. Added by the built-in launcher</p></td>
+</tr>
+<tr class="row-odd" data-eq="55"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/stop_profile</span></code></p></td>
+<td><p>Stops both torch trace and request-level events</p></td>
+</tr>
+<tr class="row-even" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/start_request_profile</span></code></p></td>
+<td><p>Request-level event recorder only (no torch trace)</p></td>
+</tr>
+<tr class="row-odd" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/stop_request_profile</span></code></p></td>
+<td><p>Stops the request-level event recorder</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="58">The profiling routes are mounted by the single-process <code class="docutils literal notranslate"><span class="pre">launch_server()</span></code> path. The
+current multi-process launcher path does not mount them.</p>
+<p data-eq="59"><code class="docutils literal notranslate"><span class="pre">/start_profile</span></code> accepts:</p>
+<div class="highlight-jsonc notranslate"><div class="highlight"><pre data-eq="60"><span></span>{
+  "run_id": "demo-run",
+  "trace_path_template": "/tmp/profiles/demo-run/trace",  // torch trace template
+  "event_dir": "/tmp/profiles/demo-run/events",            // request-event JSONL dir (optional)
+  "enable_torch": true                                     // set false to skip torch trace
+}
+</pre></div>
+</div>
+<p data-eq="61"><code class="docutils literal notranslate"><span class="pre">/stop_profile</span></code> and <code class="docutils literal notranslate"><span class="pre">/stop_request_profile</span></code> both accept an optional
+<code class="docutils literal notranslate"><span class="pre">run_id</span></code>. Omitting it is a wildcard: every stage stops whatever profiler
+session is currently active.</p>
+<p data-eq="62">Request-level events are emitted as JSON lines under
+<code class="docutils literal notranslate"><span class="pre">&lt;event_dir&gt;/events_&lt;stage&gt;_&lt;pid&gt;.jsonl</span></code>. Use <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">sglang_omni.profiler</span> <span class="pre">&lt;event_dir&gt;</span></code> to derive the timeline / stage / hop reports described in
+<code class="docutils literal notranslate"><span class="pre">docs/developer_reference/profiler.md</span></code>.</p>
+</section>
+<section id="b-request-mapping">
+<h2 data-eq="63">Request Mapping</h2>
+<p data-eq="64">The server does not pass OpenAI-style request bodies straight into the runtime. It first converts them into internal request objects.</p>
+<section id="b-chat-requests">
+<h3 data-eq="65">Chat requests</h3>
+<p data-eq="66"><code class="docutils literal notranslate"><span class="pre">ChatCompletionRequest</span></code> includes standard OpenAI-style fields such as:</p>
+<ul class="simple">
+<li><p data-eq="67"><code class="docutils literal notranslate"><span class="pre">model</span></code></p></li>
+<li><p data-eq="68"><code class="docutils literal notranslate"><span class="pre">messages</span></code></p></li>
+<li><p data-eq="69"><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></li>
+<li><p data-eq="70"><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></li>
+<li><p data-eq="71"><code class="docutils literal notranslate"><span class="pre">max_tokens</span></code></p></li>
+<li><p data-eq="72"><code class="docutils literal notranslate"><span class="pre">stop</span></code></p></li>
+<li><p data-eq="73"><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></li>
+<li><p data-eq="74"><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></li>
+</ul>
+<p data-eq="75">It also includes <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> extensions such as:</p>
+<ul class="simple">
+<li><p data-eq="76"><code class="docutils literal notranslate"><span class="pre">images</span></code></p></li>
+<li><p data-eq="77"><code class="docutils literal notranslate"><span class="pre">audios</span></code></p></li>
+<li><p data-eq="78"><code class="docutils literal notranslate"><span class="pre">videos</span></code></p></li>
+<li><p data-eq="79">video processing overrides such as <code class="docutils literal notranslate"><span class="pre">video_fps</span></code> and frame/pixel limits</p></li>
+<li><p data-eq="80"><code class="docutils literal notranslate"><span class="pre">modalities</span></code></p></li>
+<li><p data-eq="81"><code class="docutils literal notranslate"><span class="pre">audio</span></code></p></li>
+<li><p data-eq="82"><code class="docutils literal notranslate"><span class="pre">stage_sampling</span></code></p></li>
+<li><p data-eq="83"><code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></li>
+<li><p data-eq="84">talker-specific generation overrides</p></li>
+<li><p data-eq="85"><code class="docutils literal notranslate"><span class="pre">request_id</span></code></p></li>
+</ul>
+</section>
+<section id="b-conversion-into-generaterequest">
+<h3 data-eq="86">Conversion into <code class="docutils literal notranslate"><span class="pre">GenerateRequest</span></code></h3>
+<p data-eq="87"><code class="docutils literal notranslate"><span class="pre">_build_chat_generate_request()</span></code> in <code class="docutils literal notranslate"><span class="pre">openai_api.py</span></code> is the key translation point. It:</p>
+<ul class="simple">
+<li><p data-eq="88">normalizes stop sequences</p></li>
+<li><p data-eq="89">builds <code class="docutils literal notranslate"><span class="pre">SamplingParams</span></code></p></li>
+<li><p data-eq="90">converts chat messages into internal <code class="docutils literal notranslate"><span class="pre">Message</span></code> objects</p></li>
+<li><p data-eq="91">maps per-stage sampling overrides</p></li>
+<li><p data-eq="92">passes per-stage runtime params through <code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></li>
+<li><p data-eq="93">stores media input, audio config, and video processing overrides in request metadata</p></li>
+<li><p data-eq="94">stores talker-specific generation overrides in <code class="docutils literal notranslate"><span class="pre">extra_params</span></code></p></li>
+<li><p data-eq="95">copies <code class="docutils literal notranslate"><span class="pre">modalities</span></code> into <code class="docutils literal notranslate"><span class="pre">output_modalities</span></code></p></li>
+</ul>
+<p data-eq="96">The route hands that <code class="docutils literal notranslate"><span class="pre">GenerateRequest</span></code> to <code class="docutils literal notranslate"><span class="pre">Client</span></code>. The client then converts it
+to an <code class="docutils literal notranslate"><span class="pre">OmniRequest</span></code> before submitting it to the coordinator.</p>
+</section>
+</section>
+<section id="b-response-paths">
+<h2 data-eq="97">Response Paths</h2>
+<section id="b-non-streaming-chat">
+<h3 data-eq="98">Non-streaming chat</h3>
+<p data-eq="99">For non-streaming chat, the path is roughly:</p>
+<p data-eq="100"><code class="docutils literal notranslate"><span class="pre">chat</span> <span class="pre">request</span></code> → <code class="docutils literal notranslate"><span class="pre">Client.completion()</span></code> → OpenAI-style JSON response</p>
+<p data-eq="101"><code class="docutils literal notranslate"><span class="pre">Client.completion()</span></code> aggregates:</p>
+<ul class="simple">
+<li><p data-eq="102">text fragments</p></li>
+<li><p data-eq="103">audio chunks</p></li>
+<li><p data-eq="104">final usage</p></li>
+<li><p data-eq="105">final finish reason</p></li>
+</ul>
+<p data-eq="106">If audio is present, it is base64-encoded before being returned to the API layer.</p>
+</section>
+<section id="b-streaming-chat">
+<h3 data-eq="107">Streaming chat</h3>
+<p data-eq="108">For streaming chat, the server emits SSE events.</p>
+<p data-eq="109">The important current semantics are:</p>
+<ul class="simple">
+<li><p data-eq="110">the first chunk may contain only <code class="docutils literal notranslate"><span class="pre">role=&quot;assistant&quot;</span></code></p></li>
+<li><p data-eq="111">text and audio are emitted as separate deltas</p></li>
+<li><p data-eq="112">the final completion chunk includes the <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code></p></li>
+<li><p data-eq="113">the stream ends with <code class="docutils literal notranslate"><span class="pre">data:</span> <span class="pre">[DONE]</span></code></p></li>
+<li><p data-eq="114"><code class="docutils literal notranslate"><span class="pre">usage</span></code> is attached to the final completion chunk</p></li>
+</ul>
+</section>
+<section id="b-speech-tts">
+<span id="b-speech--tts"></span><h3 data-eq="115">Speech / TTS</h3>
+<p data-eq="116">The speech route reuses the same internal request path rather than introducing a separate serving stack.</p>
+<p data-eq="117"><code class="docutils literal notranslate"><span class="pre">CreateSpeechRequest</span></code> is converted into a <code class="docutils literal notranslate"><span class="pre">GenerateRequest</span></code> with:</p>
+<ul class="simple">
+<li><p data-eq="118"><code class="docutils literal notranslate"><span class="pre">output_modalities=[&quot;audio&quot;]</span></code></p></li>
+<li><p data-eq="119"><code class="docutils literal notranslate"><span class="pre">task=&quot;tts&quot;</span></code> in metadata</p></li>
+<li><p data-eq="120">TTS-specific parameters stored under <code class="docutils literal notranslate"><span class="pre">tts_params</span></code></p></li>
+</ul>
+<p data-eq="121">For non-streaming requests, <code class="docutils literal notranslate"><span class="pre">Client.speech()</span></code> collects audio chunks, encodes
+them, and returns raw audio bytes to the HTTP layer.</p>
+<p data-eq="122">For <code class="docutils literal notranslate"><span class="pre">stream=true</span></code>, the route emits <code class="docutils literal notranslate"><span class="pre">audio/pcm</span></code> bytes directly. The HTTP response
+headers are derived from the first audio chunk and subsequent chunks must keep
+the same sample rate. TTS chunk-timing knobs such as
+<code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> are forwarded as request params only when the
+client provides them, including an explicit <code class="docutils literal notranslate"><span class="pre">0</span></code>, so model schedulers can consume
+them without changing Stage, Coordinator, or Relay. When the field is omitted,
+the speech route leaves it unset and each model applies its own streaming
+default.</p>
+</section>
+</section>
+<section id="b-common-errors">
+<h2 data-eq="123">Common errors</h2>
+<ul class="simple">
+<li><p data-eq="124"><code class="docutils literal notranslate"><span class="pre">400</span> <span class="pre">Bad</span> <span class="pre">Request</span></code>: The server rejected the request parameters. Check the response detail.</p></li>
+<li><p data-eq="125"><code class="docutils literal notranslate"><span class="pre">422</span> <span class="pre">Unprocessable</span> <span class="pre">Entity</span></code>: A request field failed schema validation. Check the field named in the response.</p></li>
+<li><p data-eq="126"><code class="docutils literal notranslate"><span class="pre">500</span> <span class="pre">Internal</span> <span class="pre">Server</span> <span class="pre">Error</span></code>: Check the server logs for the runtime error.</p></li>
+<li><p data-eq="127"><code class="docutils literal notranslate"><span class="pre">503</span> <span class="pre">Service</span> <span class="pre">Unavailable</span></code>: The server could not accept the request. Check <code class="docutils literal notranslate"><span class="pre">/health</span></code> and the server logs before retrying.</p></li>
+</ul>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-api-server-design">
+<h1 data-eq="1">API Server Design</h1>
+<p data-eq="2">This page explains the API server at the level that is most useful for maintenance: where it sits in the system, which files matter, and how requests are mapped into the runtime.</p>
+<p data-eq="3">If you only want to launch the server and call it, start with <a class="reference internal" href="../../../get_started/quickstart.html"><span class="std std-doc">API Server Quickstart</span></a>.</p>
+<section id="h-launch-commands">
+<h2 data-eq="4">Launch commands</h2>
+<p data-eq="5">Run <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span> <span class="pre">--help</span></code> for CLI options. If your SGLang installation supports serve backend plugins, you can also run <code class="docutils literal notranslate"><span class="pre">sglang</span> <span class="pre">serve</span> <span class="pre">MODEL_PATH</span> <span class="pre">--model-type</span> <span class="pre">omni</span></code> with the same options. To launch from a config that already sets <code class="docutils literal notranslate"><span class="pre">model_path</span></code>, use <code class="docutils literal notranslate"><span class="pre">--config</span> <span class="pre">path/to/config.yaml</span></code> in place of the model path.</p>
+</section>
+<section id="h-role-in-the-system">
+<h2 data-eq="6">Role in the System</h2>
+<p data-eq="7">The API server is the outer protocol layer on top of the <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> pipeline runtime.</p>
+<p data-eq="8">At a high level, the built-in server startup path is:</p>
+<p data-eq="9"><code class="docutils literal notranslate"><span class="pre">CLI</span> <span class="pre">/</span> <span class="pre">Python</span> <span class="pre">entrypoint</span></code> → <code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> → <code class="docutils literal notranslate"><span class="pre">Pipeline</span> <span class="pre">Startup</span></code> → <code class="docutils literal notranslate"><span class="pre">Coordinator</span></code> → <code class="docutils literal notranslate"><span class="pre">Client</span></code> → <code class="docutils literal notranslate"><span class="pre">FastAPI</span></code></p>
+<p data-eq="10">After startup, the request path is:</p>
+<p data-eq="11"><code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">request</span></code> → <code class="docutils literal notranslate"><span class="pre">FastAPI</span> <span class="pre">route</span></code> → <code class="docutils literal notranslate"><span class="pre">Client</span></code> → <code class="docutils literal notranslate"><span class="pre">Coordinator</span></code> → <code class="docutils literal notranslate"><span class="pre">Stage</span> <span class="pre">pipeline</span></code> → <code class="docutils literal notranslate"><span class="pre">Client</span> <span class="pre">aggregation</span></code> → <code class="docutils literal notranslate"><span class="pre">HTTP/SSE</span> <span class="pre">response</span></code></p>
+<p data-eq="12">That split keeps responsibilities clean:</p>
+<ul class="simple">
+<li><p data-eq="13">the pipeline runtime handles orchestration and execution</p></li>
+<li><p data-eq="14">the <code class="docutils literal notranslate"><span class="pre">Client</span></code> layer submits requests and assembles results</p></li>
+<li><p data-eq="15">the API server translates between HTTP/OpenAI-style payloads and those internal abstractions</p></li>
+</ul>
+</section>
+<section id="h-key-files">
+<h2 data-eq="16">Key Files</h2>
+<p data-eq="17">For the current server implementation, these are the files that matter most.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="18"><th class="head"><p>File</p></th>
+<th class="head"><p>Role</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/serve/openai_api.py</span></code></p></td>
+<td><p>Defines the FastAPI app, routes, request conversion, and response formatting</p></td>
+</tr>
+<tr class="row-odd" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/serve/protocol.py</span></code></p></td>
+<td><p>Defines request and response schemas</p></td>
+</tr>
+<tr class="row-even" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/serve/launcher.py</span></code></p></td>
+<td><p>Compiles the pipeline, starts the runtime, mounts the app, and runs Uvicorn</p></td>
+</tr>
+<tr class="row-odd" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/client/client.py</span></code></p></td>
+<td><p>Submits requests to the coordinator and aggregates text, audio, and stream results</p></td>
+</tr>
+<tr class="row-even" data-eq="23"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni/cli/serve.py</span></code></p></td>
+<td><p>Defines the current CLI surface for <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="24">If you are tracing endpoint behavior, <code class="docutils literal notranslate"><span class="pre">openai_api.py</span></code> and <code class="docutils literal notranslate"><span class="pre">client.py</span></code> are usually the best places to start.</p>
+</section>
+<section id="h-create-app-vs-launch-server">
+<span id="h-create_app-vs-launch_server"></span><h2 data-eq="25"><code class="docutils literal notranslate"><span class="pre">create_app()</span></code> vs <code class="docutils literal notranslate"><span class="pre">launch_server()</span></code></h2>
+<p data-eq="26">This is the most important distinction in the serving code.</p>
+<section id="h-create-app-client-model-name">
+<span id="h-create_appclient-model_name"></span><h3 data-eq="27"><code class="docutils literal notranslate"><span class="pre">create_app(client,</span> <span class="pre">model_name=...)</span></code></h3>
+<p data-eq="28"><code class="docutils literal notranslate"><span class="pre">create_app()</span></code> only builds the FastAPI app and registers the core routes.</p>
+<p data-eq="29">It does <strong>not</strong>:</p>
+<ul class="simple">
+<li><p data-eq="30">compile the pipeline</p></li>
+<li><p data-eq="31">start the runtime</p></li>
+<li><p data-eq="32">create the coordinator</p></li>
+<li><p data-eq="33">mount profiling routes</p></li>
+<li><p data-eq="34">run Uvicorn</p></li>
+</ul>
+<p data-eq="35">Use it when you already have a live <code class="docutils literal notranslate"><span class="pre">Client</span></code> and want to embed the HTTP layer yourself.</p>
+</section>
+<section id="h-launch-server-pipeline-config">
+<span id="h-launch_serverpipeline_config-"></span><h3 data-eq="36"><code class="docutils literal notranslate"><span class="pre">launch_server(pipeline_config,</span> <span class="pre">...)</span></code></h3>
+<p data-eq="37"><code class="docutils literal notranslate"><span class="pre">launch_server()</span></code> is the full built-in server lifecycle.</p>
+<p data-eq="38">It:</p>
+<ul class="simple">
+<li><p data-eq="39">compiles the pipeline config</p></li>
+<li><p data-eq="40">starts the pipeline runtime</p></li>
+<li><p data-eq="41">creates the <code class="docutils literal notranslate"><span class="pre">Client</span></code></p></li>
+<li><p data-eq="42">creates the FastAPI app</p></li>
+<li><p data-eq="43">mounts profiling routes on the single-process path</p></li>
+<li><p data-eq="44">runs Uvicorn</p></li>
+<li><p data-eq="45">stops the runtime on shutdown</p></li>
+</ul>
+<p data-eq="46">Use it when you want the standard out-of-the-box server path.</p>
+</section>
+</section>
+<section id="h-route-surface">
+<h2 data-eq="47">Route Surface</h2>
+<p data-eq="48">The current server exposes these main routes:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="49"><th class="head"><p>Method</p></th>
+<th class="head"><p>Path</p></th>
+<th class="head"><p>Notes</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="50"><td><p><code class="docutils literal notranslate"><span class="pre">GET</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/health</span></code></p></td>
+<td><p>Health status from <code class="docutils literal notranslate"><span class="pre">client.health()</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="51"><td><p><code class="docutils literal notranslate"><span class="pre">GET</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/models</span></code></p></td>
+<td><p>Single-model listing for the active pipeline</p></td>
+</tr>
+<tr class="row-even" data-eq="52"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code></p></td>
+<td><p>Chat completions, including streaming and optional audio</p></td>
+</tr>
+<tr class="row-odd" data-eq="53"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code></p></td>
+<td><p>Text-to-speech, raw audio response or raw PCM chunks when <code class="docutils literal notranslate"><span class="pre">stream=true</span></code></p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-9039"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code></p></td>
+<td><p>Flush stage and API-process caches; see <code class="docutils literal notranslate"><span class="pre">docs/developer_reference/rl_admin_control.md</span></code></p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-9442"><td><p><code class="docutils literal notranslate"><span class="pre">GET</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/cache_stats</span></code></p></td>
+<td><p>Snapshot prefix, stage, and API-process cache statistics; see <code class="docutils literal notranslate"><span class="pre">docs/developer_reference/rl_admin_control.md</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="54"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/start_profile</span></code></p></td>
+<td><p>Torch trace + (optional) request-level events. Added by the built-in launcher</p></td>
+</tr>
+<tr class="row-odd" data-eq="55"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/stop_profile</span></code></p></td>
+<td><p>Stops both torch trace and request-level events</p></td>
+</tr>
+<tr class="row-even" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/start_request_profile</span></code></p></td>
+<td><p>Request-level event recorder only (no torch trace)</p></td>
+</tr>
+<tr class="row-odd" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/stop_request_profile</span></code></p></td>
+<td><p>Stops the request-level event recorder</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="58">The profiling routes are mounted by the single-process <code class="docutils literal notranslate"><span class="pre">launch_server()</span></code> path. The
+current multi-process launcher path does not mount them.</p>
+<p data-eq="59"><code class="docutils literal notranslate"><span class="pre">/start_profile</span></code> accepts:</p>
+<div class="highlight-jsonc notranslate"><div class="highlight"><pre data-eq="60"><span></span>{
+  "run_id": "demo-run",
+  "trace_path_template": "/tmp/profiles/demo-run/trace",  // torch trace template
+  "event_dir": "/tmp/profiles/demo-run/events",            // request-event JSONL dir (optional)
+  "enable_torch": true                                     // set false to skip torch trace
+}
+</pre></div>
+</div>
+<p data-eq="61"><code class="docutils literal notranslate"><span class="pre">/stop_profile</span></code> and <code class="docutils literal notranslate"><span class="pre">/stop_request_profile</span></code> both accept an optional
+<code class="docutils literal notranslate"><span class="pre">run_id</span></code>. Omitting it is a wildcard: every stage stops whatever profiler
+session is currently active.</p>
+<p data-eq="62">Request-level events are emitted as JSON lines under
+<code class="docutils literal notranslate"><span class="pre">&lt;event_dir&gt;/events_&lt;stage&gt;_&lt;pid&gt;.jsonl</span></code>. Use <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">sglang_omni.profiler</span> <span class="pre">&lt;event_dir&gt;</span></code> to derive the timeline / stage / hop reports described in
+<code class="docutils literal notranslate"><span class="pre">docs/developer_reference/profiler.md</span></code>.</p>
+</section>
+<section id="h-request-mapping">
+<h2 data-eq="63">Request Mapping</h2>
+<p data-eq="64">The server does not pass OpenAI-style request bodies straight into the runtime. It first converts them into internal request objects.</p>
+<section id="h-chat-requests">
+<h3 data-eq="65">Chat requests</h3>
+<p data-eq="66"><code class="docutils literal notranslate"><span class="pre">ChatCompletionRequest</span></code> includes standard OpenAI-style fields such as:</p>
+<ul class="simple">
+<li><p data-eq="67"><code class="docutils literal notranslate"><span class="pre">model</span></code></p></li>
+<li><p data-eq="68"><code class="docutils literal notranslate"><span class="pre">messages</span></code></p></li>
+<li><p data-eq="69"><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></li>
+<li><p data-eq="70"><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></li>
+<li><p data-eq="71"><code class="docutils literal notranslate"><span class="pre">max_tokens</span></code></p></li>
+<li><p data-eq="72"><code class="docutils literal notranslate"><span class="pre">stop</span></code></p></li>
+<li><p data-eq="73"><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></li>
+<li><p data-eq="74"><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></li>
+</ul>
+<p data-eq="75">It also includes <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> extensions such as:</p>
+<ul class="simple">
+<li><p data-eq="76"><code class="docutils literal notranslate"><span class="pre">images</span></code></p></li>
+<li><p data-eq="77"><code class="docutils literal notranslate"><span class="pre">audios</span></code></p></li>
+<li><p data-eq="78"><code class="docutils literal notranslate"><span class="pre">videos</span></code></p></li>
+<li><p data-eq="79">video processing overrides such as <code class="docutils literal notranslate"><span class="pre">video_fps</span></code> and frame/pixel limits</p></li>
+<li><p data-eq="80"><code class="docutils literal notranslate"><span class="pre">modalities</span></code></p></li>
+<li><p data-eq="81"><code class="docutils literal notranslate"><span class="pre">audio</span></code></p></li>
+<li><p data-eq="82"><code class="docutils literal notranslate"><span class="pre">stage_sampling</span></code></p></li>
+<li><p data-eq="83"><code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></li>
+<li><p data-eq="84">talker-specific generation overrides</p></li>
+<li><p data-eq="85"><code class="docutils literal notranslate"><span class="pre">request_id</span></code></p></li>
+</ul>
+</section>
+<section id="h-conversion-into-generaterequest">
+<h3 data-eq="86">Conversion into <code class="docutils literal notranslate"><span class="pre">GenerateRequest</span></code></h3>
+<p data-eq="87"><code class="docutils literal notranslate"><span class="pre">_build_chat_generate_request()</span></code> in <code class="docutils literal notranslate"><span class="pre">openai_api.py</span></code> is the key translation point. It:</p>
+<ul class="simple">
+<li><p data-eq="88">normalizes stop sequences</p></li>
+<li><p data-eq="89">builds <code class="docutils literal notranslate"><span class="pre">SamplingParams</span></code></p></li>
+<li><p data-eq="90">converts chat messages into internal <code class="docutils literal notranslate"><span class="pre">Message</span></code> objects</p></li>
+<li><p data-eq="91">maps per-stage sampling overrides</p></li>
+<li><p data-eq="92">passes per-stage runtime params through <code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></li>
+<li><p data-eq="93">stores media input, audio config, and video processing overrides in request metadata</p></li>
+<li><p data-eq="94">stores talker-specific generation overrides in <code class="docutils literal notranslate"><span class="pre">extra_params</span></code></p></li>
+<li><p data-eq="95">copies <code class="docutils literal notranslate"><span class="pre">modalities</span></code> into <code class="docutils literal notranslate"><span class="pre">output_modalities</span></code></p></li>
+</ul>
+<p data-eq="96">The route hands that <code class="docutils literal notranslate"><span class="pre">GenerateRequest</span></code> to <code class="docutils literal notranslate"><span class="pre">Client</span></code>. The client then converts it
+to an <code class="docutils literal notranslate"><span class="pre">OmniRequest</span></code> before submitting it to the coordinator.</p>
+</section>
+</section>
+<section id="h-response-paths">
+<h2 data-eq="97">Response Paths</h2>
+<section id="h-non-streaming-chat">
+<h3 data-eq="98">Non-streaming chat</h3>
+<p data-eq="99">For non-streaming chat, the path is roughly:</p>
+<p data-eq="100"><code class="docutils literal notranslate"><span class="pre">chat</span> <span class="pre">request</span></code> → <code class="docutils literal notranslate"><span class="pre">Client.completion()</span></code> → OpenAI-style JSON response</p>
+<p data-eq="101"><code class="docutils literal notranslate"><span class="pre">Client.completion()</span></code> aggregates:</p>
+<ul class="simple">
+<li><p data-eq="102">text fragments</p></li>
+<li><p data-eq="103">audio chunks</p></li>
+<li><p data-eq="104">final usage</p></li>
+<li><p data-eq="105">final finish reason</p></li>
+</ul>
+<p data-eq="106">If audio is present, it is base64-encoded before being returned to the API layer.</p>
+</section>
+<section id="h-streaming-chat">
+<h3 data-eq="107">Streaming chat</h3>
+<p data-eq="108">For streaming chat, the server emits SSE events.</p>
+<p data-eq="109">The important current semantics are:</p>
+<ul class="simple">
+<li><p data-eq="110">the first chunk may contain only <code class="docutils literal notranslate"><span class="pre">role=&quot;assistant&quot;</span></code></p></li>
+<li><p data-eq="111">text and audio are emitted as separate deltas</p></li>
+<li><p data-eq="112">the final completion chunk includes the <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code></p></li>
+<li><p data-eq="113">the stream ends with <code class="docutils literal notranslate"><span class="pre">data:</span> <span class="pre">[DONE]</span></code></p></li>
+<li><p data-eq="114"><code class="docutils literal notranslate"><span class="pre">usage</span></code> is attached to the final completion chunk</p></li>
+</ul>
+</section>
+<section id="h-speech-tts">
+<span id="h-speech--tts"></span><h3 data-eq="115">Speech / TTS</h3>
+<p data-eq="116">The speech route reuses the same internal request path rather than introducing a separate serving stack.</p>
+<p data-eq="117"><code class="docutils literal notranslate"><span class="pre">CreateSpeechRequest</span></code> is converted into a <code class="docutils literal notranslate"><span class="pre">GenerateRequest</span></code> with:</p>
+<ul class="simple">
+<li><p data-eq="118"><code class="docutils literal notranslate"><span class="pre">output_modalities=[&quot;audio&quot;]</span></code></p></li>
+<li><p data-eq="119"><code class="docutils literal notranslate"><span class="pre">task=&quot;tts&quot;</span></code> in metadata</p></li>
+<li><p data-eq="120">TTS-specific parameters stored under <code class="docutils literal notranslate"><span class="pre">tts_params</span></code></p></li>
+</ul>
+<p data-eq="121">For non-streaming requests, <code class="docutils literal notranslate"><span class="pre">Client.speech()</span></code> collects audio chunks, encodes
+them, and returns raw audio bytes to the HTTP layer.</p>
+<p data-eq="122">For <code class="docutils literal notranslate"><span class="pre">stream=true</span></code>, the route emits <code class="docutils literal notranslate"><span class="pre">audio/pcm</span></code> bytes directly. The HTTP response
+headers are derived from the first audio chunk and subsequent chunks must keep
+the same sample rate. TTS chunk-timing knobs such as
+<code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> are forwarded as request params only when the
+client provides them, including an explicit <code class="docutils literal notranslate"><span class="pre">0</span></code>, so model schedulers can consume
+them without changing Stage, Coordinator, or Relay. When the field is omitted,
+the speech route leaves it unset and each model applies its own streaming
+default.</p>
+</section>
+</section>
+<section id="h-common-errors">
+<h2 data-eq="123">Common errors</h2>
+<ul class="simple">
+<li><p data-eq="124"><code class="docutils literal notranslate"><span class="pre">400</span> <span class="pre">Bad</span> <span class="pre">Request</span></code>: The server rejected the request parameters. Check the response detail.</p></li>
+<li><p data-eq="125"><code class="docutils literal notranslate"><span class="pre">422</span> <span class="pre">Unprocessable</span> <span class="pre">Entity</span></code>: A request field failed schema validation. Check the field named in the response.</p></li>
+<li><p data-eq="126"><code class="docutils literal notranslate"><span class="pre">500</span> <span class="pre">Internal</span> <span class="pre">Server</span> <span class="pre">Error</span></code>: Check the server logs for the runtime error.</p></li>
+<li><p data-eq="127"><code class="docutils literal notranslate"><span class="pre">503</span> <span class="pre">Service</span> <span class="pre">Unavailable</span></code>: The server could not accept the request. Check <code class="docutils literal notranslate"><span class="pre">/health</span></code> and the server logs before retrying.</p></li>
+</ul>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
