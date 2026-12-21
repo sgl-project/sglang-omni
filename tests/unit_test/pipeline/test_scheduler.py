@@ -4612,6 +4612,38 @@ def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(omni_scheduler_module, "broadcast_pyobj", broadcast_pyobj)
 
 
+@pytest.mark.parametrize("tp_size,cut", [(1, True), (1, False), (2, True)])
+def test_scheduler_admits_arrivals_before_selecting_the_batch_after_a_cut(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, cut: bool
+) -> None:
+    install_tp_broadcast(monkeypatch)
+    scheduler = tp_rank_scheduler(0, tp_size, "idle")
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    scheduler.get_next_batch_to_run = Mock(side_effect=StopIteration)
+    scheduler.session_bridge = SimpleNamespace(history_cut_count=0)
+    admitted: list[str] = []
+
+    def admit(payloads: list[StagePayload]) -> None:
+        admitted.extend(payload.request_id for payload in payloads)
+        if len(admitted) == 1:
+            scheduler.session_bridge.history_cut_count += int(cut)
+            scheduler.enqueue(
+                IncomingMessage("second", "new_request", new_stage_payload("second"))
+            )
+        else:
+            pass
+
+    scheduler.process_input_requests = admit
+    scheduler.enqueue(
+        IncomingMessage("first", "new_request", new_stage_payload("first"))
+    )
+    with pytest.raises(StopIteration):
+        scheduler.event_loop_normal()
+    assert admitted == (["first", "second"] if cut and tp_size == 1 else ["first"])
+
+
 @pytest.mark.parametrize("tp_size", [1, 2])
 @pytest.mark.parametrize(
     "timeout_env,placement",

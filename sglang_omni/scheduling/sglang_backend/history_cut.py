@@ -13,6 +13,7 @@ from typing import Protocol
 
 import torch
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
 from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
@@ -60,6 +61,41 @@ class KeyPositionShifter(Protocol):
         pass
 
 
+def attention_kv_cache(kv_cache: LayerKVCache | HybridLinearKVPool) -> LayerKVCache:
+    """Select the dense full-attention layers, leaving per-session recurrent state in place."""
+    if isinstance(kv_cache, HybridLinearKVPool):
+        return kv_cache.full_kv_pool
+    else:
+        return kv_cache
+
+
+def shift_neox_key_positions(
+    keys: torch.Tensor, distances: torch.Tensor, cos_sin_cache: torch.Tensor
+) -> torch.Tensor:
+    """Rotate the Neox prefix backwards in float32 and preserve the rest of each key."""
+    rotary_dimension = cos_sin_cache.shape[1]
+    if not 0 < rotary_dimension <= keys.shape[-1] or rotary_dimension % 2:
+        raise ValueError(
+            f"Neox rotary dimension {rotary_dimension} must be positive, even and "
+            f"at most the key head dimension {keys.shape[-1]}"
+        )
+    else:
+        positions = distances[:1] if distances.stride(0) == 0 else distances
+        cosine, sine = cos_sin_cache[positions].float().unsqueeze(1).chunk(2, -1)
+        first_half, second_half = keys[..., :rotary_dimension].float().chunk(2, -1)
+        rotated = torch.cat(
+            (
+                first_half * cosine + second_half * sine,
+                second_half * cosine - first_half * sine,
+            ),
+            dim=-1,
+        ).to(keys.dtype)
+    if rotary_dimension == keys.shape[-1]:
+        return rotated
+    else:
+        return torch.cat((rotated, keys[..., rotary_dimension:]), dim=-1)
+
+
 @dataclass(frozen=True)
 class DraftSessionKV:
     """A static draft pool sharing the target's token slots and using full Neox RoPE."""
@@ -70,15 +106,7 @@ class DraftSessionKV:
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
-        cosine, sine = self.cos_sin_cache[distances].float().unsqueeze(1).chunk(2, -1)
-        first_half, second_half = keys.float().chunk(2, -1)
-        return torch.cat(
-            (
-                first_half * cosine + second_half * sine,
-                second_half * cosine - first_half * sine,
-            ),
-            dim=-1,
-        ).to(keys.dtype)
+        return shift_neox_key_positions(keys, distances, self.cos_sin_cache)
 
 
 @dataclass(frozen=True)
@@ -158,7 +186,7 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
 
 def cut_retained_kv(
     rows: SessionRows,
-    kv_cache: LayerKVCache,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
     kv: RetainedKV,
     cut: HistoryCut,
     shift_key_positions: KeyPositionShifter,
@@ -178,20 +206,31 @@ def cut_retained_kv(
     ), f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
     kept_length = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]
-    kept_ends = [start for start, _ in cut.ranges[1:]] + [kv.kv_committed_len]
-    kept_positions = torch.cat(
-        [
-            torch.arange(end, kept_end, device=row.device)
-            for (_, end), kept_end in zip(cut.ranges, kept_ends)
-        ]
-    )
-    distances = kept_positions - torch.arange(
-        first_start, kept_length, device=row.device
-    )
-    source_slots = row[kept_positions].to(torch.int64)
+    if len(cut.ranges) == 1:
+        # note (wangzihao): A contiguous cut moves the entire suffix by the same distance.
+        source_slots = row[cut.ranges[0][1] : kv.kv_committed_len].to(torch.int64)
+        distances = torch.full((1,), cut.length, device=row.device).expand_as(
+            source_slots
+        )
+    else:
+        kept_ends = [start for start, _ in cut.ranges[1:]] + [kv.kv_committed_len]
+        kept_positions = torch.cat(
+            [
+                torch.arange(end, kept_end, device=row.device)
+                for (_, end), kept_end in zip(cut.ranges, kept_ends)
+            ]
+        )
+        distances = kept_positions - torch.arange(
+            first_start, kept_length, device=row.device
+        )
+        source_slots = row[kept_positions].to(torch.int64)
     target_slots = row[first_start:kept_length].to(torch.int64)
     move_retained_kv(
-        kv_cache, source_slots, target_slots, distances, shift_key_positions
+        attention_kv_cache(kv_cache),
+        source_slots,
+        target_slots,
+        distances,
+        shift_key_positions,
     )
     if draft_kv is not None:
         move_retained_kv(

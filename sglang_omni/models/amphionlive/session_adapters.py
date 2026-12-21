@@ -3,16 +3,20 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Mapping
 from copy import copy
 
+import torch
 from pydantic import BaseModel
 from transformers import PreTrainedTokenizerBase
 
+from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.amphionlive.config import (
     DEFAULT_IDLE_PAUSE,
     DEFAULT_MODE,
     DEFAULT_PROMPT_LANGUAGE,
+    AmphionLiveWindow,
 )
 from sglang_omni.models.amphionlive.frame_payloads import (
     MAX_SPEECH_GRACE_FRAMES,
@@ -40,6 +44,11 @@ from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import SESSION_CONTROL
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.sglang_backend.history_cut import (
+    HistoryCut,
+    shift_neox_key_positions,
+)
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.json import JsonValue
 
 
@@ -63,6 +72,8 @@ class AmphionLiveThinkerAdapter(
         tokenizer: PreTrainedTokenizerBase,
         context_length: int,
         prefill_coalesce_wait_ms: float,
+        window: AmphionLiveWindow,
+        cos_sin_cache: torch.Tensor | None,
     ) -> None:
         self.model: AmphionLiveBackboneModel = model
         self.heads: DuplexHeads = heads
@@ -70,6 +81,8 @@ class AmphionLiveThinkerAdapter(
         self.layout: SessionPromptLayout = layout
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.context_length: int = context_length
+        self.window: AmphionLiveWindow = window
+        self.cos_sin_cache: torch.Tensor | None = cos_sin_cache
         self.prefill_coalesce_wait_ms: float = max(0.0, float(prefill_coalesce_wait_ms))
         self.scheduler: OmniScheduler[AmphionLiveUnitRequestData] | None = None
         self.fusion_history_frames: int = max(0, spec.fusion_window_frames - 1)
@@ -127,7 +140,15 @@ class AmphionLiveThinkerAdapter(
             pass
         replay_barge_in = read_bool(decode_overrides, "replay_barge_in", True)
 
+        windowed = self.window.sliding_window_mode == "basic"
+        if windowed and len(system_ids) + 2 > self.window.window_high_tokens:
+            raise ContextExhaustedError(
+                f"{ContextExhaustedError.CODE}: system prefix must leave room for two AmphionLive frames"
+            )
+        else:
+            pass
         self.states[session_identity] = AmphionLiveSessionState(
+            frame_starts=[] if windowed else None,
             decode_preset=decode_preset,
             system_ids=system_ids,
             previous_token_id=self.spec.pad_token_id,
@@ -145,6 +166,82 @@ class AmphionLiveThinkerAdapter(
         else:
             pass
         return None
+
+    def plan_history_cut(
+        self,
+        session_identity: SessionIdentity,
+        request_data: SGLangARRequestData,
+        history_length: int,
+        history_capacity: int,
+    ) -> HistoryCut | None:
+        state = self.states[session_identity]
+        starts = state.frame_starts
+        if starts is None:
+            return None
+        else:
+            prompt_end = history_length + len(request_data.req.origin_input_ids)
+        required_drop = max(
+            prompt_end - self.window.window_high_tokens,
+            history_length - history_capacity,
+        )
+        if required_drop > 0 or state.dropped_positions > 0:
+            # note (wangzihao): Replaying shortened ids cannot reconstruct the hybrid recurrent state.
+            assert self.scheduler is not None
+            record = self.scheduler.tree_cache.session_records().get(
+                session_identity.id
+            )
+            if record is None or not record.holds_kv:
+                raise ContextExhaustedError(
+                    f"{ContextExhaustedError.CODE}: AmphionLive window needs retained hybrid KV"
+                )
+            else:
+                pass
+        else:
+            pass
+        if required_drop <= 0:
+            return None
+        elif len(starts) < 2 or starts[-1][0] - starts[0][0] < required_drop:
+            raise ContextExhaustedError(
+                f"{ContextExhaustedError.CODE}: no complete AmphionLive frames available to drop"
+            )
+        else:
+            start = starts[0][0]
+            target = start + max(
+                required_drop, prompt_end - self.window.window_low_tokens
+            )
+            index = min(len(starts) - 1, bisect_left(starts, (target, 0)))
+            offset = state.dropped_positions
+            return HistoryCut(((start - offset, starts[index][0] - offset),))
+
+    def on_history_cut(
+        self, session_identity: SessionIdentity, cut: HistoryCut
+    ) -> None:
+        state = self.states[session_identity]
+        starts = state.frame_starts
+        assert starts is not None
+        [(start, end)] = cut.ranges
+        absolute_end = end + state.dropped_positions
+        count = bisect_left(starts, (absolute_end, 0))
+        assert starts[0][0] == start + state.dropped_positions
+        assert starts[count][0] == absolute_end
+        first_row = starts[0][1] - state.dropped_rows
+        removed_rows = starts[count][1] - starts[0][1]
+        del state.fusion_rows[first_row : first_row + removed_rows]
+        del starts[:count]
+        # note (wangzihao): The snapshot shares both lists. An abort rolls back only the new frame.
+        checkpoint = self.checkpoints[session_identity]
+        checkpoint.fusion_row_count -= removed_rows
+        checkpoint.frame_count -= count
+        for snapshot in (state, checkpoint.saved):
+            snapshot.position_count -= end - start
+            snapshot.dropped_positions += end - start
+            snapshot.dropped_rows += removed_rows
+
+    def shift_key_positions(
+        self, keys: torch.Tensor, distances: torch.Tensor
+    ) -> torch.Tensor:
+        assert self.cos_sin_cache is not None
+        return shift_neox_key_positions(keys, distances, self.cos_sin_cache)
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.checkpoints.pop(session_identity, None)

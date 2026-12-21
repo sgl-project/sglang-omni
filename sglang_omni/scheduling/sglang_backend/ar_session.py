@@ -262,6 +262,11 @@ class ARSessionAdapter:
         """
         return None
 
+    def on_history_cut(
+        self, session_identity: SessionIdentity, cut: HistoryCut
+    ) -> None:
+        """Rebase model-owned frame history after the native session has been shortened."""
+
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
@@ -355,6 +360,7 @@ class ARSessionBridge:
         self.sessions: dict[str, BridgeSession] = {}
         self.units_by_request_id: dict[str, SessionUnit] = {}
         self.cancelling_request_id: str | None = None
+        self.history_cut_count: int = 0
 
     def drain(self) -> None:
         self.bridge_scheduler.synchronize_launched_decode()
@@ -636,6 +642,7 @@ class ARSessionBridge:
             )
         if history_cut is not None:
             self.drop_history(session, native_session, history_cut)
+            self.adapter.on_history_cut(unit.session_identity, history_cut)
             history_length -= history_cut.length
         else:
             pass
@@ -747,6 +754,7 @@ class ARSessionBridge:
             for span in session.embedding_spans
             if not cut.drops(span.start, span.end)
         ]
+        self.history_cut_count += 1
         logger.info(
             "Session %s: dropped %d history tokens in %d ranges, %d kept",
             native_session.session_id,

@@ -23,6 +23,7 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLive9BPipelineConfig,
     AmphionLive17BPipelineConfig,
     AmphionLivePipelineConfig,
+    AmphionLiveWindow,
 )
 from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_DURATION_MS,
@@ -105,15 +106,29 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
         clipped_pcm = load_pcm16_16khz_input(None) + bytes(FRAME_BYTES // 2)
         total_frames = (len(clipped_pcm) + FRAME_BYTES - 1) // FRAME_BYTES
     assert total_frames > 0
-    expected_unit_ids = [f"unit_{index}" for index in range(total_frames)]
 
     spec = AmphionLiveSpec.from_model_dir(model_dir_env)
+    if spec.is_hybrid_backbone and speech:
+        # note (wangzihao): With idle pause disabled, silence fills the window before the question arrives.
+        window = AmphionLiveWindow(
+            sliding_window_mode="basic", window_high_tokens=128, window_low_tokens=64
+        )
+        silent_frames = window.window_high_tokens
+        clipped_pcm = bytes(silent_frames * FRAME_BYTES) + clipped_pcm
+        total_frames += silent_frames
+    else:
+        window = AmphionLiveWindow()
+        silent_frames = 0
+    expected_unit_ids = [f"unit_{index}" for index in range(total_frames)]
+    question_units = set(expected_unit_ids[silent_frames:])
+
     pipeline_config: AmphionLivePipelineConfig
     if spec.is_hybrid_backbone:
         pipeline_config = AmphionLive9BPipelineConfig(
             model_path=model_dir_env,
             max_sessions=2,
             idle_pause=False,
+            window=window,
         )
     elif spec.hidden_size >= MIN_4B_HIDDEN_SIZE:
         pipeline_config = AmphionLive4BPipelineConfig(
@@ -178,7 +193,13 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
                 if event_type == "response.output_audio.delta":
                     audio_delta = event["delta"]
                     assert isinstance(audio_delta, str), event
-                    realtime_audio.extend(base64.b64decode(audio_delta))
+                    if (
+                        not silent_frames
+                        or event["sglang"]["unit_id"] in question_units
+                    ):
+                        realtime_audio.extend(base64.b64decode(audio_delta))
+                    else:
+                        pass
                 elif event_type == "response.output_audio_transcript.delta":
                     transcript_delta = event["delta"]
                     assert isinstance(transcript_delta, str), event
@@ -295,7 +316,7 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
             assert completed_unit_ids == expected_unit_ids
             if speech:
                 assert "".join(realtime_text_parts).strip()
-                assert len(realtime_audio) > 0
+                assert any(realtime_audio) if silent_frames else len(realtime_audio) > 0
             else:
                 pass
         finally:

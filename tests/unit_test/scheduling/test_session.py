@@ -67,6 +67,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     BridgeSession,
     SessionUnit,
 )
+from sglang_omni.scheduling.sglang_backend.history_cut import shift_neox_key_positions
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
@@ -1137,6 +1138,13 @@ def test_session_kv_snapshot_reports_the_window_cursor_of_a_sliding_window_sessi
     assert snapshot["session_logical_length"] == 20
     assert snapshot["session_swa_evicted_length"] == 12
     assert snapshot["session_window_kv_positions"] == 8
+
+
+def test_history_cut_rotates_only_the_rotary_prefix_of_each_key() -> None:
+    keys = torch.tensor([[[1.0, 2.0, 3.0, 4.0]]])
+    cos_sin_cache = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    shifted = shift_neox_key_positions(keys, torch.tensor([1]), cos_sin_cache)
+    assert torch.equal(shifted, torch.tensor([[[2.0, -1.0, 3.0, 4.0]]]))
 
 
 def test_drafts_run_only_while_no_unit_runs_and_any_input_stops_them() -> None:
