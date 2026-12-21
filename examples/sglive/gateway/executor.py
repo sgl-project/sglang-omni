@@ -1216,6 +1216,12 @@ class Executor:
                         }
                     )
                 outcome = "\n".join(results)
+        await self.emit(
+            {
+                "type": "error",
+                "message": f"Reached the limit of {MAX_STEPS} steps before finishing.",
+            }
+        )
         return None
 
 

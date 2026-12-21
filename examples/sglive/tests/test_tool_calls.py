@@ -4,6 +4,7 @@ import io
 import json
 import os
 import unittest
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -416,3 +417,33 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "finished")
         page.keyboard.type.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
+
+    async def test_step_cap_ends_the_task(self) -> None:
+        """A task that used up its steps ended without an event, so the client and the status bar kept showing its last step; it is not done either."""
+        emit = AsyncMock()
+        agent = Executor(
+            "https://example.org/v1", "test", Tabs([AsyncMock()]), emit, AsyncMock()
+        )
+        agent.may_act.set()
+        colors = iter(range(0, 256, 256 // executor.MAX_STEPS))
+
+        async def screenshot() -> bytes:
+            image = io.BytesIO()
+            Image.new("RGB", (8, 8), (next(colors), 0, 0)).save(image, "JPEG")
+            return image.getvalue()
+
+        async def ask_model(
+            client: httpx.AsyncClient,
+            task: str,
+            history: list[str],
+            outcome: str,
+            shot: bytes,
+        ) -> AsyncIterator[tuple[dict[str, str], str]]:
+            yield {"action": "key", "key": "ArrowDown"}, "key ArrowDown"
+
+        with (
+            patch.object(agent, "screenshot", screenshot),
+            patch.object(agent, "ask_model", ask_model),
+        ):
+            await agent.run("scroll the list")
+        self.assertEqual(emit.await_args.args[0]["type"], "error")
