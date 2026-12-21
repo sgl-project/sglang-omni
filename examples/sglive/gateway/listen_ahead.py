@@ -20,6 +20,7 @@ from gateway.executor import (
     RISKY,
     STYLE,
     Executor,
+    ScreenSample,
     executor_headers,
     looks_same,
 )
@@ -326,7 +327,8 @@ class ListenAhead:
 
     async def recheck(self, executor: Executor, draft: Draft) -> str:
         """Read-only: the screen looks as it did when drafted, and the live page still allows the draft."""
-        if not looks_same(await executor.screenshot(), draft.shot):
+        shot = await executor.screenshot()
+        if not looks_same(ScreenSample(shot), ScreenSample(draft.shot)):
             return "screen changed"
         return await self.live_check(executor, dict(draft.action), draft)
 
