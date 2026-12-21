@@ -1091,13 +1091,16 @@ class Executor:
                             and action["action"] == "ignore"
                         ):
                             return IGNORED
+                        # Note (EddieTzy): a bare done can confirm the previous answer only until the model tries another action.
+                        if action["action"] not in ("done", "wait"):
+                            guessed = ""
                         if action["action"] == "done" and results:
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
                             history.append(
                                 "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
                             )
-                            guessed = action.get("answer") or guessed
+                            guessed = action.get("answer") or ""
                             break
                         if action["action"] == "done" and not action.get("answer"):
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
