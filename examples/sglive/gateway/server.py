@@ -387,9 +387,11 @@ class Gateway:
             await self.broadcast(
                 {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
             )
-            await self.report_delegate_output(
-                call_id, f"Task failed: {type(exc).__name__}: {exc}"
-            )
+            failure = f"Task failed: {type(exc).__name__}: {exc}"
+            if self.delegate_call_id == call_id:
+                await self.report_delegate_output(call_id, failure)
+            elif not task_started:
+                await self.send_delegate_output(call_id, failure)
         finally:
             if self.delegate_call_id == call_id:
                 self.delegate_call_id = None
@@ -421,13 +423,10 @@ class Gateway:
         self, utterance: str | bytes, since: float | None, final: asyncio.Event
     ) -> None:
         try:
-            text = (
-                await self.transcribe(utterance)
-                if isinstance(utterance, bytes)
-                else utterance
-            )
+            from_text = isinstance(utterance, str)
+            text = utterance if from_text else await self.transcribe(utterance)
             if text and self.pending is asyncio.current_task():
-                await self.route_utterance(text, since, final)
+                await self.route_utterance(text, since, final, from_text=from_text)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -440,7 +439,12 @@ class Gateway:
                 self.release()
 
     async def route_utterance(
-        self, text: str, since: float | None, final: asyncio.Event
+        self,
+        text: str,
+        since: float | None,
+        final: asyncio.Event,
+        *,
+        from_text: bool = False,
     ) -> None:
         await self.broadcast(
             {"type": "user_text", "text": text, "partial": not final.is_set()}
@@ -459,7 +463,7 @@ class Gateway:
             if approved or NO_WORDS.search(text):
                 return
         if not await self.dictate(text, since, final):
-            if self.front_delegate_ready and self.front is not None:
+            if not from_text and self.front_delegate_ready and self.front is not None:
                 return
             started = time.perf_counter()
             route = await route_request(

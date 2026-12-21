@@ -313,3 +313,48 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.gateway.front)
         self.assertFalse(self.gateway.front_delegate_ready)
         self.assertIsNone(self.gateway.delegate_call_id)
+
+    async def test_typed_text_still_routes_when_front_delegate_is_ready(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        ran_prompts: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            ran_prompts.append(prompt)
+            return None
+
+        with (
+            patch.object(
+                server,
+                "route_request",
+                AsyncMock(return_value={"action": "look"}),
+            ) as mock_route,
+            patch.object(server.Executor, "run", fake_run),
+        ):
+            self.gateway.start_text("Open settings page", 0.0)
+            await self.gateway.pending
+
+        mock_route.assert_awaited_once()
+        self.assertEqual(len(ran_prompts), 1)
+        self.assertIn("Open settings page", ran_prompts[0])
+
+    async def test_begin_task_exception_still_reports_delegate_output(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+
+        with patch.object(
+            self.gateway,
+            "begin_task",
+            AsyncMock(side_effect=RuntimeError("browser crashed")),
+        ):
+            self.gateway.start_delegated_task("call-boom", "Open docs", 0.0)
+            await self.gateway.pending
+
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(outputs[0]["call_id"], "call-boom")
+        self.assertIn("browser crashed", outputs[0]["output"])
