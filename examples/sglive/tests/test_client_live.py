@@ -56,11 +56,12 @@ const bubbles = () => $("captions").children.map((d) => [d.className, d.body ? d
 const out = {};
 
 (async () => {
-  receive({ type: "session", desktop: false, front: true, asr_model: "asr", executor_model: "llm", vision_model: "llm", front_voice: "me_16k.wav", browsers: ["chromium", "cdp"], browser: { engine: "chromium", state: "connected" } });
+  receive({ type: "session", desktop: false, front: true, asr_model: "asr", executor_model: "llm", vision_model: "llm", voices: ["", "nezha"], voice: "", voice_state: "pending", browsers: ["chromium", "cdp"], browser: { engine: "chromium", state: "connected" } });
   out.engines = $("engine").children.map((o) => o.value);
   out.browserState = $("browserstate").textContent;
   out.front = $("frontstate").textContent;
   out.models = $("models").textContent;
+  out.voices = [$("voice").children.map((o) => [o.value, o.textContent]), $("voicestate").textContent, $("sample").disabled];
 
   receive({ type: "speech_started" });
   receive({ type: "user_text", text: "open the", partial: true, live: true, utterance: 1 });
@@ -92,6 +93,18 @@ const out = {};
   receive({ type: "user_text", text: "typed two", partial: false, utterance: null, after_speech_ms: 1 });
   receive({ type: "ignored", text: "thanks" });
   out.secondTurn = bubbles().filter(([cls]) => cls.includes("you"));
+  receive({ type: "voice", voice: "nezha", voices: ["", "nezha"], state: "applying" });
+  out.applying = [$("voice").value, $("voicestate").textContent, $("sample").disabled];
+  receive({ type: "voice", voice: "", voices: ["", "nezha"], state: "failed", refused: "nezha", message: "invalid PCM WAV reference" });
+  out.refused = [$("voice").value, $("voicestate").textContent, bubbles().pop()[1]];
+  receive({ type: "browser", state: "disconnected", reason: "the browser closed" });
+  out.noBrowser = [$("browserstate").textContent, $("disconnect").disabled, $("go").disabled, $("stage").style.display, $("empty").textContent, bubbles().pop()[1]];
+  receive({ type: "no_browser", text: "open the pricing page" });
+  out.notActed = bubbles().pop()[1];
+  receive({ type: "no_browser", text: "what time is it" });
+  out.notedOnce = bubbles().filter(([cls]) => cls === "note").filter(([, text]) => text.startsWith("No browser")).length;
+  receive({ type: "browser", engine: "chromium", state: "connected" });
+  out.reattached = [$("browserstate").textContent, $("disconnect").disabled, $("go").disabled];
 
   permission = "NotAllowedError";
   await $("mic").onclick(); tick();
@@ -110,6 +123,7 @@ const out = {};
   $("engine").value = "cdp"; $("attach").value = "http://127.0.0.1:9222"; $("connect").onclick();
   $("text").value = "Summarize this page"; $("textform").onsubmit({ preventDefault() {} });
   $("text").value = "   "; $("textform").onsubmit({ preventDefault() {} });
+  $("voice").value = "nezha"; $("voice").onchange(); $("sample").onclick(); $("disconnect").onclick();
   out.sent = sockets[0].sent.filter((m) => m !== "binary").slice(out.micOff.length);
 
   sockets[0].readyState = 3; sockets[0].onclose(); tick();
@@ -142,7 +156,7 @@ def test_session_fills_browser_choices_and_states(page):
     assert page["engines"] == ["chromium", "cdp"]
     assert page["browserState"] == "Connected: chromium"
     assert page["front"] == "Voice replies: connecting"
-    assert page["models"] == "ASR asr · router llm · voice me_16k.wav"
+    assert page["models"] == "ASR asr · router llm"
 
 
 def test_partial_and_final_subtitles_share_one_bubble(page):
@@ -193,7 +207,38 @@ def test_controls_send_browser_and_task_messages(page):
         {"type": "goto", "url": "en.wikipedia.org"},
         {"type": "browser", "engine": "cdp", "address": "http://127.0.0.1:9222"},
         {"type": "text", "text": "Summarize this page"},
+        {"type": "voice", "voice": "nezha"},
+        {"type": "voice_sample", "voice": "nezha"},
+        {"type": "browser_close"},
     ]
+
+
+def test_voice_choice_shows_what_the_front_speaks_in(page):
+    assert page["voices"] == [
+        [["", "Model default"], ["nezha", "nezha"]],
+        "Waiting for the voice server",
+        True,
+    ]
+    assert page["applying"] == ["nezha", "Applying…", False]
+    assert page["refused"] == [
+        "",
+        "Refused",
+        "The voice server refused “nezha”: invalid PCM WAV reference; back to “Model default”.",
+    ]
+
+
+def test_voice_conversation_continues_without_a_browser(page):
+    assert page["noBrowser"] == [
+        "Not connected",
+        True,
+        True,
+        "none",
+        "No browser connected. Voice conversation works without one; connect a browser to give it tasks.",
+        "Browser disconnected: the browser closed. Voice conversation continues.",
+    ]
+    assert page["notActed"].startswith("No browser is connected")
+    assert page["notedOnce"] == 1
+    assert page["reattached"] == ["Connected: chromium", False, False]
 
 
 def test_closed_socket_reconnects(page):

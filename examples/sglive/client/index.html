@@ -28,6 +28,7 @@
   #stage { position: relative; max-width: 100%; max-height: 100%; aspect-ratio: 1280 / 800; height: 100%; }
   #screen, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
   #empty { position: absolute; color: var(--dim); text-align: center; padding: 20px; }
+  #voicebar { flex-wrap: wrap; font-size: 12px; } #voicebar select { max-width: 220px; }
   #pageinfo { display: flex; gap: 10px; align-items: baseline; font-size: 12px; color: var(--dim); min-width: 0; }
   #pagetitle { color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
   #pageurl { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, monospace; }
@@ -70,11 +71,12 @@
     <select id="engine"></select>
     <input id="attach" placeholder="http://127.0.0.1:9222" style="display:none">
     <button id="connect">Connect</button>
+    <button id="disconnect">Disconnect</button>
     <span id="browserstate" class="pill">Not connected</span>
   </div>
   <form class="row" id="gotoform">
     <input id="url" placeholder="Web address to open in the selected browser, for example en.wikipedia.org">
-    <button>Go</button>
+    <button id="go">Go</button>
   </form>
   <div id="tabs"></div>
   <div id="viewport">
@@ -90,6 +92,14 @@
     <div id="statedetail"></div>
     <div id="meter"></div>
     <div id="micstate" class="note" style="align-self:flex-start">Microphone off</div>
+    <div class="row" id="voicebar">
+      <label for="voice">Voice</label>
+      <select id="voice"></select>
+      <button id="sample" title="Play the recording this voice imitates">Play sample</button>
+      <button id="upload" title="Up to 30 s of one speaker; it stays on the gateway and the voice server">Use a recording…</button>
+      <input id="voicefile" type="file" accept="audio/*" hidden>
+      <span id="voicestate" class="pill"></span>
+    </div>
   </div>
   <div id="talk" class="panel">
     <h3>Conversation <button id="clear" style="margin-left:auto;padding:2px 8px;font-size:11px">Clear session</button></h3>
@@ -118,11 +128,11 @@ const ENGINE_LABELS = {
   chromium: "Chromium, isolated (launched by the gateway)",
   firefox: "Firefox, isolated (launched by the gateway)",
   webkit: "WebKit, isolated (launched by the gateway)",
-  cdp: "Running Chrome or Edge (attach by debugging address)",
+  cdp: "A running browser (attach by debugging address)",
 };
 const EXAMPLES = ["Summarize this page", "Find the pricing information", "What can I do on this page?", "Fill in the form: name Ada Lovelace, email ada@example.com, then submit"];
 const METER_BARS = 28;
-let ws, retryMs = 1000, session = {}, browser = {};
+let ws, retryMs = 1000, session = {}, browser = {}, noBrowserNoted = false;
 let marks = [], playCtx = null, playAt = 0, confirmationId;
 let micCtx = null, micStream = null, micNode = null, micError = "", levels = [], lastChunkAt = 0;
 let inSpeech = false, userBubble = null, userUtterance = null, frontBubble = null, frontTextAt = 0;
@@ -169,11 +179,49 @@ function showMetrics(summary) {
   $("metrics").innerHTML = Object.entries(summary || {}).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
 }
 
+function voiceName(id) { return id ? id : "Model default"; }
+function showVoices(e) {
+  if (session.desktop === undefined || !session.front) { $("voicebar").style.display = "none"; return; }
+  $("voicebar").style.display = "";
+  $("voice").innerHTML = "";
+  for (const id of e.voices || [""]) { const o = document.createElement("option"); o.value = id; o.textContent = voiceName(id); $("voice").appendChild(o); }
+  $("voice").value = e.voice || "";
+  $("sample").disabled = !e.voice;
+  const labels = { ready: ["In use", "ok"], applying: ["Applying…", "busy"], failed: ["Refused", "bad"], pending: ["Waiting for the voice server", "warn"] };
+  const [text, kind] = labels[e.state || e.voice_state] || labels.pending;
+  pill("voicestate", text, kind);
+}
+
+// Any recording the browser can decode becomes what the voice server accepts: 16 kHz mono 16-bit WAV, at most 30 s.
+async function wavBase64(file) {
+  const context = new AudioContext();
+  const decoded = await context.decodeAudioData(await file.arrayBuffer()).finally(() => context.close());
+  const offline = new OfflineAudioContext(1, Math.ceil(Math.min(decoded.duration, 30) * 16000), 16000);
+  const source = offline.createBufferSource(); source.buffer = decoded; source.connect(offline.destination); source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const ascii = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  ascii(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); ascii(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 16000, true);
+  view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); ascii(36, "data"); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((v, i) => view.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, v)) * 32767, true));
+  let binary = ""; const bytes = new Uint8Array(view.buffer);
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(binary);
+}
+
 function showBrowser() {
   const labels = { connected: ["Connected", "ok"], connecting: ["Connecting…", "busy"], disconnected: ["Not connected", "bad"] };
   const [text, kind] = labels[browser.state] || ["Not connected", "bad"];
   pill("browserstate", session.desktop ? "This computer's desktop" : text + (browser.engine && browser.state === "connected" ? `: ${browser.engine === "cdp" ? browser.address : browser.engine}` : ""), session.desktop ? "ok" : kind);
   $("attach").style.display = $("engine").value === "cdp" ? "" : "none";
+  const connected = browser.state === "connected";
+  $("disconnect").disabled = !connected; $("go").disabled = !connected;
+  if (!connected && !session.desktop) {
+    $("stage").style.display = "none"; $("empty").style.display = ""; $("tabs").innerHTML = "";
+    $("empty").textContent = browser.state === "connecting" ? "Connecting to the browser…" : "No browser connected. Voice conversation works without one; connect a browser to give it tasks.";
+    $("pagetitle").textContent = $("pageurl").textContent = $("updated").textContent = ""; lastFrameAt = 0;
+  }
 }
 
 function draw() {
@@ -235,7 +283,7 @@ function onMessage(message) {
   const e = JSON.parse(message.data);
   if (e.type === "frame") {
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
-    $("empty").style.display = "none";
+    $("empty").style.display = "none"; $("stage").style.display = "";
     $("tabs").innerHTML = "";
     (e.tabs || []).forEach((title, i) => {
       const t = document.createElement("span"); t.className = "tab" + (i === e.active ? " active" : ""); t.textContent = title;
@@ -250,15 +298,29 @@ function onMessage(message) {
   if (e.type === "front_audio") { timing("First spoken audio", e.ts); playPcm(e.pcm); return; }
   if (e.type === "session") {
     session = e; browser = e.browser || {};
-    $("models").textContent = `ASR ${e.asr_model} · router ${e.executor_model}` + (e.vision_model !== e.executor_model ? ` · screen ${e.vision_model}` : "") + (e.front_voice ? ` · voice ${e.front_voice}` : "");
+    $("models").textContent = `ASR ${e.asr_model} · router ${e.executor_model}` + (e.vision_model !== e.executor_model ? ` · screen ${e.vision_model}` : "");
     pill("frontstate", e.front_ready ? "Voice replies: ready" : e.front ? "Voice replies: connecting" : "Voice replies: off", e.front_ready ? "ok" : e.front ? "warn" : "");
     $("engine").innerHTML = "";
     for (const engine of e.browsers || []) { const o = document.createElement("option"); o.value = engine; o.textContent = ENGINE_LABELS[engine] || engine; $("engine").appendChild(o); }
     if (browser.engine) $("engine").value = browser.engine;
     $("browserbar").style.display = $("gotoform").style.display = e.desktop ? "none" : "";
-    showBrowser();
+    showBrowser(); showVoices(e);
   }
-  if (e.type === "browser") { browser = e; showBrowser(); if (e.state === "connected") note(`Browser connected: ${e.engine === "cdp" ? e.address : e.engine}`); }
+  if (e.type === "browser") {
+    browser = e; showBrowser();
+    if (e.state === "connected") { noBrowserNoted = false; note(`Browser connected: ${e.engine === "cdp" ? e.address : e.engine}`); }
+    if (e.state === "disconnected") note("Browser disconnected" + (e.reason ? `: ${e.reason}` : "") + ". Voice conversation continues.");
+  }
+  if (e.type === "voice") {
+    showVoices(e);
+    if (e.state === "failed") note(`The voice server refused “${voiceName(e.refused)}”${e.message ? ": " + e.message : ""}; back to “${voiceName(e.voice)}”.`);
+  }
+  if (e.type === "voice_sample") new Audio("data:audio/wav;base64," + e.wav).play();
+  if (e.type === "no_browser") {
+    // Once per disconnect: in a voice-only conversation every sentence would repeat it.
+    if (!noBrowserNoted) note("No browser is connected, so this was not acted on. Connect one to give it a task.");
+    noBrowserNoted = true; setPhase("");
+  }
   if (e.type === "front_ready") pill("frontstate", "Voice replies: ready", "ok");
   if (e.type === "front_response") { frontBubble = null; if (e.state === "created") timing("Reply started", e.ts); }
   if (e.type === "front_text") {
@@ -358,6 +420,16 @@ $("engine").onchange = showBrowser;
 $("connect").onclick = () => {
   const engine = $("engine").value;
   send({ type: "browser", engine, address: engine === "cdp" ? $("attach").value.trim() || "http://127.0.0.1:9222" : $("url").value.trim() || pageUrl || "about:blank" });
+};
+$("disconnect").onclick = () => send({ type: "browser_close" });
+$("voice").onchange = () => send({ type: "voice", voice: $("voice").value });
+$("sample").onclick = () => send({ type: "voice_sample", voice: $("voice").value });
+$("upload").onclick = () => $("voicefile").click();
+$("voicefile").onchange = async () => {
+  const file = $("voicefile").files[0]; $("voicefile").value = "";
+  if (!file) return;
+  try { send({ type: "voice_upload", name: file.name, wav: await wavBase64(file) }); }
+  catch (error) { note(`This browser cannot read “${file.name}” as audio (${error.message}); try a WAV file.`); }
 };
 $("clear").onclick = () => { send({ type: "reset" }); $("captions").innerHTML = ""; $("log").innerHTML = ""; $("timeline").innerHTML = ""; $("task").textContent = "—"; userBubble = frontBubble = turn = null; };
 $("mic").onclick = () => (micCtx ? stopMic() : startMic());

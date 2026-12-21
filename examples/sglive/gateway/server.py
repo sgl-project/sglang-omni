@@ -58,18 +58,13 @@ START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
 FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
-# A PCM16 WAV of the voice the front speaks in (at most 30 s and 1 MiB); unset keeps the model's own voice.
+# The voices the front can speak in are recordings it is conditioned on (reference_audio), not built-in speakers:
+# every PCM16 WAV in FRONT_VOICE_DIR, and FRONT_VOICE, which is also the starting voice. Unset keeps the model's own.
+FRONT_VOICE_DIR = os.environ.get("FRONT_VOICE_DIR", "")
 FRONT_VOICE = os.environ.get("FRONT_VOICE", "")
-FRONT_REFERENCE = (
-    {
-        "reference_audio": {
-            "media_type": "audio/wav",
-            "data": base64.b64encode(Path(FRONT_VOICE).read_bytes()).decode(),
-        }
-    }
-    if FRONT_VOICE
-    else {}
-)
+# The front server's limits for a reference recording.
+MAX_VOICE_BYTES = 1024 * 1024
+MAX_VOICE_S = 30
 MIC_RATE = 16000
 SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 if not DESKTOP:
@@ -145,7 +140,12 @@ class Gateway:
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
         self.front = None
+        self.front_socket = None
         self.front_task = None
+        # "" is the model's own voice; the voice a session opened with is the one to return to when the front refuses another.
+        self.voices = load_voices()
+        self.voice = Path(FRONT_VOICE).stem if FRONT_VOICE else ""
+        self.voice_applied = ""
         self.front_seq = 0
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
@@ -201,12 +201,92 @@ class Gateway:
             "executor_model": EXECUTOR_MODEL,
             "vision_model": VISION_MODEL,
             "asr_model": ASR_MODEL,
-            "front_voice": Path(FRONT_VOICE).name or None,
+            "voice": self.voice,
+            "voices": self.voice_event()["voices"],
+            "voice_state": self.voice_event()["state"],
             "browser": self.browser_state,
             "browsers": [*self.launchable, ATTACH],
         }
 
-    async def open_browser(self, engine: str, address: str) -> None:
+    def voice_event(self, state: str | None = None) -> dict:
+        return {
+            "type": "voice",
+            "voice": self.voice,
+            "voices": ["", *self.voices],
+            "state": state
+            or (
+                "ready"
+                if self.front and self.voice == self.voice_applied
+                else "pending"
+            ),
+        }
+
+    def reference(self) -> dict:
+        wav = self.voices.get(self.voice)
+        return (
+            {
+                "reference_audio": {
+                    "media_type": "audio/wav",
+                    "data": base64.b64encode(wav).decode(),
+                }
+            }
+            if wav
+            else {}
+        )
+
+    async def select_voice(self, voice: str) -> None:
+        if voice and voice not in self.voices:
+            await self.broadcast(
+                {"type": "error", "message": f"voice: there is no voice {voice!r}"}
+            )
+            return
+        if not FRONT_WS:
+            await self.broadcast(
+                {"type": "error", "message": "voice: spoken replies are off (FRONT_WS)"}
+            )
+            return
+        self.voice = voice
+        await self.broadcast(self.voice_event("applying"))
+        # The front reads its voice only when a session opens, so the session is reopened with the new one.
+        if self.front_socket:
+            await self.front_socket.close()
+
+    async def add_voice(self, name: str, wav: bytes) -> None:
+        if problem := voice_problem(wav):
+            await self.broadcast(
+                {"type": "error", "message": f"voice: the recording {problem}"}
+            )
+            return
+        # Kept in memory only, for this gateway's lifetime.
+        voice = f"{Path(name).stem[:40] or 'recording'} (uploaded)"
+        self.voices[voice] = wav
+        await self.select_voice(voice)
+
+    async def close_browser(self, reason: str = "") -> None:
+        if self.task or self.pending:
+            await self.stop("browser")
+        closing, self.browser, self.tabs = self.browser, None, None
+        self.memory.reset()
+        self.browser_state = {
+            "type": "browser",
+            "state": "disconnected",
+            "reason": reason,
+        }
+        await self.broadcast(self.browser_state)
+        if closing:
+            # An attached browser is only let go of; a launched one is closed.
+            await closing.close()
+
+    def watch_browser(self, browser) -> None:
+        def lost(_: object) -> None:
+            if browser is self.browser:
+                asyncio.create_task(self.close_browser("the browser closed"))
+
+        browser.on("disconnected", lost)
+
+    async def open_browser(
+        self, engine: str, address: str, *, startup: bool = False
+    ) -> None:
         """Replaces the operated browser: launches an engine on its start pages, or attaches to a running browser."""
         previous = self.browser_state
         attempt = {"type": "browser", "engine": engine, "address": address}
@@ -240,7 +320,7 @@ class Gateway:
             else:
                 raise ValueError(f"unsupported browser {engine!r}")
         except Exception as exc:
-            if not self.browser:
+            if startup:
                 raise
             await self.broadcast(
                 {"type": "error", "message": f"browser: {type(exc).__name__}: {exc}"}
@@ -248,6 +328,7 @@ class Gateway:
             await self.broadcast(previous)
             return
         closing, self.browser, self.tabs = self.browser, browser, Tabs(pages)
+        self.watch_browser(browser)
         await pages[0].bring_to_front()
         self.memory.reset()
         self.fresh_client = True
@@ -257,6 +338,11 @@ class Gateway:
             await closing.close()
 
     async def navigate(self, url: str) -> None:
+        if self.tabs is None:
+            await self.broadcast(
+                {"type": "error", "message": "goto: no browser is connected"}
+            )
+            return
         try:
             await self.tabs.page.goto(web_url(url))
         except Exception as exc:
@@ -505,6 +591,11 @@ class Gateway:
             pending.set_result(approved)
             if approved or NO_WORDS.search(text):
                 return
+        if self.tabs is None:
+            # Without a browser there is nothing to act on; the front still answers by voice.
+            await final.wait()
+            await self.broadcast({"type": "no_browser", "text": text})
+            return
         if not await self.dictate(text, since, final):
             started = time.perf_counter()
             executor = run = None
@@ -850,6 +941,7 @@ class Gateway:
                 continue
             try:
                 async with websockets.connect(FRONT_WS, max_size=None) as front:
+                    self.front_socket = front
                     await front.send(
                         json.dumps(
                             {
@@ -857,7 +949,7 @@ class Gateway:
                                 "event_id": "gw-cfg",
                                 "session": {
                                     "instructions": FRONT_INSTRUCTIONS,
-                                    "sglang": {"max_slice_nums": 1, **FRONT_REFERENCE},
+                                    "sglang": {"max_slice_nums": 1, **self.reference()},
                                 },
                             }
                         )
@@ -866,8 +958,9 @@ class Gateway:
                         event = json.loads(raw)
                         kind = event.get("type", "")
                         if kind == "session.updated":
-                            self.front = front
+                            self.front, self.voice_applied = front, self.voice
                             await self.broadcast({"type": "front_ready"})
+                            await self.broadcast(self.voice_event("ready"))
                         elif kind in ("response.created", "response.done"):
                             await self.broadcast(
                                 {
@@ -883,6 +976,26 @@ class Gateway:
                             await self.broadcast(
                                 {"type": "front_text", "text": event["delta"]}
                             )
+                        elif (
+                            kind == "error"
+                            and self.front is None
+                            and self.voice != self.voice_applied
+                            and event.get("error", {})
+                            .get("param", "")
+                            .startswith("session.sglang.reference_audio")
+                        ):
+                            # The front refused the reference voice it was opened with: the previous one comes back.
+                            refused, self.voice = self.voice, self.voice_applied
+                            await self.broadcast(
+                                {
+                                    **self.voice_event("failed"),
+                                    "refused": refused,
+                                    "message": event.get("error", {}).get(
+                                        "message", ""
+                                    ),
+                                }
+                            )
+                            await front.close()
                         elif kind == "error" or kind.startswith("session.c"):
                             await self.broadcast(
                                 {"type": "front_event", "event": event}
@@ -892,7 +1005,7 @@ class Gateway:
                     {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
-            self.front = None
+            self.front = self.front_socket = None
             self.front_seq = 0
             self.mic_ms = 0.0
             await asyncio.sleep(1)
@@ -902,7 +1015,7 @@ class Gateway:
         shown = None
         while True:
             await asyncio.sleep(0.2)
-            if not self.clients:
+            if not self.clients or self.tabs is None:
                 continue
             try:
                 shot = await self.tabs.page.screenshot(
@@ -940,6 +1053,37 @@ class Gateway:
                         "sglang": {"t_ms": self.mic_ms},
                     }
                 )
+
+
+def voice_problem(wav: bytes) -> str | None:
+    """Why a recording cannot be a reference voice for the front, or None when it can."""
+    if len(wav) > MAX_VOICE_BYTES:
+        return "is larger than 1 MiB"
+    try:
+        with wave.open(io.BytesIO(wav)) as recording:
+            if (
+                recording.getsampwidth() != 2
+                or not 8000 <= recording.getframerate() <= 48000
+            ):
+                return "is not 16-bit PCM WAV at 8 to 48 kHz"
+            seconds = recording.getnframes() / recording.getframerate()
+    except (wave.Error, EOFError) as exc:
+        return f"is not a WAV file ({exc})"
+    if not 0 < seconds <= MAX_VOICE_S:
+        return f"lasts {seconds:.1f} s; a voice needs more than 0 and at most 30 s"
+    return None
+
+
+def load_voices() -> dict[str, bytes]:
+    voices = {}
+    for path in sorted(Path(FRONT_VOICE_DIR).glob("*.wav")) if FRONT_VOICE_DIR else []:
+        if voice_problem(wav := path.read_bytes()) is None:
+            voices[path.stem] = wav
+    if FRONT_VOICE:
+        if problem := voice_problem(wav := Path(FRONT_VOICE).read_bytes()):
+            raise ValueError(f"FRONT_VOICE {FRONT_VOICE} {problem}")
+        voices[Path(FRONT_VOICE).stem] = wav
+    return voices
 
 
 def after_ms(since: float | None) -> int | None:
@@ -1025,7 +1169,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ]
     # A fresh Chromium with an empty profile: nothing of the user's own browser or desktop is reachable.
     # Note (Jiaxin Deng): CDP_PORT lets a demo recorder attach to this same page to capture it; off by default.
-    await gateway.open_browser("chromium", START_URL)
+    # An empty START_URL starts without a browser; one can be connected from the page.
+    if START_URL:
+        await gateway.open_browser("chromium", START_URL, startup=True)
     # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
     if (
         HEADED
@@ -1115,9 +1261,33 @@ async def client_socket(socket: WebSocket) -> None:
                     await gateway.navigate(event["url"])
                 elif event["type"] == "browser" and not DESKTOP:
                     await gateway.open_browser(event["engine"], event["address"])
+                elif event["type"] == "browser_close" and not DESKTOP:
+                    await gateway.close_browser()
+                elif event["type"] == "voice":
+                    await gateway.select_voice(event["voice"])
+                elif event["type"] == "voice_upload":
+                    await gateway.add_voice(
+                        event["name"], base64.b64decode(event["wav"])
+                    )
+                elif (
+                    event["type"] == "voice_sample" and event["voice"] in gateway.voices
+                ):
+                    # Only to the client that asked: the recording may be someone's own voice.
+                    await socket.send_text(
+                        json.dumps(
+                            {
+                                "type": "voice_sample",
+                                "voice": event["voice"],
+                                "wav": base64.b64encode(
+                                    gateway.voices[event["voice"]]
+                                ).decode(),
+                            }
+                        )
+                    )
                 elif (
                     event["type"] == "tab"
                     and not DESKTOP
+                    and gateway.tabs
                     and 0 <= event["index"] < len(gateway.tabs.pages)
                 ):
                     gateway.tabs.index = event["index"]

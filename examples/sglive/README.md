@@ -47,8 +47,11 @@ Environment:
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window (with the status bar of [Desktop setup](#desktop-setup)), `DUMP_DIR` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode).
-* `FRONT_VOICE`: a PCM16 WAV of the voice the front speaks in, at most 30 s and 1 MiB. It is sent as the session's
-  `reference_audio`, to the front server only. Unset keeps the model's own voice.
+* `FRONT_VOICE_DIR`: a folder of voices for the front, offered in the page's voice selector. Each PCM16 WAV in it (8-48 kHz,
+  more than 0 and at most 30 s, at most 1 MiB) is one voice named after its file; MiniCPM-o 4.5 ships some in its `assets/`
+  folder. `FRONT_VOICE`: the WAV the front starts with. Unset, the front speaks in the model's own voice. A voice is sent as
+  the session's `reference_audio`, to the front server only.
+* `START_URL`: the page the browser opens at startup, the bundled form by default. Set it empty to start without a browser.
 * `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
 * Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
 * Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
@@ -57,16 +60,107 @@ Environment:
 
 The page at `http://127.0.0.1:8900` shows only what the gateway reports.
 
-* **Browser**: the selector lists the Playwright engines installed next to the gateway, plus attaching to a Chrome or Edge that you started with `--remote-debugging-port=9222`. Attaching is limited to an address on 127.0.0.1 and operates that browser's real profile, so use a dedicated one. `Connect` replaces the operated browser, `Go` opens an address in it, and a click on a tab brings that tab to the front. The page title, address and the time since the screen last changed sit under the picture; an unchanged screen is not sent again.
+* **Browser**: the selector lists the Playwright engines installed next to the gateway, plus attaching to a Chromium-based browser that you started with `--remote-debugging-port=9222`. Only Chromium was tested, launched and attached; Firefox and WebKit are listed when installed. Attaching is limited to an address on 127.0.0.1 and operates that browser's real profile, so use a dedicated one. `Connect` replaces the operated browser, `Go` opens an address in it, and a click on a tab brings that tab to the front. `Disconnect` closes a launched browser and only detaches from an attached one. Without a browser the voice conversation goes on, and spoken or typed tasks are not acted on; the page says so once. The page title, address and the time since the screen last changed sit under the picture; an unchanged screen is not sent again.
 * **Listening**: `Start listening` asks for the microphone and `Stop listening` releases it without ending the session; what you said before stopping is still acted on. The meter is the level of the captured audio, and the line under it says whether audio is reaching the gateway. A denied permission or a missing device is reported there.
+* **Voice** (with `FRONT_WS`): the selector lists `Model default` and the voices of `FRONT_VOICE_DIR`, and the pill next to it says whether the front speaks in the chosen one. MiniCPM-o reads its reference voice only when a session opens, so a change reopens the front session, which takes about 2 s and drops what the front heard so far; the session memory of the router and executor stays. `Play sample` plays the chosen voice's recording. `Use a recording…` converts a file the browser can decode into 16 kHz mono WAV, at most its first 30 s, and the gateway keeps it in memory until it restarts, as `<name> (uploaded)`. A voice the front refuses is undone, and the page shows the reason.
 * **Subtitles**: with `LIVE_CAPTION_S=1`, the speech so far is transcribed about once a second while you speak, for display. It is off by default, because it sends the recognizer one more request per second of speech. The transcript that is acted on replaces it in the same bubble. The front's reply text is appended to one bubble per reply as it is spoken.
 * **Timing**: each request lists the seconds from the end of speech to the transcript, the task, the first action, the first spoken audio and the result, from the gateway's own clock.
 * The page reconnects by itself when the gateway restarts. `Clear session` stops the task and empties the session memory.
 
-Client messages over `/ws`: `text`, `stop`, `mic_off`, `confirm`, `goto` (`url`), `browser` (`engine`, `address`), `tab` (`index`), `reset`, and binary 16 kHz PCM. The gateway opens with a `session` event (models, browser choices and state), reports `browser` state changes, and marks each front reply with `front_response`.
+Client messages over `/ws`: `text`, `stop`, `mic_off`, `confirm`, `goto` (`url`), `browser` (`engine`, `address`), `browser_close`, `tab` (`index`), `voice` (`voice`, empty for the model's own), `voice_upload` (`name`, `wav` in base64), `voice_sample` (`voice`), `reset`, and binary 16 kHz PCM. The gateway opens with a `session` event (models, browser choices and state, voices), reports `browser` and `voice` state changes, answers `voice_sample` to the asking client only, sends `no_browser` for a request it could not act on, and marks each front reply with `front_response`.
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with the same `CDP_PORT` as the gateway's, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
+
+## Intel XPU, step by step
+
+Validated on Linux with six 24 GB Intel Arc Pro B60 cards (compute runtime 26.27.39122.11, Level Zero 1.28.0), `torch==2.14.0+xpu` and SGLang 1.0.0 for the models, and Python 3.13 with Playwright 1.55 for the gateway. Qwen3.8-27B runs TP4 on cards 0-3, the MiniCPM-o thinker on card 4, and its other stages and Qwen3-ASR on card 5. The [XPU recipe](../../docs/other_platforms/installation_xpu.md#sglive-voice-computer-use-six-xpus) explains each flag.
+
+1. Choose a folder with about 80 GB free for the environment, models, Hugging Face cache and logs:
+
+   ```bash
+   export W=/data2/anupa/sglive
+   mkdir -p $W/src $W/models $W/hf
+   git clone https://github.com/sgl-project/sglang-omni.git $W/src/sglang-omni
+   ```
+
+2. Create the model environment at `$W/venv` as the [XPU installation guide](../../docs/other_platforms/installation_xpu.md) describes: sglang-omni with `scripts/xpu/install_xpu.sh`, then SGLang v1.0.0 from source. Do not source oneAPI. Then check that it sees the cards:
+
+   ```bash
+   $W/venv/bin/python -c "import torch; print(torch.__version__, torch.xpu.device_count())"   # 2.14.0+xpu, and 6 or more
+   ```
+
+3. Download the models into `$W`; the launch script then runs offline from there:
+
+   ```bash
+   export HF_HOME=$W/hf
+   hf download Qwen/Qwen3.8-27B
+   hf download Qwen/Qwen3-ASR-1.7B
+   hf download openbmb/MiniCPM-o-4_5 --local-dir $W/models/MiniCPM-o-4_5
+   cat $W/hf/hub/models--Qwen--Qwen3.8-27B/refs/main $W/hf/hub/models--Qwen--Qwen3-ASR-1.7B/refs/main
+   head -1 $W/models/MiniCPM-o-4_5/.cache/huggingface/download/config.json.metadata
+   ```
+
+   The validated revisions are `37561816e66b5b9153b1b64c10968c18c1e6f4a0` (52 GB), `7278e1e70fe206f11671096ffdd38061171dd6e5` (4.4 GB) and `eb4141de24550a3a1a4082f718be58f46b761728` (19 GB).
+
+4. Start the model services in a terminal of their own. The script stays in the foreground and writes `llm.log`, `asr.log` and `minicpmo.log`, with a `.pid` file each, to `$W/logs`. `LLM_BASE_GPU`, `FRONT_GPU` and `SHARED_GPU` move the services to other cards.
+
+   ```bash
+   SGLIVE_DEVICE=xpu WORK_DIR=$W bash $W/src/sglang-omni/examples/sglive/scripts/serve_models.sh
+   ```
+
+   With a warm kernel cache all three answered after about 2 minutes. Check them from another terminal; if an HTTP proxy is set, set `NO_PROXY=127.0.0.1,localhost` first.
+
+   ```bash
+   curl -fsS http://127.0.0.1:28903/v1/models; curl -fsS http://127.0.0.1:28902/v1/models
+   curl -fsS http://127.0.0.1:28900/v1/realtime/capabilities          # "native_full_duplex":true
+   grep -h "set xpu device to" $W/logs/asr.log $W/logs/minicpmo.log   # every stage on an XPU card
+   ```
+
+5. Start the gateway in a second terminal. It runs on the CPU:
+
+   ```bash
+   cd $W/src/sglang-omni/examples/sglive
+   pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic
+   playwright install chromium
+   FRONT_WS=ws://127.0.0.1:28900/v1/realtime FRONT_VOICE_DIR=$W/models/MiniCPM-o-4_5/assets \
+     python -m uvicorn gateway.server:app --host 127.0.0.1 --port 8900
+   ```
+
+   Add `FRONT_VOICE=/path/to/voice.wav` to start in a voice of your own. The front serves one session, so run one gateway per front.
+
+6. Open `http://127.0.0.1:8900` and allow the microphone; browsers allow it on `127.0.0.1` without HTTPS. From another machine, forward the port first (`ssh -N -L 8900:127.0.0.1:8900 <xpu-host>`). The pills read `Connected: chromium`, `Voice replies: ready` and `In use`.
+
+7. Voice: choose one in the selector. The pill reads `Applying…`, then `In use`. `Use a recording…` takes a recording of one speaker. If the browser cannot decode the file, convert it first, for example `ffmpeg -i me.m4a -ac 1 -ar 16000 me.wav`. The recording goes only to the gateway and the front server.
+
+8. Browser: `Connect` with `Chromium` launches a fresh Chromium. To operate a browser that is already running, start a Chromium-based one with `--remote-debugging-port=9222` and a dedicated profile, choose `A running browser` and connect to `http://127.0.0.1:9222`. `Disconnect` lets the browser go.
+
+9. Try it end to end:
+   1. Ask "What is the capital of France?". The subtitles show your words, and the front answers aloud in the chosen voice.
+   2. Say "Fill in the form: name Ada Lovelace, email ada@example.com, choose the Agents track", then "submit it". The actions appear on the screenshot, and the gateway asks before submitting: say "confirm" or "cancel".
+   3. Choose another voice and ask again.
+   4. Press `Disconnect` and ask a question: the front still answers, and the page notes that no browser is connected. `Connect` again and give it a task.
+
+10. Unit tests run on the CPU, from this folder, with `pytest` installed; the page tests also need `node` and skip without it:
+
+    ```bash
+    python -m pytest tests -q
+    ```
+
+11. Stop the gateway with Ctrl+C, then the script, the services and their stage workers, which share one process group:
+
+    ```bash
+    kill -TERM -- -$(ps -o pgid= -p $(cat $W/logs/llm.pid) | tr -d ' ')
+    ```
+
+Troubleshooting:
+
+* `serve_models.sh: card N is not among the M visible XPU cards`: set `LLM_BASE_GPU`, `FRONT_GPU` and `SHARED_GPU` to cards that exist.
+* `Process speech died during startup (exit code -11)`: the front's speech stage is on card 0. Keep `SHARED_GPU` off it.
+* A service stops at startup for lack of memory: another process holds memory on its card.
+* The gateway reports `front: ConnectionRefusedError` every second: the front is not up yet, or the `ssh` tunnel lacks port 28900.
+* The voice pill reads `Refused`: the front rejected the recording. The note under the subtitles gives its reason, and the previous voice stays.
+* `curl` to `127.0.0.1` returns an HTML 403: the request went through the proxy. Set `NO_PROXY=127.0.0.1,localhost`.
 
 ## Desktop setup
 

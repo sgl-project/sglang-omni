@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
+import tempfile
 import unittest
+import wave
 from array import array
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -15,10 +20,24 @@ LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = array("h", [0] * 2048).tobytes()
 
 
+def recording(seconds: float, rate: int = 16000, width: int = 2) -> bytes:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(bytes(int(seconds * rate) * width))
+    return out.getvalue()
+
+
 class FakeFront:
     def __init__(self, events: list[dict]) -> None:
         self.events = events
         self.send = AsyncMock()
+        self.closed = asyncio.Event()
+
+    async def close(self) -> None:
+        self.closed.set()
 
     async def __aenter__(self) -> FakeFront:
         return self
@@ -29,7 +48,7 @@ class FakeFront:
     async def __aiter__(self):
         for event in self.events:
             yield json.dumps(event)
-        await asyncio.Event().wait()
+        await self.closed.wait()
 
 
 class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
@@ -50,6 +69,8 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
         self.context = AsyncMock(pages=[self.page])
         self.context.new_page.return_value = self.page
         self.browser = AsyncMock(contexts=[self.context])
+        self.browser.on = Mock()
+        self.old_browser.on = Mock()
         self.browser.new_context.return_value = self.context
         self.engine = AsyncMock()
         self.engine.launch.return_value = self.browser
@@ -142,7 +163,7 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.browser = None
         self.engine.launch.side_effect = RuntimeError("no display")
         with self.assertRaises(RuntimeError):
-            await self.gateway.open_browser("chromium", "about:blank")
+            await self.gateway.open_browser("chromium", "about:blank", startup=True)
 
     async def test_failed_navigation_keeps_the_session(self) -> None:
         self.old_page.goto.side_effect = RuntimeError("net::ERR_NAME_NOT_RESOLVED")
@@ -321,30 +342,171 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.3)
         self.assertEqual(stamps(), [0.0, 4000.0, 0.0])
 
-    async def test_front_session_carries_the_reference_voice(self) -> None:
-        reference = {"reference_audio": {"media_type": "audio/wav", "data": "UklGRg=="}}
-        front = FakeFront([{"type": "session.updated"}])
+    async def front_sessions(self, *fronts: FakeFront) -> None:
         self.gateway.clients.add(Mock())
-        with (
-            patch.object(server.websockets, "connect", return_value=front),
-            patch.object(server, "FRONT_WS", "ws://front"),
-            patch.object(server, "FRONT_REFERENCE", reference),
-            patch.object(server, "FRONT_VOICE", "/voices/me_16k.wav"),
-        ):
-            loop = asyncio.create_task(self.gateway.front_loop())
-            self.addAsyncCleanup(asyncio.gather, loop, return_exceptions=True)
-            self.addCleanup(loop.cancel)
-            for _ in range(50):
-                if self.events("front_ready"):
-                    break
-                await asyncio.sleep(0.02)
-            session = self.gateway.session_event()
-        update = json.loads(front.send.await_args_list[0].args[0])
-        self.assertEqual(update["type"], "session.update")
+        connect = patch.object(server.websockets, "connect", side_effect=fronts)
+        address = patch.object(server, "FRONT_WS", "ws://front")
+        connect.start()
+        address.start()
+        self.addCleanup(connect.stop)
+        self.addCleanup(address.stop)
+        loop = asyncio.create_task(self.gateway.front_loop())
+        self.addAsyncCleanup(asyncio.gather, loop, return_exceptions=True)
+        self.addCleanup(loop.cancel)
+
+    async def until(self, condition) -> None:
+        for _ in range(150):
+            if condition():
+                return
+            await asyncio.sleep(0.02)
+        self.fail("timed out")
+
+    def references(self, front: FakeFront) -> dict:
+        return json.loads(front.send.await_args_list[0].args[0])["session"]["sglang"]
+
+    async def test_front_session_carries_the_chosen_voice(self) -> None:
+        wav = recording(1)
+        self.gateway.voices = {"me_16k": wav}
+        self.gateway.voice = "me_16k"
+        front = FakeFront([{"type": "session.updated"}])
+        await self.front_sessions(front)
+        await self.until(lambda: self.events("front_ready"))
         self.assertEqual(
-            update["session"]["sglang"], {"max_slice_nums": 1, **reference}
+            self.references(front),
+            {
+                "max_slice_nums": 1,
+                "reference_audio": {
+                    "media_type": "audio/wav",
+                    "data": base64.b64encode(wav).decode(),
+                },
+            },
         )
-        self.assertEqual(session["front_voice"], "me_16k.wav")
+        session = self.gateway.session_event()
+        self.assertEqual(session["voice"], "me_16k")
+        self.assertEqual(session["voices"], ["", "me_16k"])
+        self.assertEqual(session["voice_state"], "ready")
+
+    async def test_choosing_a_voice_reopens_the_front_with_it(self) -> None:
+        self.gateway.voices = {"nezha": recording(1)}
+        first = FakeFront([{"type": "session.updated"}])
+        second = FakeFront([{"type": "session.updated"}])
+        await self.front_sessions(first, second)
+        await self.until(lambda: self.events("front_ready"))
+        self.assertEqual(self.references(first), {"max_slice_nums": 1})
+        await self.gateway.select_voice("nezha")
+        self.assertTrue(first.closed.is_set())
+        await self.until(lambda: len(self.events("front_ready")) == 2)
+        self.assertIn("reference_audio", self.references(second))
+        self.assertEqual(
+            [event["state"] for event in self.events("voice")],
+            ["ready", "applying", "ready"],
+        )
+
+    async def test_voice_the_front_refuses_is_undone(self) -> None:
+        self.gateway.voices = {"odd": recording(1)}
+        self.gateway.voice = "odd"
+        refused = FakeFront(
+            [
+                {
+                    "type": "error",
+                    "error": {
+                        "message": "invalid session configuration",
+                        "param": "session.sglang.reference_audio.data",
+                    },
+                }
+            ]
+        )
+        await self.front_sessions(refused, FakeFront([{"type": "session.updated"}]))
+        await self.until(lambda: self.events("front_ready"))
+        failed = self.events("voice")[0]
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual(failed["refused"], "odd")
+        self.assertEqual(failed["message"], "invalid session configuration")
+        self.assertEqual(self.gateway.voice, "")
+
+    async def test_other_front_errors_keep_the_chosen_voice(self) -> None:
+        self.gateway.voices = {"odd": recording(1)}
+        self.gateway.voice = "odd"
+        await self.front_sessions(
+            FakeFront(
+                [{"type": "error", "error": {"message": "session capacity exhausted"}}]
+            )
+        )
+        await self.until(lambda: self.events("front_event"))
+        self.assertEqual(self.gateway.voice, "odd")
+        self.assertEqual(self.events("voice"), [])
+
+    async def test_unknown_voice_is_refused(self) -> None:
+        with patch.object(server, "FRONT_WS", "ws://front"):
+            await self.gateway.select_voice("nobody")
+        self.assertIn("no voice 'nobody'", self.events("error")[0]["message"])
+        self.assertEqual(self.gateway.voice, "")
+
+    async def test_uploaded_recording_becomes_the_voice(self) -> None:
+        with patch.object(server, "FRONT_WS", "ws://front"):
+            await self.gateway.add_voice("C:/Users/me/abt.m4a", recording(2))
+            await self.gateway.add_voice("long.wav", recording(31))
+            await self.gateway.add_voice("eight-bit.wav", recording(1, width=1))
+        self.assertEqual(self.gateway.voice, "abt (uploaded)")
+        self.assertEqual(list(self.gateway.voices), ["abt (uploaded)"])
+        self.assertEqual(
+            [event["message"] for event in self.events("error")],
+            [
+                "voice: the recording lasts 31.0 s; a voice needs more than 0 and at most 30 s",
+                "voice: the recording is not 16-bit PCM WAV at 8 to 48 kHz",
+            ],
+        )
+
+    async def test_voices_come_from_the_voice_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "nezha.wav").write_bytes(recording(1))
+            (Path(folder) / "speech.mp3").write_bytes(b"ID3")
+            (Path(folder) / "broken.wav").write_bytes(b"RIFF")
+            with patch.object(server, "FRONT_VOICE_DIR", folder):
+                self.assertEqual(list(server.load_voices()), ["nezha"])
+            with patch.object(server, "FRONT_VOICE", str(Path(folder) / "broken.wav")):
+                with self.assertRaisesRegex(ValueError, "is not a WAV file"):
+                    server.load_voices()
+
+    async def test_voice_sample_goes_only_to_the_client_that_asked(self) -> None:
+        self.gateway.voices = {"nezha": recording(1)}
+        socket = await self.client({"type": "voice_sample", "voice": "nezha"})
+        sample = json.loads(socket.send_text.await_args_list[-1].args[0])
+        self.assertEqual(sample["type"], "voice_sample")
+        self.assertEqual(base64.b64decode(sample["wav"]), recording(1))
+        self.assertEqual(self.events("voice_sample"), [])
+
+    async def test_disconnected_browser_leaves_voice_conversation(self) -> None:
+        await self.client({"type": "browser_close"})
+        self.old_browser.close.assert_awaited_once()
+        self.assertIsNone(self.gateway.tabs)
+        self.assertEqual(self.events("browser")[-1]["state"], "disconnected")
+        with patch.object(server, "gateway", self.gateway):
+            self.gateway.start_text("open the pricing page", server.time.perf_counter())
+            await asyncio.wait_for(self.gateway.pending, timeout=5)
+        self.assertEqual(self.events("no_browser")[0]["text"], "open the pricing page")
+        self.assertEqual(self.events("task"), [])
+
+    async def test_browser_that_goes_away_is_reported(self) -> None:
+        await self.gateway.open_browser("chromium", "example.com")
+        lost = self.browser.on.call_args.args[1]
+        lost(self.browser)
+        await self.until(lambda: self.gateway.browser is None)
+        self.assertEqual(self.events("browser")[-1]["reason"], "the browser closed")
+
+    async def test_failed_connect_without_a_browser_keeps_the_socket(self) -> None:
+        self.gateway.browser = self.gateway.tabs = None
+        await self.client(
+            {"type": "browser", "engine": "firefox", "address": "about:blank"},
+            {"type": "goto", "url": "example.com"},
+        )
+        self.assertEqual(
+            [event["message"] for event in self.events("error")],
+            [
+                "browser: ValueError: unsupported browser 'firefox'",
+                "goto: no browser is connected",
+            ],
+        )
 
     async def test_screen_steps_use_the_vision_server(self) -> None:
         with patch.object(server, "VISION_URL", "http://127.0.0.1:28913/v1"):
@@ -388,6 +550,7 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
             ],
             [
                 "front_ready",
+                "voice",
                 "front_response",
                 "front_text",
                 "front_audio",

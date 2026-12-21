@@ -1140,6 +1140,8 @@ cd examples/sglive
 FRONT_WS=ws://127.0.0.1:28900/v1/realtime python -m uvicorn gateway.server:app --port 8900
 ```
 
+The [SGLive README](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive#intel-xpu-step-by-step) walks through the whole setup on XPU, including the voice selector.
+
 When the XPU host is remote, add `-L 28900:127.0.0.1:28900` to the cookbook's `ssh` tunnel. The tunnel forwards only 28902 and 28903, so without it the gateway reports `front: ConnectionRefusedError` every second.
 
 Only the default browser mode was validated, on the Linux XPU host, because `DESKTOP=1` needs macOS or Windows.
