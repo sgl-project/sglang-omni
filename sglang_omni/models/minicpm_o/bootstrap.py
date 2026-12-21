@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sglang.srt.environ import envs
 from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.runtime_context import max_speculative_num_draft_tokens
 from sglang.srt.speculative.ragged_verify import (
@@ -70,9 +71,26 @@ def create_talker_scheduler(
     from sglang_omni.utils import cuda_graph_batch_validator
     from sglang_omni.vendor.sglang.server_args import override_server_args
 
-    want_cuda_graph = not bool(resolved_view(server_args).disable_cuda_graph)
+    server_config = resolved_view(server_args)
+    want_cuda_graph = not bool(server_config.disable_cuda_graph)
+    speculative = server_config.speculative_algorithm is not None
+    device_length_graph_requested = (
+        want_cuda_graph
+        and current_platform.is_npu()
+        and not envs.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS.get()
+    )
+    if device_length_graph_requested and (
+        not session_mode or speculative or server_config.tp_size != 1
+    ):
+        # note (GitWJW): FIA graph replay needs the live host sequence lengths.
+        raise ValueError(
+            "MiniCPM-o Talker decode with SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS=0 "
+            "requires session mode, tensor parallel size 1, and speculative decoding disabled. "
+            "Remove the Talker environment override to use host sequence lengths."
+        )
+    else:
+        pass
     prefill_graph_backend = get_prefill_cuda_graph_backend(server_args)
-    speculative = resolved_view(server_args).speculative_algorithm is not None
     if speculative:
         # note (0xtoward): the draft modules import Triton kernels, which only a
         # speculative deployment needs.
@@ -118,6 +136,11 @@ def create_talker_scheduler(
     codec_vocab_size = model.num_audio_tokens
     model_config.vocab_size = codec_vocab_size
     model.sampler = model_worker.model_runner.sampler
+    # note (GitWJW): Some Ascend backends keep the host mirror even when the operator disables it.
+    model.use_device_lengths = (
+        device_length_graph_requested
+        and not model_worker.model_runner.attn_backend.needs_cpu_seq_lens
+    )
     if want_cuda_graph:
         init_sglang_cuda_graphs(model_worker)
         if prefill_graph_backend == CudaGraphBackend.BREAKABLE:

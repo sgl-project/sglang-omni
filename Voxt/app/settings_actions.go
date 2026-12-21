@@ -91,6 +91,7 @@ type settingsShortcutsActions interface {
 
 type settingsTasksActions interface {
 	setTaskKeys(keys string)
+	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskAsk(on bool)
 	setTaskBackup(on bool)

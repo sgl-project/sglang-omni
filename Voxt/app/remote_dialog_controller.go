@@ -41,8 +41,8 @@ type providerDialog struct {
 	served []string // the models the server says it has (listModels); nil: the preset's list
 	// was is the setup the dialog opened with: a click beside the dialog,
 	// or Escape, does not close it while the form differs (unsaved).
-	was        settings.Provider
-	onKeySaved func()
+	was         settings.Provider
+	taskKeyOnly bool
 }
 
 // unsaved says whether the form holds what Save has not kept: a key typed
@@ -236,8 +236,8 @@ func (a *app) saveProviderDialog() {
 	}
 	p := d.setup()
 	key, _ := secrets.Clean(d.key)
-	onKeySaved := d.onKeySaved
-	if onKeySaved != nil {
+	taskKeyOnly := d.taskKeyOnly
+	if taskKeyOnly {
 		if key == "" {
 			d.err, d.errMore = i18n.T("Enter a DeepSeek API key."), ""
 			return
@@ -273,14 +273,16 @@ func (a *app) saveProviderDialog() {
 				delete(a.keySpaced, acct)
 			}
 			delete(a.provTests, acct)
-			// A task shares the key, not the provider setup. Do not register
-			// a new language model for Automatic or rewrite a saved one.
-			if onKeySaved != nil {
+			if key != "" || remove {
+				a.taskKeyChanged(acct)
+			}
+			// Entering only the DeepSeek key must leave Language models unchanged.
+			if taskKeyOnly {
 				a.syncRemote()
 				a.provDlg = providerDialog{}
-				if a.shownPath() == remotePath {
-					onKeySaved()
-				}
+				a.tasks.checkID++
+				a.tasks.noKey = false
+				a.tasksUI.focusDraft = true
 				a.toast(i18n.T("DeepSeek API key saved"))
 				return
 			}
@@ -321,6 +323,7 @@ func (a *app) removeProvider() {
 			a.keyMasks[acct] = ""
 			delete(a.keySpaced, acct)
 			delete(a.provTests, acct)
+			a.taskKeyChanged(acct)
 			a.updateSettings(func(s *settings.Settings) {
 				if kind == local.ASR {
 					providers.RemoveSpeech(s, id)
