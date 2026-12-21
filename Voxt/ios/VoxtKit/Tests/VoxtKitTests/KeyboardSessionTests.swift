@@ -56,6 +56,43 @@ import Testing
         #expect(k.input.typed == ["New session."])
     }
 
+    /// The app relaunched under keyboard A's recording, and keyboard B (in another field) pressed in the new session
+    /// before A read the change. A gives its request up without replacing B's start, and a cancel for A that reaches
+    /// the app anyway does not end B's recording: B types its own answer once.
+    @Test func aStaleKeyboardNeverCancelsAnotherKeyboardsTakeInTheNewSession() async throws {
+        let k = await KeyboardAndHost()
+        k.keyboard.press()
+        let a = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        await eventually { k.channel.state()?.listening == a }
+        k.keyboard.refresh()
+        k.keyboard.release()
+        #expect(k.keyboard.stage == .listening)
+        k.host.end()
+        await k.host.activate()
+        let other = FakeInput()
+        let b = KeyboardModel(channel: k.channel, input: other, openApp: { _ in })
+        k.core.answer = ProcessResult(text: "B.", latencyMillis: 1)
+        b.press()
+        let startB = try #require(k.channel.command())
+        k.keyboard.refresh()  // A reads the new session while B's start waits
+        #expect(!k.keyboard.isRecording && k.channel.command() == startB, "B's start is not replaced")
+        k.host.handleCommand()
+        for _ in 0..<2000 where k.channel.state()?.listening != startB.request { try await Task.sleep(for: .milliseconds(1)) }
+        b.refresh()
+        b.release()
+        #expect(b.stage == .listening)
+        try k.channel.send(DictationCommand(id: startB.id + 1, action: .cancel, request: a))  // a stale cancel for A
+        k.host.handleCommand()
+        #expect(k.session.state == .recording && k.channel.state()?.listening == startB.request)
+        b.refresh()
+        b.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        b.refresh()
+        #expect(other.typed == ["B."] && k.input.typed.isEmpty)
+    }
+
     /// Stale-ready: the app missed its beats (busy, such as loading a model) but is there. The keyboard still offers
     /// the press, the app takes it once it is free, and nothing opens Voxt.
     @Test func aPressOnLateBeatsReachesABusyAppWithoutOpeningVoxt() async throws {

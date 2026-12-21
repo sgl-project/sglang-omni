@@ -767,8 +767,12 @@ public final class KeyboardModel: ObservableObject {
         if let session = state.session, let sent = workingSession, session != sent {
             // The app was relaunched or turned on again: the request went to a session that is gone.
             eventStream?.append("retired", id: state.command, ["request": working ?? NSNull(), "reason": "session"])
-            if stage != nil || awaitingStop != nil || waking != nil {
-                send(.cancel)  // the new session may have taken the start after all: nobody waits for that recording
+            // The new session may have taken the start after all: cancel it only when the request is still ours there (its
+            // command is the last one, or the app listens to it), never over another keyboard's newer command.
+            let last = channel.command()
+            if stage != nil || awaitingStop != nil || waking != nil, let working,
+               last?.request == working || state.command >= last?.id ?? 0 && state.listening == working {
+                send(.cancel)
             } else {
                 retire()
             }

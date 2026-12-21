@@ -418,6 +418,9 @@ public final class DictationHost: ObservableObject {
             } else {
                 session.stop()
             }
+        case .cancel where command.request != nil && work != nil && command.request != work:
+            // A stale keyboard's cancel for an earlier take: the take under way (or its answer) is another request's.
+            eventStream?.append("cancel_stale", id: command.id, ["request": command.request ?? NSNull(), "work": work ?? NSNull()])
         case .cancel:
             eventStream?.append("cancel", id: command.id, ["request": command.request ?? NSNull(), "from": state.phase.rawValue])
             if let feature = command.feature {
