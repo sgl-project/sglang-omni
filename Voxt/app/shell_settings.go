@@ -4,9 +4,9 @@ package main
 // /settings/{section}, and the theme. The dialog is AudioSmith's, with the sections
 // every app of the family has and VoxtNew's own: Audio
 // (settings_audio.go), Overlay style (settings_overlay.go) and the table
-// of Shortcuts (settings_shortcuts.go) and Experimental
-// (settings_experimental.go). The features' own settings live on their
-// pages (Transcribe, Translate, Rewrite…).
+// of Shortcuts (settings_shortcuts.go), Tasks (settings_tasks.go) and
+// Experimental (settings_experimental.go). The other features' own
+// settings live on their pages (Transcribe, Translate, Rewrite…).
 
 import (
 	"strings"
@@ -26,6 +26,7 @@ type settingsForm struct {
 	settingsPrivacyLocalUI
 	settingsAudioLocalUI
 	settingsShortcutsLocalUI
+	settingsTasksLocalUI
 	settingsExperimentalLocalUI
 	ovStyle overlayForm // settings_overlay.go
 
@@ -53,6 +54,8 @@ func settingsSectionIcon(id string) icons.Icon {
 		return icons.VoxtMicrophone
 	case "shortcuts":
 		return icons.Keyboard
+	case "tasks":
+		return tasksIcon
 	case "appearance":
 		return icons.Pallete2
 	case "privacy":
@@ -104,6 +107,9 @@ type settingsDialogLocalUI struct {
 // settingsDialog is Settings (⌘,): a dialog over the page, its sections
 // in a column on the left (AudioSmith 0.3: Typeless-style).
 func settingsDialog(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	if local.Storage != nil && (!state.Open || state.Storage == nil) {
+		local.Storage.clearTransferPassword()
+	}
 	if !state.Open {
 		return
 	}
@@ -191,7 +197,14 @@ func settingsDialog(c *ui.Context, state settingsDialogViewState, actions settin
 					if settingsTextMatches(query, title, sectionEn) {
 						query = ""
 					}
-					ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+					scrollContext := c
+					if state.Storage != nil && state.Storage.Transfer != nil && state.Storage.Transfer.Expanded {
+						query = ""
+						if state.Storage.Transfer.Review {
+							scrollContext = c.Key("st-transfer-review")
+						}
+					}
+					ui.Scroll(scrollContext).Grow(1).MinHeight(0).Children(func() {
 						ui.Column(c).Padding(px(t, sp1), px(t, sp6), px(t, sp6)).Gap(px(t, sp4)).MaxWidth(px(t, settingsContentMaxW)).Children(func() {
 							settingsSearchQuery, settingsSearchHits = query, 0
 							settingsFind.query, settingsFind.n, settingsFind.cur, settingsFind.reveal = fq, 0, f.find.cur, moved
@@ -256,6 +269,8 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			audioSettings(c, *state.Audio, actions, &local.Form.settingsAudioLocalUI)
 		case "shortcuts":
 			shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
+		case "tasks":
+			tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
 		case "appearance":
 			appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
 			// The overlays' style, its own section until wall 181: the two
@@ -290,8 +305,11 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		}
 	})
 	models := &state.Models
-	sectionTitle(c, i18n.T("On this Mac"))
-	caption(c, i18n.T("Free, and your audio stays on this Mac."))
+	sectionTitle(c, i18n.Platform("On this Mac", "On this PC"))
+	caption(c, i18n.Platform("Free, and your audio stays on this Mac.", "Free, and your audio stays on this PC."))
+	if models.NoRuntimeText != "" {
+		caption(c, models.NoRuntimeText)
+	}
 	modelCards(c, models.ASR, actions)
 	if models.Dictation != nil {
 		modelCard(c, *models.Dictation, actions)

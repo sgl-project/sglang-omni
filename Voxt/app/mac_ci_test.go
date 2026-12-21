@@ -14,7 +14,7 @@ func TestMacCIVendorsMyGoOnMacOS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflow := string(data)
+	workflow := strings.ReplaceAll(string(data), "\r\n", "\n") // a CRLF checkout on Windows
 	if !strings.Contains(workflow, "run_voxt_helper: ${{") || !strings.Contains(workflow, "steps.pr.outputs.has_voxt_helper_changes") {
 		t.Error("Mac CI does not connect its Voxt-job output to preflight")
 	}
@@ -40,7 +40,10 @@ func TestMacCIVendorsMyGoOnMacOS(t *testing.T) {
 	job := workflow[start:]
 	for _, want := range []string{
 		"needs: [preflight]",
-		"if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_voxt_helper == 'true'",
+		"needs.preflight.result == 'success'",
+		"needs.preflight.outputs.approved == 'true'",
+		"needs.preflight.outputs.run_mac == 'true'",
+		"needs.preflight.outputs.run_voxt_helper == 'true'",
 		"runs-on: macos-26",
 		"working-directory: Voxt",
 		"go-version-file: Voxt/go.mod",

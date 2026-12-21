@@ -13,7 +13,7 @@ func TestStableBehaviorTestsRunBeforeVersionRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflow := string(b)
+	workflow := strings.ReplaceAll(string(b), "\r\n", "\n")
 	resolveStep := strings.Index(workflow, "      - name: Resolve the version\n")
 	behaviorStep := strings.Index(workflow, "      - name: Stable behavior regression tests\n")
 	if resolveStep < 0 || behaviorStep < 0 {
@@ -32,7 +32,7 @@ func TestStableBehaviorTestsRunBeforeVersionRewrite(t *testing.T) {
 	}
 }
 
-const publishedStableVersion = "2.1.4"
+const publishedStableVersion = "2.2.0"
 
 // TestDownloadLinks: every Voxt 2 download link in the docs downloads the
 // latest published disk image in one click, not a release page or a release

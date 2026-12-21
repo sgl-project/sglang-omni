@@ -1801,7 +1801,7 @@ def test_upstream_abort_translation_emits_only_on_entry_rank() -> None:
 def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     """OmniScheduler overrides upstream run_batch, so it must count forwards
     itself; otherwise forward_ct stays 0 and the SGLANG_TEST_RETRACT_INTERVAL
-    gate (``forward_ct % INTERVAL == 0``) fires every step. One forward per
+    gate (forward_ct % INTERVAL == 0) fires every step. One forward per
     sync run_batch and per async launch; resolve does no forward.
     """
 
@@ -4989,6 +4989,48 @@ def drain_inbox_payloads(scheduler: OmniScheduler) -> list[StagePayload]:
     return payloads
 
 
+def test_backlog_keeps_its_admission_slot_at_the_queue_limit() -> None:
+    """Polling a full queue used to reject a request admitted on the previous pass."""
+    scheduler = staging_scheduler(
+        max_queued_requests=3, pending=("a", "b"), request_build_max_pending=2
+    )
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("c")])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("d")])
+    assert stage_ids(rejected) == ["d"]
+    scheduler.pending_request_builds.pop("a")
+    selected, rejected = scheduler.stage_request_build_payloads([])
+    assert stage_ids(selected) == ["c"]
+    assert not rejected
+
+
+def test_early_build_counts_once_before_and_after_handoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An early build could consume the last slot without closing admission."""
+    scheduler = scheduler_with_early_builds(
+        monkeypatch, lambda payload: built_request(payload.request_id)
+    )
+    scheduler.max_queued_requests = 1
+    try:
+        enqueue_new_request(scheduler, "first")
+        scheduler.early_request_build_futures["first"].result(timeout=5)
+        assert scheduler.waiting_queue_is_full()
+        enqueue_new_request(scheduler, "second")
+        assert list(scheduler.early_request_build_futures) == ["first"]
+        first, second = drain_inbox_payloads(scheduler)
+        selected, rejected = scheduler.stage_request_build_payloads([first, second])
+        assert stage_ids(selected) == ["first"]
+        assert stage_ids(rejected) == ["second"]
+        scheduler.process_input_requests([first])
+        assert [request.rid for request in scheduler.waiting_queue] == ["first"]
+        assert scheduler.queued_admission_count() == 1
+    finally:
+        scheduler.request_build_executor.shutdown()
+
+
 def test_an_early_request_build_starts_on_arrival_and_the_loop_takes_it(
     monkeypatch,
 ) -> None:
@@ -5369,6 +5411,11 @@ def construct_omni_scheduler(
         lambda: parallel_context,
     )
     monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_parallel",
+        lambda: parallel_context,
+    )
+    monkeypatch.setattr(
         "sglang.srt.runtime_context.get_context",
         lambda: runtime_context,
     )
@@ -5488,9 +5535,10 @@ def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
 
 def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:
     """Upstream requeue helpers read max_queued_requests on OmniScheduler."""
-    scheduler, runtime_context = construct_omni_scheduler(
-        monkeypatch, return_runtime_context=True
-    )
+    with get_parallel().override(pp_max_micro_batch_size=8):
+        scheduler, runtime_context = construct_omni_scheduler(
+            monkeypatch, return_runtime_context=True
+        )
 
     assert (
         scheduler._pending_chunked_abort_req is None
@@ -5593,9 +5641,11 @@ def test_request_build_backlog_honors_configured_queue_limit(monkeypatch) -> Non
 
 
 @pytest.mark.parametrize("bind_late", [False, True])
+@pytest.mark.parametrize("blocking_completion", [False, True])
 def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
     monkeypatch,
     bind_late,
+    blocking_completion,
 ) -> None:
     """Initial and late runners receive the same execution bridge contract."""
     monkeypatch.setattr(
@@ -5642,6 +5692,11 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         lambda: bridge_parallel,
     )
     monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_parallel",
+        lambda: bridge_parallel,
+    )
+    monkeypatch.setattr(
         "sglang.srt.runtime_context.get_context",
         lambda: SimpleNamespace(override=override),
     )
@@ -5651,13 +5706,15 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
     class ExecutionBridge:
         def __init__(self, **kwargs):
             self.future_map = kwargs["future_map"]
+            self.blocking_completion = kwargs["blocking_completion"]
 
     monkeypatch.setattr(
         "sglang_omni.model_runner.sglang_execution.SGLangExecutionBridge",
         ExecutionBridge,
     )
     model_runner = SimpleNamespace(
-        bind_execution_bridge=lambda bridge: observed.append(bridge)
+        blocking_completion=blocking_completion,
+        bind_execution_bridge=lambda bridge: observed.append(bridge),
     )
     tp_worker = SimpleNamespace(
         gpu_id=0,
@@ -5745,6 +5802,10 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         scheduler.bind_model_runner(model_runner)
 
     assert observed == [scheduler.execution_bridge]
+    assert (
+        scheduler.execution_bridge.blocking_completion
+        == model_runner.blocking_completion
+    )
     assert scheduler.future_map is future_map
     assert scheduler.execution_bridge.future_map is future_map
     assert scheduler.beam_coordinator.future_map is future_map

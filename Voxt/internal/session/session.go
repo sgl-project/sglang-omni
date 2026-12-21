@@ -161,6 +161,9 @@ type Snapshot struct {
 	// Note: started by the note shortcut (StartRequest.Note); the result
 	// went to Config.Notes, or to the card when saving it failed.
 	Note bool
+	// Task: started by the task shortcut (StartRequest.Task); Result is the
+	// task's text, which the app keeps until the user sends it.
+	Task bool
 	// HoldBinding is the binding whose long press started the session
 	// (its release stops it); "" for none.
 	HoldBinding string
@@ -207,6 +210,7 @@ type Snapshot struct {
 	// Selection is the selected text read when the shortcut fired
 	// (Translate, Rewrite; "" for none), SelectionVia how ("ax", "copy").
 	Selection, SelectionVia string
+	TaskField               string // The helper’s temporary destination for a task answer, even at a caret.
 	// ReadingSelection: the selection is still being read from the app in
 	// front, which may get a ⌘C, so VoxtNew must not come in front yet.
 	ReadingSelection bool
@@ -372,7 +376,7 @@ const (
 	DefaultReadTimeout = 2 * time.Second
 	// DefaultRewriteReadTimeout and rewriteCopyMS: a long selection's
 	// read, and its ⌘C landing on the clipboard (the helper's default
-	// 300 ms), in Rewrite (#3644: long selections failed).
+	// 300 ms), in Rewrite and a task (#3644: long selections failed).
 	DefaultRewriteReadTimeout = 6 * time.Second
 	rewriteCopyMS             = 1500
 	DefaultDeliverTimeout     = 5 * time.Second
@@ -380,6 +384,10 @@ const (
 	DefaultWaitNote           = 400 * time.Millisecond
 	DefaultEndWordPause       = time.Second // Voxt 1.x's silence after the end word
 )
+
+// aside reports whether the result goes elsewhere than where the cursor
+// is: to the notes or the tasks.
+func (q StartRequest) aside() bool { return q.Note || q.Task }
 
 // StartRequest starts a session.
 type StartRequest struct {
@@ -399,6 +407,10 @@ type StartRequest struct {
 	// (Config.Notes), not inserted; like a try, it keeps no history entry
 	// (Voxt 1.x's note sessions).
 	Note bool
+	// Task: a Transcribe session whose result is a task's text
+	// (Snapshot.Result), not inserted. Its history entry stays, so that
+	// text not sent yet survives a quit.
+	Task bool
 	// At is when the shortcut fired (zero: now).
 	At time.Time
 	// Text starts Translate or Rewrite with its input, without recording

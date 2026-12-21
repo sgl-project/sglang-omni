@@ -5,7 +5,7 @@ Reproducer for this PR's bit-identity claim (the S0 gate cited in the
 Verification section), runnable by anyone via pytest; the upcoming #734 and #736
 changes reuse the same check. The frame-decode CUDA graph, replayed twice with
 identical fixed-seed inputs, must produce bit-identical output. Marked
-``accelerator`` and auto-skipped without a CUDA device. Do not modify after
+accelerator and auto-skipped without a CUDA device. Do not modify after
 initial commit.
 """
 from __future__ import annotations

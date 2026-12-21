@@ -34,6 +34,7 @@ var navGroups = []navGroup{
 		{"/translate", "Translate", translateIcon},
 		{"/rewrite", "Rewrite", rewriteIcon},
 		{"/notes", "Notes", notesIcon},
+		{tasksPath, "Tasks", tasksIcon},
 		{"/meetings", "Meetings", meetingIcon},
 		{"/app-enhancement", "App enhancement", appEnhancementIcon},
 	}},
@@ -102,6 +103,9 @@ func (a *app) navBadge(path string) string {
 	if path == "/dictionary" && len(a.suggestions) > 0 {
 		return itoa(len(a.suggestions))
 	}
+	if n := a.tasksAsking(); path == tasksPath && n > 0 {
+		return itoa(n)
+	}
 	return ""
 }
 
@@ -122,6 +126,8 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 		return translator.T("Rewrite")
 	case "/notes":
 		return translator.T("Notes")
+	case tasksPath:
+		return translator.T("Tasks")
 	case "/meetings":
 		return translator.T("Meetings")
 	case "/app-enhancement":
@@ -170,6 +176,7 @@ var (
 	dictionaryIcon     = icons.NotebookBookmark
 	snippetsIcon       = icons.TextSquare
 	notesIcon          = icons.Notes
+	tasksIcon          = icons.Command
 	meetingIcon        = icons.Dialog
 	permissionsIcon    = icons.ShieldKeyhole
 	logsIcon           = icons.ClipboardList

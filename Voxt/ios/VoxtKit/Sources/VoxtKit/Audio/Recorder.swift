@@ -155,8 +155,23 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
         #else
         options.insert(.allowBluetooth)
         #endif
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: options)
-        try AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
+        let session = AVAudioSession.sharedInstance()
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            var hqOptions = options
+            hqOptions.insert(.bluetoothHighQualityRecording)
+            do {
+                try session.setCategory(.playAndRecord, mode: .default, options: hqOptions)
+            } catch {
+                try session.setCategory(.playAndRecord, mode: .default, options: options)
+            }
+        } else {
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
+        }
+        #else
+        try session.setCategory(.playAndRecord, mode: .default, options: options)
+        #endif
+        try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         #endif
     }
 

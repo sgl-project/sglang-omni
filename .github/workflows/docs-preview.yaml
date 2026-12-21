@@ -9,7 +9,7 @@ name: Docs Preview
 #   - one whose author is an owner, member or collaborator of the repository
 #     and that carries `documentation`, which the labeler adds to docs-only
 #     pull requests;
-#   - one that carries an authorized `ci-approved` label, the same label that
+#   - one that carries an authorized `approved-to-run-ci` label, the same label that
 #     authorizes self-hosted CI (see .github/scripts/pr_ci_approval.py); or
 #   - one a maintainer names with the `/preview-docs` slash command, which the
 #     handler turns into a workflow_dispatch after checking the commenter's
@@ -44,7 +44,7 @@ permissions: {}
 
 env:
   DOCS_LABEL: documentation
-  APPROVAL_LABEL: ci-approved
+  APPROVAL_LABEL: approved-to-run-ci
 
 jobs:
   decide:
@@ -71,7 +71,7 @@ jobs:
             const approvalLabel = process.env.APPROVAL_LABEL;
             const trusted = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
             // `deploy-if-approved` and `remove-unless-approved` wait for the
-            // ci-approved check in the next steps; the other values are final.
+            // approved-to-run-ci check in the next steps; the other values are final.
             const candidateFor = (pull) => {
               const labels = pull.labels.map((l) => l.name);
               if (labels.includes(docsLabel) && trusted.has(pull.author_association)) {
@@ -199,7 +199,7 @@ jobs:
             }
             return decide(candidate, pull, runId);
 
-      # The ci-approved label counts only when an authorized approver applied
+      # The approved-to-run-ci label counts only when an authorized approver applied
       # it. The check lives in pr_ci_approval.py, read from the default branch.
       - name: Checkout the default branch
         if: endsWith(steps.resolve.outputs.candidate, '-approved')
@@ -209,7 +209,7 @@ jobs:
           path: repo
           persist-credentials: false
 
-      - name: Verify the ci-approved label
+      - name: Verify the approved-to-run-ci label
         id: approval
         if: endsWith(steps.resolve.outputs.candidate, '-approved')
         env:

@@ -9,6 +9,7 @@ from typing import Protocol, get_args
 
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
+from sglang_omni.proto.avatar import AvatarSetting
 from sglang_omni.proto.session import (
     DEFAULT_IDLE_TIMEOUT_S,
     DEFAULT_SESSION_UPDATE_TIMEOUT_S,
@@ -122,6 +123,8 @@ class Capabilities:
     # The functions the session asks the client to run, which the client may declare as tools.
     function_names: tuple[str, ...] = ()
     supports_reference_audio: bool = False
+    # Note (Junnan Li): The fields of session.sglang.avatar the deployment's nodes render by.
+    avatar_settings: tuple[AvatarSetting, ...] = ()
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
     supports_sampling_updates: bool = False
@@ -133,6 +136,10 @@ class Capabilities:
     # note (Junnan Li): Frame cap per unit, indexed by the session's max_slice_nums minus one.
     image_frames_per_unit: tuple[int, ...] = (1,)
     default_max_slice_nums: int = 1
+    # note (CuzMi): Largest session stack_frames; a unit of N frames reaches the model as its first frame plus one frame stacking the rest.
+    max_stack_frames: int = 1
+    # note (CuzMi): Largest max_slice_nums a session may use with stack_frames above 1.
+    max_stack_slice_nums: int = 1
     native_input_frame_samples: int | None = None
     # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
     plugin_output_ports: tuple[PluginPort, ...] = ()
@@ -162,10 +169,16 @@ class Capabilities:
             raise ValueError(
                 "audio-only native input frames must divide the native unit"
             )
-        elif self.max_image_bytes <= 0 or min(self.image_frames_per_unit) <= 0:
+        elif (
+            self.max_image_bytes <= 0
+            or min(self.image_frames_per_unit) <= 0
+            or self.max_stack_frames <= 0
+        ):
             raise ValueError("positive image byte and frame limits required")
         elif not 1 <= self.default_max_slice_nums <= len(self.image_frames_per_unit):
             raise ValueError("default slice count exceeds the slice limit")
+        elif not 1 <= self.max_stack_slice_nums <= len(self.image_frames_per_unit):
+            raise ValueError("stacking slice count exceeds the slice limit")
         elif self.tail_policy not in get_args(TailPolicy):
             raise ValueError("unsupported tail policy")
         elif (
@@ -234,6 +247,10 @@ class Capabilities:
             granted["voices"] = list(self.voices)
         else:
             pass
+        if self.avatar_settings:
+            granted["avatar_settings"] = list(self.avatar_settings)
+        else:
+            pass
         if self.input_channels != (1,) or self.output_channels != (1,):
             granted["input_audio_channels"] = list(self.input_channels)
             granted["output_audio_channels"] = list(self.output_channels)
@@ -253,6 +270,9 @@ class Capabilities:
                     self.default_max_slice_nums - 1
                 ],
                 max_slice_nums=len(self.image_frames_per_unit),
+                default_max_slice_nums=self.default_max_slice_nums,
+                max_stack_frames=self.max_stack_frames,
+                max_stack_slice_nums=self.max_stack_slice_nums,
             )
         else:
             pass

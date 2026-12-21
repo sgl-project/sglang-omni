@@ -78,9 +78,11 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var aliveUntil: Date
     /// The take the app kept on disk for the last failure or cancel; nil when it was not written.
     public var take: UUID?
+    /// Live streaming partial transcript while recording (optional, backwards-compatible).
+    public var partial: String?
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
-                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil) {
+                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -90,6 +92,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.command = command
         self.aliveUntil = aliveUntil
         self.take = take
+        self.partial = partial
     }
 
     /// Whether the app is there to answer a command at now.

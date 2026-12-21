@@ -64,6 +64,7 @@ public final class DictationHost: ObservableObject {
         state = DictationState(phase: .off, resultID: channel.state()?.resultID ?? 0, command: lastCommand)
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
+        session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
         publish()
     }
 
@@ -145,16 +146,20 @@ public final class DictationHost: ObservableObject {
         microphone.release()
         state.phase = .off
         state.level = 0
+        state.partial = nil
         state.result = ""
         resultPublishedAt = nil
         state.message = "" // a last failure is not why it is off
         publish()
     }
 
-    /// Removes any lingering answer text from state.json (e.g. when clearing history).
+    /// Removes any lingering answer or partial text from state.json (e.g. when clearing history).
     public func clearResult() {
-        guard !state.result.isEmpty || !(channel.state()?.result.isEmpty ?? true) else { return }
+        let disk = channel.state()
+        let hasText = !state.result.isEmpty || state.partial != nil || !(disk?.result.isEmpty ?? true) || disk?.partial != nil
+        guard hasText else { return }
         state.result = ""
+        state.partial = nil
         resultPublishedAt = nil
         publish()
     }
@@ -196,6 +201,7 @@ public final class DictationHost: ObservableObject {
                 // command's id beside the last answer's phase.
                 state.phase = .recording
                 state.take = nil
+                state.partial = nil
                 state.result = ""
                 resultPublishedAt = nil
                 state.message = ""
@@ -230,6 +236,7 @@ public final class DictationHost: ObservableObject {
             pendingStart?.cancel()
             pendingStart = nil
             pendingStopAfterStart = false
+            state.partial = nil
             state.result = ""
             resultPublishedAt = nil
             session.cancel() // back to ready, through sessionChanged
@@ -257,18 +264,21 @@ public final class DictationHost: ObservableObject {
         case .idle:
             state.phase = .ready
             state.take = session.kept
+            state.partial = nil
         case .starting, .recording:
             state.phase = .recording
             state.take = nil
         case .recognizing, .composing:
             state.phase = .processing
             state.take = nil
+            state.partial = nil
             state.result = ""
             resultPublishedAt = nil
             state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
         case .done:
             state.take = nil
+            state.partial = nil
             // The session sets its result before its state.
             state.result = session.result
             state.resultID += 1
@@ -277,12 +287,22 @@ public final class DictationHost: ObservableObject {
             state.phase = .done
         case .failed(let problem):
             state.take = session.kept
+            state.partial = nil
             state.message = describe(problem)
             state.phase = .failed
         }
         if state.phase != .done && state.phase != .failed {
             state.message = ""
         }
+        publish()
+    }
+
+    /// Passes the live streaming partial transcript on while recording.
+    private func partialChanged(_ text: String) {
+        guard active, state.phase == .recording else { return }
+        let next = text.isEmpty ? nil : text
+        guard state.partial != next else { return }
+        state.partial = next
         publish()
     }
 
@@ -340,11 +360,15 @@ public final class DictationHost: ObservableObject {
                     self.end()
                     return
                 }
+                if self.state.phase != .recording && self.state.partial != nil {
+                    self.state.partial = nil
+                }
                 if !self.state.result.isEmpty {
                     let acked = self.channel.acknowledgedResultID() >= self.state.resultID
                     let expired = self.resultPublishedAt.map { $0.duration(to: clock.now) >= resultRetention } ?? true
                     if acked || expired {
                         self.state.result = ""
+                        self.state.partial = nil
                         self.resultPublishedAt = nil
                     }
                 }

@@ -9,6 +9,7 @@ import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -194,6 +195,7 @@ def build_tail(
     device: torch.device = torch.device("cpu"),
     dtype: torch.dtype = torch.float32,
     patch_capacity: int = 8,
+    nfe: int = NFE,
     optimize: bool = False,
     mode: Literal["meanflow", "flow_matching"] = "meanflow",
     null_hidden_row: torch.Tensor | None = None,
@@ -213,7 +215,7 @@ def build_tail(
         latent_proj=model.latent_proj,
         patch_encoder=encoder,
         spec=tail.DotsTtsTailSpec(
-            nfe=NFE,
+            nfe=nfe,
             patch_capacity=patch_capacity,
             num_slots=slots,
             hidden_patch_size=1,
@@ -267,6 +269,118 @@ def reference_meanflow(
         )[:, fm_seq_len:]
         latent = (latent + duration.reshape(1, 1, 1) * velocity).clone()
     return latent
+
+
+@pytest.mark.parametrize(
+    ("mode", "steps", "patches"),
+    [
+        ("meanflow", 4, 3),
+        ("flow_matching", 10, 1),
+        ("flow_matching", 10, 8),
+    ],
+)
+def test_prompt_history_matches_serial_solver_without_touching_neighbors(
+    mode: Literal["meanflow", "flow_matching"], steps: int, patches: int
+) -> None:
+    torch.manual_seed(123)
+    model = TailModel(mode).eval()
+    acoustic = build_tail(model, slots=3, mode=mode, nfe=steps)
+    unit = acoustic.spec.unit_len
+    slot = 1
+    prompt = torch.randn(patches * unit, FM_HIDDEN)
+    modulations = acoustic.build_slot_modulations(torch.randn(1, FM_HIDDEN))
+    branch_ids = acoustic.branch_indices([slot])
+    history = prompt.unsqueeze(0)
+    if mode == "flow_matching":
+        unconditional = prompt.clone()
+        unconditional[::unit] = 0
+        history = torch.stack((prompt, unconditional))
+    else:
+        pass
+    length = prompt.size(0) - unit
+    keys = acoustic.dit_k.clone()
+    values = acoustic.dit_v.clone()
+    if length:
+        rotary = acoustic.dit_rotary(torch.arange(length).float()[None])
+
+        def collect(
+            layer: int, block: torch.nn.Module, hidden: torch.Tensor
+        ) -> torch.Tensor:
+            output, key, value = tail.project_attention(
+                block.attn,
+                hidden,
+                num_heads=acoustic.dit_heads,
+                head_dim=acoustic.dit_head_dim,
+                rotary_cos=rotary.cos(),
+                rotary_sin=rotary.sin(),
+                is_causal=True,
+            )
+            keys[step, layer, branch_ids, :, :length] = key
+            values[step, layer, branch_ids, :, :length] = value
+            return output
+
+        with tail.attention_context(acoustic.device):
+            for step in range(steps):
+                acoustic.dit.run_modulated_blocks(
+                    x=history[:, :length].contiguous(),
+                    all_mods=modulations[step].reshape(len(branch_ids), -1),
+                    attention=collect,
+                )
+    else:
+        pass
+
+    with patch.object(
+        acoustic.dit, "run_modulated_blocks", wraps=acoustic.dit.run_modulated_blocks
+    ) as forward:
+        acoustic.seed_fm_history(slot, fm_rows=prompt, all_mods=modulations)
+
+    assert forward.call_count == int(length > 0)
+    torch.testing.assert_close(acoustic.dit_k, keys)
+    torch.testing.assert_close(acoustic.dit_v, values)
+    torch.testing.assert_close(acoustic.window[branch_ids], history[:, length:])
+
+
+@pytest.mark.parametrize("slot", [-1, 2])
+def test_history_rejects_out_of_pool_slots_before_seeding(slot: int) -> None:
+    torch.manual_seed(14)
+    acoustic = build_tail(TailModel().eval(), slots=2)
+    prompt = torch.randn(acoustic.spec.unit_len, FM_HIDDEN)
+    mods = acoustic.build_slot_modulations(torch.randn(1, FM_HIDDEN))
+
+    with pytest.raises(ValueError, match="outside request pool"):
+        acoustic.seed_fm_history(slot, fm_rows=prompt, all_mods=mods)
+
+    assert not acoustic.all_mods.count_nonzero()
+    assert not acoustic.window.count_nonzero()
+    assert acoustic.fm_sequence_lengths == [0, 0]
+
+
+def test_long_cfg_history_matches_full_batch_across_solver_chunks() -> None:
+    torch.manual_seed(17)
+    steps = 10
+    patches = 138
+    acoustic = build_tail(
+        TailModel("flow_matching").eval(),
+        mode="flow_matching",
+        nfe=steps,
+        slots=2,
+        patch_capacity=patches,
+    )
+    prompt = torch.randn(patches * acoustic.spec.unit_len, FM_HIDDEN)
+    mods = acoustic.build_slot_modulations(torch.randn(1, FM_HIDDEN))
+    reference = copy.deepcopy(acoustic)
+    with patch.object(tail, "HISTORY_TOKEN_BUDGET", prompt.size(0) * 2 * steps):
+        reference.seed_fm_history(1, fm_rows=prompt, all_mods=mods)
+
+    with patch.object(
+        acoustic.dit, "run_modulated_blocks", wraps=acoustic.dit.run_modulated_blocks
+    ) as forward:
+        acoustic.seed_fm_history(1, fm_rows=prompt, all_mods=mods)
+
+    assert [call.kwargs["x"].size(0) for call in forward.call_args_list] == [18, 2]
+    torch.testing.assert_close(acoustic.dit_k, reference.dit_k)
+    torch.testing.assert_close(acoustic.dit_v, reference.dit_v)
+    torch.testing.assert_close(acoustic.window, reference.window)
 
 
 @pytest.mark.parametrize("slots", [1, 2])

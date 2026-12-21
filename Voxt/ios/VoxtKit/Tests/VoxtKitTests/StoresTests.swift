@@ -64,6 +64,28 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("settings.broken.json").path))
     }
 
+    @Test func newInstallsDefaultStructureOnWhileExistingSavedFalseIsPreserved() throws {
+        // Brand-new installs default transcribe.structure to true.
+        #expect(AppSettings().transcribe.structure == true)
+
+        let dir = scratchDirectory()
+        // Saved files that omit `structure` inherit the default true.
+        let omitted = #"{"version":1,"transcribe":{"cleanup":true,"prompt":"keep concise"}}"#
+        try Data(omitted.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let inherited = SettingsStore(directory: dir).load()
+        #expect(inherited.transcribe.structure == true)
+        #expect(inherited.transcribe.prompt == "keep concise")
+
+        // Existing users with an explicit `"structure": false` (v1 or v2) keep it off.
+        for version in [1, 2] {
+            let optOut = #"{"version":\#(version),"transcribe":{"cleanup":true,"structure":false,"prompt":"keep concise"}}"#
+            try Data(optOut.utf8).write(to: dir.appendingPathComponent("settings.json"))
+            let respected = SettingsStore(directory: dir).load()
+            #expect(respected.transcribe.structure == false)
+            #expect(respected.transcribe.prompt == "keep concise")
+        }
+    }
+
     @Test func mainLanguageFollowsTheDevice() {
         var s = AppSettings()
         #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "zh")

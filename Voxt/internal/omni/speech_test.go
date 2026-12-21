@@ -496,6 +496,27 @@ func TestWhisperSpeechOnlyAndPreview(t *testing.T) {
 		}
 	})
 
+	t.Run("batch preview filters retained audio after PCM compaction", func(t *testing.T) {
+		_, a := whisperWithVAD(t, omnitest.Opts{})
+		preview := previewVAD{a: a}
+		defer preview.close()
+		ctx := context.Background()
+		speech := tone(time.Second, 0.3)
+		if filtered, ok := preview.filter(ctx, speech, 0, 0); !ok || len(filtered) == 0 {
+			t.Fatal("no speech in the initial preview")
+		}
+
+		// A piece can compact past the last byte fed to the VAD between preview ticks.
+		audioStart := len(speech) + 2
+		if filtered, ok := preview.filter(ctx, speech, audioStart, audioStart); !ok || len(filtered) == 0 {
+			t.Fatal("no speech in the preview after a compacted gap")
+		}
+		audioStart += len(speech)
+		if filtered, ok := preview.filter(ctx, silence(time.Second), audioStart, audioStart); ok || len(filtered) != 0 {
+			t.Fatal("speech from the completed piece leaked into the silent preview")
+		}
+	})
+
 	t.Run("KeepSilence bypasses Whisper gate but keeps MOSS gate", func(t *testing.T) {
 		f, a := whisperWithVAD(t, omnitest.Opts{Text: "raw"})
 		res, err := a.Transcribe(context.Background(), asr.FileRequest{
