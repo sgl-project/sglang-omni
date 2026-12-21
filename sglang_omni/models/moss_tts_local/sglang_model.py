@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Callable, Iterable, Optional, Tuple
+from typing import Callable, Iterable
 
 import torch
 import torch.nn.functional as F
@@ -47,8 +47,6 @@ logger = logging.getLogger(__name__)
 def as_qwen3_config(
     config: PretrainedConfig | dict[str, object] | None,
 ) -> Qwen3Config | None:
-    from transformers import Qwen3Config
-
     if isinstance(config, Qwen3Config):
         return config
     else:
@@ -75,7 +73,7 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
     def __init__(
         self,
         config: PretrainedConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -278,8 +276,8 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
-        pp_proxy_tensors: Optional[PPProxyTensors] = None,
+        input_embeds: torch.Tensor | None = None,
+        pp_proxy_tensors: PPProxyTensors | None = None,
         input_embeds_are_projected: bool = False,
         omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
@@ -638,7 +636,7 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
                 pass
         return (stop_choice, torch.stack(codes, dim=-1))
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         stacked_params_mapping = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),

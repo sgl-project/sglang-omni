@@ -85,7 +85,7 @@ def export(
         ),
     ],
     output_path: Annotated[
-        str, typer.Option(help="Path to the output JSON file.")
+        str | None, typer.Option(help="Path to the output JSON file.")
     ] = None,
 ) -> None:
     """Export the default pipeline configuration to a YAML file."""
@@ -361,7 +361,7 @@ def explain(
     # The options below survive that only because a default of None makes
     # get_type_hints rewrite them into Optional[str] anyway, which this
     # parameter -- defaulting to an ArgumentInfo -- does not get.
-    path: Optional[str] = typer.Argument(
+    path: Optional[str] = typer.Argument(  # noqa: UP007  # typer 0.9 compatibility
         None,
         help=(
             "Config path, canonical (stages.thinker.factory.max_seq_len) or "
