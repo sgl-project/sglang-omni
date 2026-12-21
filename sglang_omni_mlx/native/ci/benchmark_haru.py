@@ -293,10 +293,13 @@ def run_session(
 def summary(sessions: list[Session]) -> dict:
     warm = [session for session in sessions if session.step_seconds]
     repeats = sessions[:REPEAT_SESSIONS]
-    deterministic = len(repeats) == REPEAT_SESSIONS and (
-        repeats[0].audio_sha256 == repeats[1].audio_sha256
-        and repeats[0].transcript == repeats[1].transcript
-    )
+    if len(repeats) == REPEAT_SESSIONS:
+        deterministic = (
+            repeats[0].audio_sha256 == repeats[1].audio_sha256
+            and repeats[0].transcript == repeats[1].transcript
+        )
+    else:
+        deterministic = None
     return {
         "session_update_s": {
             "cold": sessions[0].update_s,
@@ -344,6 +347,7 @@ def report(sessions: list[Session], startup_s: float, arguments) -> dict:
         for index, session in enumerate(sessions)
         for name, passed in session.checks.items()
     }
+    report_summary = summary(sessions)
     return {
         "device": device(),
         "python": platform.python_version(),
@@ -369,10 +373,11 @@ def report(sessions: list[Session], startup_s: float, arguments) -> dict:
             }
             for session in sessions
         ],
-        "summary": summary(sessions),
+        "summary": report_summary,
         "startup_s": startup_s,
         "checks": checks,
-        "passed": all(checks.values()),
+        "passed": all(checks.values())
+        and report_summary["same_seed_replays_the_same_audio"] is not False,
     }
 
 
