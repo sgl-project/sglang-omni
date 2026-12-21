@@ -722,20 +722,20 @@ public final class KeyboardModel: ObservableObject {
     private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil,
                       deadline: Date? = nil) -> Int? {
         guard let channel else { return nil }
-        let id = nextID(channel)
         let starts = action == .start || action == .retry
         let request = starts ? UUID().uuidString : action == .discard ? nil : attached ?? working
-        let command = DictationCommand(id: id, action: action, feature: feature, take: take, request: request, deadline: deadline)
-        if action == .cancel {
-            guard let written = try? channel.cancel(command, start: started) else { return nil }
-            guard written else {
-                // another keyboard's newer command replaced this press's start before the app read it: nothing to cancel
-                eventStream?.append("cancel_skipped", id: id, ["request": request ?? NSNull()])
-                retire()
-                return nil
-            }
-        } else {
-            guard (try? channel.send(command)) != nil else { return nil }
+        let command = DictationCommand(id: nextID(channel), action: action, feature: feature, take: take, request: request, deadline: deadline)
+        let written: Int?
+        do {
+            written = action == .cancel ? try channel.cancel(command, start: started) : try channel.send(command)
+        } catch {
+            return nil
+        }
+        guard let id = written else {
+            // another keyboard's newer command replaced this press's start before the app read it: nothing to cancel
+            eventStream?.append("cancel_skipped", id: command.id, ["request": request ?? NSNull()])
+            retire()
+            return nil
         }
         // D7/MEAS-01: a cancel or retry names the dictation it ends or starts, so a tool can tell a late or retried answer
         if action == .cancel || action == .retry { eventStream?.append(action == .cancel ? "cancelled" : "retry", id: id, ["for": working ?? NSNull(), "request": request ?? NSNull()]) }

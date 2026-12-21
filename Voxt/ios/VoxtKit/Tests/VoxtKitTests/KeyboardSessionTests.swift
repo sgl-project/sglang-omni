@@ -202,6 +202,22 @@ import Testing
         #expect(k.input.typed == ["X.", " Y."] && fieldA.typed.isEmpty)
     }
 
+    /// Two keyboard processes both read command N and prepare N+1; the app reads the first before the second writes.
+    /// The second still reaches the app: here a rebuilt keyboard's Finish for the take the first one started.
+    @Test func twoKeyboardsThatPreparedTheSameCommandIdAreBothHandled() async throws {
+        let k = await KeyboardAndHost()
+        let other = DictationChannel(directory: k.channel.directory, name: k.channel.name)  // the other process's channel
+        let n = max(k.channel.command()?.id ?? 0, k.channel.state()?.command ?? 0)
+        try k.channel.send(DictationCommand(id: n + 1, action: .start, request: "X"))
+        k.host.handleCommand()
+        try await require { k.channel.state()?.listening == "X" }
+        try other.send(DictationCommand(id: n + 1, action: .stop, feature: .transcribe, request: "X"))
+        #expect(k.channel.command()?.id == n + 2)
+        k.host.handleCommand()
+        await k.session.settled()
+        #expect(k.session.state != .recording && k.channel.state()?.resultFor == "X")
+    }
+
     /// Stale-ready: the app missed its beats (busy, such as loading a model) but is there. The keyboard still offers
     /// the press, the app takes it once it is free, and nothing opens Voxt.
     @Test func aPressOnLateBeatsReachesABusyAppWithoutOpeningVoxt() async throws {

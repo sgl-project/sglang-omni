@@ -227,22 +227,33 @@ public final class DictationChannel: @unchecked Sendable {
 
     func notificationName(_ signal: Signal) -> String { "\(name).dictation.\(signal.rawValue)" }
 
-    public func send(_ command: DictationCommand) throws {
-        try withCommandLock { try write(command, to: commandURL) }
+    /// Writes command and returns the id it went under (see commit).
+    @discardableResult
+    public func send(_ command: DictationCommand) throws -> Int {
+        let id = try withCommandLock { try commit(command) }
         post(.command)
+        return id
     }
 
     /// Writes a cancel for the dictation whose start had id `start`, unless the app never read that start and another
     /// dictation's newer command replaced it: the cancel would destroy that command, and the app never runs the
-    /// replaced start. False when it is not written.
-    public func cancel(_ command: DictationCommand, start: Int) throws -> Bool {
-        let written = try withCommandLock {
-            if let latest = self.command(), latest.request != command.request, (state()?.command ?? 0) < start { return false }
-            try write(command, to: commandURL)
-            return true
+    /// replaced start. Returns the id written, or nil when it is not written.
+    public func cancel(_ command: DictationCommand, start: Int) throws -> Int? {
+        let id = try withCommandLock { () -> Int? in
+            if let latest = self.command(), latest.request != command.request, (state()?.command ?? 0) < start { return nil }
+            return try commit(command)
         }
-        if written { post(.command) }
-        return written
+        if id != nil { post(.command) }
+        return id
+    }
+
+    /// Under the command lock: another keyboard process may have written, and the app read, the id this one prepared,
+    /// and the app drops an id it has seen. The command goes under the next id the file and the app's state leave.
+    private func commit(_ command: DictationCommand) throws -> Int {
+        var command = command
+        command.id = max(command.id, (self.command()?.id ?? 0) + 1, (state()?.command ?? 0) + 1)
+        try write(command, to: commandURL)
+        return command.id
     }
 
     /// Two keyboard processes (one rebuilt, or not yet gone) write the one command file: a cancel's check and its write
