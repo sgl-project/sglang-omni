@@ -215,6 +215,7 @@ import Testing
         keyboard.press()
         s.host.handleCommand()
         await waitUntil { s.session.state == .recording }
+        keyboard.refresh()
         keyboard.choice = .translate
         keyboard.release()
         keyboard.cancel()
@@ -795,6 +796,7 @@ final class FakeInput: TextInput {
         /// A press, a slide to choice, and the finger lifting.
         func record(_ choice: DictationFeature = .transcribe) {
             model.press()
+            if let channel { model.listened(channel) }
             model.choice = choice
             model.release()
         }
@@ -843,6 +845,7 @@ final class FakeInput: TextInput {
         s.model.eventStream = EventStream(url: url)
         s.model.press()
         let start = try #require(s.channel?.command())
+        s.model.listened(s.channel!)
         s.model.release()  // finger up after choosing: recording goes on
         s.model.release()  // the Finish tap
         let stop = try #require(s.channel?.command())
@@ -882,13 +885,15 @@ final class FakeInput: TextInput {
         let s = Setup(state: Self.alive(.ready, command: 4))
         #expect(s.model.status == .ready)
         s.model.press()
-        #expect(s.model.stage == .choosing && s.model.status == .recording(0) && s.model.startedAt != nil)
+        #expect(s.model.stage == nil && s.model.status == .waking && s.model.startedAt != nil)
         #expect(s.channel!.command()?.unnamed == DictationCommand(id: 5, action: .start))
-        s.model.refresh() // the app has not started yet: still shown as recording
-        #expect(s.model.status == .recording(0))
+        s.model.refresh() // the app has not started yet: not shown as recording
+        #expect(s.model.status == .waking)
+        s.model.listened(s.channel!)
+        #expect(s.model.stage == .choosing && s.model.status == .recording(0))
         s.handled(.recording, level: 0.4)
         s.handled(.recording, level: 0.6)
-        #expect(s.model.status == .recording(0.6) && s.model.levels == [0.4, 0.6])
+        #expect(s.model.status == .recording(0.6) && s.model.levels == [0, 0.4, 0.6])
         s.model.press() // a second finger while choosing: nothing
         #expect(s.channel!.command()?.id == 5)
 
@@ -1027,6 +1032,7 @@ final class FakeInput: TextInput {
         s.model.select(.translate)
         #expect(s.model.preferredChoice == .translate && s.model.choice == .translate)
         s.model.press()
+        s.model.listened(s.channel!)
         #expect(s.model.stage == .choosing && s.model.choice == .translate)
         s.model.select(.transcribe) // does not override while finger is choosing
         #expect(s.model.preferredChoice == .transcribe && s.model.choice == .translate)

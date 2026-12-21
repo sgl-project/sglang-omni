@@ -427,9 +427,10 @@ public final class KeyboardModel: ObservableObject {
             if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
             show(.recording(state.level))
         default:
-            // Idle or late beats: the app has to take the microphone again first, so the press has a deadline.
-            let wakes = !state.isAlive(at: now) || state.phase == .idle
-            guard let id = send(.start, deadline: wakes ? now.addingTimeInterval(handshakeTimeout) : nil) else { return }
+            // Every press has a deadline and shows listening only once the app says it records: a ready app can still
+            // stall in its recorder start while it keeps beating.
+            let deadline = now.addingTimeInterval(handshakeTimeout)
+            guard let id = send(.start, deadline: deadline) else { return }
             eventStream?.append("pressed", id: id, ["request": working ?? NSNull(),  // D7: id is the command id, not an answer's
                                                     "from": state.isAlive(at: now) ? state.phase.rawValue : "late"])
             insertion = nil
@@ -444,13 +445,8 @@ public final class KeyboardModel: ObservableObject {
             liveTranscript = ""
             levels = []
             startedAt = Date()
-            if wakes {
-                waking = (now.addingTimeInterval(handshakeTimeout), false)
-                show(.waking)
-            } else {
-                stage = .choosing
-                show(.recording(0))
-            }
+            waking = (deadline, false)
+            show(.waking)
         }
     }
 
@@ -827,8 +823,8 @@ public final class KeyboardModel: ObservableObject {
             eventStream?.append("confirmed", id: started, ["request": working, "ms": Int(now.timeIntervalSince(startedAt ?? now) * 1000),
                                                            "woke": waking != nil])
         }
-        let idle = stage == nil && awaitingStop == nil && waking == nil, unseen = stage != nil && state.command < started
-        guard alive || recoverable(state, at: now) && (idle || unseen || waking != nil) else {
+        let idle = stage == nil && awaitingStop == nil && waking == nil
+        guard alive || recoverable(state, at: now) && (idle || waking != nil) else {
             if waking != nil {  // the app went off (iOS refused the microphone in the background) or away
                 waking = nil
                 eventStream?.append("unanswered", id: started, ["request": working ?? NSNull(), "phase": state.phase.rawValue,
@@ -887,22 +883,9 @@ public final class KeyboardModel: ObservableObject {
                 return
             }
         }
-        if !alive {
-            if unseen, now.timeIntervalSince(startedAt ?? now) >= handshakeTimeout {
-                // The press reached no app: say to open Voxt once. The cancel keeps an app that wakes later from recording.
-                unanswered = true
-                eventStream?.append("unanswered", id: started, ["request": working ?? NSNull()])
-                stage = nil
-                liveTranscript = ""
-                recordingDocumentID = nil
-                send(.cancel, feature: choice)
-                show(.off)
-                return
-            }
-            if idle {
-                show(.ready)  // a press tries the app before opening Voxt
-                return
-            }
+        if !alive && idle {
+            show(.ready)  // a press tries the app before opening Voxt
+            return
         }
         if stage == nil && awaitingStop == nil && state.phase == .recording && state.command >= cancelledBefore {
             // Re-attach seamlessly if the host is actively recording (e.g. after a

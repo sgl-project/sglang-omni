@@ -296,6 +296,7 @@ struct KeyboardAndHost {
         keyboard.press()
         host.handleCommand()
         await waitUntil { session.state == .recording }
+        keyboard.refresh()
         keyboard.release()
         keyboard.finish()
         host.handleCommand()

@@ -82,6 +82,34 @@ import Testing
         #expect(k.input.typed == ["Busy app."] && opened.urls.isEmpty)
     }
 
+    /// A ready app that keeps beating, takes the press and sets its phase to recording, but whose recorder stalls: the
+    /// keyboard shows waking (never recording) until the app listens. Past the deadline it gives the press up and
+    /// recovers, the start the app lets go of afterwards records nothing, and the next press types its own answer.
+    @Test func aPressOnAReadyAppThatDoesNotListenInTimeNeverShowsRecording() async throws {
+        let k = await KeyboardAndHost()
+        k.keyboard.handshakeTimeout = 1
+        k.recorder.holds = true
+        k.keyboard.press()
+        let start = try #require(k.channel.command())
+        #expect(start.deadline != nil && k.keyboard.status == .waking && !k.keyboard.isRecording)
+        k.host.handleCommand()
+        await eventually { k.recorder.isHolding }
+        k.keyboard.refresh()
+        #expect(k.channel.state()?.phase == .recording && k.keyboard.status == .waking && !k.keyboard.isRecording, "\(String(describing: k.channel.state())) \(k.keyboard.status)")
+        try await Task.sleep(for: .milliseconds(1100))
+        k.keyboard.refresh()
+        #expect(!k.keyboard.isRecording && k.channel.command()?.action == .cancel && k.channel.command()?.request == start.request)
+        k.host.handleCommand()
+        k.recorder.finishStart()
+        await eventually { k.recorder.cancelled == 1 }  // the late start let the recorder go
+        k.keyboard.refresh()
+        #expect(k.session.state != .recording && k.channel.state()?.listening == nil)
+        #expect(k.keyboard.status == .ready && !k.keyboard.isRecording, "\(k.keyboard.status)")
+        k.recorder.holds = false
+        await k.dictate("Next.")
+        #expect(k.input.typed == ["Next."])
+    }
+
     /// Process lost: no app takes the press. The keyboard says to open Voxt once (it does not jump there, the field
     /// keeps what the user typed), cancels the press so an app that wakes later does not record it, and the next press
     /// opens Voxt, logged as needs_app.

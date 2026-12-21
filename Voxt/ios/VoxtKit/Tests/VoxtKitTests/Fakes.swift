@@ -1,6 +1,6 @@
 import Foundation
 import VoxtBridge
-import VoxtKeyboard
+@testable import VoxtKeyboard
 @testable import VoxtKit
 
 final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
@@ -282,9 +282,22 @@ extension KeyboardModel {
     /// this keyboard's own request (a real UUID). An answer that names none is of unknown owner and only offered.
     func ask(_ channel: DictationChannel) -> DictationCommand? {
         press()
+        listened(channel)
         release()
         release()
         return channel.command()
+    }
+}
+
+extension KeyboardModel {
+    /// For stubs that play the app: it took the keyboard's last start and records for it (the listening a press waits for).
+    func listened(_ channel: DictationChannel) {
+        guard let start = channel.command(), start.action == .start, var state = channel.state() else { return }
+        state.phase = .recording
+        state.command = start.id
+        state.listening = start.request
+        try? channel.publish(state)
+        refresh()
     }
 }
 

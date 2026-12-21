@@ -184,10 +184,13 @@ import Testing
         let s = ready()
         #expect(s.model.caption == .speak)
         s.model.press()
+        #expect(s.model.caption == .waking)
+        s.model.listened(s.channel!)
         s.model.choice = .translate
         #expect(s.model.caption == .choosing(.translate))
         s.model.cancel()
         #expect(s.model.caption == .speak)
+        s.handled(.ready)
         answer("Word", in: s)
         #expect(s.model.caption == .undo)
     }

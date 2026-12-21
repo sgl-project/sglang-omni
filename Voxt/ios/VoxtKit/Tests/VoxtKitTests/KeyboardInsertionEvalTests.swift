@@ -103,6 +103,7 @@ struct KeyboardInsertionEvalTests {
         let (model, channel, input) = makeModel()
         model.appear()
         model.press()
+        model.listened(channel)
         model.release()
         model.disappear()
 
