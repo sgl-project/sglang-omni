@@ -44,8 +44,10 @@ enum SeqStep: Hashable, CustomStringConvertible {
     /// The keyboard process is rebuilt; ghost keeps the old one (not yet gone) reading.
     case rebuild(ghost: Bool)
     case ghostRefresh
-    /// A second keyboard, in another app's field C.
+    /// A second keyboard, in another app's field C: its steps do something only while that app is in front.
     case otherPress, otherRelease, otherFinish, otherCancel, otherRefresh
+    /// The user switches between the main app and the other app: one keyboard leaves the screen, the other comes on.
+    case switchApp
     /// The app reads the command file (a notification), or a whole heartbeat.
     case hostRead, beat
     /// The main keyboard reads the app's state.
@@ -88,6 +90,7 @@ enum SeqStep: Hashable, CustomStringConvertible {
         case .otherRelease: "otherRelease"
         case .otherCancel: "otherCancel"
         case .otherRefresh: "otherRefresh"
+        case .switchApp: "switchApp"
         case .hostRead: "hostRead"
         case .beat: "beat"
         case .refresh: "refresh"
@@ -229,7 +232,15 @@ final class SequenceWorld {
 
     /// The takes: who pressed, in which field, and what became of them.
     /// field: nil when the press found no field (the proxy detached while focus moves): the field it lands in is the take's.
-    struct Take { var keyboard: String; var field: UUID?; var cancelled = false; var answer: String?; var expired = false }
+    /// cancelled: a cancel the app read, or not yet replaced; asked: any cancel sent for it (the user gave it up).
+    struct Take {
+        var keyboard: String
+        var field: UUID?
+        var cancelled = false
+        var asked = false
+        var answer: String?
+        var expired = false
+    }
     var takes: [String: Take] = [:]
     var order: [String] = []
     var lastCommand = 0
@@ -249,6 +260,7 @@ final class SequenceWorld {
         keyboard = k.keyboard
         other = KeyboardModel(channel: k.channel, input: otherFields, openApp: { _ in })
         other.clock = { [unowned self] in self.now }
+        other.poll = .seconds(3600)
         k.host.clock = { [unowned self] in self.now }
         k.host.uptime = { [unowned self] in self.up }
         keyboard = makeKeyboard()
@@ -275,7 +287,8 @@ final class SequenceWorld {
             // the app dropped an answer nobody read (its retention ran out): by design, unless the keyboard that waits for
             // it was on screen and polling all that time
             let owner = takes[shown.request]?.keyboard
-            if !(live && owner == "main" && mainOnScreen && main.isReadyForInput) { takes[shown.request]?.expired = true }
+            let polling = owner == "main" ? front == "main" && mainOnScreen && main.isReadyForInput : front == "other"
+            if !(live && polling) { takes[shown.request]?.expired = true }
         }
         shownAnswer = state.result.isEmpty ? nil : state.resultFor.map { (state.resultID, $0) }
         guard state.phase == .done, let request = state.resultFor, !state.result.isEmpty, takes[request] != nil else { return }
@@ -286,6 +299,8 @@ final class SequenceWorld {
     /// Time runs live (idle): the app beats every 2 s and the keyboard on screen polls every second.
     var live = false
     var mainOnScreen = true
+    /// The app in front: "main" (fields A and B) or "other" (field C). Only its keyboard is on screen.
+    var front = "main"
 
     func fail(_ text: String) { problems.append("step \(stepIndex): \(text)") }
 
@@ -305,6 +320,7 @@ final class SequenceWorld {
             order.append(request)
         case .cancel:
             takes[request]?.cancelled = true
+            takes[request]?.asked = true
         default: break
         }
     }
@@ -383,6 +399,11 @@ final class SequenceWorld {
     }
 
     func apply(_ step: SeqStep) async {
+        let mainSteps: [SeqStep] = [.press, .release, .finish, .cancel, .cancelProcessing, .openVoxt, .switchField, .rebuild(ghost: false),
+                                    .rebuild(ghost: true), .refresh, .disappear, .appear, .detach, .attach, .translate(true), .translate(false)]
+        if mainSteps.contains(step) && front != "main" || [.otherPress, .otherRelease, .otherFinish, .otherCancel, .otherRefresh].contains(step) && front != "other" {
+            return  // that app is not in front
+        }
         switch step {
         case .press, .release, .finish, .cancel, .cancelProcessing, .openVoxt:
             tap(step, on: keyboard)
@@ -398,7 +419,7 @@ final class SequenceWorld {
             ghost = keep ? keyboard : nil
             keyboard = makeKeyboard()
             noteCommand(by: "main", field: main.current)
-            read(keyboard)
+            if mainOnScreen { show(keyboard, "main") } else { read(keyboard) }
         case .ghostRefresh:
             if let ghost { read(ghost) }
             noteCommand(by: "main", field: main.current)
@@ -408,6 +429,20 @@ final class SequenceWorld {
         case .otherRefresh:
             read(other)
             noteCommand(by: "other", field: fieldC)
+        case .switchApp:
+            if front == "main" {
+                if mainOnScreen { keyboard.disappear() }
+                noteCommand(by: "main", field: main.current)
+                mainOnScreen = false
+                front = "other"
+                show(other, "other")
+            } else {
+                other.disappear()
+                noteCommand(by: "other", field: fieldC)
+                front = "main"
+                mainOnScreen = true
+                show(keyboard, "main")
+            }
         case .hostRead:
             k.host.handleCommand()
         case .beat:
@@ -424,7 +459,8 @@ final class SequenceWorld {
             for t in 1...s {
                 move(ms: 1000)
                 if t % 2 == 0 || t == s { k.host.beatOnce() }
-                if mainOnScreen { read(keyboard); noteCommand(by: "main", field: main.current) }
+                if front == "main" && mainOnScreen { read(keyboard); noteCommand(by: "main", field: main.current) }
+                if front == "other" { read(other); noteCommand(by: "other", field: fieldC) }
                 if t % 30 == 0 { await settle() }
             }
             live = false
@@ -457,13 +493,7 @@ final class SequenceWorld {
             noteCommand(by: "main", field: main.current)
         case .appear:
             mainOnScreen = true
-            let before = keyboard.isRecording
-            keyboard.appear()
-            noteOffers()
-            if !before && keyboard.isRecording && (k.session.state != .recording || k.channel.state()?.listening == nil) {
-                fail("listening shown with no recording on appear (session \(k.session.state))")
-            }
-            noteCommand(by: "main", field: main.current)
+            show(keyboard, "main")
         case .detach:
             main.isReadyForInput = false
         case .attach:
@@ -483,6 +513,17 @@ final class SequenceWorld {
         await settle()
     }
 
+    /// kb comes on screen; listening may only show for a recording the app really runs.
+    func show(_ kb: KeyboardModel, _ name: String) {
+        let before = kb.isRecording
+        kb.appear()
+        noteOffers()
+        if !before && kb.isRecording && (k.session.state != .recording || k.channel.state()?.listening == nil) {
+            fail("listening shown with no recording on appear (session \(k.session.state))")
+        }
+        noteCommand(by: name, field: name == "other" ? fieldC : main.current)
+    }
+
     /// The user and time carry every take to its end: holds let go, the model answers, the app beats, the keyboards
     /// read, a recording is finished, a press runs out its deadline.
     func drain() async {
@@ -492,32 +533,46 @@ final class SequenceWorld {
         core.empty = false
         main.isReadyForInput = true
         for kb in [keyboard, other] { tap(.release, on: kb) }  // every finger lifts
-        for _ in 0..<8 {
+        if front == "main" && !mainOnScreen { await apply(.appear) }
+        // 8 s on the app in front: past a press's 6 s deadline, within an answer's 15 s retention, so the keyboard in the
+        // other app can still type one; then the user goes to the other app and back
+        for count in [4, 8] {
+            let name = front, kb = front == "main" ? keyboard : other
+            await rounds(count, on: kb, field: { [self] in name == "main" ? main.current : fieldC }, name: name)
+            checkSettled(kb, name == "main" ? "keyboard" : "other")
+            await apply(.switchApp)
+        }
+        if front != "main" { await apply(.switchApp) }
+    }
+
+    /// Time runs with the app beating; only kb, on screen, reads, and the user finishes what it shows.
+    private func rounds(_ count: Int, on kb: KeyboardModel, field: () -> UUID, name: String) async {
+        for _ in 0..<count {
             core.openAll()
             k.host.beatOnce()
             await settle()
-            for kb in [keyboard, other] + (ghost.map { [$0] } ?? []) {
-                read(kb)
-                noteCommand(by: kb === other ? "other" : "main", field: kb === other ? fieldC : main.current)
-                if kb.isRecording {
-                    tap(.release, on: kb)
-                    tap(.finish, on: kb)
-                    noteCommand(by: kb === other ? "other" : "main", field: kb === other ? fieldC : main.current)
-                }
+            read(kb)
+            noteCommand(by: name, field: field())
+            if kb.isRecording {
+                tap(.release, on: kb)
+                tap(.finish, on: kb)
+                noteCommand(by: name, field: field())
             }
             move(ms: 2000)
         }
     }
 
-    func checkEnd() {
+    /// After its rounds on screen: the app's take ended and kb shows no take in progress.
+    func checkSettled(_ kb: KeyboardModel, _ name: String) {
         if k.session.isBusy { fail("the app's take never ended (session \(k.session.state))") }
-        for (name, kb) in [("keyboard", keyboard), ("other", other)] {
-            if kb.isRecording { fail("\(name) still shows listening") }
-            switch kb.status {
-            case .waking, .recording, .processing: fail("\(name) stuck in \(kb.status)")
-            default: break
-            }
+        if kb.isRecording { fail("\(name) still shows listening") }
+        switch kb.status {
+        case .waking, .recording, .processing: fail("\(name) stuck in \(kb.status)")
+        default: break
         }
+    }
+
+    func checkEnd() {
         var typed: [String: [UUID]] = [:]
         for insert in main.inserts + otherFields.inserts {
             let word = insert.text.trimmingCharacters(in: .whitespaces)
@@ -536,7 +591,7 @@ final class SequenceWorld {
             if take.cancelled { fail("\(word) typed for a cancelled take") }
         }
         for (_, take) in takes {
-            guard let word = take.answer, !take.cancelled, !take.expired, !cleared, typed[word] == nil, !offered.contains(word) else { continue }
+            guard let word = take.answer, !take.asked, !take.expired, !cleared, typed[word] == nil, !offered.contains(word) else { continue }
             fail("\(word) (\(take.keyboard)'s take) was neither typed nor offered")
         }
     }
@@ -576,7 +631,7 @@ final class SequenceWorld {
             (8, { .press }), (7, { .release }), (4, { .finish }), (3, { .cancel }), (2, { .cancelProcessing }), (1, { .openVoxt }),
             (3, { .switchField }), (1, { .otherFinish }),
             (1, { .rebuild(ghost: false) }), (1, { .rebuild(ghost: true) }), (1, { .ghostRefresh }),
-            (2, { .otherPress }), (2, { .otherRelease }), (1, { .otherCancel }), (2, { .otherRefresh }),
+            (3, { .otherPress }), (2, { .otherRelease }), (1, { .otherCancel }), (2, { .otherRefresh }), (4, { .switchApp }),
             (10, { .hostRead }), (3, { .beat }), (10, { .refresh }), (2, { .holdStart }), (2, { .finishStart }),
             (5, { .answer }), (1, { .staleStop }), (1, { .staleCancel }), (1, { .silence(true) }), (1, { .silence(false) }),
             (1, { .emptyAnswer(true) }), (1, { .emptyAnswer(false) }), (1, { .hostClears }),
@@ -658,8 +713,8 @@ extension InteractionSequenceTests {
     /// and presses again while the app's beats are late: the press's start replaces the unread cancel in the one command
     /// slot. The app, still recording the given-up take, ignored the start, so it recorded for nobody until its limit.
     @Test func aPressWhoseStartReplacedTheCancelOfTheTakeStillRecordingEndsThatTake() async {
-        let problem = await SequenceWorld.run([.press, .hostRead, .otherPress, .release, .otherCancel, .advance(6000), .switchField,
-                                               .refresh, .press], seed: 202_612_214_104)
+        let problem = await SequenceWorld.run([.press, .hostRead, .release, .advance(6000), .switchField, .refresh, .press],
+                                              seed: 202_612_214_104)
         #expect(problem == nil, "\(problem ?? "")")
     }
 }
@@ -673,7 +728,7 @@ extension InteractionSequenceTests {
                               .rebuild(ghost: true), .ghostRefresh, .otherPress, .otherRelease, .otherFinish, .otherCancel, .otherRefresh,
                               .hostRead, .beat, .refresh, .holdStart, .finishStart, .answer, .staleStop, .staleCancel, .silence(true),
                               .silence(false), .emptyAnswer(true), .emptyAnswer(false), .hostClears, .disappear, .appear, .detach, .attach,
-                              .translate(true), .translate(false), .voxtOpened, .relaunch, .interruption, .micLost]
+                              .translate(true), .translate(false), .voxtOpened, .relaunch, .interruption, .micLost, .switchApp]
         let steps = text.split(separator: " ").map { word -> SeqStep in
             if word.hasPrefix("+"), word.hasSuffix("ms") { return .advance(Int(word.dropFirst().dropLast(2))!) }
             if word.hasPrefix("idle") { return .idle(Int(word.dropFirst(4).dropLast())!) }
