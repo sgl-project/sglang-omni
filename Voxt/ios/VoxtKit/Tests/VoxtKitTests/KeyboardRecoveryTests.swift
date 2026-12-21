@@ -63,6 +63,23 @@ struct KeyboardAndHost {
 
 @MainActor
 @Suite struct KeyboardRecoveryTests {
+    /// RC3: a take that ends in failure leaves a take_failed line naming its press and why, so a phone's log shows it.
+    @Test func aFailedTakeIsLogged() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("app-failed-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        k.host.eventStream = EventStream(url: url)
+        k.core.error = LocalEngineError.unavailable("load failed: not enough free storage (300 MB free): x")
+        await k.dictate("unused")
+        #expect(k.channel.state()?.phase == .failed)
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        let failed = lines.filter { $0["e"] as? String == "take_failed" }
+        #expect(failed.count == 1 && failed[0]["request"] as? String == k.channel.command()?.request, "\(lines)")
+        #expect(failed.first?["why"] as? String == "\(SessionProblem.localModels(.noSpace))", "\(failed)")
+    }
+
     /// APP-01 cancel while processing: the answer was published a moment before the app took the Cancel the user
     /// tapped on "processing"; nothing is typed, and the next dictation types its own answer once.
     @Test func anAnswerFinishedJustBeforeACancelIsNotTyped() async {

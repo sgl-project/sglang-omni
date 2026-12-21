@@ -605,6 +605,7 @@ public final class DictationHost: ObservableObject {
             state.message = session.warningProblem.map(describe) ?? ""
             state.phase = .done
         case .failed(let problem):
+            eventStream?.append("take_failed", id: state.command, ["request": work ?? NSNull(), "why": "\(problem)"])
             state.take = session.kept
             state.partial = nil
             state.message = describe(problem)
