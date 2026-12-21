@@ -72,6 +72,10 @@ from scripts.docs_review.replay import (
 )
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
+from scripts.docs_review.sources import (
+    audit_rerun_for_case,
+    recover_run_sources,
+)
 from scripts.docs_review.transport import HttpChatSender
 from scripts.docs_review.visibility import find_visibility_issues
 
@@ -171,6 +175,27 @@ def run_command(argv: list[str] | None) -> int:
     )
     rescore_parser.add_argument("--precision-minimum", type=float, default=0.5)
     rescore_parser.add_argument("--recall-minimum", type=float, default=0.5)
+    sources_parser = subcommands.add_parser(
+        "sources",
+        help="Recover which part of the reviewer produced each finding of a saved run.",
+    )
+    sources_parser.add_argument("--cases", required=True, type=Path)
+    sources_parser.add_argument(
+        "--run", required=True, type=Path, help="Output directory of a replay run."
+    )
+    sources_parser.add_argument("--output", required=True, type=Path)
+    sources_parser.add_argument(
+        "--verify-audit",
+        action="store_true",
+        help="Re-run this checkout's audit offline on each case and compare it with "
+        "the report; needs --repository.",
+    )
+    sources_parser.add_argument("--repository", type=Path)
+    sources_parser.add_argument(
+        "--model-file",
+        type=Path,
+        help="The run's model settings, to also check the review input hash.",
+    )
     visibility_parser = subcommands.add_parser("check-visibility")
     visibility_parser.add_argument("--cases", required=True, type=Path)
     visibility_parser.add_argument("--repository", required=True, type=Path)
@@ -257,6 +282,8 @@ def run_command(argv: list[str] | None) -> int:
         return 0
     elif parsed.command == "rescore":
         return run_rescore_command(parsed)
+    elif parsed.command == "sources":
+        return run_sources_command(parsed)
     elif parsed.command == "check-visibility":
         issues = find_visibility_issues(
             load_cases(parsed.cases), parsed.repository, parsed.target_branch
@@ -619,6 +646,37 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
     assert isinstance(undecided, list)
     print(f"{len(undecided)} findings need a person, in undecided.json")
     print(parsed.output_directory / "replay.md")
+    return 0
+
+
+def run_sources_command(parsed: argparse.Namespace) -> int:
+    if parsed.verify_audit and parsed.repository is None:
+        raise ValueError("--verify-audit needs --repository")
+    else:
+        pass
+    cases = {case.sample_id: case for case in load_cases(parsed.cases)}
+    settings = read_model(parsed.model_file)
+    records = recover_run_sources(
+        parsed.run,
+        list(cases),
+        (
+            (
+                lambda sample_id: audit_rerun_for_case(
+                    cases[sample_id], parsed.repository, settings
+                )
+            )
+            if parsed.verify_audit
+            else None
+        ),
+    )
+    parsed.output.parent.mkdir(parents=True, exist_ok=True)
+    parsed.output.write_text(records.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    reruns: dict[str, int] = {}
+    for case in records.cases:
+        reruns[case.audit_rerun] = reruns.get(case.audit_rerun, 0) + 1
+    print(f"{len(records.cases)} reports; findings by source {records.counts()}")
+    print(f"audit re-run: {reruns}")
+    print(parsed.output)
     return 0
 
 
