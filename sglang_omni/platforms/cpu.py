@@ -11,7 +11,7 @@ from sglang.srt.arg_groups.model_override_base import (
 )
 from sglang.srt.platforms.cpu import CpuDeviceMixin
 
-from sglang_omni.platforms import cpu_numa, cpu_numa_worker
+from sglang_omni.platforms import cpu_numa, cpu_numa_topology, cpu_numa_worker
 from sglang_omni.platforms.interface import (
     BackendPolicyModelConfig,
     BackendPolicyServerArgs,
@@ -75,7 +75,7 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
             stage_nodes={
                 cpu_numa.logical_stage_name(
                     stage_spec.stage_name
-                ): cpu_numa.parse_node_list(
+                ): cpu_numa_topology.parse_node_list(
                     cpu_numa.STAGE_NODES_ENV,
                     stage_spec.stage_name,
                     stage_spec.env_defaults[cpu_numa.STAGE_NODES_ENV],
@@ -111,7 +111,7 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
             self.get_process_placement_env(spec.process_name, spec.stage_specs, env=env)
 
     def get_process_thread_budget(self) -> int | None:
-        return cpu_numa.node_core_count()
+        return cpu_numa_topology.node_core_count()
 
     def get_process_reserved_threads(self, process_name: str) -> int | None:
         if self.numa_plan is None:
@@ -120,7 +120,7 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
             return self.numa_plan.reserved_threads(process_name)
 
     def get_process_cpu_mask(self, env: Mapping[str, str]) -> set[int] | None:
-        return cpu_numa.bound_cpus(env)
+        return cpu_numa_topology.bound_cpus(env)
 
     def get_process_placement_env(
         self,

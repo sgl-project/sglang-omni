@@ -10,7 +10,7 @@ from types import ModuleType
 import torch
 from sglang.srt.utils import get_cpu_ids_by_node
 
-from sglang_omni.platforms import cpu_numa
+from sglang_omni.platforms import cpu_numa_topology
 from sglang_omni.utils.cpu import LAUNCHER_CPUS_ENV, parse_cpu_list
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ WIDEN_HOOK_MARKER = "omni_widen_hooked"
 
 def apply_bound_affinity() -> None:
     """Move the worker onto its bound CPUs before anything creates threads, for workers that never start SGLang's own pinning."""
-    cpus = cpu_numa.bound_cpus(os.environ)
+    cpus = cpu_numa_topology.bound_cpus(os.environ)
     # Pop even without a bind so the variable never leaks to child processes.
     launcher_cpus = os.environ.pop(LAUNCHER_CPUS_ENV, "")
     if cpus is None:
@@ -36,7 +36,7 @@ def apply_bound_affinity() -> None:
         else:
             pass
         sglang_node_count = len(get_cpu_ids_by_node())
-        omni_node_count = len(cpu_numa.numa_nodes())
+        omni_node_count = len(cpu_numa_topology.numa_nodes())
     except (RuntimeError, OSError) as exc:
         logger.warning(f"Could not cache the NUMA topology ({exc}).")
         if launcher_cpus:
@@ -68,7 +68,7 @@ def apply_bound_affinity() -> None:
 
 def spans_one_node(cpus: set[int]) -> bool:
     """Whether the CPUs sit on a single NUMA node; False when the topology cannot be read."""
-    nodes = cpu_numa.nodes_of_cpus(cpus)
+    nodes = cpu_numa_topology.nodes_of_cpus(cpus)
     return nodes is not None and len(nodes) <= 1
 
 

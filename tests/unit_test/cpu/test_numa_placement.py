@@ -26,7 +26,12 @@ from sglang_omni.config.schema import EngineStageConfig, StageConfig
 from sglang_omni.model_runner import sglang_model_runner as runner
 from sglang_omni.pipeline import mp_runner, stage_workers
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
-from sglang_omni.platforms import cpu_numa, cpu_numa_memory, cpu_numa_worker
+from sglang_omni.platforms import (
+    cpu_numa,
+    cpu_numa_memory,
+    cpu_numa_topology,
+    cpu_numa_worker,
+)
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.utils import cpu as cpu_utils
 
@@ -38,14 +43,16 @@ _MAP = cpu_numa.NUMA_MAP_ENV
 def nodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A fixed four-node topology, so tests do not depend on the host."""
     topology = ["0-9", "10-19", "20-29", "30-39"]
-    monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: dict(enumerate(topology)))
     monkeypatch.setattr(
-        cpu_numa,
+        cpu_numa_topology, "numa_nodes", lambda: dict(enumerate(topology))
+    )
+    monkeypatch.setattr(
+        cpu_numa_topology,
         "read_lscpu",
         lambda: [
             (cpu, cpu, 0, node)
             for node, ids in enumerate(topology)
-            for cpu in cpu_numa.parse_cpu_list(ids)
+            for cpu in cpu_utils.parse_cpu_list(ids)
         ],
     )
     return topology
@@ -211,12 +218,12 @@ def test_agreeing_entries_in_one_process_are_fine(nodes) -> None:
 @pytest.mark.parametrize("raw", ["thinker", "thinker=x", "thinker=-1", "=0"])
 def test_a_malformed_map_is_rejected_with_its_own_text(raw: str) -> None:
     with pytest.raises(ValueError, match=_MAP):
-        cpu_numa.parse_numa_map(raw)
+        cpu_numa_topology.parse_numa_map(raw)
 
 
 @pytest.mark.parametrize("raw", [None, "  "])
 def test_an_empty_map_is_not_an_error(raw) -> None:
-    assert cpu_numa.parse_numa_map(raw) == {}
+    assert cpu_numa_topology.parse_numa_map(raw) == {}
 
 
 # --- deferrals ----------------------------------------------------------
@@ -243,7 +250,7 @@ def test_an_unreadable_topology_degrades_to_the_previous_behaviour(
     """Failing to read sysfs must not break startup — it leaves SGLang on the
     node-0 default that predates this hook.
     """
-    monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: {})
+    monkeypatch.setattr(cpu_numa_topology, "numa_nodes", lambda: {})
 
     assert CPUOmniPlatform().get_process_placement_env("p", [_stage("s")], env={}) == {}
 
@@ -326,12 +333,12 @@ def test_accelerators_are_unaffected() -> None:
 
 
 def test_bound_cpus_reads_the_first_rank_range() -> None:
-    assert cpu_numa.bound_cpus({_BIND: "0-9"}) == set(range(10))
-    assert len(cpu_numa.bound_cpus({_BIND: "0-3,8|16-31"})) == 5
+    assert cpu_numa_topology.bound_cpus({_BIND: "0-9"}) == set(range(10))
+    assert len(cpu_numa_topology.bound_cpus({_BIND: "0-3,8|16-31"})) == 5
     # CPU engines always hand SGLang gpu_id 0, so only the first entry counts.
-    assert cpu_numa.bound_cpus({_BIND: "0-3|4-35"}) == {0, 1, 2, 3}
-    assert cpu_numa.bound_cpus({}) is None
-    assert cpu_numa.bound_cpus({_BIND: "all"}) is None
+    assert cpu_numa_topology.bound_cpus({_BIND: "0-3|4-35"}) == {0, 1, 2, 3}
+    assert cpu_numa_topology.bound_cpus({}) is None
+    assert cpu_numa_topology.bound_cpus({_BIND: "all"}) is None
 
 
 def _spawn_spec(env_defaults, written_env=frozenset(), cpu_threads=None):
@@ -422,7 +429,7 @@ def test_a_stage_owning_child_processes_is_still_placed(monkeypatch, nodes) -> N
 
 def test_map_entries_are_lscpu_node_ids_not_list_offsets(monkeypatch) -> None:
     monkeypatch.setattr(
-        cpu_numa, "numa_nodes", lambda: {0: "0-9", 2: "20-29", 5: "50-59"}
+        cpu_numa_topology, "numa_nodes", lambda: {0: "0-9", 2: "20-29", 5: "50-59"}
     )
     platform = CPUOmniPlatform()
 
@@ -482,7 +489,7 @@ def test_the_child_caches_the_topology_under_the_launchers_mask(monkeypatch) -> 
     monkeypatch.setattr(
         cpu_numa_worker, "get_cpu_ids_by_node", lambda: masks.append({-1}) or []
     )
-    monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: {})
+    monkeypatch.setattr(cpu_numa_topology, "numa_nodes", lambda: {})
     monkeypatch.setenv(_BIND, "4-6")
     monkeypatch.setenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, "0-39")
 
@@ -674,9 +681,11 @@ def test_non_cpu_platforms_never_reach_the_cpu_hooks(monkeypatch) -> None:
 
 
 def test_node_core_count_is_the_smallest_node(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: {0: "0-31,128-159", 1: "32-47"})
+    monkeypatch.setattr(
+        cpu_numa_topology, "numa_nodes", lambda: {0: "0-31,128-159", 1: "32-47"}
+    )
 
-    assert cpu_numa.node_core_count() == 16
+    assert cpu_numa_topology.node_core_count() == 16
 
 
 @pytest.mark.parametrize(
@@ -824,7 +833,7 @@ def test_numa_nodes_come_from_the_allowed_cpus_node_column(
     monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: lscpu)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: allowed)
 
-    assert cpu_numa.numa_nodes() == expected
+    assert cpu_numa_topology.numa_nodes() == expected
 
 
 def test_planning_places_tp_groups_then_kv_workers_before_light_stages(
@@ -854,10 +863,10 @@ def test_planning_places_tp_groups_then_kv_workers_before_light_stages(
 
 
 def test_bound_nodes_cover_the_strict_bind_range(nodes) -> None:
-    assert cpu_numa.bound_nodes({_BIND: nodes[1]}) == [1]
+    assert cpu_numa_topology.bound_nodes({_BIND: nodes[1]}) == [1]
     # The bind covers nodes 0 and 2; SGLang's membind range also takes node 1.
-    assert cpu_numa.bound_nodes({_BIND: "0-4,20-24"}) == [0, 1, 2]
-    assert cpu_numa.bound_nodes({}) is None
+    assert cpu_numa_topology.bound_nodes({_BIND: "0-4,20-24"}) == [0, 1, 2]
+    assert cpu_numa_topology.bound_nodes({}) is None
 
 
 def test_process_node_bytes_counts_only_the_bound_nodes(monkeypatch) -> None:
@@ -917,14 +926,14 @@ def test_node_share_does_not_round_up_with_six_workers() -> None:
 def test_a_stage_gpu_its_own_env_map_overrides_is_left_free(monkeypatch) -> None:
     """--talker_ar.gpu 1 beneath a stage env map talker_ar=0 must not keep node 1 from the thinker."""
     topology = {0: "0-15", 1: "16-31"}
-    monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: dict(topology))
+    monkeypatch.setattr(cpu_numa_topology, "numa_nodes", lambda: dict(topology))
     monkeypatch.setattr(
-        cpu_numa,
+        cpu_numa_topology,
         "read_lscpu",
         lambda: [
             (cpu, cpu, 0, node)
             for node, ids in topology.items()
-            for cpu in cpu_numa.parse_cpu_list(ids)
+            for cpu in cpu_utils.parse_cpu_list(ids)
         ],
     )
     monkeypatch.delenv(_BIND, raising=False)
@@ -1018,7 +1027,9 @@ def _numa_budget(
     peer_bound: bool = True,
 ) -> float | None:
     gib = 1 << 30
-    monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3] if bound else None)
+    monkeypatch.setattr(
+        cpu_numa_topology, "bound_nodes", lambda: [3] if bound else None
+    )
     monkeypatch.setattr(
         cpu_numa_memory, "bound_node_total_bytes", lambda _n: node_total_gib * gib
     )
@@ -1174,6 +1185,25 @@ def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
 
 
 @pytest.mark.parametrize(
+    ("declared_fraction", "expected_fraction"),
+    [(None, "0.450"), (0.4, "0.400")],
+)
+def test_numa_budget_logs_share_and_fraction(
+    monkeypatch, caplog, declared_fraction, expected_fraction
+) -> None:
+    with caplog.at_level("INFO", logger=runner.__name__):
+        _numa_budget(
+            monkeypatch,
+            node_free_gib=200,
+            share=0.5,
+            declared_fraction=declared_fraction,
+        )
+
+    assert "node_memory_share=0.500" in caplog.text
+    assert f"budget_fraction={expected_fraction}" in caplog.text
+
+
+@pytest.mark.parametrize(
     "kwargs",
     [{"bound": False}, {"peer_bound": False}],
     ids=["own_rank_unbound", "peer_rank_unbound"],
@@ -1259,7 +1289,7 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
         total_gpu_memory_fraction=declared,
         mem_fraction_static_explicit=explicit,
         profile_available_bytes_from_numa_nodes=lambda: numa_bytes,
-        cgroup_budget_bytes=lambda _process_memory=0: cgroup_bytes,
+        cgroup_budget_bytes=lambda _process_memory: cgroup_bytes,
         shared_budget=lambda compute: compute(),
         _dflash_draft_kv_ring_bytes=lambda: 0,
     )
@@ -1310,7 +1340,7 @@ def test_container_cap_bounds_the_pools_sglang_sizes_first(
         mambaish_config=object() if hybrid else None,
         total_gpu_memory_fraction=None,
         mem_fraction_static_explicit=True,
-        cgroup_budget_bytes=lambda _process_memory=0: 40 * gib,
+        cgroup_budget_bytes=lambda _process_memory: 40 * gib,
         shared_budget=lambda compute: compute(),
         _dflash_draft_kv_ring_bytes=lambda: 5 * gib,
     )
@@ -1336,7 +1366,7 @@ def test_unbound_stage_fraction_charges_resident_memory_to_the_container(
     monkeypatch.setattr(cpu_numa_memory, "process_resident_bytes", lambda: 20)
     charged = []
 
-    def cgroup_budget_bytes(process_memory: int = 0) -> int:
+    def cgroup_budget_bytes(process_memory: int) -> int:
         charged.append(process_memory)
         return 50
 
@@ -1387,7 +1417,7 @@ def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
         mambaish_config=None,
         total_gpu_memory_fraction=None,
         mem_fraction_static_explicit=True,
-        cgroup_budget_bytes=lambda _process_memory=0: 40,
+        cgroup_budget_bytes=lambda _process_memory: 40,
         min_across_tp_ranks=runner.OmniKVCacheConfigurator.min_across_tp_ranks,
         _dflash_draft_kv_ring_bytes=lambda: 0,
     )
@@ -1424,7 +1454,7 @@ def test_explicit_static_fraction_failing_rank_still_joins_the_reduction(
         lambda tensor, op, group: reductions.append(tensor.item()),
     )
 
-    def no_headroom(_process_memory: int = 0) -> int:
+    def no_headroom(_process_memory: int) -> int:
         raise RuntimeError("no headroom")
 
     configurator = SimpleNamespace(
@@ -1554,8 +1584,8 @@ def test_all_engine_binding_is_counted_for_placement_and_budget(
     actual_default_env = {_BIND: "all", **default_env}
 
     assert _BIND not in default_env
-    assert cpu_numa.bound_cpus(actual_default_env) is None
-    assert cpu_numa.bound_nodes(actual_default_env) == [default_node]
+    assert cpu_numa_topology.bound_cpus(actual_default_env) is None
+    assert cpu_numa_topology.bound_nodes(actual_default_env) == [default_node]
     auto_node = (
         default_node if overlap else next(n for n in range(4) if n != default_node)
     )
@@ -1590,8 +1620,8 @@ def test_all_engine_accounts_for_existing_worker_affinity(nodes, monkeypatch) ->
 
     assert platform.numa_plan.nodes_by_process_name["default"] == [2]
     with stage_workers.patched_spawn_env(default):
-        assert cpu_numa.bound_cpus(os.environ) is None
-        assert cpu_numa.bound_nodes() == [2]
+        assert cpu_numa_topology.bound_cpus(os.environ) is None
+        assert cpu_numa_topology.bound_nodes() == [2]
         assert float(os.environ[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
         with stage_workers.spawn_affinity(default):
             pass
@@ -1610,7 +1640,7 @@ def test_all_binding_keeps_light_workers_unbound(nodes, monkeypatch) -> None:
         "light", light.stage_specs, env={_BIND: "all"}
     )
 
-    assert cpu_numa.bound_cpus({_BIND: "all", **env}) is None
+    assert cpu_numa_topology.bound_cpus({_BIND: "all", **env}) is None
     assert "light" not in platform.numa_plan.nodes_by_process_name
 
 
@@ -1630,7 +1660,7 @@ def test_all_tp_ranks_share_the_effective_node_budget(nodes, monkeypatch) -> Non
         env = platform.get_process_placement_env(
             spec.process_name, spec.stage_specs, env={_BIND: "all"}
         )
-        assert cpu_numa.bound_nodes({_BIND: "all", **env}) == [0]
+        assert cpu_numa_topology.bound_nodes({_BIND: "all", **env}) == [0]
         assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
 
 
@@ -1656,7 +1686,7 @@ def test_all_tp_ranks_resolve_their_own_affinity(nodes, monkeypatch) -> None:
         env = platform.get_process_placement_env(
             spec.process_name, spec.stage_specs, env={_BIND: "all"}
         )
-        assert cpu_numa.bound_nodes({_BIND: "all", **env}) == [rank]
+        assert cpu_numa_topology.bound_nodes({_BIND: "all", **env}) == [rank]
         assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == 1.0
 
 
@@ -1683,7 +1713,7 @@ def test_all_engine_binding_counts_every_node_in_the_bind_range(
         "auto", auto.stage_specs, env={_MAP: "auto=1"}
     )
 
-    assert cpu_numa.bound_nodes({_BIND: "all", **default_env}) == [0, 1, 2]
+    assert cpu_numa_topology.bound_nodes({_BIND: "all", **default_env}) == [0, 1, 2]
     assert auto_env[_BIND] == nodes[1]
     assert float(default_env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
     assert float(auto_env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
@@ -1722,14 +1752,16 @@ def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(
 ) -> None:
     monkeypatch.setenv(_BIND, "0-9")
     monkeypatch.setattr(
-        cpu_numa, "read_lscpu", lambda: [(4, 0, 0, 2), (5, 0, 0, 2), (7, 0, 0, 1)]
+        cpu_numa_topology,
+        "read_lscpu",
+        lambda: [(4, 0, 0, 2), (5, 0, 0, 2), (7, 0, 0, 1)],
     )
 
-    assert cpu_numa.bound_nodes() == [1, 2]
+    assert cpu_numa_topology.bound_nodes() == [1, 2]
 
     monkeypatch.setenv(_BIND, "20-30")
 
-    assert cpu_numa.bound_nodes() is None
+    assert cpu_numa_topology.bound_nodes() is None
 
 
 def test_cgroup_memory_lists_every_limited_ancestor(tmp_path) -> None:

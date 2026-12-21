@@ -42,7 +42,7 @@ from sglang.srt.utils import get_available_gpu_memory
 from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
-from sglang_omni.platforms import cpu_numa, cpu_numa_memory, current_platform
+from sglang_omni.platforms import cpu_numa_memory, cpu_numa_topology, current_platform
 from sglang_omni.utils.cpu import cgroup_memory_limits_and_usage
 from sglang_omni.utils.gpu_memory import (
     calculate_stage_budget_available_bytes,
@@ -382,7 +382,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         else:
             return available_bytes
 
-    def cgroup_budget_bytes(self, process_memory: int = 0) -> int | None:
+    def cgroup_budget_bytes(self, process_memory: int) -> int | None:
         """What container memory limits leave for this worker's KV cache; None without a limit.
 
         Node sysfs ignores container limits. Each limited cgroup is one pool every worker draws
@@ -439,17 +439,17 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         tensor-parallel ranks so they size the same pool. Returns None on every rank when any
         tensor-parallel rank is not bound to nodes.
         """
-        nodes = cpu_numa.bound_nodes()
+        nodes = cpu_numa_topology.bound_nodes()
         total_memory = cpu_numa_memory.bound_node_total_bytes(nodes) if nodes else None
         # The ranks agree first, or a bound rank waits in a sizing reduction an unbound peer skips.
         if self.min_across_tp_ranks(0 if total_memory is None else 1) == 0:
             return None
         else:
             pass
-        fraction = process_memory = node_free_bytes = None
+        fraction = node_share = process_memory = node_free_bytes = None
 
         def sized_bytes() -> int:
-            nonlocal fraction, process_memory, node_free_bytes
+            nonlocal fraction, node_share, process_memory, node_free_bytes
             # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
             node_share = cpu_numa_memory.node_memory_share()
             fraction = (
@@ -499,7 +499,8 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         available_bytes = self.shared_budget(sized_bytes)
         logger.info(
             f"SGLang AR memory profile: gpu_mem_accounting=numa_process "
-            f"nodes={nodes} node_memory_share={fraction:.3f} "
+            f"nodes={nodes} node_memory_share={node_share:.3f} "
+            f"budget_fraction={fraction:.3f} "
             f"total={format_bytes_gib(total_memory)} "
             f"process_used={format_bytes_gib(process_memory)} "
             f"node_free={format_bytes_gib(node_free_bytes)} "

@@ -230,6 +230,6 @@ not a container limit, so under a cgroup memory limit the limit × the fraction 
 passed, minus what the container already holds and divided among the KV workers,
 only ever lowers that size. The cap bounds the hybrid state pool and draft KV ring
 together with the KV cache, and a stage `gpu_memory_fraction` is charged with the
-process's resident memory. Workers left unbound (for example with
-`SGLANG_CPU_OMP_THREADS_BIND=all`) still split the container among all KV workers.
+process's resident memory. Workers left unbound or whose NUMA binding cannot be
+determined still split the container among all KV workers.
 Tensor-parallel ranks still use the smallest result.
