@@ -261,8 +261,57 @@ class Zonos3StreamingVocoderScheduler(
         ):
             return [final_lead]
         else:
-            # note (zhaochenyang20): A playing stream may become due while comparing final and streaming leads, so dispatch samples the clock again.
-            return self.streaming_participants(time.monotonic())
+            pass
+        # note (zhaochenyang20): A playing stream may become due while comparing final and streaming leads, so dispatch samples the clock again.
+        now_seconds = time.monotonic()
+        live = self.streaming_participants(now_seconds)
+        slots = self.batched_decode.slots
+        if (
+            slots is None
+            or final_lead is None
+            or len(live) + 1 != self.max_step_streams
+            or len(live) in slots.schedule.row_buckets
+            or step_urgency(final_lead[1], now_seconds)[0] != DecodeUrgency.BUFFERED
+        ):
+            return live
+        else:
+            pass
+        # note (XXXXRT666): Only a fully slotted step has a spare graph row. Count the held boundary so the final fits even the smallest synthesis window.
+        free_slots = len(slots.schedule.free_slots)
+        for _, state in live:
+            if state.decoder_stream is None:
+                if state.emitted_sample_count or not free_slots:
+                    return live
+                else:
+                    free_slots -= 1
+            elif state.decoder_stream.pushed_frame_count == state.frame_count:
+                # A retry can reuse spectra without occupying a trunk row.
+                return live
+            else:
+                pass
+        max_samples = slots.schedule.pass_frame_buckets[0] * EXTERNAL_SAMPLES_PER_FRAME
+        short_finals = {}
+        for request_id, state in finished_streams:
+            if state.decoder_stream is None or request_id in self.session_appends:
+                continue
+            else:
+                result = self.stream_payloads[request_id].data
+            final_samples = result.codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME
+            if 0 < final_samples - state.emitted_sample_count <= max_samples:
+                short_finals[request_id] = state
+            else:
+                pass
+        step = extend_step(
+            live,
+            short_finals,
+            self.session_appends,
+            include_finished=True,
+            now_seconds=now_seconds,
+            max_step_streams=self.max_step_streams,
+            steady_chunk_frames=self.steady_chunk_frames,
+        )
+        # A final must lead the flush. Its buffered priority lets all live rows join first.
+        return step[len(live) :] or live
 
     def streaming_participants(
         self, now_seconds: float
