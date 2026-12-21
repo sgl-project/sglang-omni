@@ -13,7 +13,11 @@ from sglang_omni.models.zonos3.components.codec import (
 )
 from sglang_omni.models.zonos3.components.codec_stream import Zonos3DecoderStream
 from sglang_omni.models.zonos3.request_builders import Zonos3GenerationResult
-from sglang_omni.models.zonos3.stream_steps import Zonos3StreamState
+from sglang_omni.models.zonos3.stream_steps import (
+    DecodeUrgency,
+    Zonos3StreamState,
+    step_urgency,
+)
 from sglang_omni.models.zonos3.streaming_vocoder import Zonos3StreamingVocoderScheduler
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.audio_vocoder import CodecSlotSchedule
@@ -211,3 +215,33 @@ def test_full_batch_preserves_text_and_zero_frame_rows_in_order() -> None:
     assert "audio_waveform" not in results[1].data
     assert results[2].data["audio_waveform"] == bytes(4 * EXTERNAL_SAMPLES_PER_FRAME)
     assert results[3].data["audio_waveform_shape"] == [EXTERNAL_SAMPLES_PER_FRAME]
+
+
+def test_aged_final_precedes_new_audio_but_never_a_stream_running_dry() -> None:
+    scheduler = build_scheduler(4, 128)
+    tail = scheduler.stream_states["tail"]
+    tail.emitted_sample_count = 90 * EXTERNAL_SAMPLES_PER_FRAME
+    tail.frame_count = 93
+    tail.decoder_stream.pushed_frame_count = 93
+    tail.playback_deadline_seconds = time.monotonic() + 3
+    assert [key for key, _ in scheduler.select_step_participants()] == ["tail"]
+
+    live = scheduler.stream_states["0"]
+    live.emitted_sample_count = 12 * EXTERNAL_SAMPLES_PER_FRAME
+    live.frame_count = 29
+    live.playback_deadline_seconds = time.monotonic() + 0.1
+    assert scheduler.select_step_participants()[0][0] == "0"
+
+
+def test_aging_only_promotes_a_finished_stream_after_playback() -> None:
+    state = Zonos3StreamState(
+        is_finished=True,
+        emitted_sample_count=90 * EXTERNAL_SAMPLES_PER_FRAME,
+        playback_deadline_seconds=16.0,
+    )
+    assert step_urgency(state, 12.3) == (DecodeUrgency.BUFFERED, 16.0)
+    assert step_urgency(state, 12.5) == (DecodeUrgency.AGED_FINAL, 10.0)
+    assert step_urgency(state, 15.8) == (DecodeUrgency.DUE, 16.0)
+    assert state.playback_deadline_seconds == 16.0
+    state.is_finished = False
+    assert step_urgency(state, 12.5) == (DecodeUrgency.BUFFERED, 16.0)
