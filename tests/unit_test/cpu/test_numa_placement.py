@@ -43,6 +43,9 @@ _MAP = cpu_numa.NUMA_MAP_ENV
 def nodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A fixed four-node topology, so tests do not depend on the host."""
     topology = ["0-9", "10-19", "20-29", "30-39"]
+    isdir = os.path.isdir
+    node_dirs = {f"/sys/devices/system/node/node{i}" for i in range(len(topology))}
+    monkeypatch.setattr(os.path, "isdir", lambda path: path in node_dirs or isdir(path))
     monkeypatch.setattr(
         cpu_numa_topology, "numa_nodes", lambda: dict(enumerate(topology))
     )
@@ -802,6 +805,7 @@ def test_planning_reserves_the_nodes_a_later_worker_pins(
 
 
 def test_an_explicit_bind_on_smt_siblings_still_claims_its_node(monkeypatch) -> None:
+    monkeypatch.setattr(os.path, "isdir", lambda path: path.endswith("node0"))
     lscpu = "\n".join(
         ["# CPU,Core,Socket,Node"]
         + [f"{cpu},{cpu},0,{cpu // 2}" for cpu in range(4)]
@@ -885,6 +889,19 @@ def test_bound_nodes_cover_the_strict_bind_range(nodes) -> None:
     # The bind covers nodes 0 and 2; SGLang's membind range also takes node 1.
     assert cpu_numa_topology.bound_nodes({_BIND: "0-4,20-24"}) == [0, 1, 2]
     assert cpu_numa_topology.bound_nodes({}) is None
+
+
+@pytest.mark.parametrize("existing", [[0, 2], [0, 1, 2], []])
+def test_bound_nodes_distinguishes_sparse_and_memory_only_nodes(
+    monkeypatch: pytest.MonkeyPatch, existing: list[int]
+) -> None:
+    monkeypatch.setattr(
+        cpu_numa_topology, "read_lscpu", lambda: [(0, 0, 0, 0), (20, 1, 0, 2)]
+    )
+    node_dirs = {f"/sys/devices/system/node/node{i}" for i in existing}
+    monkeypatch.setattr(os.path, "isdir", node_dirs.__contains__)
+
+    assert cpu_numa_topology.bound_nodes({_BIND: "0,20"}) == (existing or None)
 
 
 def test_process_node_bytes_counts_only_the_bound_nodes(monkeypatch) -> None:
@@ -1800,7 +1817,7 @@ def test_explicit_binds_share_the_nodes_between_their_cpus(nodes, monkeypatch) -
 
 
 def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(
-    monkeypatch,
+    monkeypatch, nodes
 ) -> None:
     monkeypatch.setenv(_BIND, "0-9")
     monkeypatch.setattr(

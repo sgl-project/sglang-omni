@@ -138,7 +138,7 @@ def bound_cpus(env: Mapping[str, str]) -> set[int] | None:
 def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
     """Node range this process may allocate from; None when it is unbound or the topology cannot be read.
 
-    SGLang's init_cpu_threads_env strictly binds memory to every node between the nodes of the first and the last bound CPU, whichever has the lower id.
+    SGLang binds an inclusive node range, which may contain memory-only nodes but also gaps in the node IDs.
     """
     source_env = env if env is not None else os.environ
     cpus = (
@@ -163,7 +163,10 @@ def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
         pass
     first_node = node_of_cpu[min(visible_cpus)]
     last_node = node_of_cpu[max(visible_cpus)]
-    return list(range(min(first_node, last_node), max(first_node, last_node) + 1))
+    nodes = range(min(first_node, last_node), max(first_node, last_node) + 1)
+    return [
+        node for node in nodes if os.path.isdir(f"/sys/devices/system/node/node{node}")
+    ] or None
 
 
 def node_core_count() -> int | None:
