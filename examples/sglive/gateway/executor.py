@@ -12,7 +12,7 @@ import os
 import re
 import sys
 import time
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -566,6 +566,7 @@ class Executor:
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
     )
     claude: anthropic.AsyncAnthropic | None = None
+    http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
 
@@ -1129,7 +1130,11 @@ class Executor:
         previous_shot = None
         outcome = ""
         guessed = ""
-        async with httpx.AsyncClient(timeout=60) as client:
+        if self.http is not None:
+            client_context = nullcontext(self.http)
+        else:
+            client_context = httpx.AsyncClient(timeout=60)
+        async with client_context as client:
             clicked = False
             for step in range(MAX_STEPS):
                 if clicked:

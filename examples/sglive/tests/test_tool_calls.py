@@ -1,10 +1,12 @@
 """Exercise Chat Completions routing and streamed actions without a model server."""
 
+import asyncio
 import io
 import json
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from gateway import executor, router, server
@@ -651,3 +653,101 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             actions,
             [{"action": "drag", "x": 250, "y": 500, "to_x": 750, "to_y": 500}],
         )
+
+    async def test_gateway_begin_task_shares_http_across_cancelled_sse_and_next_task(
+        self,
+    ) -> None:
+        mid_stream = asyncio.Event()
+        release_stream = asyncio.Event()
+        call_count = 0
+
+        class BlockingStream(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                yield event({"content": "type hi\n"}).encode()
+                mid_stream.set()
+                await release_stream.wait()
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return httpx.Response(200, stream=BlockingStream())
+            else:
+                return httpx.Response(
+                    200,
+                    text=event({"content": "done fresh\n"}, "stop")
+                    + "data: [DONE]\n\n",
+                )
+
+        test_gateway = server.Gateway()
+        await test_gateway.http.aclose()
+        test_gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        self.addAsyncCleanup(test_gateway.http.aclose)
+        page = AsyncMock()
+        page.screenshot.return_value = b"frame"
+        test_gateway.tabs = Tabs([page])
+        test_gateway.broadcast = AsyncMock()
+
+        async def run_look(prompt: str) -> str | None:
+            await test_gateway.begin_task(prompt, None, vision=True)
+            assert test_gateway.executor is not None
+            return await test_gateway.executor.run(prompt)
+
+        with patch.object(executor, "DESKTOP", False):
+            first_task = asyncio.create_task(run_look("First request"))
+            test_gateway.pending = first_task
+            await asyncio.wait_for(mid_stream.wait(), timeout=2)
+            await asyncio.wait_for(test_gateway.stop("button"), timeout=2)
+            self.assertFalse(test_gateway.http.is_closed)
+
+            second_task = asyncio.create_task(run_look("Second request"))
+            test_gateway.pending = second_task
+            second_result = await asyncio.wait_for(second_task, timeout=2)
+
+        self.assertEqual(second_result, "fresh")
+        self.assertEqual(call_count, 2)
+        self.assertFalse(test_gateway.http.is_closed)
+
+    async def test_browser_lifespan_stops_active_task_closes_http_and_reopens_on_reentry(
+        self,
+    ) -> None:
+        browser_gateway = server.Gateway()
+        browser_gateway.broadcast = AsyncMock()
+        playwright_driver = AsyncMock()
+        browser = AsyncMock()
+        context = AsyncMock()
+        browser_page = AsyncMock()
+        context.new_page = AsyncMock(return_value=browser_page)
+        browser.new_context = AsyncMock(return_value=context)
+        playwright_driver.chromium.launch = AsyncMock(return_value=browser)
+        playwright_driver.stop = AsyncMock(
+            side_effect=[RuntimeError("stop boom"), None]
+        )
+        playwright_manager = MagicMock()
+        playwright_manager.start = AsyncMock(return_value=playwright_driver)
+        task_started = asyncio.Event()
+        task_cancelled = asyncio.Event()
+
+        async def running_task() -> None:
+            task_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                task_cancelled.set()
+                raise
+
+        with (
+            patch.object(server, "DESKTOP", False),
+            patch.object(server, "gateway", browser_gateway),
+            patch.object(server, "async_playwright", return_value=playwright_manager),
+        ):
+            with self.assertRaises(RuntimeError):
+                async with server.lifespan(server.app):
+                    browser_gateway.task = asyncio.create_task(running_task())
+                    await asyncio.wait_for(task_started.wait(), timeout=2)
+            self.assertTrue(task_cancelled.is_set())
+            self.assertTrue(browser_gateway.http.is_closed)
+
+            async with server.lifespan(server.app):
+                self.assertFalse(browser_gateway.http.is_closed)
+            self.assertTrue(browser_gateway.http.is_closed)
