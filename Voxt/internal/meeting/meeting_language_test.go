@@ -82,7 +82,7 @@ func TestMeetingPromptsLanguage(t *testing.T) {
 				t.Errorf("summary prompt lacks %q:\n%s", summary, got)
 			}
 			chat.sent = nil
-			if err := m.AnswerMeetingFollowUp(ctx, "ml", "Who follows up?"); err != nil {
+			if err := m.AnswerMeetingFollowUp(ctx, "ml", "Who follows up?", nil); err != nil {
 				t.Fatal(err)
 			}
 			if got := strings.Join(chat.sent, "\n---\n"); !strings.Contains(got, followUp) {

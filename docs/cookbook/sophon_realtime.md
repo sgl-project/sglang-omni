@@ -14,6 +14,8 @@ hf download adventists-ai/Sophon-Realtime-4B-Flash
 
 Everything runs on one GPU. The example below reserves about 30 GB on an H100; the model itself needs about 21 GB.
 
+For Intel GPUs, follow the [Sophon-Realtime XPU recipe](../other_platforms/installation_xpu.md#sophon-realtime-speech-to-speech-single-xpu).
+
 ## Serving over HTTP
 
 ```bash
