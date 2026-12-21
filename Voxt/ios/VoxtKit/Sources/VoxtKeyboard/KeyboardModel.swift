@@ -283,9 +283,11 @@ public final class KeyboardModel: ObservableObject {
         } else {
             lastTyped = 0
         }
-        if let command = channel?.command(), command.action == .start, !command.expired(at: clock()),
-           command.deadline != nil, channel?.state()?.listening != command.request {
-            // A keyboard rebuilt while the app woke for its press: nobody shows that press any more.
+        let state = channel?.state()
+        if let command = channel?.command(), command.action == .start, !command.expired(at: clock()), command.deadline != nil,
+           (state?.command ?? 0) < command.id || state?.phase == .recording && state?.listening != command.request {
+            // A keyboard rebuilt while the app woke for its press (the app has not read the start, or still opens the
+            // microphone for it): nobody shows that press any more. A take that already ended is not cancelled.
             working = command.request
             started = command.id  // the cancel's guard: another keyboard's newer start is not replaced
             eventStream?.append("wake_end", id: command.id, ["request": command.request ?? NSNull(), "reason": "rebuilt"])

@@ -766,6 +766,14 @@ extension InteractionSequenceTests {
                                               seed: 202_612_232_224)
         #expect(problem == nil, "\(problem ?? "")")
     }
+
+    /// Seed 202612236198: a take ended by an interruption (no Finish, so the press's start is still the last command) and
+    /// answered; the keyboard is rebuilt before it reads the answer. The rebuilt keyboard took the start for a press the
+    /// app was still waking for and cancelled it, and the cancel dropped the take's answer.
+    @Test func aKeyboardRebuiltAfterItsTakeEndedDoesNotCancelIt() async {
+        let problem = await SequenceWorld.run([.press, .hostRead, .interruption, .answer, .rebuild(ghost: false)], seed: 202_612_236_198)
+        #expect(problem == nil, "\(problem ?? "")")
+    }
 }
 
 extension InteractionSequenceTests {
