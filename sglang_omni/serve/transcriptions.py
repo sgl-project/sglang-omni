@@ -266,6 +266,11 @@ def register_transcriptions(app: FastAPI) -> None:
                     "requires a segment-timestamp capability"
                 ),
             )
+        elif form.keyterms is not None and not adapter.supports_keyterms:
+            raise HTTPException(
+                status_code=400,
+                detail="keyterms requires a model whose prompt takes hotwords",
+            )
         elif beam_width > 1 and not adapter.supports_beam_search:
             raise HTTPException(
                 status_code=400,
@@ -344,6 +349,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 language=language,
                 prompt=form.prompt,
                 temperature=form.temperature,
+                keyterms=form.keyterms,
                 repetition_penalty=form.repetition_penalty,
                 max_new_tokens=form.max_new_tokens,
                 stream=True,
@@ -535,6 +541,7 @@ async def transcribe_planned_upload(
             language=language,
             prompt=form.prompt,
             temperature=form.temperature,
+            keyterms=form.keyterms,
             repetition_penalty=form.repetition_penalty,
             max_new_tokens=form.max_new_tokens,
             segment_timestamps=segment_timestamps,
@@ -598,6 +605,7 @@ async def transcribe_planned_upload(
                     reported_language if form.return_language_probability else None
                 ),
             ),
+            applied_keyterms=None if form.keyterms is None else len(form.keyterms),
         )
     else:
         pass

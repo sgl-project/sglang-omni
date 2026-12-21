@@ -86,9 +86,7 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_progress_outside_a_static_button(self) -> None:
         page = AsyncMock()
-        page.evaluate.side_effect = lambda js, xy: (
-            "Add one" if "innerText" in js else False
-        )
+        page.evaluate.return_value = False
         agent = Executor("offline", "scripted", Tabs([page]), AsyncMock(), AsyncMock())
         agent.may_act.set()
         shots = []
@@ -103,6 +101,8 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
             shots.append(output.getvalue())
 
         with (
+            patch.object(agent, "snap", new_callable=AsyncMock),
+            patch.object(agent, "read_target", return_value=("", False, False)),
             patch.multiple(
                 executor,
                 DIALOGUE_GUARD=True,
@@ -128,13 +128,12 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_button_click_batch_preserves_all_actions(self) -> None:
         page = AsyncMock()
-        # The DOM hit test returns a boolean and the safety check reads the label.
-        page.evaluate.side_effect = lambda js, xy: (
-            "Add one" if "innerText" in js else True
-        )
+        page.evaluate.return_value = True
         agent = Executor("offline", "scripted", Tabs([page]), AsyncMock(), AsyncMock())
         agent.may_act.set()
         with (
+            patch.object(agent, "snap", new_callable=AsyncMock),
+            patch.object(agent, "read_target", return_value=("", False, False)),
             patch.multiple(
                 executor,
                 DIALOGUE_GUARD=True,
@@ -163,7 +162,7 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_lost_panel_only_blocks_a_repeat_in_the_same_request(self) -> None:
         page = AsyncMock()
-        page.evaluate.return_value = ""
+        page.evaluate.return_value = False
         events = AsyncMock()
         agent = Executor("offline", "scripted", Tabs([page]), events, AsyncMock())
         agent.may_act.set()
@@ -172,6 +171,8 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
         original = frame("Take the north path")
         absent = frame(motion=True)
         with (
+            patch.object(agent, "snap", new_callable=AsyncMock),
+            patch.object(agent, "read_target", return_value=("", False, False)),
             patch.multiple(
                 executor,
                 DIALOGUE_GUARD=True,

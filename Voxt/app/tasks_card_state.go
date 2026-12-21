@@ -93,6 +93,7 @@ type taskTurnViewState struct {
 }
 
 type taskStateInput struct {
+	CustomModel          bool
 	HasDraft             bool
 	ID, Title, Dir, Home string
 	Turns                []taskTurn
@@ -151,7 +152,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		}
 	}
 	if s.State == harness.Failed {
-		task.Problem = taskFailure(translator, s)
+		task.Problem = taskFailure(translator, s, in.CustomModel)
 	}
 	// After a failure that the user solves elsewhere (a key, the balance)
 	// too: its own button only leads there.
@@ -241,6 +242,8 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 		}
 	}
 	switch n := len(s.Said); {
+	case task.Running && s.Retrying && in.CustomModel:
+		task.Progress = translator.T("The model is not responding. Trying again…")
 	case task.Running && s.Retrying:
 		task.Progress = translator.T("DeepSeek does not answer. Trying again…") // said now, not when it gives up
 	case task.Running && n > 0:
@@ -329,7 +332,7 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 
 // taskFailure is why a task failed, in words, with the one button that
 // helps: what solves it, or the same words sent again.
-func taskFailure(translator *i18n.Translator, s harness.Snapshot) *taskFixViewState {
+func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *taskFixViewState {
 	if problem := taskDesktopProblem(translator, s.Err); problem != nil {
 		return problem
 	}
@@ -337,6 +340,14 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot) *taskFixViewSt
 		return &taskFixViewState{Text: text, Button: button, Action: action, Warn: true, Progress: -1}
 	}
 	again := func(text string) *taskFixViewState { return fix(text, translator.T("Try again"), taskFixContinue) }
+	if custom {
+		switch s.Reason {
+		case harness.ReasonKey, harness.ReasonBalance:
+			return fix(translator.T("Check the selected model’s API key and account balance."), translator.T("Language models"), taskFixService)
+		case harness.ReasonNetwork, harness.ReasonBusy:
+			return again(translator.T("Could not reach the selected model. Check the service and try again."))
+		}
+	}
 	switch s.Reason {
 	case harness.ReasonVersion:
 		return again(translator.T("Voxt could not save the original file. This edit was blocked."))
@@ -363,6 +374,10 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot) *taskFixViewSt
 	}
 	lower := strings.ToLower(why)
 	switch {
+	case custom && (strings.Contains(lower, "does not support tools") || strings.Contains(lower, "does not support tool call") ||
+		strings.Contains(lower, "tools are not supported") || strings.Contains(lower, "tool calling is not supported") ||
+		strings.Contains(lower, "tool calls are not supported")):
+		return fix(translator.T("This model doesn’t support tool calls. Start a new task with another model."), translator.T("Task model"), taskFixModel)
 	case strings.Contains(lower, "no space left") || strings.Contains(lower, "enospc"):
 		return fix(translator.T("The disk is full."), translator.T("Free up space"), taskFixStorage)
 	case strings.Contains(lower, "fork/exec") || strings.Contains(lower, "exec format error") || strings.Contains(lower, "bad cpu type"):
