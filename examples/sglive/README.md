@@ -45,7 +45,8 @@ Environment:
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window, `DUMP_DIR` to keep screenshots and the action log.
-* `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
+* `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads by default, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
+* Set `ROUTER_ACTIVE_INSTRUCTION=1` to keep the running instruction in the router prompt when its recent history contains only actions from that request. The instruction must still be in session memory. It replaces the oldest action only when the window is full, and never displaces the last action. The event count stays bounded, but the prompt may use more tokens. Off by default.
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server).

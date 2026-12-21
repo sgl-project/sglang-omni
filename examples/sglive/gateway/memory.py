@@ -178,9 +178,31 @@ class SessionMemory:
             event.kind.value.format(event.text) for event in self.events
         ]
 
-    def recent_lines(self) -> list[str]:
-        """The newest events alone, for the routing call: every request waits for it, and its time follows the prompt size."""
-        return [
-            event.kind.value.format(event.text)
-            for event in self.events[-self.recent_events :]
-        ]
+    def recent_lines(self, *, active_instruction: str | None = None) -> list[str]:
+        """Return the bounded router context, optionally keeping the active instruction in an action-only tail."""
+        recent = self.events[-self.recent_events :]
+        lines = [event.kind.value.format(event.text) for event in recent]
+        if (
+            not active_instruction
+            or self.recent_events < 2
+            or not recent
+            or not all(
+                event.kind is EventKind.ACTION
+                and event.request_number == self.request_number
+                for event in recent
+            )
+        ):
+            return lines
+
+        # Note (EddieTzy): only restore an instruction still in memory. A reset or a tight budget may have removed it.
+        for item in [*self.folded[-1:], *self.events[: -self.recent_events]]:
+            if (
+                item.request_number == self.request_number
+                and item.kind is EventKind.INSTRUCTION
+                and item.text == active_instruction
+            ):
+                return [
+                    item.kind.value.format(item.text),
+                    *lines[1 - self.recent_events :],
+                ]
+        return lines

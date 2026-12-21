@@ -86,6 +86,7 @@ VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
+ROUTER_ACTIVE_INSTRUCTION = os.environ.get("ROUTER_ACTIVE_INSTRUCTION") == "1"
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window.
 STATUS_BAR = os.environ.get("STATUS_BAR") != "0"
 BAR_MODULE = "gateway.bar_macos" if MACOS else "gateway.bar_windows"
@@ -351,7 +352,15 @@ class Gateway:
                 EXECUTOR_URL,
                 EXECUTOR_MODEL,
                 text,
-                self.memory.recent_lines(),
+                self.memory.recent_lines(
+                    active_instruction=(
+                        self.task_text
+                        if ROUTER_ACTIVE_INSTRUCTION
+                        and self.task
+                        and not self.task.done()
+                        else None
+                    )
+                ),
                 await self.tabs.describe(),
                 VOCABULARY,
             )
