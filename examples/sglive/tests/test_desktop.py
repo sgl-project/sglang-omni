@@ -302,6 +302,53 @@ def test_declining_sensitive_label_from_hit_test_does_not_activate_target(
     asyncio.run(run())
 
 
+def test_drag_onto_risky_destination_requires_confirmation_and_binds_both_endpoints(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        point_hits: dict[tuple[int, int], tuple[int, str]] = {
+            (200, 250): (1, "Draft.txt"),
+            (700, 500): (9, "Delete"),
+        }
+        monkeypatch.setattr(
+            desktop,
+            "hit",
+            lambda target, current_action: point_hits.get(
+                (current_action["x"], current_action["y"])
+            ),
+        )
+        drag_action = {
+            "action": "drag",
+            "element": "Draft.txt",
+            "x": 200,
+            "y": 250,
+            "to_x": 700,
+            "to_y": 500,
+        }
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+
+        assert not await runner.allowed(drag_action, 1, 2)
+        assert confirm.await_args.args[0]["target"] == "Delete"
+
+        async def approve_unchanged(prompt: dict) -> bool:
+            return True
+
+        confirm.side_effect = approve_unchanged
+        assert await runner.allowed(drag_action, 1, 2)
+
+        async def shift_destination(prompt: dict) -> bool:
+            point_hits[(700, 500)] = (10, "Format")
+            return True
+
+        confirm.side_effect = shift_destination
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed(drag_action, 1, 2)
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 def test_secure_input_never_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ax, "secure_input", lambda: False)
@@ -623,3 +670,47 @@ def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
         assert windows_elements_calls == 0
 
     asyncio.run(verify())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Quartz drag")
+def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert executor.parse_action("drag #2 800 500 Move card") == {
+        "action": "drag",
+        "id": 2,
+        "to_x": 800,
+        "to_y": 500,
+    }
+
+    calls: list[tuple[float, float, float, float]] = []
+    monkeypatch.setattr(
+        macos,
+        "drag",
+        lambda start_x, start_y, end_x, end_y: calls.append(
+            (start_x, start_y, end_x, end_y)
+        ),
+    )
+    monitor = Mock(generation=3)
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.monitor = monitor
+    page.hidden_process_id = None
+    monkeypatch.setattr(page, "check", lambda current_target: None)
+    target = macos.Target(7, 9, (0, 0, 1000, 800), 1, (0, 0, 1000, 800), 3)
+
+    asyncio.run(
+        page.act(
+            target,
+            {"action": "drag", "x": 200, "y": 250, "to_x": 700, "to_y": 500},
+        )
+    )
+    assert calls == [(200, 200, 700, 400)]
+
+    monitor.generation = 4
+    with pytest.raises(PlaywrightError, match="before drag"):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "drag", "x": 200, "y": 250, "to_x": 700, "to_y": 500},
+            )
+        )
