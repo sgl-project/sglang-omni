@@ -1469,12 +1469,10 @@ Against the same launch without the draft, the draft served MMMU (answers of a f
 
 ### MiniCPM-o 4.5 (omni chat and speech, single XPU)
 
-On a 24 GB card the defaults need four changes. The thinker's weights take about 15 GB and
+On a 24 GB card the defaults need three changes. The thinker's weights take about 15 GB and
 its default memory fraction leaves the KV cache no room, so raise it. The talker reserves
-KV for 131072 tokens (7.5 GB) unless capped. Code2Wav's `torch.compile` is validated on CUDA
-only and refuses to start on XPU. And on `torch==2.14.0+xpu`, matmuls and convolutions on
-Code2Wav's default high-priority decode stream crash the process on the first device, so
-give that stream normal priority:
+KV for 131072 tokens (7.5 GB) unless capped. And Code2Wav's `torch.compile` is validated on
+CUDA only and refuses to start on XPU:
 
 **Launch**
 
@@ -1482,7 +1480,6 @@ give that stream normal priority:
 ZE_AFFINITY_MASK=0 sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 \
   --thinker.engine.mem_fraction_static 0.80 \
   --talker.engine.max_total_tokens 8192 \
-  --code2wav.factory.decode_stream_priority 0 \
   --code2wav.factory.enable_dit_torch_compile false \
   --code2wav.factory.enable_hift_torch_compile false \
   --host 0.0.0.0 --port 8000
