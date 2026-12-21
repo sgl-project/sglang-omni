@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from gateway import executor, server
+from gateway import executor, router, server
 from gateway.executor import Executor, Tabs
 from gateway.router import route_request
 from PIL import Image
@@ -416,3 +416,143 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "finished")
         page.keyboard.type.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
+
+    async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
+        self,
+    ) -> None:
+        http_requests: list[str] = []
+        fallback_reply = {
+            "choices": [
+                {
+                    "message": {"content": "<function=look></function>"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            http_requests.append(str(request.url))
+            return httpx.Response(200, json=fallback_reply)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with (
+                patch.object(router, "DESKTOP", False),
+                patch.object(router, "MACOS", False),
+            ):
+                for utterance, expected_route in (
+                    ("Switch to tab 2", {"action": "switch_tab", "index": 2}),
+                    ("Switch  to  tab  2", {"action": "switch_tab", "index": 2}),
+                    ("Please go to tab three.", {"action": "switch_tab", "index": 3}),
+                    ("Undo", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("Please undo.", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("撤销", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("撤销一下", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    (
+                        "please select all!",
+                        {"action": "press_key", "key": "ControlOrMeta+a"},
+                    ),
+                    ("全选", {"action": "press_key", "key": "ControlOrMeta+a"}),
+                    ("Arrow left", {"action": "press_key", "key": "ArrowLeft"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
+                self.assertEqual(http_requests, [])
+
+                for fallback_utterance in (
+                    "Switch to tab 2 and click submit",
+                    "undo that",
+                    "do not undo",
+                    "select all items",
+                ):
+                    with self.subTest(fallback_utterance=fallback_utterance):
+                        fallback_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            fallback_utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(fallback_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 4)
+
+            http_requests.clear()
+            with (
+                patch.object(router, "DESKTOP", True),
+                patch.object(router, "MACOS", True),
+            ):
+                for utterance, expected_route in (
+                    ("Open Safari", {"action": "open_app", "name": "Safari"}),
+                    ("打开 Safari", {"action": "open_app", "name": "Safari"}),
+                    (
+                        "Please open Calculator.",
+                        {"action": "open_app", "name": "Calculator"},
+                    ),
+                    ("Open   Text   Edit", {"action": "open_app", "name": "TextEdit"}),
+                    ("Please undo.", {"action": "press_key", "key": "Command+z"}),
+                    ("全选", {"action": "press_key", "key": "Command+a"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
+                self.assertEqual(http_requests, [])
+
+                compound_open_route = await route_request(
+                    client,
+                    "https://example.org/v1",
+                    "test",
+                    "Open Safari and search SGLang",
+                    [],
+                    "",
+                    "",
+                )
+                self.assertEqual(compound_open_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 1)
+
+            http_requests.clear()
+            with (
+                patch.object(router, "DESKTOP", True),
+                patch.object(router, "MACOS", False),
+            ):
+                for utterance, expected_route in (
+                    ("Open Notepad", {"action": "open_app", "name": "notepad"}),
+                    (
+                        "Open   File   Explorer",
+                        {"action": "open_app", "name": "explorer"},
+                    ),
+                    (
+                        "Please select all!",
+                        {"action": "press_key", "key": "Control+a"},
+                    ),
+                    ("撤销", {"action": "press_key", "key": "Control+z"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
+                self.assertEqual(http_requests, [])
