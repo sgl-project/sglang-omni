@@ -229,7 +229,7 @@ public enum LocalInstall {
     /// one release are replaced only all at once, and `problem` keeps a 4B from loading beside an ASR or
     /// tokenizer of another release.
     public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil) {
-        let cache = Cache(), preparer = Preparer(), disk = status(folder)
+        let preparer = Preparer(), cache = Cache(installing: { preparer.progress != nil }), disk = status(folder)
         LocalEngines.update {
             $0.asr = onDisk(disk, [asr])
             $0.cleanup = onDisk(disk, cleanParts)
@@ -358,6 +358,10 @@ public enum LocalInstall {
 
     final class Cache: @unchecked Sendable {
         private let lock = NSLock()
+        /// An install (Preparer) is moving files into Models: the 4B is neither judged nor loaded until it ends (its
+        /// half-moved files are not damage), and its readiness stays the install's. The install's end loads it.
+        private let installing: @Sendable () -> Bool
+        init(installing: @escaping @Sendable () -> Bool = { false }) { self.installing = installing }
         /// The models in memory, the fingerprint of every part when they were taken and of the ASR they were loaded from.
         private var loaded: (print: String, asr: String, models: LocalModels)?
         /// The 4B of `loaded`: out (not loaded, let go or failed), checked and loading on its own thread, attached, or
@@ -425,6 +429,10 @@ public enum LocalInstall {
             guard cleanup == .out else { return }
             if loadInFlight {  // a load let go by shed() still runs: the next request after it ends loads again
                 CoreMLDecoder.trace?("4B load waits: one in flight")
+                return
+            }
+            if installing() {
+                CoreMLDecoder.trace?("4B load waits: an install runs")
                 return
             }
             if let rejected {  // the files on disk failed their check: do not load the 4B from them
@@ -519,7 +527,7 @@ public enum LocalInstall {
                         if cleanup != .loading {
                             if cleanup == .attached { generation += 1; l.models.detach() }  // the new files load instead
                             cleanup = .out
-                            LocalEngines.update { $0.cleanup = LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) }
+                            if !installing() { LocalEngines.update { $0.cleanup = LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) } }
                         }
                         if wanted { startCleanup(l.models, folder: folder) }
                         return l.models
@@ -536,7 +544,8 @@ public enum LocalInstall {
                     models.earlyMessages = { text in await LocalEngines.earlyParts?(text)?.last }
                     loaded = (print, asrPrint, models)
                     failure = nil
-                    LocalEngines.update { $0.asr = .ready; $0.cleanup = LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) }
+                    let disk = installing() ? nil : LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts)
+                    LocalEngines.update { $0.asr = .ready; if let disk { $0.cleanup = disk } }
                     if wanted { startCleanup(models, folder: folder) }
                     return models
                 } catch {

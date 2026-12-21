@@ -135,6 +135,31 @@ extension LocalEnginesTests {
 }
 
 extension StagedModels {
+    /// Phone run 12-20: while the 4B's files are being moved into Models, a load (a preload, a recording) neither
+    /// calls the half-moved 4B damaged nor loads it; its readiness stays the install's. Once the install ends the
+    /// files are checked as before.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func a4BBeingInstalledIsNotCalledDamaged() async throws {
+        let src = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!), fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("installing-\(UUID())")
+        try fm.createDirectory(at: folder.appendingPathComponent("coreml-4b-am"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("qasr06am"), withDestinationURL: src.appendingPathComponent("qasr06am").resolvingSymlinksInPath())
+        try Data([1]).write(to: folder.appendingPathComponent("coreml-4b-am/embed.f16"))  // half moved in, no tokenizer yet
+        final class Flag: @unchecked Sendable { let lock = NSLock(); var on = true }
+        let install = Flag(), cache = LocalInstall.Cache(installing: { install.lock.withLock { install.on } })
+        func damaged() -> Bool { if case .damaged = LocalEngines.readiness.cleanup { true } else { false } }
+        LocalEngines.update { $0.cleanup = .installing(0.5) }
+        _ = try cache.models(folder: folder, cleanup: true)
+        _ = try cache.models(folder: folder, cleanup: true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(LocalEngines.readiness.cleanup == .installing(0.5), "\(LocalEngines.readiness.cleanup)")
+        install.lock.withLock { install.on = false }  // the install ended with the files still half there
+        _ = try cache.models(folder: folder, cleanup: true)
+        for _ in 0..<100 where !damaged() { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(damaged(), "\(LocalEngines.readiness.cleanup)")
+    }
+
     /// APP-02 on real models (env VOXT_STAGED): a 4B that fails to load leaves recognition working, and the next
     /// recording tries the 4B again instead of staying recognition-only until the app restarts.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
