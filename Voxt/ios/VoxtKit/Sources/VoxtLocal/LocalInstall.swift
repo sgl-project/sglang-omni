@@ -468,7 +468,12 @@ public enum LocalInstall {
                 }
                 do {
                     let c = try LocalModels.cleanup(folder.appendingPathComponent(cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path)
-                    guard lock.withLock({ cleanupFailure = nil; return current() }) else {
+                    // a load a newer state superseded leaves that state's backoff as it is
+                    guard lock.withLock({ () -> Bool in
+                        guard current() else { return false }
+                        cleanupFailure = nil
+                        return true
+                    }) else {
                         ended = "4B load dropped: ended after a newer state"; return
                     }
                     models.attach(c)
@@ -481,9 +486,9 @@ public enum LocalInstall {
                     }) else { models.detach(); ended = "4B load dropped: ended after a newer state"; return }
                 } catch {
                     let reported = lock.withLock { () -> Bool in
+                        guard current() else { return false }
                         let count = (cleanupFailure?.count ?? 0) + 1
                         cleanupFailure = (now(), count)
-                        guard current() else { return false }
                         cleanup = .out  // APP-02: the next recording tries the 4B again
                         LocalEngines.update { $0.cleanup = .failed("\(error)", retryAt: Cache.retryAt(now(), count)) }
                         return true

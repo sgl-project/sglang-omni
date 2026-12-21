@@ -948,6 +948,45 @@ struct NegatedChangeTests {
         #expect(LocalEngines.readiness.asr == .released(.memory) && LocalEngines.readiness.cleanup == .released(.memory))
     }
 
+    /// A 4B load that a memory warning let go ends after it, succeeding or failing: it leaves the warning's backoff as
+    /// it is (clock pinned, no Try again). A stale success does not clear it, so the next request inside it loads
+    /// nothing; a stale failure does not lengthen it, so the first request after it loads.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func aSupersededLoadLeavesTheNewerBackoff() async throws {
+        let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let fm = FileManager.default, broken = scratchDirectory()
+        defer { try? fm.removeItem(at: broken) }
+        // the 4B's files with a tokenizer that does not load: its load fails after the Core ML decoder loads
+        try fm.createDirectory(at: broken, withIntermediateDirectories: true)
+        for p in [LocalInstall.asr, LocalInstall.cleanFolder] {
+            try fm.createSymbolicLink(at: broken.appendingPathComponent(p), withDestinationURL: staged.appendingPathComponent(p).resolvingSymlinksInPath())
+        }
+        try Data("not a gguf".utf8).write(to: broken.appendingPathComponent("q4b.gguf"))
+        final class Lines: @unchecked Sendable { let lock = NSLock(); var all: [String] = [] }
+        let lines = Lines()
+        CoreMLDecoder.trace = { line in lines.lock.withLock { lines.all.append(line) } }
+        defer { CoreMLDecoder.trace = nil }
+        func count(_ prefix: String) -> Int { lines.lock.withLock { lines.all.filter { $0.hasPrefix(prefix) }.count } }
+        final class Clock: @unchecked Sendable { let lock = NSLock(); var now = Date() }
+        let clock = Clock()
+        for (folder, end) in [(staged, "4B load dropped"), (broken, "4B load failed")] {
+            let cache = LocalInstall.Cache()
+            cache.now = { clock.lock.withLock { clock.now } }
+            _ = try cache.models(folder: folder, cleanup: true)
+            #expect(LocalEngines.readiness.cleanup == .loading)
+            cache.shed()  // the 4B load is in flight; the warning's backoff starts now
+            for _ in 0..<2400 where count(end) < 1 { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(count(end) == 1, "\(folder.lastPathComponent): the first load ends after the warning")
+            _ = try cache.models(folder: folder, cleanup: true)
+            #expect(LocalEngines.readiness.cleanup == .released(.memory), "\(folder.lastPathComponent): inside the backoff the 4B stays out")
+            clock.lock.withLock { clock.now += LocalEngines.memoryBackoff + 1 }
+            _ = try cache.models(folder: folder, cleanup: true)
+            #expect(LocalEngines.readiness.cleanup == .loading, "\(folder.lastPathComponent): after the backoff the 4B loads")
+            for _ in 0..<2400 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+            lines.lock.withLock { lines.all = [] }
+        }
+    }
+
     /// P0 LOAD on real models: after a memory release (and its backoff) the next load brings the 4B back warm while
     /// readiness says it is restoring. Prints each release-to-ready time and their median.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
