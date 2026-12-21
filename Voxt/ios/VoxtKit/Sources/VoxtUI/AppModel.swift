@@ -91,9 +91,7 @@ public final class AppModel: ObservableObject {
         historyStore = HistoryStore(directory: directory)
         takes = TakeStore(directory: directory.appendingPathComponent("Takes", isDirectory: true))
         takes.recover()
-        var saved = settingsStore.load()
-        if !LocalEngines.runsCleanup { saved.speech.localCleanup = false }
-        let loaded = saved
+        let loaded = settingsStore.load()
         UILanguage.current = loaded.general.language
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded

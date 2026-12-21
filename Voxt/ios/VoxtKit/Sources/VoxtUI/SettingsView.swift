@@ -208,7 +208,7 @@ struct SpeechSettings: View {
             }
             switch model.settings.speech.engine {
             case .local:
-                let readiness = model.localReadiness, wanted = model.settings.speech.localCleanup
+                let readiness = model.localReadiness, wanted = model.settings.speech.cleansLocally
                 Section {
                     choice(L("Recognition only"), detail: L("Qwen3-ASR 0.6B types what it heard."), chosen: !wanted,
                            enabled: readiness.asr == .ready, identifier: "speech.localRecognitionOnly") { model.settings.speech.localCleanup = false }
@@ -537,7 +537,7 @@ extension SpeechSettings {
             switch model {
             case .notInstalled: return PackageProblem.missing.message
             case .damaged(let why), .failed(let why, _): return PackageProblem(why).message
-            case .unsupported: return L("The 4B cleanup needs an iPhone with at least 12 GB of memory. Recordings are typed as recognised.")
+            case .unsupported: return L("The 4B cleanup needs more memory than this iPhone gives Voxt. Recordings are typed as recognised.")
             case .released(.memory): return L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now.")
             default: continue
             }

@@ -231,10 +231,10 @@ extension ModelDownloaderTests {
 
 extension LocalEnginesTests {
     /// An iPhone without the memory for the 4B gets recognition only: the download holds no 4B file, the saved choice of
-    /// the 4B does not apply, "Try again" does not load it, and the settings page says why. An 8 GB and a 12 GB iPhone
-    /// read a little under their size.
+    /// the 4B stays but does not apply, neither a recording nor "Try again" loads it, and the settings page says why. A
+    /// 12 GB iPhone gives 3.4 GB to a build signed without increased-memory-limit, 5.8 GB or more to one with it.
     @MainActor @Test func aPhoneTooSmallForThe4BGetsRecognitionOnly() async throws {
-        #expect(!LocalEngines.fitsCleanup(8 << 30) && LocalEngines.fitsCleanup(11 << 30))
+        #expect(!LocalEngines.fitsCleanup(3400 << 20) && LocalEngines.fitsCleanup(5800 << 20))
         let dir = scratchDirectory(), fixture = try makeModelsFixture(dir, files: sampleModels), asked = OSAllocatedUnfairLock(initialState: [Bool]())
         LocalEngines.runsCleanup = false
         LocalEngines.factory = { s in
@@ -260,13 +260,15 @@ extension LocalEnginesTests {
         _ = try SettingsStore(directory: dir).save(chose4B)
         let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
                            saveDelay: .zero, channel: nil, microphoneAllowed: { true })
-        #expect(!app.settings.speech.localCleanup)
+        #expect(app.settings.speech.localCleanup && !app.settings.speech.cleansLocally)
         LocalEngines.retry(chose4B.speech)
         try await require { asked.withLock { !$0.isEmpty } && LocalEngines.readiness.asr == .ready }
         #expect(asked.withLock { $0 } == [false], "Try again brings the 4B on other phones")
+        _ = try await LocalEngines.shared(chose4B.speech).value  // a recording's load
+        #expect(asked.withLock { $0 } == [false, false])
         LocalEngines.update { $0.cleanup = .notInstalled }
         #expect(LocalEngines.readiness.cleanup.logKey == "unsupported")
-        #expect(SpeechSettings.advice(LocalEngines.readiness)?.contains("12 GB") == true && SpeechSettings.action(LocalEngines.readiness) == nil)
+        #expect(SpeechSettings.advice(LocalEngines.readiness)?.contains("more memory") == true && SpeechSettings.action(LocalEngines.readiness) == nil)
         var d = DownloadState()
         d.bytesTotal = 16
         let offer = LocalSetup.make(download: d, installed: false, started: false, shortfall: 0,
