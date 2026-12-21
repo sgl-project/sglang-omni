@@ -147,6 +147,7 @@ def test_acceptance_thresholds_never_admit_zero_probability(
     "mode",
     [
         "plain",
+        "wide_top_k",
         "greedy",
         "selector",
         "simulate",
@@ -168,13 +169,16 @@ def test_specialized_verify_stays_with_the_native_worker(
     sampling = SimpleNamespace(
         is_all_greedy=mode == "greedy",
         sampling_seed=None,
-        need_min_p_sampling=mode != "plain",
+        need_min_p_sampling=mode not in ("plain", "wide_top_k"),
     )
+    monkeypatch.setattr(min_p_dflash.MinPDFlashWorker, "supports_request_seed", True)
+    draft = DFlashDraftInputV2.create_idle_input(candidates.device)
+    draft.max_top_k = 2049 if mode == "wide_top_k" else 1
     inputs = dict(
         candidates=candidates,
-        next_token_logits=torch.zeros(2, 2),
+        next_token_logits=torch.zeros(2, 4096),
         sampling_info=sampling,
-        draft_input=DFlashDraftInputV2.create_idle_input(candidates.device),
+        draft_input=draft,
         prefix_lens=torch.tensor([7]),
         bs=1,
         target_predict=candidates if mode == "target_predict" else None,
@@ -657,7 +661,7 @@ def test_verify_fits_rehearsed_graph_pool(
     vocab_size: int,
     pool_mib: int,
 ) -> None:
-    """A single wide top-k row used to exhaust a 48 MiB pool that passed native startup."""
+    """Seeded and min_p verification must fit the rehearsed pool, even for wide top-k."""
     require_cuda()
     worker = make_verify_worker(min_p_dflash.MinPDFlashWorker, block_size)
     logits = torch.randn((batch_size * block_size, vocab_size), device="cuda")
@@ -668,9 +672,10 @@ def test_verify_fits_rehearsed_graph_pool(
     seeded = SamplingParams(top_k=32, top_p=0.95, min_p=0.25, sampling_seed=0)
     full = SamplingParams(top_p=0.9, sampling_seed=0)
     wide = SamplingParams(top_k=vocab_size - 1, top_p=0.9)
+    seeded_wide = SamplingParams(top_k=vocab_size - 1, top_p=0.9, sampling_seed=0)
     cases = {
         "seeded": [seeded] * batch_size,
-        "wide": [wide] * batch_size,
+        "seeded_wide": [seeded_wide] * batch_size,
         "wide_min_p": [SamplingParams(top_k=vocab_size - 1, min_p=0.1)] * batch_size,
     }
     if batch_size > 1:

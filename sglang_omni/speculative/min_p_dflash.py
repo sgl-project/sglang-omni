@@ -21,8 +21,6 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.types import SchedulerRequest
 
 MIN_ACCEPT_THRESHOLD_ACC = 1e-9
-# note (goldenfox2025): FlashInfer 0.7.4 sorts larger deterministic top-k results again with torch.sort, keeping both sets of values and indices live.
-FUSED_TOP_K_LIMIT = 2048
 # note (goldenfox2025): A CUDA sort of float32 probabilities peaked at 11.2 input rows per row on H20 (PyTorch 2.14). Rehearse the actual tile at startup.
 SORT_WORKSPACE_ROWS = 12
 
@@ -240,11 +238,6 @@ class MinPDFlashWorker(DFlashWorkerV2):
             or (
                 sampling_info.sampling_seed is None
                 and not sampling_info.need_min_p_sampling
-                and not (
-                    FUSED_TOP_K_LIMIT < draft_input.max_top_k
-                    and draft_input.max_top_k < next_token_logits.shape[-1]
-                    and self.supports_request_seed
-                )
             )
         ):
             return super()._accept_block(  # noqa: leading-underscore  # native
