@@ -10,7 +10,6 @@ import io
 import json
 import os
 import re
-import statistics
 import subprocess
 import sys
 import time
@@ -167,19 +166,20 @@ class Gateway:
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
 
-    def session_lines(self) -> list[str]:
-        lines = self.memory.lines()
-        self.record("context_characters", len("\n".join(lines)))
-        return lines
-
     def summary(self) -> dict:
         def stats(values: list[float]) -> dict | None:
             if not values:
                 return None
             ordered = sorted(values)
+            middle = len(ordered) // 2
+            median = (
+                ordered[middle]
+                if len(ordered) % 2
+                else (ordered[middle - 1] + ordered[middle]) / 2
+            )
             return {
                 "n": len(values),
-                "p50": round(statistics.median(ordered), 1),
+                "p50": round(median, 1),
                 "p90": round(
                     ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))], 1
                 ),
@@ -382,12 +382,14 @@ class Gateway:
                 await self.broadcast({"type": "ignored", "text": text})
                 return
             await self.begin_task(text, since, vision=route["action"] == "look")
-            session = "\n".join(self.session_lines()) or "(nothing yet)"
+            session = "\n".join(self.memory.lines())
+            self.record("context_characters", len(session))
             self.memory.record(EventKind.INSTRUCTION, text)
             await self.broadcast(
                 {"type": "task", "text": text, "route": route["action"]}
             )
             if route["action"] == "look":
+                session = session or "(nothing yet)"
                 task = f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. If the new words revise or continue an earlier request, carry on from the current state of the screen.)'
                 if await self.executor.run(task) == IGNORED:
                     await self.broadcast({"type": "ignored", "text": text})
