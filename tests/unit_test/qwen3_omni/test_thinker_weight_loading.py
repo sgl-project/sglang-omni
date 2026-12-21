@@ -164,3 +164,51 @@ def test_split_expert_rejects_float_scale_for_byte_parameter() -> None:
             [(f"{EXPERT_PREFIX}.1.down_proj.weight_scale", torch.ones(1))],
         )
     param.weight_loader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("projection", "runtime_stem", "shard"),
+    [("gate_proj", "w13", "w1"), ("down_proj", "w2", "w2")],
+)
+def test_split_packed_weight_loads_into_fused_runtime_name(
+    projection: str, runtime_stem: str, shard: str
+) -> None:
+    runtime_name = f"{EXPERT_PREFIX}.{runtime_stem}_weight"
+    param = torch.nn.Parameter(torch.empty(3, dtype=torch.uint8), requires_grad=False)
+    param.weight_loader = Mock()
+    thinker = SimpleNamespace(
+        config=SimpleNamespace(num_experts=2),
+        root_config=PretrainedConfig(),
+        named_parameters=lambda: [(runtime_name, param)],
+    )
+    checkpoint_tensor = torch.tensor([1, 2, 3], dtype=torch.uint8)
+
+    Qwen3OmniThinkerForCausalLM.load_weights(
+        thinker,
+        [(f"{EXPERT_PREFIX}.1.{projection}.weight_packed", checkpoint_tensor)],
+    )
+
+    param.weight_loader.assert_called_once_with(
+        param, checkpoint_tensor, runtime_name, shard_id=shard, expert_id=1
+    )
+
+
+def test_split_packed_weight_rejects_non_byte_fused_runtime_name() -> None:
+    thinker = SimpleNamespace(
+        config=SimpleNamespace(num_experts=2),
+        root_config=PretrainedConfig(),
+        named_parameters=lambda: [
+            (f"{EXPERT_PREFIX}.w2_weight", torch.empty(1, dtype=torch.bfloat16))
+        ],
+    )
+
+    with pytest.raises(ValueError, match="needs a uint8 parameter"):
+        Qwen3OmniThinkerForCausalLM.load_weights(
+            thinker,
+            [
+                (
+                    f"{EXPERT_PREFIX}.1.down_proj.weight_packed",
+                    torch.zeros(1, dtype=torch.uint8),
+                )
+            ],
+        )

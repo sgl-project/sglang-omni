@@ -496,6 +496,21 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                             )
                     else:
                         param = params_dict.get(mapped)
+                        if param is None and mapped.endswith("_weight_packed"):
+                            fused_name = mapped[: -len("_packed")]
+                            fused_param = params_dict.get(fused_name)
+                            if fused_param is None:
+                                pass
+                            elif fused_param.dtype != torch.uint8:
+                                raise ValueError(
+                                    f"Packed thinker expert tensor {name} needs a uint8 "
+                                    f"parameter, but {fused_name} is {fused_param.dtype}"
+                                )
+                            else:
+                                mapped = fused_name
+                                param = fused_param
+                        else:
+                            pass
                         is_byte_scale = (
                             name.endswith(".weight_scale")
                             and loaded_weight.dtype == torch.uint8
