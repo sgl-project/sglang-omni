@@ -3,6 +3,8 @@
 
 import hashlib
 import json
+import logging
+import time
 from itertools import accumulate
 from pathlib import Path
 
@@ -27,6 +29,12 @@ from sglang_omni.models.index_translate.package import OmniPackage
 from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens
 from sglang_omni.models.qwen3_omni.components.audio_encoder import PackedAudioEncoder
 from sglang_omni.platforms import current_platform
+
+logger = logging.getLogger(__name__)
+
+# oneDNN builds each tower convolution once per batch size, about 0.2 s for every
+# new clip length. Fixed chunk batches leave few enough to warm.
+XPU_CONV_CHUNK_BATCH = 16
 
 ECHO_2B_METADATA_SHA256 = (
     "7b701734cae2b7e0d340af9366fc710bfd59c7a283f9a562cf99399f9d3a3550"
@@ -143,6 +151,11 @@ class IndexFrontend(nn.Module):
         )
         # Native SDPA attends across a whole clip, even beyond Qwen's default 8 s.
         config.n_window_infer = AUDIO_LIMIT_SECONDS * 100
+        on_xpu = torch.device(device).type == "xpu"
+        if on_xpu:
+            config.conv_chunksize = XPU_CONV_CHUNK_BATCH
+        else:
+            pass
         with no_init_weights():
             audio_tower = Qwen3OmniMoeAudioEncoder(config)
         audio_tower.load_state_dict(tower, assign=True)
@@ -165,6 +178,23 @@ class IndexFrontend(nn.Module):
             self.connector.load_state_dict(connector, assign=True)
         self.connector.to(dtype=torch.bfloat16)
         self.to(device).eval().requires_grad_(False)
+        if on_xpu:
+            self.warm_conv_chunk_batches()
+        else:
+            pass
+
+    @torch.inference_mode()
+    def warm_conv_chunk_batches(self) -> None:
+        tower = self.encoder.audio_tower
+        start = time.perf_counter()
+        for chunk_count in range(1, tower.conv_chunksize + 1):
+            self.encode_batch(
+                [torch.zeros(tower.num_mel_bins, chunk_count * 2 * tower.n_window)]
+            )
+        logger.info(
+            f"audio convolutions warmed for chunk batches 1 to {tower.conv_chunksize} "
+            f"in {time.perf_counter() - start:.2f} s"
+        )
 
     def encode_clips(self, features: list[torch.Tensor]) -> list[torch.Tensor]:
         # note (Codex): Echo's speech projection is sensitive to convolution and attention batch shapes.
