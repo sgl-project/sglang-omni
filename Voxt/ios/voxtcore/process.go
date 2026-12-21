@@ -233,12 +233,16 @@ var httpVerb = regexp.MustCompile(`(?i)(改成|换成)?\s*\b(get|post|put|patch|
 // "我没get，然后改成post", "我还是get，用post请求").
 func httpVerbs(text string) string {
 	ms := httpVerb.FindAllStringSubmatchIndex(text, -1)
-	// a verb's clause; a list item followed only by a separator and the next verb is in the next verb's clause
+	// a verb's clause; a list item followed only by a separator and the next verb is in the next verb's clause.
+	// A comma also ends a clause ("我没get，post请求也不行"), so it joins only after a verb that opens its clause or follows 用 or 支持.
 	in := make([]int, len(ms))
 	for i := len(ms) - 1; i >= 0; i-- {
 		in[i] = breakBefore(text, ms[i][4], clauseEnds)
 		if i+1 < len(ms) {
-			if sep := strings.TrimSpace(text[ms[i][5]:ms[i+1][4]]); sep == "、" || sep == "，" || sep == "," {
+			sep := strings.TrimSpace(text[ms[i][5]:ms[i+1][4]])
+			before := strings.TrimSpace(text[in[i]:ms[i][4]])
+			listed := before == "" || strings.HasSuffix(before, "用") || strings.HasSuffix(before, "支持")
+			if sep == "、" || (sep == "，" || sep == ",") && listed {
 				in[i] = in[i+1]
 			}
 		}

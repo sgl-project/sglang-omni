@@ -215,6 +215,8 @@ func TestLocalHTTPVerbsOnlyInRequestContext(t *testing.T) {
 		{"接口支持get、post、put请求", "接口支持GET、POST、PUT请求"}, // a list takes the capitals of its last item
 		{"get，post和put请求都要支持", "GET，POST和PUT请求都要支持"},
 		{"这个接口要用get, post请求", "这个接口要用GET, POST请求"},
+		{"我没get，post请求也不行", "我没get，POST请求也不行"}, // a comma also ends a clause
+		{"先发个post，get请求再试", "先发个post，GET请求再试"},
 		{"这个点我还是get，接口用post请求", "这个点我还是get，接口用POST请求"}, // 还是 is no contrast
 	} {
 		req := ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: "zh", Feature: Feature{Cleanup: true}}
