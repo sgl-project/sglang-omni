@@ -358,18 +358,69 @@ import Testing
         #expect(k.input.typed == ["Into B."] && k.input.id != fieldA)
     }
 
-    /// The keyboard rebuilt while the app wakes: the new keyboard cancels the old press, which then never records.
+    /// The keyboard rebuilt while the app wakes: the new keyboard cancels the old press, which then never records. The
+    /// app read the start and opens the microphone (recording, nothing listening yet) when the rebuilt keyboard comes on
+    /// screen: it does not show that press as recording, before or after the app reads the cancel.
     @Test func aKeyboardRebuiltDuringTheHandshakeCancelsThePress() async throws {
         let k = await idle()
         defer { k.host.end() }
+        k.recorder.gatesHold = true
         k.keyboard.press()
         let request = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        await eventually { k.recorder.waitingHolds == 1 }
+        #expect(k.channel.state()?.phase == .recording && k.channel.state()?.listening == nil)
         let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
         #expect(k.channel.command()?.action == .cancel && k.channel.command()?.request == request)
+        rebuilt.appear()
+        #expect(!rebuilt.isRecording, "shown recording before the app read the cancel")
         k.host.handleCommand()
+        k.recorder.openHold()
         try await Task.sleep(for: .milliseconds(20))
         rebuilt.refresh()
-        #expect(k.recorder.started == 0 && !rebuilt.isRecording)
+        #expect(k.recorder.started == 0 && !rebuilt.isRecording && rebuilt.status == .ready, "\(rebuilt.status)")
+        rebuilt.disappear()
+    }
+
+    /// Keyboard B pressed and the app opens the microphone for it (recording, nothing listening yet). Keyboard A comes on
+    /// screen: it does not take B's unconfirmed press as its recording, so its Cancel cannot give B's press up.
+    @Test func aKeyboardDoesNotAttachToAPressTheAppHasNotConfirmed() async throws {
+        let k = await idle()
+        defer { k.host.end() }
+        k.recorder.gatesHold = true
+        let b = testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in })
+        b.press()
+        let request = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        await eventually { k.recorder.waitingHolds == 1 }
+        k.keyboard.appear()
+        #expect(!k.keyboard.isRecording)
+        k.keyboard.cancel()
+        k.host.handleCommand()
+        k.recorder.openHold()
+        try await require { k.channel.state()?.listening == request }
+        b.refresh()
+        #expect(b.isRecording && k.recorder.started == 1)
+        k.keyboard.disappear()
+    }
+
+    /// Keyboard A shows keyboard B's take; B cancels it and the app is ready again: A stops showing a recording.
+    @Test func anAttachedTakeCancelledElsewhereEndsInTheKeyboardShowingIt() async throws {
+        let k = await KeyboardAndHost()
+        defer { k.host.end() }
+        let b = testKeyboard(channel: k.channel, input: FakeInput(), openApp: { _ in })
+        b.press()
+        let request = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        try await require { k.channel.state()?.listening == request }
+        k.keyboard.refresh()
+        #expect(k.keyboard.isRecording)
+        b.refresh()
+        b.cancel()
+        k.host.handleCommand()
+        #expect(k.channel.state()?.phase == .ready)
+        k.keyboard.refresh()
+        #expect(!k.keyboard.isRecording && k.keyboard.status == .ready, "\(k.keyboard.status)")
     }
 
     /// iOS will not open the microphone in the background: the keyboard stays in the field with Open Voxt and the app's

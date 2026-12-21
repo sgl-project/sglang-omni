@@ -1001,7 +1001,9 @@ final class FakeInput: TextInput {
     }
 
     @Test func reattachesToActiveHostRecordingInsteadOfIgnoringIt() {
-        let s = Setup(state: Self.alive(.recording, feature: .translate, level: 0.5))
+        var recording = Self.alive(.recording, feature: .translate, level: 0.5)
+        recording.listening = "r"  // the take the app confirms it records
+        let s = Setup(state: recording)
         #expect(s.model.isRecording && s.model.stage == .listening && s.model.choice == .translate)
         s.model.finish()
         #expect(s.channel!.command()?.unnamed == DictationCommand(id: 1, action: .stop, feature: .translate))

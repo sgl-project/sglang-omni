@@ -897,20 +897,23 @@ public final class KeyboardModel: ObservableObject {
             show(.ready)  // a press tries the app before opening Voxt
             return
         }
-        if stage == nil && awaitingStop == nil && state.phase == .recording && state.command >= cancelledBefore {
+        if stage == nil && awaitingStop == nil && state.phase == .recording && state.command >= cancelledBefore,
+           let take = state.listening, !retired.contains(take) {
             // Re-attach seamlessly if the host is actively recording (e.g. after a
-            // temporary keyboard dismissal or extension process restart).
+            // temporary keyboard dismissal or extension process restart): only a take the app confirms it records (a
+            // press still opening the microphone may be given up) that this keyboard has not given up.
             stage = .listening
             choice = state.feature
             if startedAt == nil { startedAt = now }
             if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
             started = state.command
             // The take shown is this keyboard's now: its Cancel and Stop name it, and its answer types here.
-            working = state.listening
+            working = take
             workingSession = state.session
         }
         if stage != nil {
-            let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
+            // ready or idle: the take was cancelled (by another keyboard, the app's limit), with no answer to wait for
+            let ended = state.command >= started && [.processing, .done, .failed, .ready, .idle].contains(state.phase)
             if !ended {
                 // The app may not have started yet: the recording shows from the press.
                 if state.phase == .recording {
