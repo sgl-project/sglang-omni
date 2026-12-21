@@ -147,7 +147,7 @@
       "can_reprocess": false,
       "can_correct": false,
       "can_reveal_audio": true,
-      "can_continue": true,
+      "can_continue": false,
       "delete_disabled": false,
       "has_transcript": true,
       "summary": {
