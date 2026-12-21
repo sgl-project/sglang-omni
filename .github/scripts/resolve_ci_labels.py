@@ -221,6 +221,7 @@ MODEL_DIRECTORIES_BY_PRESET = {
 }
 MAX_TARGETS_PER_SUGGESTION = 2
 XPU_TEST_PATH_BY_MODEL_LABEL = {
+    "run-ark-asr-3b": "tests/unit_test/arkasr",
     "run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr",
     "run-whisper-large-v3": "tests/unit_test/whisper_asr",
 }
