@@ -123,6 +123,40 @@ import Testing
         #expect(!a.isRecording)
     }
 
+    /// Keyboard A (in field A, an older request pending) shows keyboard B's take while B records in field B. Whichever
+    /// keyboard reads the answer first, A never types it (it never asked for it) and B types it once.
+    @Test(arguments: [true, false])
+    func aKeyboardShowingAnotherKeyboardsTakeNeverTypesItsAnswer(aReadsFirst: Bool) async throws {
+        let k = await KeyboardAndHost()
+        let session = try #require(k.channel.state()?.session)
+        try k.channel.setPendingRequest(PendingRequest(request: "W", session: session, document: nil))
+        let fieldA = FakeInput()
+        let a = testKeyboard(channel: k.channel, input: fieldA, openApp: { _ in })
+        #expect(fieldA.id != k.input.id)
+        k.core.answer = ProcessResult(text: "B's words.", latencyMillis: 1)
+        k.keyboard.press()
+        let startB = try #require(k.channel.command())
+        k.host.handleCommand()
+        try await require { k.channel.state()?.listening == startB.request }
+        a.refresh()
+        #expect(a.stage == .listening)
+        k.keyboard.refresh()
+        k.keyboard.release()
+        k.keyboard.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        #expect(k.channel.state()?.resultFor == startB.request)
+        if aReadsFirst {
+            a.refresh()
+            k.keyboard.refresh()
+        } else {
+            k.keyboard.refresh()
+            a.refresh()
+        }
+        #expect(fieldA.typed.isEmpty, "B's answer typed into A's field")
+        #expect(k.input.typed == ["B's words."])
+    }
+
     /// Stale-ready: the app missed its beats (busy, such as loading a model) but is there. The keyboard still offers
     /// the press, the app takes it once it is free, and nothing opens Voxt.
     @Test func aPressOnLateBeatsReachesABusyAppWithoutOpeningVoxt() async throws {

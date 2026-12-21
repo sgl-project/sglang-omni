@@ -232,6 +232,9 @@ public final class KeyboardModel: ObservableObject {
     private var working: String?
     /// The app's session that request went to: a newer session never heard of it.
     private var workingSession: String?
+    /// The take shown that another press started (re-attached to the app's recording): Cancel and Stop name it, but
+    /// its answer is not this keyboard's to type (working, set only by this keyboard's press or retry, says that).
+    private var attached: String?
     /// Requests given up (cancelled, or their app session is gone): a late answer for one is not typed.
     private var retired: Set<String> = []
     /// The id the next command had at the last cancel: work started by an earlier command was cancelled.
@@ -601,6 +604,8 @@ public final class KeyboardModel: ObservableObject {
 
     /// Gives up the request waited for: a late answer for it is dropped.
     private func retire() {
+        if let attached { retired.insert(attached) }
+        attached = nil
         if let working {
             retired.insert(working)
             _ = channel?.takePendingRequest(working)  // false when already taken or replaced by a newer press
@@ -711,7 +716,7 @@ public final class KeyboardModel: ObservableObject {
         guard let channel else { return nil }
         let id = nextID(channel)
         let starts = action == .start || action == .retry
-        let request = starts ? UUID().uuidString : action == .discard ? nil : working
+        let request = starts ? UUID().uuidString : action == .discard ? nil : attached ?? working
         let command = DictationCommand(id: id, action: action, feature: feature, take: take, request: request, deadline: deadline)
         guard (try? channel.send(command)) != nil else { return nil }
         // D7/MEAS-01: a cancel or retry names the dictation it ends or starts, so a tool can tell a late or retried answer
@@ -720,6 +725,7 @@ public final class KeyboardModel: ObservableObject {
         case .start, .retry:
             working = request
             workingSession = channel.state()?.session
+            attached = nil
         case .cancel:
             cancelledBefore = id
             retire()
@@ -776,8 +782,8 @@ public final class KeyboardModel: ObservableObject {
             // The new session may have taken the start after all: cancel it only when the request is still ours there (its
             // command is the last one, or the app listens to it), never over another keyboard's newer command.
             let last = channel.command()
-            if stage != nil || awaitingStop != nil || waking != nil, let working,
-               last?.request == working || state.command >= last?.id ?? 0 && state.listening == working {
+            if stage != nil || awaitingStop != nil || waking != nil, let shown = attached ?? working,
+               last?.request == shown || state.command >= last?.id ?? 0 && state.listening == shown {
                 send(.cancel)
             } else {
                 retire()
@@ -823,6 +829,8 @@ public final class KeyboardModel: ObservableObject {
                     recordingDocumentID = nil
                     note = state.message
                     retire()
+                } else if state.resultFor != nil && state.resultFor == attached {
+                    attached = nil  // offered above: the take shown is over
                 }
             }
         }
@@ -849,6 +857,7 @@ public final class KeyboardModel: ObservableObject {
             if let working { _ = channel.takePendingRequest(working) }
             working = nil
             workingSession = nil
+            attached = nil
             stage = nil
             awaitingStop = nil
             recordingDocumentID = nil
@@ -905,11 +914,13 @@ public final class KeyboardModel: ObservableObject {
             stage = .listening
             choice = state.feature
             if startedAt == nil { startedAt = now }
-            if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
             started = state.command
-            // The take shown is this keyboard's now: its Cancel and Stop name it, and its answer types here.
-            working = take
-            workingSession = state.session
+            if take == working {  // its own press (a rebuilt keyboard's pending request): the answer types here
+                if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
+                workingSession = state.session
+            } else {
+                attached = take
+            }
         }
         if stage != nil {
             // ready or idle: the take was cancelled (by another keyboard, the app's limit), with no answer to wait for
