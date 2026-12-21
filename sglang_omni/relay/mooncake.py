@@ -468,7 +468,6 @@ class MooncakeRelay(Relay):
         logger.debug(
             f"[{self.engine_id}] put_async: transfer_id={transfer_id}, size={size_bytes}"
         )
-        await self.register_notification(transfer_id)
         credit_id = await self.allocator.acquire_async()
         try:
             pool_slice = self.pool_tensor[credit_id : credit_id + size_bytes]
@@ -492,6 +491,7 @@ class MooncakeRelay(Relay):
             def cleanup_callback():
                 self.allocator.release(credit_id)
 
+            await self.register_notification(transfer_id)
             return PutOperation(
                 connection=self.connection,
                 metadata=metadata,
@@ -499,9 +499,9 @@ class MooncakeRelay(Relay):
                 tensor_ref=self.pool_tensor,
                 on_completion_cb=cleanup_callback,
             )
-        except Exception as e:
+        except BaseException:
             self.allocator.release(credit_id)
-            raise e
+            raise
 
     async def get_async(
         self,
@@ -634,7 +634,7 @@ class MooncakeRelay(Relay):
         Wait for a Mooncake notification with timeout.
         The notification will be received via get_notifies() in the listener loop.
         """
-        event = await cls.register_notification(transfer_id)
+        event = cls.notification_registry[transfer_id]
         logger.debug(f"Waiting for Mooncake notification: {transfer_id}")
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)
