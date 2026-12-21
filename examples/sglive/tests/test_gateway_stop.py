@@ -16,6 +16,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway = server.Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
+        # Nothing focused: no label, no form, not disabled.
+        self.page.evaluate.return_value = ["", False, False]
         self.gateway.tabs = Tabs([self.page])
         self.gateway.broadcast = AsyncMock()
         self.started = asyncio.Event()

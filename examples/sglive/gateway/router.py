@@ -172,6 +172,9 @@ async def route_request(
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": ROUTER_TOOLS,
         "tool_choice": "auto",
+        # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
+        # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
+        "priority": 100,
         "messages": [
             {
                 "role": "system",
