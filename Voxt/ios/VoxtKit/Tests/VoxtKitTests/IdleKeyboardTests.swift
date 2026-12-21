@@ -46,6 +46,32 @@ extension KeyboardRecoveryTests {
     }
 }
 
+extension KeyboardRecoveryTests {
+    /// A phone run's keyboard lines tell its ways off the screen apart: each keyboard says it loaded, with its process
+    /// and how many keyboards that process made (a rebuild in the same process counts on, a new process starts at 1);
+    /// a disappearance is logged; on screen it says so every 60 polls. Each line carries the memory footprint.
+    @Test func theKeyboardLogsItsLoadsAppearancesAndMemory() async throws {
+        let k = await KeyboardAndHost(diagnostics: true)
+        k.keyboard.poll = .milliseconds(1)
+        k.keyboard.appear()
+        let url = k.channel.directory.appendingPathComponent("events-keyboard.jsonl")
+        func lines(_ e: String) throws -> [[String: Any]] {
+            try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+                .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }.filter { $0["e"] as? String == e }
+        }
+        await waitUntil(seconds: 10) { (try? lines("on_screen").isEmpty) == false }
+        k.keyboard.disappear()
+        _ = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
+        let loaded = try lines("loaded")
+        try #require(loaded.count == 2, "\(loaded)")
+        #expect(loaded.allSatisfy { $0["pid"] as? Int == Int(getpid()) }, "\(loaded)")
+        #expect((loaded[1]["n"] as? Int ?? 0) > (loaded[0]["n"] as? Int ?? .max), "the same process counts on: \(loaded)")
+        #expect(Set(loaded.compactMap { $0["s"] as? String }).count == 2, "each keyboard its own run name")
+        let seen = try lines("appeared") + lines("on_screen") + lines("disappeared") + loaded
+        #expect(seen.count == 5 && seen.allSatisfy { ($0["mem_mb"] as? Double ?? 0) > 0 }, "\(seen)")
+    }
+}
+
 extension LocalEnginesTests {
     /// Voxt idle in the background let the 4B go (released:idle) with the ASR kept. The keyboard appears and the first
     /// press dictates: the 4B comes back, cleans it, and the answer is typed once.

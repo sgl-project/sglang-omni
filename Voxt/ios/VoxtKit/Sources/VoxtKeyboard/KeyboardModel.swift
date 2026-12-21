@@ -263,6 +263,10 @@ public final class KeyboardModel: ObservableObject {
         self.openApp = openApp
         self.clock = clock
         eventStream = channel?.events("keyboard")  // the app's diagnostics switch, read once per keyboard load
+        Self.made += 1
+        // n 1 with a new pid: the extension process started again (it crashed or iOS ended it); n 2 or more: the
+        // controller rebuilt the keyboard in the same process
+        eventStream?.append("loaded", id: channel?.command()?.id ?? 0, ["pid": Int(getpid()), "n": Self.made, "mem_mb": memoryFootprintMB() ?? NSNull()])
         // A keyboard recreated after an extension reload does not blindly auto-type
         // into an unknown field, but surfaces any fresh unacknowledged answer for
         // 1-tap Insert/Copy so dictated text is never silently lost.
@@ -296,6 +300,9 @@ public final class KeyboardModel: ObservableObject {
         refresh(checkLanguage: true)
     }
 
+    /// How many keyboards this process made.
+    private static var made = 0
+
     deinit {
         polling?.cancel()
         disappearTimeout?.cancel()
@@ -316,7 +323,8 @@ public final class KeyboardModel: ObservableObject {
             let state = channel.state()
             try? channel.keyboardAppeared(at: now)
             eventStream?.append("appeared", id: state?.command ?? 0,
-                                ["host": state.map { $0.isAlive(at: now) ? $0.phase.rawValue : $0.phase == .off ? "off" : "gone" } ?? "none"])
+                                ["host": state.map { $0.isAlive(at: now) ? $0.phase.rawValue : $0.phase == .off ? "off" : "gone" } ?? "none",
+                                 "mem_mb": memoryFootprintMB() ?? NSNull()])
         }
         if let state = channel?.state() {
             let alive = state.isAlive(at: now)
@@ -362,10 +370,14 @@ public final class KeyboardModel: ObservableObject {
         }
         let poll = self.poll
         polling = Task { [weak self] in
+            var polls = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: poll)
                 guard let self, !Task.isCancelled else { return }
                 self.follow()
+                polls += 1
+                // on screen a minute more: a keyboard that stops logging without disappearing was ended by iOS or crashed
+                if polls % 60 == 0 { self.eventStream?.append("on_screen", id: self.lastTyped, ["polls": polls, "mem_mb": memoryFootprintMB() ?? NSNull()]) }
             }
         }
     }
@@ -375,6 +387,7 @@ public final class KeyboardModel: ObservableObject {
     /// dismissals resume seamlessly, then cancel (keeping the take in History)
     /// if the keyboard does not return.
     public func disappear() {
+        eventStream?.append("disappeared", id: lastTyped, ["stage": stage.map { "\($0)" } ?? NSNull(), "mem_mb": memoryFootprintMB() ?? NSNull()])
         onScreen = false
         pendingReturnCheck = true
         observation = nil
@@ -985,4 +998,15 @@ public final class KeyboardModel: ObservableObject {
         case .failed: show(.failed(state.message))
         }
     }
+}
+
+/// This process's memory footprint in MB, the figure iOS holds a keyboard extension's memory limit against; nil when the
+/// kernel does not say.
+func memoryFootprintMB() -> Double? {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+    }
+    return result == KERN_SUCCESS ? (Double(info.phys_footprint) / 104_857.6).rounded() / 10 : nil
 }
