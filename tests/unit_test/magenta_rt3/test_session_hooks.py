@@ -334,3 +334,42 @@ def test_the_gather_window_waits_only_for_streams_due_by_the_deadline(hooks):
         SessionIdentity("15 ms overdue"),
         SessionIdentity("half a unit overdue"),
     }
+
+
+def test_stereo_only_batch_emits_the_same_samples_as_a_mixed_batch():
+    waveform = music_like_input(3, seed=1)
+    ingest_stereo = IngestHooks(StyleResolver(FakeMusicCoCa()))
+    generate_stereo = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
+    stereo_only = Session(ingest_stereo, generate_stereo, "s", {}, output_channels=2)
+
+    ingest_mixed = IngestHooks(StyleResolver(FakeMusicCoCa()))
+    generate_mixed = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
+    mixed_stereo = Session(ingest_mixed, generate_mixed, "s", {}, output_channels=2)
+    mixed_mono = Session(ingest_mixed, generate_mixed, "m", {}, output_channels=1)
+
+    for frame in range(3):
+        unit = stereo_pcm16(waveform[frame : frame + 1])
+        generate_stereo.append_batch(
+            [stereo_only.ingest_unit(unit, chunk_format=PCM16_STEREO)]
+        )
+        generate_mixed.append_batch(
+            [
+                mixed_stereo.ingest_unit(unit, chunk_format=PCM16_STEREO),
+                mixed_mono.ingest_unit(pcm16(waveform[frame : frame + 1])),
+            ]
+        )
+    generate_stereo.append_batch(
+        [stereo_only.ingest_unit(b"", chunk_format=PCM16_STEREO, eos=True)]
+    )
+    generate_mixed.append_batch(
+        [
+            mixed_stereo.ingest_unit(b"", chunk_format=PCM16_STEREO, eos=True),
+            mixed_mono.ingest_unit(b"", eos=True),
+        ]
+    )
+    for only_unit, mixed_unit in zip(
+        stereo_only.output(PCM16_STEREO),
+        mixed_stereo.output(PCM16_STEREO),
+        strict=True,
+    ):
+        assert np.array_equal(only_unit, mixed_unit)

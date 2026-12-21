@@ -79,7 +79,7 @@ def magenta_rt3_session_stages_factory() -> list[StageConfig]:
     return [
         StageConfig(
             name=INGEST_STAGE,
-            process="pipeline",
+            process=SESSION_GENERATE_STAGE,
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_ingest_executor",
             gpu=0,
             next=SESSION_GENERATE_STAGE,

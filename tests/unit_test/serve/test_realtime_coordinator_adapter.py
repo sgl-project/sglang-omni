@@ -16,7 +16,13 @@ from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
-from sglang_omni.serve.realtime.output import OutputEvent, TextDelta, TurnFailure
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    OutputEvent,
+    TextDelta,
+    TurnFailure,
+)
+from sglang_omni.serve.realtime.output_buffer import output_event_size_bytes
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import OutputBudgetError, RuntimeLimits, Unit
 from tests.unit_test.fixtures.session_client import FakeSessionClient
@@ -321,3 +327,30 @@ async def test_coordinator_failure_without_pending_unit_fails_the_session_withou
 
     assert sink.published == [(TurnFailure("server_error", code, str(error)), None)]
     assert not any(record.name == ADAPTER_LOGGER_NAME for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_audio_delta_budget_uses_wire_size_not_repr_escaping() -> None:
+    """Binary PCM bytes count as base64 wire bytes plus envelope, not Python repr escaping."""
+    pcm = b"\x00" * 7680
+    expected = AudioDelta("resp", "item", pcm)
+    coordinator = SessionCoordinator([pcm])
+    sink = RecordingSink()
+    adapter = CoordinatorAdapter(
+        coordinator,
+        request_builder=lambda config: OmniRequest(inputs=None, params={}),
+        output_converter=lambda output: (
+            [AudioDelta("resp", "item", output.payload)]
+            if isinstance(output.payload, bytes)
+            else []
+        ),
+        input_sample_rate_hz=SAMPLE_RATE,
+        atomic_consumption=True,
+        limits=SessionLimits(max_output_bytes=output_event_size_bytes(expected)),
+    )
+    await adapter.open("sess_1", SESSION_CONFIG, sink)
+    unit = build_unit(0)
+    await adapter.process(unit)
+    await adapter.close()
+
+    assert sink.published == [(expected, unit)]

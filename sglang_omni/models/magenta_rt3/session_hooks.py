@@ -160,18 +160,20 @@ class IngestHooks(SessionHooks):
             )
         else:
             pass
-        samples = torch.from_numpy(np.frombuffer(pcm, dtype="<i2") / PCM16_SCALE)
-        # Note (Junnan Li): Allocated, not expanded, so an empty unit keeps unit strides for the stage transport.
-        waveform = torch.empty(
-            (
-                len(pcm) // (PCM16_BYTES_PER_FRAME * input_channels),
-                SAMPLES_PER_FRAME,
-                AUDIO_CHANNELS,
+        frame_count = len(pcm) // (PCM16_BYTES_PER_FRAME * input_channels)
+        pcm_float = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        pcm_float *= np.float32(1.0 / PCM16_SCALE)
+        samples = torch.from_numpy(pcm_float)
+        if input_channels == AUDIO_CHANNELS and frame_count > 0:
+            waveform = samples.view(frame_count, SAMPLES_PER_FRAME, AUDIO_CHANNELS)
+        else:
+            # Note (Junnan Li): Allocated, not expanded, so an empty unit keeps unit strides for the stage transport.
+            waveform = torch.empty((frame_count, SAMPLES_PER_FRAME, AUDIO_CHANNELS))
+            waveform.copy_(
+                samples.view(frame_count, SAMPLES_PER_FRAME, input_channels).expand_as(
+                    waveform
+                )
             )
-        )
-        waveform.copy_(
-            samples.view(-1, SAMPLES_PER_FRAME, input_channels).expand_as(waveform)
-        )
         state = self.states[context.session_identity]
         # Note (Junnan Li): A unit's model step answers the frame before it, whose codes the encoder emits one frame late, so an update applies from the unit after its position.
         answered_sample = (
@@ -221,6 +223,17 @@ class MagentaRT3Hooks(BatchedSessionHooks):
         self.engine = engine
         self.gather_window_ms = gather_window_ms
         self.states: dict[SessionIdentity, GenerationState] = {}
+        is_pinned = engine.device.type != "cpu"
+        # Note (Yucheng Hu): Two frame slots hold a normal unit and its eos flush without overwriting an in-flight async copy before the batch syncs at D2H.
+        self.frame_input_slots = torch.empty(
+            (2, engine.max_rows, SAMPLES_PER_FRAME, AUDIO_CHANNELS),
+            pin_memory=is_pinned,
+        )
+        self.host_output_buffer = torch.empty(
+            (2 * engine.max_rows * SAMPLES_PER_FRAME * (AUDIO_CHANNELS + 1),),
+            dtype=torch.int16,
+            pin_memory=is_pinned,
+        )
 
     @torch.inference_mode()
     def warm_up_serving_thread(self) -> None:
@@ -305,13 +318,18 @@ class MagentaRT3Hooks(BatchedSessionHooks):
                 for position, frame_count in enumerate(frame_counts)
                 if frame_count > frame
             ]
-            frame_input = torch.stack(
-                [waveforms[position][frame] for position in positions]
-            )
-            if self.engine.device.type != "cpu":
-                frame_input = frame_input.pin_memory()
+            if frame < self.frame_input_slots.shape[0]:
+                frame_input = self.frame_input_slots[frame, : len(positions)]
+                for index, position in enumerate(positions):
+                    frame_input[index].copy_(waveforms[position][frame])
             else:
-                pass
+                frame_input = torch.stack(
+                    [waveforms[position][frame] for position in positions]
+                )
+                if self.engine.device.type != "cpu":
+                    frame_input = frame_input.pin_memory()
+                else:
+                    pass
             output = self.engine.step(
                 [rows[position] for position in positions], frame_input
             )
@@ -324,18 +342,51 @@ class MagentaRT3Hooks(BatchedSessionHooks):
                     pass
                 state.frames_stepped += 1
         session_outputs = [torch.cat(outputs) for outputs in frame_outputs if outputs]
-        stereo = (
-            waveform_to_int16(torch.cat(session_outputs))
-            if session_outputs
-            else torch.zeros((0, AUDIO_CHANNELS), dtype=torch.int16)
-        )
-        mono = torch.div(
-            stereo.sum(dim=-1, dtype=torch.int32), 2, rounding_mode="floor"
-        )
-        host_samples = torch.cat((stereo.view(-1), mono.to(torch.int16))).cpu().numpy()
-        total_samples = stereo.shape[0]
-        stereo_samples = host_samples[: total_samples * AUDIO_CHANNELS]
-        mono_samples = host_samples[total_samples * AUDIO_CHANNELS :]
+        if session_outputs:
+            stereo = waveform_to_int16(torch.cat(session_outputs))
+            total_samples = stereo.shape[0]
+            needs_stereo = any(
+                self.states[append.context.session_identity].output_channels
+                == AUDIO_CHANNELS
+                for append, outputs in zip(appends, frame_outputs, strict=True)
+                if outputs
+            )
+            needs_mono = any(
+                self.states[append.context.session_identity].output_channels
+                != AUDIO_CHANNELS
+                for append, outputs in zip(appends, frame_outputs, strict=True)
+                if outputs
+            )
+            if needs_stereo and needs_mono:
+                mono = torch.div(
+                    stereo.sum(dim=-1, dtype=torch.int32), 2, rounding_mode="floor"
+                ).to(torch.int16)
+                device_samples = torch.cat((stereo.view(-1), mono))
+            elif needs_stereo:
+                device_samples = stereo.view(-1)
+            else:
+                device_samples = torch.div(
+                    stereo.sum(dim=-1, dtype=torch.int32), 2, rounding_mode="floor"
+                ).to(torch.int16)
+            element_count = device_samples.numel()
+            if element_count <= self.host_output_buffer.numel():
+                host_tensor = self.host_output_buffer[:element_count]
+                host_tensor.copy_(device_samples)
+                host_samples = host_tensor.numpy()
+            else:
+                host_samples = device_samples.cpu().numpy()
+            if needs_stereo and needs_mono:
+                stereo_samples = host_samples[: total_samples * AUDIO_CHANNELS]
+                mono_samples = host_samples[total_samples * AUDIO_CHANNELS :]
+            elif needs_stereo:
+                stereo_samples = host_samples
+                mono_samples = host_samples[:0]
+            else:
+                stereo_samples = host_samples[:0]
+                mono_samples = host_samples
+        else:
+            stereo_samples = np.empty(0, dtype=np.int16)
+            mono_samples = stereo_samples
         sample_offset = 0
         for append, outputs in zip(appends, frame_outputs, strict=True):
             state = self.states[append.context.session_identity]
@@ -358,7 +409,7 @@ class MagentaRT3Hooks(BatchedSessionHooks):
                     start_ms,
                     duration_ms,
                     append.chunk.seq,
-                    samples.astype("<i2").tobytes(),
+                    samples.astype("<i2", copy=False).tobytes(),
                     format=chunk_format,
                     eos=append.chunk.eos,
                 )

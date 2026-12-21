@@ -103,6 +103,7 @@ def create_session_ingest_executor(
     return SessionScheduler(
         IngestHooks(load_style_resolver(model_path, device, gpu_id)),
         max_open_sessions=max_open_sessions,
+        max_concurrency=1,
     )
 
 

@@ -135,6 +135,7 @@ class MagentaRT3RealtimeAdapter(CoordinatorAdapter):
             output_converter=MagentaRT3OutputConverter(),
             input_sample_rate_hz=SAMPLE_RATE_HZ,
             atomic_consumption=True,
+            deliver_partial_audio=True,
             limits=session_limits,
         )
 

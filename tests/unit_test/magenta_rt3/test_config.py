@@ -70,6 +70,11 @@ def test_offline_factories_take_the_batch_size():
 
 def test_session_factories_take_max_sessions_and_the_gather_window():
     config = MagentaRT3SessionPipelineConfig(model_path="model", max_sessions=3)
+    assert (
+        config.stage_named(INGEST_STAGE).process
+        == config.stage_named(SESSION_GENERATE_STAGE).process
+        == SESSION_GENERATE_STAGE
+    )
     assert factory_arguments(config, INGEST_STAGE) == {
         "model_path": "model",
         "max_open_sessions": 3,

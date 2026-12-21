@@ -17,6 +17,7 @@ from sglang_omni.proto.session import (
     SessionIdentity,
     SessionLimits,
     TimedChunk,
+    wire_size,
 )
 from sglang_omni.proto.streams import PCM16_STEREO, PluginPort
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
@@ -26,6 +27,7 @@ from sglang_omni.serve.realtime.output import (
     PluginChunk,
     TurnFailure,
 )
+from sglang_omni.serve.realtime.output_buffer import output_event_size_bytes
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
@@ -146,7 +148,7 @@ class CoordinatorAdapter(InteractionAdapter):
     def queue_output_events(self, output: OutputChunk) -> int:
         audio_prefix_count = 0
         for event in self.output_converter(output):
-            event_size_bytes = len(repr(event).encode())
+            event_size_bytes = output_event_size_bytes(event)
             if (
                 self.unit_output_count >= self.limits.max_output_chunks
                 or self.unit_output_bytes + event_size_bytes
@@ -197,7 +199,7 @@ class CoordinatorAdapter(InteractionAdapter):
                         pass
                 elif self.defer_output_conversion:
                     # note (GitWJW): A buffered chunked unit is not committed to the reply until input_done.
-                    output_size_bytes = len(repr(output.payload).encode())
+                    output_size_bytes = wire_size(output.payload)
                     if (
                         len(self.deferred_outputs) >= self.limits.max_output_chunks
                         or self.deferred_output_bytes + output_size_bytes
