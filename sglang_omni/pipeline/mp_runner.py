@@ -296,6 +296,15 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
     else:
         pass
 
+    # note (Richard Wang): CPU-only processes stay near the GPUs the pipeline
+    # uses, not every visible one, and are left alone when it uses none.
+    pipeline_gpu_ids = sorted(
+        {gpu_id for spec in process_specs for gpu_id in stage_gpu_ids(spec.stage_specs)}
+    )
+    for spec in process_specs:
+        gpu_ids = stage_gpu_ids(spec.stage_specs) or pipeline_gpu_ids
+        spec.cpu_affinity = gpu_local_affinity(gpu_ids) if gpu_ids else None
+
     current_platform.plan_process_placement(process_specs)
     cpu_budget = effective_cpu_count()
     process_count = len(process_specs)
@@ -311,16 +320,9 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
         for spec in process_specs
     )
     plan = {}
-    # note (Richard Wang): CPU-only processes stay near the GPUs the pipeline
-    # uses, not every visible one, and are left alone when it uses none.
-    pipeline_gpu_ids = sorted(
-        {gpu_id for spec in process_specs for gpu_id in stage_gpu_ids(spec.stage_specs)}
-    )
     for spec in process_specs:
         # note (Richard Wang): a process bound near its GPUs gets at most one
         # thread per bound CPU, so a share of the whole host cannot oversubscribe.
-        gpu_ids = stage_gpu_ids(spec.stage_specs) or pipeline_gpu_ids
-        spec.cpu_affinity = gpu_local_affinity(gpu_ids) if gpu_ids else None
         # Cores reserved for one process, such as an engine's share of its NUMA node, replace the
         # host-wide share, which every light process and SMT sibling dilutes; a CPU quota still bounds them.
         reserved_threads = current_platform.get_process_reserved_threads(

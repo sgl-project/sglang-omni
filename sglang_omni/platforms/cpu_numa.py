@@ -13,6 +13,8 @@ import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
 
+from sglang.srt.utils import get_cpu_ids_by_node
+
 from sglang_omni.config.schema import parse_replica_instance_name
 from sglang_omni.platforms.cpu_numa_memory import KV_WORKER_COUNT_ENV, NODE_SHARE_ENV
 from sglang_omni.utils.cpu import parse_cpu_list
@@ -20,6 +22,7 @@ from sglang_omni.utils.cpu import parse_cpu_list
 logger = logging.getLogger(__name__)
 
 THREADS_BIND_ENV = "SGLANG_CPU_OMP_THREADS_BIND"
+EFFECTIVE_THREADS_BIND_ENV = "SGLANG_OMNI_CPU_EFFECTIVE_THREADS_BIND"
 NUMA_MAP_ENV = "SGLANG_OMNI_CPU_NUMA_MAP"
 # Set in a stage's env by sgl-omni serve when the command line gives the stage a gpu, which names NUMA nodes on CPU.
 STAGE_NODES_ENV = "SGLANG_OMNI_CPU_STAGE_NODES"
@@ -146,9 +149,11 @@ class NumaPlacementPlan:
         *,
         kv_process_names: frozenset[str] = frozenset(),
         stage_nodes: Mapping[str, tuple[int, ...]] | None = None,
+        process_cpu_affinities: Mapping[str, frozenset[int] | None] | None = None,
     ) -> None:
         self.kv_process_names = kv_process_names
         self.stage_nodes = dict(stage_nodes or {})
+        self.process_cpu_affinities = dict(process_cpu_affinities or {})
         self.nodes_by_process_name: dict[str, list[int]] = {}
         self.node_usage: Counter[int] = Counter()
         self.tp_group_nodes: dict[str, list[int]] = {}
@@ -300,9 +305,41 @@ class NumaPlacementPlan:
         with self.lock:
             self.mapped_nodes.update(nodes)
 
+    def effective_bind_env(
+        self, process_name: str, env: Mapping[str, str]
+    ) -> dict[str, str]:
+        """Resolve SGLang's default engine binding without overriding the user's setting."""
+        if (
+            env.get(THREADS_BIND_ENV) != "all"
+            or process_name not in self.kv_process_names
+        ):
+            return {}
+        else:
+            pass
+        try:
+            cpu_ids_by_node = get_cpu_ids_by_node()
+        except (OSError, RuntimeError) as exc:
+            logger.warning(f"Could not resolve SGLang's default CPU binding: {exc}")
+            return {}
+        process_affinity = self.process_cpu_affinities.get(process_name)
+        allowed_cpus = (
+            process_affinity & os.sched_getaffinity(0) if process_affinity else None
+        )
+        if allowed_cpus:
+            cpu_ids_by_node = [
+                ",".join(map(str, sorted(cpus)))
+                for group in cpu_ids_by_node
+                if (cpus := parse_cpu_list(group) & allowed_cpus)
+            ]
+        else:
+            pass
+        return (
+            {EFFECTIVE_THREADS_BIND_ENV: cpu_ids_by_node[0]} if cpu_ids_by_node else {}
+        )
+
     def claim_explicit_nodes(self, process_name: str, env: Mapping[str, str]) -> None:
         """Count the nodes a user-set bind list binds memory to, so auto placement does not stack other workers on them."""
-        covered = bound_nodes(env)
+        covered = bound_nodes({**env, **self.effective_bind_env(process_name, env)})
         if not covered:
             return
         else:
@@ -335,13 +372,18 @@ class NumaPlacementPlan:
         else:
             pass
         if source_env.get(THREADS_BIND_ENV):
-            self.claim_explicit_nodes(process_name, source_env)
-            nodes = bound_nodes(source_env)
-            return (
-                self.memory_share_env(process_name, nodes)
-                if nodes
-                else self.kv_worker_count_env()
-            )
+            effective_env = self.effective_bind_env(process_name, source_env)
+            resolved_env = {**source_env, **effective_env}
+            self.claim_explicit_nodes(process_name, resolved_env)
+            nodes = bound_nodes(resolved_env)
+            return {
+                **effective_env,
+                **(
+                    self.memory_share_env(process_name, nodes)
+                    if nodes
+                    else self.kv_worker_count_env()
+                ),
+            }
         else:
             pass
 
@@ -464,7 +506,12 @@ def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
 
     SGLang's init_cpu_threads_env strictly binds memory to every node between the nodes of the first and the last bound CPU, whichever has the lower id.
     """
-    cpus = bound_cpus(env if env is not None else os.environ)
+    source_env = env if env is not None else os.environ
+    cpus = (
+        bound_cpus({THREADS_BIND_ENV: source_env.get(EFFECTIVE_THREADS_BIND_ENV, "")})
+        if source_env.get(THREADS_BIND_ENV) == "all"
+        else bound_cpus(source_env)
+    )
     if not cpus:
         return None
     else:

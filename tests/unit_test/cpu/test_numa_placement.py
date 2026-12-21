@@ -1518,11 +1518,175 @@ def test_unbound_kv_workers_still_learn_how_many_share_the_container(
     monkeypatch, topology
 ) -> None:
     monkeypatch.setattr(cpu_numa, "read_numa_nodes", lambda _reason: topology)
+    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: [])
     plan = cpu_numa.NumaPlacementPlan(kv_process_names=frozenset({"thinker", "talker"}))
 
     assert plan.threads_bind_env(
         process_name="thinker", stage_names=["thinker"], env={_BIND: "all"}
     ) == {cpu_numa_memory.KV_WORKER_COUNT_ENV: "2"}
+
+
+@pytest.mark.parametrize("overlap", [False, True], ids=["spread", "shared_node"])
+@pytest.mark.parametrize(("default_cpus", "default_node"), [("0-4", 0), ("20-24", 2)])
+def test_all_engine_binding_is_counted_for_placement_and_budget(
+    nodes, monkeypatch, overlap, default_cpus, default_node
+) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv(_MAP, raising=False)
+    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: [default_cpus])
+    platform = CPUOmniPlatform()
+    default = _spawn_spec({_BIND: "all"})
+    default.process_name = "default"
+    default.stage_specs[0].stage_name = "default"
+    default.stage_specs[0].holds_kv_cache = True
+    auto = _spawn_spec({_MAP: f"auto={default_node}"} if overlap else {})
+    auto.process_name = "auto"
+    auto.stage_specs[0].stage_name = "auto"
+    auto.stage_specs[0].holds_kv_cache = True
+
+    platform.plan_process_placement([auto, default])
+    default_env = platform.get_process_placement_env(
+        "default", default.stage_specs, env={_BIND: "all"}
+    )
+    auto_env = platform.get_process_placement_env(
+        "auto", auto.stage_specs, env=auto.stage_specs[0].env_defaults
+    )
+    actual_default_env = {_BIND: "all", **default_env}
+
+    assert _BIND not in default_env
+    assert cpu_numa.bound_cpus(actual_default_env) is None
+    assert cpu_numa.bound_nodes(actual_default_env) == [default_node]
+    auto_node = (
+        default_node if overlap else next(n for n in range(4) if n != default_node)
+    )
+    assert auto_env[_BIND] == nodes[auto_node]
+    expected_share = 0.5 if overlap else 1.0
+    assert float(default_env[cpu_numa_memory.NODE_SHARE_ENV]) == expected_share
+    assert float(auto_env[cpu_numa_memory.NODE_SHARE_ENV]) == expected_share
+
+
+def test_all_engine_accounts_for_existing_worker_affinity(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv(_MAP, raising=False)
+    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-9", "20-29"])
+    monkeypatch.setattr(mp_runner, "effective_cpu_count", lambda: 40)
+    monkeypatch.setattr(mp_runner, "cgroup_cpu_quota_count", lambda: None)
+    affinity = frozenset(range(22, 27))
+    monkeypatch.setattr(mp_runner, "gpu_local_affinity", lambda _ids: affinity)
+    masks = _allow_cpus(monkeypatch, range(40))
+    platform = CPUOmniPlatform()
+    monkeypatch.setattr(mp_runner, "current_platform", platform)
+    monkeypatch.setattr(stage_workers, "current_platform", platform)
+    monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "cpu")
+    default = _spawn_spec({_BIND: "all"})
+    default.process_name = "default"
+    default.stage_specs[0].holds_kv_cache = True
+    peer = _spawn_spec({_MAP: "peer=2"})
+    peer.process_name = "peer"
+    peer.stage_specs[0].stage_name = "peer"
+    peer.stage_specs[0].holds_kv_cache = True
+
+    mp_runner.apply_cpu_thread_plan([SimpleNamespace(process_specs=[default, peer])])
+
+    assert platform.numa_plan.nodes_by_process_name["default"] == [2]
+    with stage_workers.patched_spawn_env(default):
+        assert cpu_numa.bound_cpus(os.environ) is None
+        assert cpu_numa.bound_nodes() == [2]
+        assert float(os.environ[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
+        with stage_workers.spawn_affinity(default):
+            pass
+    assert masks[0] == set(affinity)
+
+
+def test_all_binding_keeps_light_workers_unbound(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-4"])
+    platform = CPUOmniPlatform()
+    light = _spawn_spec({_BIND: "all"})
+    light.process_name = "light"
+    platform.plan_process_placement([light])
+
+    env = platform.get_process_placement_env(
+        "light", light.stage_specs, env={_BIND: "all"}
+    )
+
+    assert cpu_numa.bound_cpus({_BIND: "all", **env}) is None
+    assert "light" not in platform.numa_plan.nodes_by_process_name
+
+
+def test_all_tp_ranks_share_the_effective_node_budget(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-4", "10-19"])
+    specs = []
+    for rank in range(2):
+        stage = _stage("thinker", tp_size=2, tp_rank=rank)
+        stage.env_defaults = {_BIND: "all"}
+        stage.holds_kv_cache = True
+        specs.append(StageWorkerProcessSpec(f"thinker_tp{rank}", [stage]))
+    platform = CPUOmniPlatform()
+    platform.plan_process_placement(specs)
+
+    for spec in specs:
+        env = platform.get_process_placement_env(
+            spec.process_name, spec.stage_specs, env={_BIND: "all"}
+        )
+        assert cpu_numa.bound_nodes({_BIND: "all", **env}) == [0]
+        assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
+
+
+def test_all_tp_ranks_resolve_their_own_affinity(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.setattr(
+        cpu_numa, "get_cpu_ids_by_node", lambda: ["0-9", "10-19", "20-29"]
+    )
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(40)))
+    specs = []
+    for rank in range(2):
+        stage = _stage("thinker", tp_size=2, tp_rank=rank)
+        stage.env_defaults = {_BIND: "all"}
+        stage.holds_kv_cache = True
+        affinity = frozenset(range(rank * 10, (rank + 2) * 10))
+        specs.append(
+            StageWorkerProcessSpec(f"thinker_tp{rank}", [stage], cpu_affinity=affinity)
+        )
+    platform = CPUOmniPlatform()
+    platform.plan_process_placement(specs)
+
+    for rank, spec in enumerate(specs):
+        env = platform.get_process_placement_env(
+            spec.process_name, spec.stage_specs, env={_BIND: "all"}
+        )
+        assert cpu_numa.bound_nodes({_BIND: "all", **env}) == [rank]
+        assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == 1.0
+
+
+def test_all_engine_binding_counts_every_node_in_the_bind_range(
+    nodes, monkeypatch
+) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv(_MAP, raising=False)
+    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-4,20-24"])
+    default = _spawn_spec({_BIND: "all"})
+    default.process_name = "default"
+    default.stage_specs[0].holds_kv_cache = True
+    auto = _spawn_spec({_MAP: "auto=1"})
+    auto.process_name = "auto"
+    auto.stage_specs[0].stage_name = "auto"
+    auto.stage_specs[0].holds_kv_cache = True
+    platform = CPUOmniPlatform()
+    platform.plan_process_placement([default, auto])
+
+    default_env = platform.get_process_placement_env(
+        "default", default.stage_specs, env={_BIND: "all"}
+    )
+    auto_env = platform.get_process_placement_env(
+        "auto", auto.stage_specs, env={_MAP: "auto=1"}
+    )
+
+    assert cpu_numa.bound_nodes({_BIND: "all", **default_env}) == [0, 1, 2]
+    assert auto_env[_BIND] == nodes[1]
+    assert float(default_env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
+    assert float(auto_env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
 
 
 def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:

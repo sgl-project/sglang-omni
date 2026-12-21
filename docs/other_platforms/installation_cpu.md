@@ -195,6 +195,8 @@ restricted to the CPUs the launcher may use, and to its share of the container
 CPU quota. A bind list that spans several nodes is applied whole, so
 its thread count is the length of the list rather than the OMP cap.
 
+For an AR worker, `SGLANG_CPU_OMP_THREADS_BIND=all` keeps SGLang's default CPU group within the worker's existing affinity, and Omni accounts for the NUMA nodes it covers. Omni does not apply this engine binding to other workers.
+
 ## KV cache memory
 
 Unless you set its `engine.mem_fraction_static`, each AR stage (for example the thinker and the
