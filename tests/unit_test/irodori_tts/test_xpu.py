@@ -17,7 +17,6 @@ from sglang_omni.models.irodori_tts.generator import LatentGenerator
 from sglang_omni.models.irodori_tts.model import IrodoriModel
 from sglang_omni.models.irodori_tts.request import (
     DEFAULT_MEANFLOW_STEPS,
-    GenerationParameters,
     IrodoriRequest,
 )
 from sglang_omni.models.irodori_tts.sampler import FlowBatcher
@@ -105,40 +104,21 @@ def guided_requests(flow_parameterization: str) -> list[IrodoriRequest]:
     rectified = flow_parameterization == "rf_velocity"
     whisper_open, whisper_close = VOCAB_SIZE, VOCAB_SIZE + 1
     steps = 12 if rectified else DEFAULT_MEANFLOW_STEPS
-
-    def request(
-        text_ids: list[int],
-        seconds: float,
-        seed: int,
-        untagged_ids: list[int] | None = None,
-        voice_ids: list[int] | None = None,
-        style_ids: list[int] | None = None,
-    ) -> IrodoriRequest:
-        return IrodoriRequest(
-            text_ids=text_ids,
-            untagged_ids=untagged_ids,
-            voice_ids=voice_ids,
-            style_ids=style_ids,
-            reference_waveforms=[],
-            reference_fingerprints=[],
-            parameters=GenerationParameters(seconds=seconds),
-            num_steps=steps,
-            seed=seed,
-        )
-
     return [
         request(
             [1, whisper_open, 10, 11, 12, whisper_close, 13],
-            1.0,
-            7,
+            seconds=1.0,
+            seed=7,
             untagged_ids=[1, 10, 11, 12, 13] if rectified else None,
+            num_steps=steps,
         ),
         request(
             [1, 20, 21, 22, 23, 24, 25, 26, 27],
-            2.0,
-            8,
+            seconds=2.0,
+            seed=8,
             voice_ids=[1, 30, 31] if rectified else None,
             style_ids=[1, 40, 41, 42],
+            num_steps=steps,
         ),
     ]
 
