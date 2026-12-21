@@ -74,7 +74,7 @@ struct KeyboardAndHost {
         k.host.handleCommand()
         k.keyboard.refresh()
         #expect(k.input.typed == [] && k.keyboard.recoveryText == nil && k.keyboard.status == .ready)
-        #expect(k.keyboard.events.map(\.kind) == [.received, .late, .acknowledged])
+        #expect(k.keyboard.events.isEmpty, "the cancel named that answer: the app dropped it before the keyboard read it")
         await k.dictate("Next one.")
         #expect(k.input.typed == ["Next one."])
     }

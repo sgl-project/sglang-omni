@@ -468,6 +468,12 @@ public final class DictationHost: ObservableObject {
             pendingStopAfterStart = false
             state.partial = nil
             dropDeliveredResult()
+            if command.request != nil && command.request == state.resultFor && !state.result.isEmpty {
+                // this dictation's own answer, not read yet: the user cancelled it, so no keyboard types it
+                eventStream?.append("cleared", id: state.resultID, ["reason": "cancelled"])
+                state.result = ""
+                resultPublishedAt = nil
+            }
             session.cancel() // back to ready, through sessionChanged
         case .retry:
             if !session.isBusy, let id = command.take {

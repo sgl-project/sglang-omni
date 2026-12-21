@@ -725,6 +725,15 @@ extension InteractionSequenceTests {
         let problem = await SequenceWorld.run([.switchApp, .otherPress, .hostRead, .switchApp, .finish, .relaunch], seed: 202_612_224_800)
         #expect(problem == nil, "\(problem ?? "")")
     }
+
+    /// Seed 202612225128: a keyboard showing another keyboard's take (attached) cancels it after the app had answered but
+    /// before it read that answer. The app read the cancel and kept the answer for its owner, which typed it when it
+    /// read before the cancelling keyboard had acknowledged it.
+    @Test func aCancelForAnAnsweredTakeDropsTheAnswer() async {
+        let problem = await SequenceWorld.run([.switchApp, .otherPress, .hostRead, .otherRefresh, .switchApp, .interruption, .cancel, .answer,
+                                               .hostRead, .switchApp], seed: 202_612_225_128)
+        #expect(problem == nil, "\(problem ?? "")")
+    }
 }
 
 extension InteractionSequenceTests {
