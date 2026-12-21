@@ -231,8 +231,8 @@ public enum LocalInstall {
 
     /// At launch, before anything loads: deletes `cache` when the Models folder's path or the OS build differs from the
     /// last launch's, as no entry in it can match again. The same path and build keep it, so a launch compiles nothing
-    /// again. No recorded launch also deletes it: the cache is then empty (a new install) or written by a build without
-    /// this check, which may have left stale copies.
+    /// again. No recorded launch only records them: entries of another path are misses already, and a delete would make
+    /// the same path compile again (~1.3 GB of system data outside the app on each cold compile).
     static let pathKey = "compileCache.modelsPath", buildKey = "compileCache.osBuild"
 
     /// The OS build id (kern.osversion, "25C56"); operatingSystemVersionString is localized, so a language change would
@@ -249,19 +249,19 @@ public enum LocalInstall {
                                          osBuild: String = osBuild(),
                                          events: EventStream? = DictationChannel.shared()?.events("app")) {
         let lastPath = defaults.string(forKey: pathKey), lastBuild = defaults.string(forKey: buildKey)
-        if let cache, lastPath != models.path || lastBuild != osBuild {
-            clearCompileCache(cache, why: lastPath == nil ? "first_check" : lastPath != models.path ? "models_moved" : "os_updated", events: events)
+        if let cache, let lastPath, lastPath != models.path || lastBuild != osBuild {
+            clearCompileCache(cache, why: lastPath.isEmpty ? "pack_installed" : lastPath != models.path ? "models_moved" : "os_updated", events: events)
         }
         defaults.set(models.path, forKey: pathKey)
         defaults.set(osBuild, forKey: buildKey)
     }
 
-    /// After an install: deletes `compileCache` when no model is loaded or loading, else forgets the launch check's
-    /// Models path, so the next launch deletes it (`first_check`); a model in use may hold entries of the old files.
+    /// After an install: deletes `compileCache` when no model is loaded or loading, else blanks the launch check's
+    /// Models path, so the next launch deletes it (`pack_installed`); a model in use may hold entries of the old files.
     static func clearAfterInstall(_ compileCache: URL, cache: Cache, defaults: UserDefaults = .standard,
                                   events: EventStream? = DictationChannel.shared()?.events("app")) {
         if cache.whenIdle({ clearCompileCache(compileCache, why: "pack_installed", events: events) }) { return }
-        defaults.removeObject(forKey: pathKey)
+        defaults.set("", forKey: pathKey)
         CoreMLDecoder.trace?("compile cache kept: a model is in use, the next launch clears it")
         events?.append("compile_cache_kept", id: 0, ["why": "pack_installed"])
     }

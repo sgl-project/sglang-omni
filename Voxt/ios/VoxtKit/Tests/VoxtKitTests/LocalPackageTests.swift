@@ -364,8 +364,8 @@ extension LocalEnginesTests {
 }
 extension LocalEnginesTests {
     /// Test phone 12-21: Core ML's compile cache reached 7.68 GB, a full copy for each Models path a reinstall moved the
-    /// app's container to, never evicted. A launch deletes it when the path or the OS build changed (or no launch
-    /// recorded them), and keeps it when both are the same, so an ordinary launch compiles nothing again.
+    /// app's container to, never evicted. A launch deletes it when the path or the OS build changed, and keeps it when
+    /// both are the same or no launch recorded them, so an ordinary launch compiles nothing again.
     @Test func aLaunchClearsTheCompileCacheOnlyWhenItCannotMatch() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
         let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
@@ -380,15 +380,14 @@ extension LocalEnginesTests {
             return fm.fileExists(atPath: cache.path)
         }
         try fill()
-        #expect(!launch("/a/Documents/Models", "Build 1"), "no launch recorded: a build without this check may have left stale copies")
-        try fill()
+        #expect(launch("/a/Documents/Models", "Build 1"), "no launch recorded: a delete would make the same path compile again")
         #expect(launch("/a/Documents/Models", "Build 1"), "same path and build: the entries still match")
         #expect(!launch("/a/Documents/Models", "Build 2"), "OS updated")
         try fill()
         #expect(!launch("/b/Documents/Models", "Build 2"), "the container moved")
-        try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").split(separator: "\n").count == 3 }
+        try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").split(separator: "\n").count == 2 }
         let lines = try String(contentsOf: events.url, encoding: .utf8).split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
-        #expect(lines.map { $0["why"] as? String } == ["first_check", "os_updated", "models_moved"])
+        #expect(Set(lines.compactMap { $0["why"] as? String }) == ["os_updated", "models_moved"], "each delete logs in the background, in any order")
         #expect(lines.allSatisfy { $0["e"] as? String == "compile_cache_cleared" && $0["freed_mb"] as? Int == 3 })
     }
 
@@ -434,7 +433,7 @@ extension LocalEnginesTests {
 
     /// An install that ends while a model is loaded or loading (an update downloaded during use) cannot delete the
     /// cache: it forgets the launch check's Models path instead, so the next launch deletes it.
-    @Test func anInstallDuringUseLeavesTheCompileCacheToTheNextLaunch() throws {
+    @Test func anInstallDuringUseLeavesTheCompileCacheToTheNextLaunch() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
         let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
         let events = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
@@ -446,8 +445,10 @@ extension LocalEnginesTests {
         inUse.loadInFlight = true
         LocalInstall.clearAfterInstall(cache, cache: inUse, defaults: defaults, events: events)
         #expect(fm.fileExists(atPath: cache.path), "a model in use may hold its entries")
-        LocalInstall.checkCompileCache(models: models, cache: cache, defaults: defaults, osBuild: "25C56", events: nil)
+        LocalInstall.checkCompileCache(models: models, cache: cache, defaults: defaults, osBuild: "25C56", events: events)
         #expect(!fm.fileExists(atPath: cache.path), "the next launch deletes it")
+        try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").contains("compile_cache_cleared") }
+        #expect(try String(contentsOf: events.url, encoding: .utf8).split(separator: "\n").contains { $0.contains("compile_cache_cleared") && $0.contains("\"pack_installed\"") })
         #expect(try String(contentsOf: events.url, encoding: .utf8).contains("compile_cache_kept"))
     }
 }
