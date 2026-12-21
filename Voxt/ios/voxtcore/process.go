@@ -223,6 +223,9 @@ func rawCase(text string, list []Term, chinese bool) string {
 // httpVerb is an HTTP verb with the words around it that make it one.
 var httpVerb = regexp.MustCompile(`(?i)(改成|换成)?\s*\b(get|post|put|patch|delete)\b(\s*(?:请求|接口|方法|调用))?`)
 
+// listOpener ends the text before a verb that starts a list; 没用 and 有用 are other words ("没用get，post请求再说").
+var listOpener = regexp.MustCompile(`^$|(?:^|[^没有])用$|支持$`)
+
 // httpVerbs writes in capitals an HTTP verb in Chinese speech said as one:
 // a request word after it ("用get请求") or 改成 or 换成 before it. The other
 // verbs that stand bare in the same clause get capitals too ("get和post请求"),
@@ -234,14 +237,14 @@ var httpVerb = regexp.MustCompile(`(?i)(改成|换成)?\s*\b(get|post|put|patch|
 func httpVerbs(text string) string {
 	ms := httpVerb.FindAllStringSubmatchIndex(text, -1)
 	// a verb's clause; a list item followed only by a separator and the next verb is in the next verb's clause.
-	// A comma also ends a clause ("我没get，post请求也不行"), so it joins only after a verb that opens its clause or follows 用 or 支持.
+	// A comma also ends a clause ("我没get，post请求也不行"), so it joins only after a verb that opens its clause or follows a listOpener.
 	in := make([]int, len(ms))
 	for i := len(ms) - 1; i >= 0; i-- {
 		in[i] = breakBefore(text, ms[i][4], clauseEnds)
 		if i+1 < len(ms) {
 			sep := strings.TrimSpace(text[ms[i][5]:ms[i+1][4]])
 			before := strings.TrimSpace(text[in[i]:ms[i][4]])
-			listed := before == "" || strings.HasSuffix(before, "用") || strings.HasSuffix(before, "支持")
+			listed := listOpener.MatchString(before)
 			if sep == "、" || (sep == "，" || sep == ",") && listed {
 				in[i] = in[i+1]
 			}
