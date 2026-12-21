@@ -298,6 +298,21 @@ public final class DictationChannel: @unchecked Sendable {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
     }
 
+    private var appearedURL: URL { directory.appendingPathComponent("appeared.json") }
+    private struct Appeared: Codable { var at: Date }
+
+    /// The keyboard came on screen: the app restores the local models a release let go, so the press after it does
+    /// not wait for them. Posted as a command signal; the app's heartbeat reads it too, as it does commands.
+    public func keyboardAppeared(at: Date = Date()) throws {
+        try write(Appeared(at: at), to: appearedURL)
+        post(.command)
+    }
+
+    /// When the keyboard last came on screen, or nil.
+    public func appeared() -> Date? {
+        read(Appeared.self, from: appearedURL)?.at
+    }
+
     /// The highest resultID acknowledged by the keyboard, or 0 when none.
     public func acknowledgedResultID() -> Int {
         read(ResultAck.self, from: ackURL)?.resultID ?? 0

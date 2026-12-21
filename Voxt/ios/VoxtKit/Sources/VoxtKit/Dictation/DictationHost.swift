@@ -63,6 +63,10 @@ public final class DictationHost: ObservableObject {
     /// Whether the current take chose the local engine with the 4B at its press, and whether the 4B is coming back.
     private var takeChoseCleanup = false
     private var cleanupRestoring = LocalEngines.readiness.restoringCleanup
+    /// The keyboard's last appearance this host has handled (DictationChannel.appeared).
+    private var lastAppeared: Date
+    /// P0: when (process uptime) the last keyboard appearance asked the loader for a restore; readiness lines since say how long after it.
+    private var restoreAskedAt: TimeInterval?
 
     deinit {
         heartbeat?.cancel()
@@ -79,6 +83,7 @@ public final class DictationHost: ObservableObject {
         self.describe = describe
         // Commands and answers from before this launch are not run or typed again.
         lastCommand = channel.command()?.id ?? 0
+        lastAppeared = channel.appeared() ?? .distantPast  // a launch preloads anyway
         state = DictationState(phase: .off, resultID: channel.state()?.resultID ?? 0, command: lastCommand)
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
@@ -321,6 +326,10 @@ public final class DictationHost: ObservableObject {
 
     /// Runs the keyboard's latest command, once, and drops acknowledged results from disk.
     func handleCommand() {
+        if let at = channel.appeared(), at > lastAppeared {
+            lastAppeared = at
+            keyboardAppeared(at)
+        }
         var changed = false
         if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {
             eventStream?.append("cleared", id: state.resultID, ["reason": "acknowledged"])
@@ -436,6 +445,23 @@ public final class DictationHost: ObservableObject {
         publish()
     }
 
+    /// P0: the keyboard came on screen. With the local engine chosen and a model let go (or not loaded yet), the
+    /// foreground's preload brings it back now: the ASR first, then the 4B by the loader's memory and backoff rules, so
+    /// the press that follows records at once and overlaps the load. Models ready or a load in flight start nothing.
+    private func keyboardAppeared(_ at: Date) {
+        let r = LocalEngines.readiness, s = session.settings().speech
+        let missing = r.asr != .ready || s.localCleanup && r.cleanup != .ready
+        let restore = !LocalEngines.available || s.engine != .local || !missing ? "none"
+            : r.asr == .loading || r.cleanup == .loading ? "in_flight" : "started"
+        if restore == "started" {
+            LocalEngines.preload(s, busy: isBusy || LocalEngines.dictating?() == true)
+        }
+        restoreAskedAt = restore == "none" ? nil : ProcessInfo.processInfo.systemUptime
+        // what the keyboard found: models let go (asr/cleanup), the microphone let go after idling (mic), both or neither
+        eventStream?.append("kb_appear", id: state.command, ["asr": r.asr.logKey, "cleanup": r.cleanup.logKey, "mic": holding ? "held" : "idle",
+                                                             "restore": restore, "ms": Int(Date().timeIntervalSince(at) * 1000)])
+    }
+
     /// Mirrors the session into the keyboard's state.
     private func sessionChanged(_ new: SessionState) {
         guard active else { return }
@@ -486,6 +512,7 @@ public final class DictationHost: ObservableObject {
         // a "failed" with no reason left the 12-20 relaunch's 4B failure undecidable
         fields["asr_why"] = readiness.asr.reason
         fields["cleanup_why"] = readiness.cleanup.reason
+        fields["since_appear_ms"] = restoreAskedAt.map { Int((ProcessInfo.processInfo.systemUptime - $0) * 1000) }
         #if os(iOS)
         fields["avail_mb"] = os_proc_available_memory() >> 20  // headroom before the app's memory limit
         #endif

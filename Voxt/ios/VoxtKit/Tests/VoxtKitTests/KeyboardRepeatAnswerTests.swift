@@ -80,6 +80,7 @@ import Testing
         await Self.settled(model)
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
             .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+            .filter { $0["e"] as? String != "appeared" }  // the appearance line is not an insert event
         #expect(lines.map { $0["e"] as! String } == model.events.map(\.kind.rawValue))
         #expect(lines.allSatisfy { $0["id"] as? Int == 7 })
         #expect(Set(lines.map { $0["e"] as! String }).isSuperset(of: ["received", "inserted", "typed"]))

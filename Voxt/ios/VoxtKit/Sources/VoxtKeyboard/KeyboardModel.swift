@@ -298,6 +298,14 @@ public final class KeyboardModel: ObservableObject {
         disappearTimeout?.cancel()
         disappearTimeout = nil
         let now = Date()
+        if let channel {
+            // P0: the app restores the models a release let go before the press. "host" tells a phone run apart:
+            // ready/recording/..., idle (microphone let go after idling), off, or gone (no heartbeat: suspended or ended)
+            let state = channel.state()
+            try? channel.keyboardAppeared(at: now)
+            eventStream?.append("appeared", id: state?.command ?? 0,
+                                ["host": state.map { $0.isAlive(at: now) ? $0.phase.rawValue : $0.phase == .off ? "off" : "gone" } ?? "none"])
+        }
         if let state = channel?.state() {
             let alive = state.isAlive(at: now)
             if alive && state.phase == .recording && waking == nil {

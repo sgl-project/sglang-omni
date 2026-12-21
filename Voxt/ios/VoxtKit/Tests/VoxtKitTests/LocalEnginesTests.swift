@@ -973,6 +973,42 @@ struct NegatedChangeTests {
         print("STAGED restore_s", seconds.map { String(format: "%.2f", $0) }, "median", String(format: "%.2f", seconds.sorted()[2]))
     }
 
+    /// P0 on real models: both models let go by memory warnings (their backoff skipped: a simulated release), the
+    /// keyboard appearing brings the ASR and then the 4B back through the app's host, with no press; appearing again
+    /// once they are ready loads nothing and records nothing. Prints appear-to-ready times.
+    @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func theKeyboardAppearingRestoresTheModelsAfterARelease() async throws {
+        LocalInstall.register(models: URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!))
+        defer { LocalEngines.factory = nil; LocalEngines.prepare = nil }
+        var s = AppSettings()
+        s.speech.engine = .local
+        s.speech.localCleanup = true
+        let local = s
+        let k = await KeyboardAndHost(settings: { local })
+        defer { k.host.end() }
+        func ready() -> Bool { LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup == .ready }
+        LocalEngines.preload(local.speech)
+        await waitUntil(seconds: 600) { ready() }
+        #expect(ready())
+        LocalEngines.relieveMemory?()  // the 4B first
+        LocalEngines.relieveMemory?()  // then every model
+        LocalEngines.forgetFailures?()
+        #expect(LocalEngines.readiness.asr == .released(.memory) && LocalEngines.readiness.cleanup == .released(.memory))
+        let t0 = Date()
+        k.keyboard.disappear()
+        k.keyboard.appear()
+        k.host.handleCommand()
+        await waitUntil(seconds: 120) { LocalEngines.readiness.asr == .ready }
+        let asr = Date().timeIntervalSince(t0)
+        await waitUntil(seconds: 600) { ready() }
+        print("STAGED appear_to_asr_s", String(format: "%.2f", asr), "appear_to_4b_s", String(format: "%.2f", Date().timeIntervalSince(t0)))
+        #expect(ready() && k.recorder.started == 0)
+        k.keyboard.disappear()
+        k.keyboard.appear()
+        k.host.handleCommand()
+        #expect(ready() && !LocalEngines.loading && k.recorder.started == 0, "ready: nothing loads, nothing records")
+    }
+
     /// P1 on real models: with the 4B warm, a take with recognition only chosen at its press asks for no early draft or
     /// part clean-up and no final one, over 4 s with two parts; the 4B stays attached, and choosing it again reuses it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
