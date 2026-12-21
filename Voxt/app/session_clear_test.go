@@ -81,3 +81,16 @@ func TestClearSessionsWhileBusy(t *testing.T) {
 		t.Fatal("busy sessions changed")
 	}
 }
+
+func TestClearSessionsKeepsTaskDraft(t *testing.T) {
+	a := twoSessions(t, t.TempDir())
+	a.tasksUI.draft = "unfinished task"
+	original := clearSessionsDialog
+	t.Cleanup(func() { clearSessionsDialog = original })
+	clearSessionsDialog = func(mygo.MessageOptions) (mygo.MessageResult, error) { return mygo.MessageResult{Button: 1}, nil }
+	a.askClearSessions()
+	a.pump("clear sessions", func() bool { return !a.clearingSessions })
+	if len(a.sessions()) != 1 || a.tasksUI.draft != "unfinished task" {
+		t.Fatal("clearing conversations must preserve the task draft")
+	}
+}

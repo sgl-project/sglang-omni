@@ -23,6 +23,7 @@ class LocalStreamChunk:
     data: object
     metadata: dict[str, object] | None
     replica_bindings: dict[str, int] | None
+    generation: int = 0
     session_sampling_identity: SessionIdentityDict | None = None
 
 
@@ -63,10 +64,11 @@ class LocalStageDispatcher:
         request_id: str,
         payload: "StagePayload",
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> None:
         target = self.get_stage(from_stage, to_stage)
         await target.receive_local_payload(
-            request_id, from_stage, payload, replica_bindings
+            request_id, from_stage, payload, replica_bindings, generation=generation
         )
 
     async def send_stream_chunks(
@@ -88,6 +90,7 @@ class LocalStageDispatcher:
         is_done: bool = False,
         error: str | None = None,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> None:
         target = self.get_stage(from_stage, to_stage)
         await target.receive_local_stream_signal(
@@ -96,4 +99,5 @@ class LocalStageDispatcher:
             is_done=is_done,
             error=error,
             replica_bindings=replica_bindings,
+            generation=generation,
         )

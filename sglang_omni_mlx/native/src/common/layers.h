@@ -106,6 +106,8 @@ mlx::core::array Swiglu(const mlx::core::array &gate,
 // x * tanh(softplus(x)).
 mlx::core::array Mish(const mlx::core::array &x);
 mlx::core::array LeakyRelu(const mlx::core::array &x, float negative_slope);
+// [batch, length, width] to [batch, heads, length, width / heads].
+mlx::core::array SplitHeads(const mlx::core::array &x, int head_count);
 // LayerNorm(x) * (1 + scale) + shift as one fused norm without the norm's own
 // weights, the DiT blocks' adaptive LayerNorm; scale and shift hold one width
 // shared by every row.
