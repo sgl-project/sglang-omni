@@ -141,6 +141,7 @@ func TestTranscribePageRenders(t *testing.T) {
 		"Paste the last result", "⌃⌥V",
 		"Models", "No speech model is installed. Install one to transcribe.", "Open Speech models",
 		"Clean-up", "Clean up with a language model", "Add a prompt to translate or reformat what you said.", "Basic clean-up", "Structure",
+		"Formatting", "Punctuation display", "Spaces around numbers and English",
 		"Your rules", "characters",
 		"Try it", "Start",
 	} {
@@ -195,6 +196,32 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 	clickSwitch(t, tt, "Basic clean-up")
 	if !a.lib.settings.Get().Features.Transcribe.Cleanup {
 		t.Error("clean-up changed while disabled")
+	}
+	// Deterministic formatting dropdowns stay editable even with Enhance off.
+	clickControl(t, tt, "Punctuation display")
+	click(t, tt, "No end punctuation")
+	if got := a.lib.settings.Get().Features.Transcribe.PunctuationMode(); got != settings.PunctuationNoEnd {
+		t.Errorf("punctuation %q, want %q", got, settings.PunctuationNoEnd)
+	}
+	if got := a.lib.settings.Get().Features.Transcribe.SpacingMode(); got != settings.SpacingOff {
+		t.Errorf("default spacing %q, want %q", got, settings.SpacingOff)
+	}
+	clickControl(t, tt, "Spaces around numbers and English")
+	click(t, tt, "Add spaces")
+	if got := a.lib.settings.Get().Features.Transcribe.SpacingMode(); got != settings.SpacingAdd {
+		t.Errorf("spacing %q, want %q", got, settings.SpacingAdd)
+	}
+	clickControl(t, tt, "Spaces around numbers and English")
+	click(t, tt, "No spaces")
+	if got := a.lib.settings.Get().Features.Transcribe.SpacingMode(); got != settings.SpacingRemove {
+		t.Errorf("spacing %q, want %q", got, settings.SpacingRemove)
+	}
+	clickControl(t, tt, "Spaces around numbers and English")
+	tt.Key(0, ui.KeyHome)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if got := a.lib.settings.Get().Features.Transcribe.SpacingMode(); got != settings.SpacingOff {
+		t.Errorf("spacing %q, want %q", got, settings.SpacingOff)
 	}
 }
 
@@ -339,7 +366,9 @@ func TestTranscribeEndWord(t *testing.T) {
 		t.Fatalf("typed end word %q", w)
 	}
 	click(t, tt, "Word that ends the recording")
-	click(t, tt, "Off")
+	tt.Key(0, ui.KeyHome)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
 	if w := a.lib.settings.Get().Features.EndWord; w != "" {
 		t.Fatalf("end word not off: %q", w)
 	}

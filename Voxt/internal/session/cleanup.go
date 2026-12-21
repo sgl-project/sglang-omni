@@ -14,6 +14,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/textfmt"
 )
 
 type cleanupOutput struct {
@@ -230,7 +231,18 @@ func (r *run) transcribe(text string) {
 	if !placed {
 		result = r.expandSnippets(text, result)
 	}
+	result = r.formatTranscribe(result)
 	r.finish(Done, problem, result, r.transcribeOpts())
+}
+
+// formatTranscribe applies deterministic post-processing formatting rules
+// configured on Features.Transcribe before the text is delivered.
+func (r *run) formatTranscribe(text string) string {
+	f := r.settings.Features.Transcribe
+	return textfmt.Format(text, textfmt.Options{
+		Punctuation: textfmt.PunctuationMode(f.PunctuationMode()),
+		Spacing:     textfmt.SpacingMode(f.SpacingMode()),
+	})
 }
 
 // transcribeOpts are how a Transcribe result is delivered.

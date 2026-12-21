@@ -41,9 +41,11 @@ type featureModelNoticeViewState struct {
 }
 
 type featureCleanupViewState struct {
-	Enhance   bool `json:"enhance"`
-	Cleanup   bool `json:"cleanup"`
-	Structure bool `json:"structure"`
+	Enhance     bool                   `json:"enhance"`
+	Cleanup     bool                   `json:"cleanup"`
+	Structure   bool                   `json:"structure"`
+	Punctuation featureSelectViewState `json:"punctuation"`
+	Spacing     featureSelectViewState `json:"spacing"`
 	// When is when the clean-up runs: Value is the chosen option's label.
 	When featureSelectViewState `json:"when"`
 }
@@ -122,8 +124,10 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 		LLM:    featureModelSelect(optionsL, input.ReadyLLM, modelLabel(input.ReadyLLM, f.LLM, automaticL), len(input.ReadyLLM) == 0 || !enhance),
 		Cleanup: featureCleanupViewState{
 			Enhance: input.Settings.Features.Transcribe.Enhance, Cleanup: input.Settings.Features.Transcribe.Cleanup,
-			Structure: input.Settings.Features.Transcribe.Structure,
-			When:      featureCleanWhen(translator, input.Settings.Features.Transcribe.CleanWhen()),
+			Structure:   input.Settings.Features.Transcribe.Structure,
+			Punctuation: featurePunctuation(translator, input.Settings.Features.Transcribe.PunctuationMode()),
+			Spacing:     featureSpacing(translator, input.Settings.Features.Transcribe.SpacingMode()),
+			When:        featureCleanWhen(translator, input.Settings.Features.Transcribe.CleanWhen()),
 		},
 	}
 	state.ASRStatus = buildFeatureModelStatus(translator, state.Prefix+"-asr", input.ASRStatus, input.ModelDeciding)
@@ -269,6 +273,37 @@ func buildFeatureEndWordViewState(translator *i18n.Translator, input featureEndW
 
 func normalizeFeatureEndWord(word string) string {
 	return strings.Join(strings.Fields(word), " ")
+}
+
+// featurePunctuation is the Transcribe page's trailing-punctuation choice
+// (settings.Transcribe.PunctuationMode).
+func featurePunctuation(translator *i18n.Translator, mode string) featureSelectViewState {
+	state := featureSelectViewState{Options: []featureOptionViewState{
+		{Label: translator.T("Keep all punctuation"), Value: settings.PunctuationKeep},
+		{Label: translator.T("No end punctuation"), Value: settings.PunctuationNoEnd},
+	}}
+	for _, option := range state.Options {
+		if option.Value == mode {
+			state.Value = option.Label
+		}
+	}
+	return state
+}
+
+// featureSpacing is the Transcribe page's CJK/Latin/digit spacing choice
+// (settings.Transcribe.SpacingMode).
+func featureSpacing(translator *i18n.Translator, mode string) featureSelectViewState {
+	state := featureSelectViewState{Options: []featureOptionViewState{
+		{Label: translator.T("Off"), Value: settings.SpacingOff},
+		{Label: translator.T("No spaces"), Value: settings.SpacingRemove},
+		{Label: translator.T("Add spaces"), Value: settings.SpacingAdd},
+	}}
+	for _, option := range state.Options {
+		if option.Value == mode {
+			state.Value = option.Label
+		}
+	}
+	return state
 }
 
 // featureCleanWhen is the Transcribe page's choice of when the clean-up

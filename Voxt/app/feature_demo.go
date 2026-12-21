@@ -110,6 +110,12 @@ func (host *meetingDemoHost) setFeatureRewritePolish(on bool) {
 func (host *meetingDemoHost) setFeatureStructure(on bool) {
 	host.record("setFeatureStructure %t", on)
 }
+func (host *meetingDemoHost) setFeaturePunctuation(mode string) {
+	host.record("setFeaturePunctuation %q", mode)
+}
+func (host *meetingDemoHost) setFeatureSpacing(mode string) {
+	host.record("setFeatureSpacing %q", mode)
+}
 func (host *meetingDemoHost) setFeatureCleanWhen(when string) {
 	host.record("setFeatureCleanWhen %q", when)
 }

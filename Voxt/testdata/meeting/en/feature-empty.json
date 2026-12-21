@@ -242,6 +242,43 @@
         "enhance": true,
         "cleanup": true,
         "structure": false,
+        "punctuation": {
+          "value": "Keep all punctuation",
+          "options": [
+            {
+              "label": "Keep all punctuation",
+              "value": "keep",
+              "custom": false
+            },
+            {
+              "label": "No end punctuation",
+              "value": "noEnd",
+              "custom": false
+            }
+          ],
+          "disabled": false
+        },
+        "spacing": {
+          "value": "Off",
+          "options": [
+            {
+              "label": "Off",
+              "value": "off",
+              "custom": false
+            },
+            {
+              "label": "No spaces",
+              "value": "remove",
+              "custom": false
+            },
+            {
+              "label": "Add spaces",
+              "value": "add",
+              "custom": false
+            }
+          ],
+          "disabled": false
+        },
         "when": {
           "value": "Fastest: clean up at each pause",
           "options": [

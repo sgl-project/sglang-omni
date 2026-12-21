@@ -199,7 +199,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 			return e, nil
 		}
 		if !r.transcribeCleanup() || svc.LLM == nil {
-			e.Result = r.expandSnippets(text, text)
+			e.Result = r.formatTranscribe(r.expandSnippets(text, text))
 			return e, nil
 		}
 	}
@@ -211,7 +211,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 		for r.useFallback(llmErr) && r.swapFallback(llmErr) {
 			e.Result, _, llmErr = r.cleanUp(text, nil)
 		}
-		e.Result = r.expandSnippets(text, e.Result)
+		e.Result = r.formatTranscribe(r.expandSnippets(text, e.Result))
 		if llmErr != nil {
 			// As a session: the text as recognised, with the warning.
 			e.LLMMS = r.now().Sub(llmStart).Milliseconds()

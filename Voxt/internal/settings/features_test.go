@@ -37,6 +37,54 @@ func TestStoredCardSizesKeepTheirMeaning(t *testing.T) {
 	}
 }
 
+// TestFormattingModes: punctuation and spacing choices round-trip cleanly,
+// and empty or unknown values fall back to the safe defaults (keep, off).
+func TestFormattingModes(t *testing.T) {
+	for _, tc := range []struct {
+		punc, space string
+	}{
+		{PunctuationKeep, SpacingOff},
+		{PunctuationKeep, SpacingRemove},
+		{PunctuationKeep, SpacingAdd},
+		{PunctuationNoEnd, SpacingOff},
+		{PunctuationNoEnd, SpacingRemove},
+		{PunctuationNoEnd, SpacingAdd},
+	} {
+		s := Defaults()
+		s.Features.Transcribe.SetPunctuationMode(tc.punc)
+		s.Features.Transcribe.SetSpacingMode(tc.space)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Migrate(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := m.Features.Transcribe.PunctuationMode(); got != tc.punc {
+			t.Errorf("punctuation(%s): got %q", tc.punc, got)
+		}
+		if got := m.Features.Transcribe.SpacingMode(); got != tc.space {
+			t.Errorf("spacing(%s): got %q", tc.space, got)
+		}
+	}
+	for doc, want := range map[string][2]string{
+		`{"version":3}`: {PunctuationKeep, SpacingOff},
+		`{"version":3,"features":{"transcribe":{"punctuation":"unknown","spacing":"weird"}}}`: {PunctuationKeep, SpacingOff},
+		`{"version":3,"features":{"transcribe":{"punctuation":"noEnd","spacing":"off"}}}`:     {PunctuationNoEnd, SpacingOff},
+		`{"version":3,"features":{"transcribe":{"punctuation":"noEnd","spacing":"add"}}}`:     {PunctuationNoEnd, SpacingAdd},
+		`{"version":3,"features":{"transcribe":{"punctuation":"noEnd","spacing":"remove"}}}`:  {PunctuationNoEnd, SpacingRemove},
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil {
+			t.Fatalf("%s: %v", doc, err)
+		}
+		if got := [2]string{s.Features.Transcribe.PunctuationMode(), s.Features.Transcribe.SpacingMode()}; got != want {
+			t.Errorf("%s: got %v, want %v", doc, got, want)
+		}
+	}
+}
+
 // TestCleanWhen: each clean-up choice survives a save and a load, and
 // documents from before the choice keep their meaning: cleanAfterStop
 // true is After Stop, false or absent the default (with the head start).
