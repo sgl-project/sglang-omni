@@ -360,6 +360,36 @@ extension LocalEnginesTests {
         #expect(base.calls.filter { !Self.onDevice.contains($0) } == [] && base.calls.contains("finalize"), "\(base.calls)")
     }
 
+    /// RC3: Core ML that cannot build its compile cache on a full phone fails with an unrelated functionName message. The
+    /// take ends with the plain no-space reason (the free amount goes to the readiness reason, for the log), never the
+    /// system's text; once the load works again, the next press types its answer.
+    @MainActor @Test func aLoadThatFailsForStorageEndsTheTakeWithAPlainReason() async {
+        let coreML = NSError(domain: "com.apple.CoreML", code: 0, userInfo: [NSLocalizedDescriptionKey:
+            "`MLModelConfiguration`'s `.functionName` property must be `nil` unless the model type is ML Program."])
+        LocalEngines.freeStorage = { 300 << 20 }
+        LocalEngines.factory = { _ in throw coreML }
+        defer { LocalEngines.factory = nil; LocalEngines.freeStorage = { nil } }
+        let base = NetworkLogCore()
+        let local = settings(.local)
+        let k = await KeyboardAndHost(core: LocalSwitchCore(base: base, settings: { local }),
+                                      speech: { s, _ in LocalEngines.speech(s.speech) }, settings: { local })
+        defer { k.host.end() }
+        await k.dictate("unused")
+        #expect(k.channel.state()?.phase == .failed)
+        #expect(k.channel.state()?.message == "problem: \(SessionProblem.localModels(.noSpace))")
+        #expect(LocalEngines.readiness.asr.reason?.contains("300 MB free") == true, "\(LocalEngines.readiness.asr)")
+        #expect(PackageProblem(LocalEngines.readiness.asr.reason ?? "") == .noSpace)
+
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "heard"), cleanup: CountingModel())
+        await k.dictate("unused")
+        #expect(k.input.typed == ["cleaned"], "the load recovered: the next press works")
+
+        LocalEngines.freeStorage = { 5 << 30 }
+        #expect(PackageProblem("\(LocalEngines.loadFailure(CocoaError(.fileReadCorruptFile)))") == .loadFailed)
+        LocalEngines.freeStorage = { 100 << 20 }
+        #expect(PackageProblem("\(LocalEngines.loadFailure(CocoaError(.fileReadCorruptFile)))") == .noSpace)
+    }
+
     /// APP-05: switching the engine between two dictations moves the next one only; each answer is typed once.
     @MainActor @Test func aSettingsSwitchBetweenDictationsTakesTheNextOne() async {
         LocalEngines.factory = fakeLoader(NamedSpeech(name: "heard"), cleanup: CountingModel())

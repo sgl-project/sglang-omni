@@ -127,6 +127,7 @@ extension PackageProblem {
         case .incomplete: L("The models were not copied completely. Copy them again and wait until the copy finishes.")
         case .versionMismatch: L("The models do not match this version of Voxt. Delete the old model folders, then copy this version's models.")
         case .loadFailed: L("The models could not be loaded. Try again; if it keeps failing, copy the models again.")
+        case .noSpace: L("Not enough free storage to prepare the speech model. Free up space, then try again.")
         }
     }
 
@@ -138,6 +139,7 @@ extension PackageProblem {
         case .incomplete: L("copy incomplete")
         case .versionMismatch: L("another version")
         case .loadFailed: L("failed to load")
+        case .noSpace: L("not enough storage")
         }
     }
 }

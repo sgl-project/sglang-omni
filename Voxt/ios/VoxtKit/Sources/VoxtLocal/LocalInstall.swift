@@ -481,6 +481,7 @@ public enum LocalInstall {
                         return true
                     }) else { models.detach(); ended = "4B load dropped: ended after a newer state"; return }
                 } catch {
+                    let error = LocalEngines.loadFailure(error)
                     let reported = lock.withLock { () -> Bool in
                         guard current() else { return false }
                         let count = (cleanupFailure?.count ?? 0) + 1
@@ -554,6 +555,7 @@ public enum LocalInstall {
                     if wanted { startCleanup(models, folder: folder) }
                     return models
                 } catch {
+                    let error = LocalEngines.loadFailure(error)
                     let count = failure?.print == print ? failure!.count + 1 : 1
                     failure = (print, error, now(), count)
                     LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(error)", retryAt: Cache.retryAt(now(), count)) }

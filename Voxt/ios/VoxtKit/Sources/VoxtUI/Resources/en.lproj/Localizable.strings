@@ -138,6 +138,8 @@
 "missing" = "missing";
 "copy incomplete" = "copy incomplete";
 "another version" = "another version";
+"Not enough free storage to prepare the speech model. Free up space, then try again." = "Not enough free storage to prepare the speech model. Free up space, then try again.";
+"not enough storage" = "not enough storage";
 "failed to load" = "failed to load";
 
 /* H4: why a local result is not the full cleanup */

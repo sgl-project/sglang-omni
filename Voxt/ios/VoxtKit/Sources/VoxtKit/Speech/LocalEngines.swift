@@ -124,10 +124,28 @@ public enum LocalEngines {
             update(load: id) { $0.asr = .ready }
             return loaded
         } catch {
+            let error = loadFailure(error)
             // the factory may have said more (damaged, when to retry): keep that
             update(load: id) { if [.loading, .ready].contains($0.asr) { $0.asr = LocalReadiness.Model(problem: error.localizedDescription) } }
             throw error
         }
+    }
+
+    /// The free storage (bytes) the system would give an important task, nil when unknown; tests inject their own.
+    nonisolated(unsafe) public static var freeStorage: @Sendable () -> Int64? = {
+        try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage
+    }
+
+    /// RC3: a model load's error as the loader reports it. Core ML that cannot build its compile cache (the phone out of
+    /// storage) fails with an unrelated functionName message; that, or under 1 GB free, reads as no space. The free
+    /// amount and the system's text stay in the reason (diagnostics); the user sees PackageProblem's message only.
+    public static func loadFailure(_ error: Error) -> LocalEngineError {
+        if let error = error as? LocalEngineError { return error }
+        let free = freeStorage()
+        let noSpace = "\(error)".contains("functionName") || free.map { $0 < 1 << 30 } == true
+        let amount = free.map { "\($0 >> 20) MB free" } ?? "free storage unknown"
+        return .unavailable("load failed\(noSpace ? ": not enough free storage" : "") (\(amount)): \(error)")
     }
 
     /// The load in flight. A foreground, a settings change and a recording that ask for the same settings at once all
@@ -234,7 +252,7 @@ public struct LocalReadiness: Equatable, Sendable {
         public init(problem why: String, retryAt: Date? = nil) {
             self = switch PackageProblem(why) {
             case .missing: .notInstalled
-            case .loadFailed: .failed(why, retryAt: retryAt)
+            case .loadFailed, .noSpace: .failed(why, retryAt: retryAt)
             case .manifestCorrupt, .incomplete, .versionMismatch: .damaged(why)
             }
         }
@@ -304,13 +322,14 @@ struct LoadingSpeechEngine: StreamingSpeechEngine {
 /// What is wrong with the local model files, so the settings page and the keyboard can say what to do. The loader's raw
 /// reason (which file, how many bytes) goes to the trace only.
 public enum PackageProblem: String, Codable, Equatable, Sendable {
-    case manifestCorrupt, missing, incomplete, versionMismatch, loadFailed
+    case manifestCorrupt, missing, incomplete, versionMismatch, loadFailed, noSpace
 
     /// shortcut: reads LocalInstall's own reason strings (each pinned by aPackageProblemSaysWhatToDo); carry a typed
     /// reason in LocalEngineError if those strings start to drift.
     public init(_ why: String) {
         func has(_ s: String...) -> Bool { s.contains { why.contains($0) } }
-        self = if has("load failed:") { .loadFailed }
+        self = if has("not enough free storage") { .noSpace }
+            else if has("load failed") { .loadFailed }
             else if has("manifest.json is damaged") { .manifestCorrupt }
             else if has("another version", "not in manifest.json", "does not match manifest.json") { .versionMismatch }
             else if has("cut short", "incomplete", "cannot read") { .incomplete }

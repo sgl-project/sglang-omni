@@ -138,6 +138,8 @@
 "missing" = "缺失";
 "copy incomplete" = "拷贝不完整";
 "another version" = "版本不符";
+"Not enough free storage to prepare the speech model. Free up space, then try again." = "存储空间不足，无法准备语音识别模型。请先清理空间，然后重试。";
+"not enough storage" = "存储空间不足";
 "failed to load" = "加载失败";
 
 /* H4: why a local result is not the full cleanup */
