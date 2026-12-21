@@ -58,9 +58,12 @@ from sglang_omni.vendor.nemotron3_5_asr.processing_nemotron3_5_asr import (
 )
 
 logger = logging.getLogger(__name__)
-# Capture is measured on these two only; MUSA and NPU stay eager even though
-# their platforms record graphs.
-GRAPH_CAPTURE_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+# Capture is supported on CUDA, XPU and NPU; MUSA stays eager even though its
+# platform records graphs. On NPU the attention implementation must be `sdpa`:
+# torch_npu routes it through npu_fusion_attention_v3, whose capture guard keeps
+# the legacy auxiliary-stream event tail out of the captured region. `eager`
+# attention would hit a synchronous host->device copy in Transformers' eager_mask.
+GRAPH_CAPTURE_DEVICE_TYPES = frozenset({"cuda", "xpu", "npu"})
 
 
 @dataclass(slots=True)
@@ -109,6 +112,16 @@ class Nemotron3_5ASRModelRunner:
             checkpoint,
             local_files_only=True,
         )
+        if enable_encoder_cuda_graph and self.device.type == "npu":
+            # Keep graph capture on the v3/capture-safe SDPA path. The eager
+            # mask creates a device scalar inside capture, which is an
+            # unsupported synchronous host->device copy on Ascend.
+            config._attn_implementation = "sdpa"  # noqa: leading-underscore
+            config.encoder_config._attn_implementation = (
+                "sdpa"  # noqa: leading-underscore
+            )
+        else:
+            pass
         self.model = Nemotron3_5AsrForRNNT.from_pretrained(
             checkpoint,
             config=config,
