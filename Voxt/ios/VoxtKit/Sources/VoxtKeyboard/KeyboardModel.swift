@@ -524,7 +524,7 @@ public final class KeyboardModel: ObservableObject {
     public func dismissRecovery() {
         recoveryText = nil
         if lastTyped > 0 {
-            acknowledge(lastTyped, request: lastFor)
+            try? channel?.acknowledge(lastTyped, request: lastFor)  // the user decided, so a rebuilt keyboard never offers it again
         }
     }
 
@@ -534,12 +534,13 @@ public final class KeyboardModel: ObservableObject {
         recoveryText = nil
         insert(text, at: Field(input), allowRetryAndRecovery: false)
         if lastTyped > 0 {
-            acknowledge(lastTyped, request: lastFor)
+            try? channel?.acknowledge(lastTyped, request: lastFor)  // as dismissRecovery
         }
     }
 
     /// Acknowledges an answer unless it is another keyboard's take (named for a request this keyboard neither waits for
     /// nor gave up): the app clears an acknowledged answer, so that one stays until its owner reads it or it expires.
+    /// For the automatic paths only: an Insert or Dismiss of an offer acknowledges whoever owns it.
     @discardableResult
     private func acknowledge(_ resultID: Int, request: String?) -> Bool {
         if let request, request != working, !retired.contains(request) { return false }

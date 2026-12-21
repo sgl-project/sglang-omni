@@ -206,6 +206,24 @@ struct KeyboardAndHost {
         #expect(k.channel.acknowledgedResultID() < k.channel.state()?.resultID ?? 0)
     }
 
+    /// The user inserts or dismisses that offer: it is acknowledged, so a keyboard rebuilt before the app clears it
+    /// (an app switch) does not offer it again and cannot insert it twice.
+    @Test(arguments: [true, false])
+    func anOfferTheUserActedOnIsNotOfferedAgain(insert: Bool) async throws {
+        let k = await KeyboardAndHost()
+        await k.record("Earlier.")
+        try FileManager.default.removeItem(at: k.channel.directory.appendingPathComponent("requests"))
+        let offered = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
+        await k.session.settled()
+        offered.refresh()
+        #expect(offered.recoveryText == "Earlier.")
+        if insert { offered.insertRecovery() } else { offered.dismissRecovery() }
+        let rebuilt = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
+        rebuilt.refresh()
+        #expect(rebuilt.recoveryText == nil)
+        #expect(k.input.typed == (insert ? ["Earlier."] : []))
+    }
+
     /// The same answer published twice (the heartbeat writes the state again, the keyboard leaves and comes back):
     /// typed once.
     @Test func theSameAnswerPublishedTwiceIsTypedOnce() async throws {

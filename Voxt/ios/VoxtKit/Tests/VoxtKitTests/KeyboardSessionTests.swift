@@ -125,7 +125,7 @@ import Testing
 
     /// Keyboard A (in field A, an older request pending) shows keyboard B's take while B records in field B. Whichever
     /// keyboard reads the answer first, A never types it (it never asked for it) and B types it once, even when the app
-    /// reads A's notification before B reads the answer, or A dismisses the answer it offered.
+    /// reads A's notification before B reads the answer. When the user dismisses the answer A offered, it is gone.
     @Test(arguments: ["b first", "a first", "a dismisses"])
     func aKeyboardShowingAnotherKeyboardsTakeNeverTypesItsAnswer(_ order: String) async throws {
         let k = await KeyboardAndHost()
@@ -155,11 +155,11 @@ import Testing
             #expect(a.recoveryText == "B's words.")
             if order == "a dismisses" { a.dismissRecovery() }
             k.host.handleCommand()  // the app takes A's notification before B reads the answer
-            #expect(k.channel.state()?.result == "B's words.")
+            #expect(k.channel.state()?.result == (order == "a dismisses" ? "" : "B's words."))
             k.keyboard.refresh()
         }
         #expect(fieldA.typed.isEmpty, "B's answer typed into A's field")
-        #expect(k.input.typed == ["B's words."])
+        #expect(k.input.typed == (order == "a dismisses" ? [] : ["B's words."]))
     }
 
     /// Keyboard A shows keyboard B's take X; B ends X and starts Y, and the app records Y before A reads it. A's Finish,
