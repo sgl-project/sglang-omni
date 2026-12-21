@@ -262,17 +262,17 @@ import Testing
         #expect(keyboard.status == .ready && k.channel.state()?.phase == .ready, "\(keyboard.status) \(String(describing: k.channel.state()))")
     }
 
-    /// A second tap, the keyboard leaving and a field switch each give up a press the app has not recorded: the
-    /// keyboard sends its cancel and the app records nothing for it.
+    /// Cancel, the keyboard leaving and a field switch each give up a press the app has not recorded: the keyboard
+    /// sends its cancel and the app records nothing for it.
     @Test func aPressGivenUpBeforeTheAppRecordsNeverRecords() async throws {
         let k = await idle()
         defer { k.host.end() }
-        for giveUp in ["tap", "leave", "field"] {
+        for giveUp in ["cancel", "leave", "field"] {
             k.keyboard.appear()
             k.keyboard.press()
             let request = try #require(k.channel.command()?.request)
             switch giveUp {
-            case "tap": k.keyboard.press()
+            case "cancel": k.keyboard.cancel()
             case "leave": k.keyboard.disappear()
             default:
                 k.input.id = UUID()
@@ -284,6 +284,56 @@ import Testing
             try await Task.sleep(for: .milliseconds(20))
             #expect(k.recorder.started == 0, "\(giveUp)")
         }
+    }
+
+    /// A slow app: taps while it wakes keep the one press (no second start, no cancel, no silent give-up), which
+    /// records once the app listens and types once. Cancel is the explicit way out: logged with its reason, and the
+    /// start the app lets go of afterwards records nothing.
+    @Test func tapsWhileTheAppWakesKeepThePressAndCancelGivesItUp() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kb-wake-taps-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let k = await idle()
+        defer { k.host.end() }
+        k.recorder.holds = true
+        k.core.answer = ProcessResult(text: "Once.", latencyMillis: 1)
+        k.keyboard.press()
+        let start = try #require(k.channel.command())
+        k.host.handleCommand()
+        await waitUntil { k.recorder.isHolding }
+        for _ in 0..<3 {
+            k.keyboard.press()
+            k.keyboard.release()
+            k.keyboard.refresh()
+        }
+        #expect(k.channel.command() == start && k.keyboard.status == .waking && !k.keyboard.isRecording)
+        k.recorder.finishStart()
+        await waitUntil { k.channel.state()?.listening == start.request }
+        k.keyboard.refresh()
+        #expect(k.keyboard.stage == .listening)
+        k.keyboard.finish()
+        k.host.handleCommand()
+        await k.session.settled()
+        k.keyboard.refresh()
+        #expect(k.input.typed == ["Once."] && k.recorder.started == 1)
+
+        let c = await idle()
+        defer { c.host.end() }
+        c.keyboard.eventStream = EventStream(url: url)
+        c.recorder.holds = true
+        c.keyboard.press()
+        let request = try #require(c.channel.command()?.request)
+        c.host.handleCommand()
+        await waitUntil { c.recorder.isHolding }
+        c.keyboard.cancel()
+        #expect(c.channel.command()?.action == .cancel && c.channel.command()?.request == request)
+        #expect(!c.keyboard.isRecording && c.keyboard.status == .ready)
+        c.host.handleCommand()
+        c.recorder.finishStart()
+        try await Task.sleep(for: .milliseconds(20))
+        c.keyboard.refresh()
+        #expect(c.session.state != .recording && c.channel.state()?.listening == nil && !c.keyboard.isRecording)
+        let ends = try lines(url).filter { $0["e"] as? String == "wake_end" }
+        #expect(ends.count == 1 && ends[0]["reason"] as? String == "cancel" && ends[0]["request"] as? String == request, "\(ends)")
     }
 
     /// The user moves from field A to field B while the app wakes, and the app's first listening reaches the keyboard on

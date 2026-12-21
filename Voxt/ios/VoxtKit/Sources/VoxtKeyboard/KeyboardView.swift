@@ -203,7 +203,13 @@ public struct KeyboardView: View {
     private var readyStage: some View {
         VStack(spacing: 10) {
             HStack(spacing: 18) {
-                if model.saved != nil {
+                if model.status == .waking {
+                    // A tap on the orb keeps the press: this is the way to give it up.
+                    roundControl(symbol: "xmark", prominent: false, label: K("Cancel")) {
+                        Haptics.key()
+                        model.cancel()
+                    }
+                } else if model.saved != nil {
                     if case .failed = model.status {
                         roundControl(symbol: "clock", prominent: false, label: K("History")) {
                             Haptics.key()
@@ -217,7 +223,9 @@ public struct KeyboardView: View {
                     }
                 }
                 heroOrb
-                if model.saved != nil {
+                if model.status == .waking {
+                    Color.clear.frame(width: 48, height: 48).accessibilityHidden(true)
+                } else if model.saved != nil {
                     if case .failed = model.status {
                         roundControl(symbol: "arrow.clockwise", prominent: true, label: K("Retry")) {
                             Haptics.key()

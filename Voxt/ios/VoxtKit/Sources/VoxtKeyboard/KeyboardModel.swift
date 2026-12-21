@@ -375,7 +375,7 @@ public final class KeyboardModel: ObservableObject {
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         insertion = nil
-        if waking != nil { endWaking() }  // the keyboard left before the app recorded: the press is given up
+        if waking != nil { endWaking("leave") }  // the keyboard left before the app recorded: the press is given up
         if stage == .choosing {
             // Finger lifted or keyboard closed while choosing: keep listening in host.
             stage = .listening
@@ -401,10 +401,7 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         guard stage == nil else { return }
-        if waking != nil {  // a second tap while the app wakes gives the press up
-            endWaking()
-            return
-        }
+        guard waking == nil else { return }  // a second tap keeps the press: Cancel gives it up, the deadline still runs
         let now = Date()
         guard let state = channel.state(), state.isAlive(at: now) || recoverable(state, at: now),
               !unanswered || state.isAlive(at: now) && state.phase != .idle else {
@@ -487,8 +484,12 @@ public final class KeyboardModel: ObservableObject {
         if let id = awaitingStop { eventStream?.append("released", id: id, ["start": started]) }
     }
 
-    /// Cancels an active recording with its chosen feature.
+    /// Cancels an active recording with its chosen feature, or the press the app has not recorded yet.
     public func cancel() {
+        if waking != nil {
+            endWaking("cancel")
+            return
+        }
         guard stage != nil else { return }
         stage = nil
         liveTranscript = ""
@@ -587,8 +588,9 @@ public final class KeyboardModel: ObservableObject {
         openApp(DictationChannel.startURL)
     }
 
-    /// Gives up the press an idle or late app has not recorded yet.
-    private func endWaking() {
+    /// Gives up the press an idle or late app has not recorded yet; reason says who gave it up.
+    private func endWaking(_ reason: String) {
+        eventStream?.append("wake_end", id: started, ["request": working ?? NSNull(), "reason": reason])
         waking = nil
         recordingDocumentID = nil
         send(.cancel, feature: choice)
@@ -860,8 +862,7 @@ public final class KeyboardModel: ObservableObject {
         if let wait = waking {
             // The field first: a listening that lands on the same read as a field switch is for the field the user left.
             if input.isReadyForInput, recordingDocumentID != nil, input.documentIdentifier != recordingDocumentID {
-                eventStream?.append("retired", id: started, ["request": working ?? NSNull(), "reason": "field"])
-                endWaking()
+                endWaking("field")
                 return
             } else if state.listening == working {
                 waking = nil
@@ -878,7 +879,9 @@ public final class KeyboardModel: ObservableObject {
                 show(.off)
                 return
             } else if alive && state.command >= started && state.phase != .recording {
-                waking = nil  // the app took it but did not record (a call holds the microphone): show what it says
+                // the app took it but did not record (a call holds the microphone): show what it says
+                eventStream?.append("wake_end", id: started, ["request": working ?? NSNull(), "reason": "declined", "phase": state.phase.rawValue])
+                waking = nil
             } else {
                 show(.waking)
                 return
