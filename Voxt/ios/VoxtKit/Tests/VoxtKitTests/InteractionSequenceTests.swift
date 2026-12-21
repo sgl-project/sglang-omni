@@ -11,7 +11,7 @@ import Testing
 /// VOXT_SEQ_COUNT sets how many sequences run (default 40), VOXT_SEQ_SEED the first seed, and a failure prints the
 /// seed and its shrunk steps; VOXT_SEQ_SEED=<seed> VOXT_SEQ_COUNT=1 replays it.
 @MainActor
-@Suite(.timeLimit(.minutes(5))) struct InteractionSequenceTests {
+@Suite(.timeLimit(.minutes(60))) struct InteractionSequenceTests {  // VOXT_SEQ_COUNT in the thousands runs minutes
     @Test func randomSequencesKeepEveryTakeInItsOwnField() async throws {
         let env = ProcessInfo.processInfo.environment
         let count = env["VOXT_SEQ_COUNT"].flatMap(Int.init) ?? 40
@@ -73,6 +73,8 @@ enum SeqStep: Hashable, CustomStringConvertible {
     /// Voxt opened (comes to the foreground), relaunched (a new session), an interruption ends the recording, the
     /// microphone is lost.
     case voxtOpened, relaunch, interruption, micLost
+    /// The microphone will not open again in the background (holdError), or the recorder fails to start; off again.
+    case micRefused(Bool), startFails(Bool)
 
     var description: String {
         switch self {
@@ -113,6 +115,8 @@ enum SeqStep: Hashable, CustomStringConvertible {
         case .relaunch: "relaunch"
         case .interruption: "interruption"
         case .micLost: "micLost"
+        case .micRefused(let on): on ? "micRefused" : "micBack"
+        case .startFails(let on): on ? "startFails" : "startWorks"
         }
     }
 }
@@ -238,6 +242,8 @@ final class SequenceWorld {
         var field: UUID?
         var cancelled = false
         var asked = false
+        /// How many inserts there were when it was cancelled: only a later one is typed for a cancelled take.
+        var cancelledAt = Int.max
         var answer: String?
         var expired = false
     }
@@ -305,10 +311,12 @@ final class SequenceWorld {
     func fail(_ text: String) { problems.append("step \(stepIndex): \(text)") }
 
     /// Reads the command file after a step: each start names its keyboard and field, each cancel its take.
-    func noteCommand(by keyboard: String, field: UUID?) {
+    /// user: false for a cancel no user step asked for (a rebuilt keyboard's).
+    func noteCommand(by keyboard: String, field: UUID?, user: Bool = true) {
         guard let command = k.channel.command(), command.id > lastCommand else { return }
         if let replaced = unreadCancel, (k.channel.state()?.command ?? 0) < replaced.id {
             takes[replaced.request]?.cancelled = false  // another keyboard's command replaced it before the app read it
+            takes[replaced.request]?.cancelledAt = .max
         }
         unreadCancel = command.action == .cancel ? command.request.map { (command.id, $0) } : nil
         lastCommand = command.id
@@ -320,7 +328,9 @@ final class SequenceWorld {
             order.append(request)
         case .cancel:
             takes[request]?.cancelled = true
-            takes[request]?.asked = true
+            takes[request]?.asked = user
+            let inserts = main.inserts.count + otherFields.inserts.count, at = takes[request]?.cancelledAt ?? .max
+            takes[request]?.cancelledAt = min(at, inserts)
         default: break
         }
     }
@@ -401,6 +411,8 @@ final class SequenceWorld {
     func apply(_ step: SeqStep) async {
         let mainSteps: [SeqStep] = [.press, .release, .finish, .cancel, .cancelProcessing, .openVoxt, .switchField, .rebuild(ghost: false),
                                     .rebuild(ghost: true), .refresh, .disappear, .appear, .detach, .attach, .translate(true), .translate(false)]
+        let onScreenOnly: [SeqStep] = [.press, .release, .finish, .cancel, .cancelProcessing, .openVoxt, .refresh, .translate(true), .translate(false)]
+        if onScreenOnly.contains(step) && !mainOnScreen { return }  // the keyboard is not on screen: nothing to tap or read
         if mainSteps.contains(step) && front != "main" || [.otherPress, .otherRelease, .otherFinish, .otherCancel, .otherRefresh].contains(step) && front != "other" {
             return  // that app is not in front
         }
@@ -418,7 +430,7 @@ final class SequenceWorld {
         case .rebuild(let keep):
             ghost = keep ? keyboard : nil
             keyboard = makeKeyboard()
-            noteCommand(by: "main", field: main.current)
+            noteCommand(by: "main", field: main.current, user: false)
             if mainOnScreen { show(keyboard, "main") } else { read(keyboard) }
         case .ghostRefresh:
             if let ghost { read(ghost) }
@@ -509,6 +521,10 @@ final class SequenceWorld {
             k.recorder.triggerInterruption()
         case .micLost:
             k.recorder.loseMicrophone()
+        case .micRefused(let on):
+            k.recorder.holdError = on ? RecorderError.noInput : nil
+        case .startFails(let on):
+            k.recorder.startError = on ? RecorderError.noInput : nil
         }
         await settle()
     }
@@ -530,6 +546,8 @@ final class SequenceWorld {
         k.recorder.holds = false
         k.recorder.finishStart()
         k.recorder.stopSamples = nil
+        k.recorder.holdError = nil
+        k.recorder.startError = nil
         core.empty = false
         main.isReadyForInput = true
         for kb in [keyboard, other] { tap(.release, on: kb) }  // every finger lifts
@@ -572,12 +590,15 @@ final class SequenceWorld {
         }
     }
 
+    var insertIndex: [String: Int] = [:]
+
     func checkEnd() {
         var typed: [String: [UUID]] = [:]
-        for insert in main.inserts + otherFields.inserts {
+        for (i, insert) in (main.inserts + otherFields.inserts).enumerated() {
             let word = insert.text.trimmingCharacters(in: .whitespaces)
             if word.isEmpty { fail("typed nothing (\"\(insert.text)\")") }
             typed[word, default: []].append(insert.field)
+            insertIndex[word] = insertIndex[word] ?? i
         }
         let answers = Dictionary(takes.compactMap { r, t in t.answer.map { ($0, r) } }, uniquingKeysWith: { a, _ in a })
         for (word, fields) in typed {
@@ -588,7 +609,7 @@ final class SequenceWorld {
             if fields.count > 1 { fail("\(word) typed \(fields.count) times") }
             let home = take.keyboard == "other" ? [fieldC] : [fieldA, fieldB]
             if fields.contains(where: { typedIn in take.field.map { typedIn != $0 } ?? !home.contains(typedIn) }) { fail("\(word) typed into another field") }
-            if take.cancelled { fail("\(word) typed for a cancelled take") }
+            if take.cancelled && insertIndex[word]! >= take.cancelledAt { fail("\(word) typed for a cancelled take") }
         }
         for (_, take) in takes {
             guard let word = take.answer, !take.asked, !take.expired, !cleared, typed[word] == nil, !offered.contains(word) else { continue }
@@ -637,6 +658,7 @@ final class SequenceWorld {
             (1, { .emptyAnswer(true) }), (1, { .emptyAnswer(false) }), (1, { .hostClears }),
             (2, { .disappear }), (2, { .appear }), (1, { .detach }), (1, { .attach }), (1, { .translate(true) }),
             (1, { .translate(false) }), (1, { .voxtOpened }), (1, { .relaunch }), (1, { .interruption }), (1, { .micLost }),
+            (1, { .micRefused(true) }), (1, { .micRefused(false) }), (1, { .startFails(true) }), (1, { .startFails(false) }),
         ]
         // each side's configured time, a moment before, at and after: warmQuiet, keptNotice, the handshake and a beat's
         // life, the answer's retention, staleGrace; idle: idleTimeout and the recording limit
@@ -745,7 +767,8 @@ extension InteractionSequenceTests {
                               .rebuild(ghost: true), .ghostRefresh, .otherPress, .otherRelease, .otherFinish, .otherCancel, .otherRefresh,
                               .hostRead, .beat, .refresh, .holdStart, .finishStart, .answer, .staleStop, .staleCancel, .silence(true),
                               .silence(false), .emptyAnswer(true), .emptyAnswer(false), .hostClears, .disappear, .appear, .detach, .attach,
-                              .translate(true), .translate(false), .voxtOpened, .relaunch, .interruption, .micLost, .switchApp]
+                              .translate(true), .translate(false), .voxtOpened, .relaunch, .interruption, .micLost, .switchApp,
+                              .micRefused(true), .micRefused(false), .startFails(true), .startFails(false)]
         let steps = text.split(separator: " ").map { word -> SeqStep in
             if word.hasPrefix("+"), word.hasSuffix("ms") { return .advance(Int(word.dropFirst().dropLast(2))!) }
             if word.hasPrefix("idle") { return .idle(Int(word.dropFirst(4).dropLast())!) }
