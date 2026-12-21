@@ -344,6 +344,7 @@ jobs:
             pip install --no-cache-dir pytest pytest-asyncio
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/xpu/test_device_layer.py \
+              tests/unit_test/xpu/test_index_translate_frontend.py \
               tests/unit_test/xpu/test_fishaudio_s2_pro.py \
               tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_registers_the_default_entry_points \
               tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_requires_the_default_silero_vad \
