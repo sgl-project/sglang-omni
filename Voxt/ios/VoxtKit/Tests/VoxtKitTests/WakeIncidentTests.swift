@@ -250,12 +250,17 @@ import Testing
             // another keyboard process: holds the command lock while its start goes in
             let lock = open(dir.appendingPathComponent("command.lock").path, O_CREAT | O_RDWR, 0o600)
             flock(lock, LOCK_EX)
-            let pipe = open(events.path, O_RDONLY)  // returns once the rebuilt keyboard writes its event
+            // each open returns once the rebuilt keyboard writes an event; its "loaded" event comes before it reads the press
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let pipe = open(events.path, O_RDONLY)
+                var line = Data()
+                while case let n = read(pipe, &buf, buf.count), n > 0 { line.append(contentsOf: buf[..<n]) }
+                close(pipe)
+                if String(decoding: line, as: UTF8.self).contains("\"rebuilt\"") { break }
+            }
             try? startB.write(to: dir.appendingPathComponent("command.json"), options: .atomic)
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("events-on"))  // no more events: nobody reads
-            var buf = [UInt8](repeating: 0, count: 4096)
-            while read(pipe, &buf, buf.count) > 0 {}
-            close(pipe)
             close(lock)
         }
         other.start()
