@@ -1,0 +1,338 @@
+{
+  "changed": [
+    {
+      "page": "README.html",
+      "title": "SGLang-Omni Documentation",
+      "added": 2,
+      "removed": 0
+    },
+    {
+      "page": "basic_usage/audio_translations.html",
+      "title": "Audio Translations",
+      "added": 9,
+      "removed": 4
+    },
+    {
+      "page": "basic_usage/mps_dp.html",
+      "title": "Same-GPU Data Parallelism with CUDA MPS",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "basic_usage/tts.html",
+      "title": "TTS Model Usage",
+      "added": 9,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/arkasr.html",
+      "title": "ARK-ASR-3B",
+      "added": 54,
+      "removed": 48
+    },
+    {
+      "page": "cookbook/auk.html",
+      "title": "AuK",
+      "added": 5,
+      "removed": 5
+    },
+    {
+      "page": "cookbook/cohere_asr_v2.html",
+      "title": "Cohere Transcribe 2 Nano",
+      "added": 2,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/companies/fish_audio.html",
+      "title": "Fish Audio",
+      "added": 2,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/companies/other.html",
+      "title": "Other",
+      "added": 3,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/companies/soul_ai_lab.html",
+      "title": "Soul AI Lab",
+      "added": 2,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/dots_tts.html",
+      "title": "dots.tts",
+      "added": 19,
+      "removed": 14
+    },
+    {
+      "page": "cookbook/firered_tts3.html",
+      "title": "FireRedTTS3",
+      "added": 24,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fishaudio_drama3/platforms.html",
+      "title": "Fish Audio Drama 3 Platform Deployment",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fishaudio_drama3/tuning.html",
+      "title": "Fish Audio Drama 3 Tuning",
+      "added": 3,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fishaudio_s2_pro.html",
+      "title": "Fish Audio S2-Pro",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fun_asr.html",
+      "title": "Fun-ASR-Nano",
+      "added": 5,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fun_cosyvoice3.html",
+      "title": "Fun-CosyVoice3",
+      "added": 13,
+      "removed": 5
+    },
+    {
+      "page": "cookbook/haru.html",
+      "title": "Haru",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "cookbook/higgs_tts.html",
+      "title": "Higgs TTS",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/llada2_uni.html",
+      "title": "LLaDA2.0-Uni",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/magenta_rt3.html",
+      "title": "Magenta RealTime 3",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/ming_tts.html",
+      "title": "Ming-Omni-TTS",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/minicpm_o.html",
+      "title": "MiniCPM-o",
+      "added": 8,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/moss_transcribe_diarize.html",
+      "title": "MOSS-Transcribe-Diarize",
+      "added": 17,
+      "removed": 2
+    },
+    {
+      "page": "cookbook/moss_tts.html",
+      "title": "MOSS-TTS",
+      "added": 8,
+      "removed": 6
+    },
+    {
+      "page": "cookbook/moss_tts_local.html",
+      "title": "MOSS-TTS-Local",
+      "added": 6,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/musetalk.html",
+      "title": "MuseTalk",
+      "added": 12,
+      "removed": 4
+    },
+    {
+      "page": "cookbook/qwen3_omni.html",
+      "title": "Qwen3-Omni",
+      "added": 6,
+      "removed": 4
+    },
+    {
+      "page": "cookbook/qwen3_omni/tuning.html",
+      "title": "Qwen3-Omni Speech Tuning",
+      "added": 2,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/qwen3_tts/benchmarks.html",
+      "title": "Qwen3-TTS Benchmarks",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/qwen3_tts/reference.html",
+      "title": "Qwen3-TTS Reference",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/qwen3_tts/tuning.html",
+      "title": "Qwen3-TTS Tuning",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/whisper_asr.html",
+      "title": "Whisper ASR",
+      "added": 11,
+      "removed": 6
+    },
+    {
+      "page": "cookbook/zonos2.html",
+      "title": "Zonos2",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/zonos3.html",
+      "title": "Zonos3",
+      "added": 145,
+      "removed": 9
+    },
+    {
+      "page": "design/whisper_beam_search.html",
+      "title": "Whisper beam search with N-best output (design note)",
+      "added": 2,
+      "removed": 3
+    },
+    {
+      "page": "developer_reference/apiserver_design.html",
+      "title": "API Server Design",
+      "added": 6,
+      "removed": 0
+    },
+    {
+      "page": "developer_reference/ci_labels.html",
+      "title": "CI Workflows and Labels",
+      "added": 62,
+      "removed": 32
+    },
+    {
+      "page": "developer_reference/config.html",
+      "title": "Config",
+      "added": 28,
+      "removed": 0
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 206,
+      "removed": 30
+    },
+    {
+      "page": "developer_reference/mlx/index.html",
+      "title": "MLX Path",
+      "added": 13,
+      "removed": 5
+    },
+    {
+      "page": "developer_reference/omni_offline_bench.html",
+      "title": "MiniCPM-o offline benchmark runbook",
+      "added": 8,
+      "removed": 8
+    },
+    {
+      "page": "developer_reference/profiler.html",
+      "title": "Request-level profiler",
+      "added": 15,
+      "removed": 7
+    },
+    {
+      "page": "developer_reference/rl_admin_control.html",
+      "title": "RL Admin Control",
+      "added": 12,
+      "removed": 0
+    },
+    {
+      "page": "developer_reference/tts_bench.html",
+      "title": "TTS benchmark runbook",
+      "added": 29,
+      "removed": 29
+    },
+    {
+      "page": "developer_reference/tts_model_integration.html",
+      "title": "TTS Model Integration",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "get_started/installation.html",
+      "title": "Installation \u2014 CUDA",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "get_started/quickstart.html",
+      "title": "Quickstart",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "get_started/voxt-tutorials/en/start.html",
+      "title": "Install Voxt and download a speech model",
+      "added": 6,
+      "removed": 6
+    },
+    {
+      "page": "get_started/voxt-tutorials/start.html",
+      "title": "\u5b89\u88c5 Voxt \u548c\u4e0b\u8f7d\u8bed\u97f3\u8bc6\u522b\u6a21\u578b",
+      "added": 6,
+      "removed": 6
+    },
+    {
+      "page": "index.html",
+      "title": "Welcome to SGLang-Omni",
+      "added": 3,
+      "removed": 2
+    },
+    {
+      "page": "other_platforms/installation_npu.html",
+      "title": "Installation \u2014 NPU",
+      "added": 8,
+      "removed": 0
+    },
+    {
+      "page": "other_platforms/installation_xpu.html",
+      "title": "Installation \u2014 Intel XPU",
+      "added": 147,
+      "removed": 8
+    }
+  ],
+  "added": [
+    "cookbook/companies/adventists_ai.html",
+    "cookbook/companies/bilibili.html",
+    "cookbook/fishaudio_realtime1_mini.html",
+    "cookbook/gpt_sovits.html",
+    "cookbook/index_translate.html",
+    "cookbook/irodori_tts.html",
+    "cookbook/liveact.html",
+    "cookbook/sglive.html",
+    "cookbook/sophon_realtime.html",
+    "developer_reference/sections/architecture_and_runtime.html",
+    "developer_reference/sections/benchmarks_and_profiling.html",
+    "developer_reference/sections/contributing_and_ci.html",
+    "developer_reference/sections/model_and_feature_guides.html"
+  ],
+  "removed": []
+}
