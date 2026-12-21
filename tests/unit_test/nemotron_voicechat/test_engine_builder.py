@@ -19,9 +19,15 @@ from sglang_omni.scheduling.generation_batch_policy import (
 
 
 def generation_defaults_on(
-    monkeypatch: pytest.MonkeyPatch, builder, *, is_cuda: bool, sm_version: int | None
+    monkeypatch: pytest.MonkeyPatch,
+    builder,
+    *,
+    is_cuda: bool,
+    sm_version: int | None,
+    is_xpu: bool = False,
 ) -> dict:
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: is_xpu)
     monkeypatch.setattr(
         engine_builder, "get_visible_gpu_sm_version", lambda gpu_id: sm_version
     )
@@ -123,6 +129,25 @@ def test_duplex_stages_capture_decode_graphs_only_on_cuda(
     assert on_cuda["disable_cuda_graph"] is False
     assert on_cuda["cuda_graph_backend_prefill"] == CudaGraphBackend.DISABLED
     assert off_cuda["disable_cuda_graph"] is True
+
+
+@pytest.mark.parametrize(
+    ("builder_class", "disable_cuda_graph"),
+    [
+        (engine_builder.NemotronVoiceChatEngineBuilder, True),
+        (engine_builder.NemotronVoiceChatTalkerEngineBuilder, False),
+        (ThinkerBuilder, False),
+        (TalkerBuilder, False),
+    ],
+)
+def test_xpu_captures_the_decode_graphs_cuda_captures(
+    monkeypatch: pytest.MonkeyPatch, builder_class, disable_cuda_graph: bool
+) -> None:
+    on_xpu = generation_defaults_on(
+        monkeypatch, builder_class(), is_cuda=False, sm_version=None, is_xpu=True
+    )
+
+    assert on_xpu["disable_cuda_graph"] is disable_cuda_graph
 
 
 @pytest.mark.parametrize(

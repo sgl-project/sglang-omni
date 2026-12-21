@@ -1312,6 +1312,20 @@ python examples/run_nemotron_voicechat.py \
 
 **Expected result:** Play `reply.wav` to hear the model’s spoken reply.
 
+**Full-duplex sessions over `/v1/realtime`**
+
+The `session` variant of the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) uses the same two cards. Run perception and the codec in the talker's process, so the three stages sharing the first card do not time-slice it between processes:
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path /path/to/NVIDIA-NemotronLabs-VoiceChat-11B --variant session \
+  --enable-realtime --port 8000 \
+  --thinker.gpu 1 --thinker.engine.mem_fraction_static 0.90 \
+  --perception.process talker --code2wav.process talker
+```
+
+**Expected result:** `curl --fail http://localhost:8000/v1/realtime/capabilities` returns `"native_full_duplex":true`. The thinker and talker decode steps, the talker's code sampler, the codec and perception's encoder replay XPU graphs; perception's STFT runs eagerly before its graph, because XPU graphs cannot hold that FFT. On two Arc Pro B60 cards each 80 ms unit took about 125 ms against about 200 ms with the graphs off, so a conversation runs at about 0.64x real time: replies are complete, but they fall further behind the caller, about 4 s early in a 45 s call and 21 s by its end. A unit passes all four stages before the next one starts, and the thinker's step alone takes about 43 ms of it. With `--max_sessions 2`, two conversations each took about 112 ms per unit.
+
 ### AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)
 
 Export a serving bundle as in the [AmphionLive cookbook](../cookbook/amphionlive.md#installation-and-model-bundle-export), with `--voices-dir` for the packaged voices. The XPU installation includes the `dots.tts` and Silero VAD packages it needs. Only the 1.7B checkpoint is validated, on two 24 GB Intel Arc Pro B60 cards. Perception and the Thinker share the first card and one process, and the Talker and vocoder use the second:

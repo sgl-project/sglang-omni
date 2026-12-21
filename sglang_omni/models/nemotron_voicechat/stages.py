@@ -21,6 +21,7 @@ from sglang_omni.models.nemotron_voicechat.conformer import (
     GraphPerception,
     StreamingPerception,
 )
+from sglang_omni.models.nemotron_voicechat.cuda_graph import GRAPH_DEVICE_TYPES
 from sglang_omni.models.nemotron_voicechat.engine_builder import (
     NemotronVoiceChatEngineBuilder,
     NemotronVoiceChatTalkerEngineBuilder,
@@ -123,7 +124,7 @@ def create_perception_executor(
     ]
     # note (Junnan Li): a bucket captured on its first batch would stall live requests, so every bucket captures before serving.
     for perception_stream in perception_streams:
-        if enable_cuda_graph and perception_stream.device.type == "cuda":
+        if enable_cuda_graph and perception_stream.device.type in GRAPH_DEVICE_TYPES:
             perception_stream.push(
                 torch.zeros(
                     perception_stream.batch_size,
