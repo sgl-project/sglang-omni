@@ -124,9 +124,10 @@ import Testing
     /// recovers, the start the app lets go of afterwards records nothing, and the next press types its own answer.
     @Test func aPressOnAReadyAppThatDoesNotListenInTimeNeverShowsRecording() async throws {
         let k = await KeyboardAndHost()
-        // The deadline passes on the keyboard's clock, not the wall's: a busy machine neither lets the app's copy of it
-        // run out early (20 s) nor reaches it before the step that moves the clock.
-        k.keyboard.handshakeTimeout = 20
+        // The keyboard's clock stands still until the step that moves it past the deadline, so a stalled machine neither
+        // reaches the deadline early nor lets the app's beats look old. The app's copy of the deadline is 30 s away.
+        let t0 = Date()
+        k.keyboard.clock = { t0 }
         k.recorder.holds = true
         k.keyboard.press()
         let start = try #require(k.channel.command())
@@ -136,9 +137,9 @@ import Testing
         k.keyboard.refresh()
         #expect(k.channel.state()?.phase == .recording && k.keyboard.status == .waking && !k.keyboard.isRecording,
                 "\(String(describing: k.channel.state())) \(k.keyboard.status)")
-        k.keyboard.clock = { Date().addingTimeInterval(21) }
+        k.keyboard.clock = { t0.addingTimeInterval(31) }  // past the deadline, within the 30 s a late app is still tried
         k.keyboard.refresh()
-        k.keyboard.clock = Date.init
+        k.keyboard.clock = { t0 }
         #expect(!k.keyboard.isRecording && k.channel.command()?.action == .cancel && k.channel.command()?.request == start.request)
         k.host.handleCommand()
         k.recorder.finishStart()
@@ -147,6 +148,7 @@ import Testing
         #expect(k.session.state != .recording && k.channel.state()?.listening == nil)
         #expect(k.keyboard.status == .ready && !k.keyboard.isRecording, "\(k.keyboard.status)")
         k.recorder.holds = false
+        k.keyboard.clock = Date.init
         await k.dictate("Next.")
         #expect(k.input.typed == ["Next."])
     }

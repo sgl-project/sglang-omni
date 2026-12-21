@@ -37,6 +37,9 @@ struct KeyboardAndHost {
         host.beat = .seconds(3600)  // the tests read and write the state themselves
         await host.activate()
         keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        // Every press waits for the app's listening until its deadline: 30 s, so a machine that stalls the test process
+        // for a few seconds does not run the app's copy of it out (the deadline tests set their own).
+        keyboard.handshakeTimeout = 30
     }
 
     /// Press, the finger lifts, the tap that finishes; the app takes each command at once. The keyboard has not read
