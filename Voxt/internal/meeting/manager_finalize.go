@@ -46,6 +46,10 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	if mt.Status == store.MeetingDone && mt.Audio == "" {
 		return ErrNoRecording // its transcript stays as it is
 	}
+	retry := mt.Status != store.MeetingDone
+	if retry { // the lines its failed pass had from the recording
+		cfg.livePieces = m.piecesFor(id)
+	}
 	mt.Status = store.MeetingFinishing
 	if err := cfg.Store.UpdateMeeting(ctx, mt); err != nil {
 		return err
@@ -76,6 +80,9 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if retry {
+		m.dropLivePieces(id)
 	}
 	m.compressLater(mt)
 	return nil
@@ -115,7 +122,14 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	cfg.livePieces, cfg.correctOverlap = m.piecesFor(mt.ID), m.overlapFor(mt.ID)
 	cfg.keepLive = cfg.LiveOnly != nil && cfg.LiveOnly()
 	err := FinalizePass(ctx, cfg, mt, m.finalizeProgress(mt.ID))
-	if err != nil || !auto {
+	// A failed pass keeps the pieces: Continue processing takes their lines
+	// again instead of recognising the whole track (Reprocess).
+	// shortcut: they stay in memory until that rerun succeeds, text only;
+	// drop them with the meeting if a session ever fails many.
+	if err != nil {
+		m.piecesFor(mt.ID).discard()
+		m.dropCorrectOverlap(mt.ID)
+	} else if !auto {
 		m.dropLivePieces(mt.ID) // otherwise its windows wait for the summary
 		m.dropCorrectOverlap(mt.ID)
 	}
@@ -123,7 +137,9 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	delete(m.finalizing, mt.ID)
 	if m.id != mt.ID {
 		m.mu.Unlock()
-		m.dropLivePieces(mt.ID) // no summary follows: nothing uses its work
+		if err == nil {
+			m.dropLivePieces(mt.ID) // no summary follows: nothing uses its work
+		}
 		m.dropCorrectOverlap(mt.ID)
 		if err == nil {
 			m.compressLater(mt) // done, though no longer the live meeting
