@@ -249,31 +249,37 @@ public enum LocalInstall {
                                          osBuild: String = osBuild(),
                                          events: EventStream? = DictationChannel.shared()?.events("app")) {
         let lastPath = defaults.string(forKey: pathKey), lastBuild = defaults.string(forKey: buildKey)
+        // listed before this launch's own clear moves a cache in
+        let killed = cache.flatMap { try? FileManager.default.contentsOfDirectory(at: aside($0), includingPropertiesForKeys: nil) } ?? []
         if let cache, let lastPath, lastPath != models.path || lastBuild != osBuild {
             clearCompileCache(cache, why: lastPath.isEmpty ? "pack_installed" : lastPath != models.path ? "models_moved" : "os_updated", events: events)
         }
         defaults.set(models.path, forKey: pathKey)
         defaults.set(osBuild, forKey: buildKey)
-        if let cache { clearUnfinishedCompiles(cache, events: events) }
+        if let cache { clearLeftovers(cache, killed: killed, events: events) }
     }
 
     /// Deletes what compiles left half-written in `cache` (`*.tmp.<pid>_<n>.bundle`) when the app was killed or storage
     /// ran out: nothing reads or deletes them (477 MB from three on a test phone). In the background, sparing this
-    /// process's own, as a load may start compiling meanwhile.
-    static func clearUnfinishedCompiles(_ cache: URL, events: EventStream?) {
+    /// process's own, as a load may start compiling meanwhile. `killed`: caches an earlier process moved aside and was
+    /// ended before it deleted.
+    private static func clearLeftovers(_ cache: URL, killed: [URL], events: EventStream?) {
         let own = ".tmp.\(ProcessInfo.processInfo.processIdentifier)_"
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
-            guard let walk = fm.enumerator(at: cache, includingPropertiesForKeys: nil) else { return }
-            var bytes = 0, found = false
-            for case let item as URL in walk where item.lastPathComponent.contains(".tmp.") {
-                walk.skipDescendants()
-                guard !item.lastPathComponent.contains(own) else { continue }
+            var leftovers = killed
+            let walk = fm.enumerator(at: cache, includingPropertiesForKeys: nil)
+            while let item = walk?.nextObject() as? URL {
+                guard item.lastPathComponent.contains(".tmp.") else { continue }
+                walk?.skipDescendants()
+                if !item.lastPathComponent.contains(own) { leftovers.append(item) }
+            }
+            guard !leftovers.isEmpty else { return }
+            var bytes = 0
+            for item in leftovers {
                 bytes += allocatedSize(item)
-                found = true
                 try? fm.removeItem(at: item)
             }
-            guard found else { return }
             CoreMLDecoder.trace?("compile cache cleared (tmp_leftovers): \(bytes >> 20) MB")
             events?.append("compile_cache_cleared", id: 0, ["why": "tmp_leftovers", "freed_mb": bytes >> 20])
         }
@@ -295,14 +301,18 @@ public enum LocalInstall {
         events?.append("compile_cache_kept", id: 0, ["why": "pack_installed"])
     }
 
+    /// Where `cache` waits to be deleted.
+    private static func aside(_ cache: URL) -> URL {
+        cache.deletingLastPathComponent().appendingPathComponent(cache.lastPathComponent + ".deleting", isDirectory: true)
+    }
+
     /// Deletes Core ML's compile cache and logs how much it held; nothing when there is none. It moves the cache aside
-    /// at once and deletes it on a background queue, as it can hold gigabytes and a launch runs this on the main thread;
-    /// the aside folder also takes what an earlier delete left when the app was killed.
+    /// at once and deletes it on a background queue, as it can hold gigabytes and a launch runs this on the main thread.
+    /// If the app is ended first, the next launch deletes the rest (`clearLeftovers`).
     static func clearCompileCache(_ cache: URL, why: String, events: EventStream? = DictationChannel.shared()?.events("app")) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: cache.path) else { return }
-        let aside = cache.deletingLastPathComponent().appendingPathComponent(cache.lastPathComponent + ".deleting", isDirectory: true)
-        let moved = aside.appendingPathComponent(UUID().uuidString)
+        let aside = aside(cache), moved = aside.appendingPathComponent(UUID().uuidString)
         do {
             try fm.createDirectory(at: aside, withIntermediateDirectories: true)
             try fm.moveItem(at: cache, to: moved)
@@ -312,8 +322,7 @@ public enum LocalInstall {
         }
         DispatchQueue.global(qos: .utility).async {
             let bytes = allocatedSize(moved)
-            // each item on its own: another clear may be moving its cache in
-            for item in (try? fm.contentsOfDirectory(at: aside, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: item) }
+            try? fm.removeItem(at: moved)
             guard !fm.fileExists(atPath: moved.path) else {
                 CoreMLDecoder.trace?("compile cache not cleared: \(moved.path) remains")
                 return
@@ -517,15 +526,16 @@ public enum LocalInstall {
         /// ends within DictationHost.restoreWindow; nothing loops.
         static func backoff(_ failures: Int) -> TimeInterval { failures <= 1 ? 0 : min(LocalEngines.memoryBackoff * pow(2, Double(failures - 2)), 600) }
         /// A noSpace failure waits instead until free storage has grown by `spaceToRetry`: a compile that runs out of
-        /// storage still leaves ~1.3 GB of system data outside the app, so retrying on a full phone only fills it.
+        /// storage still leaves ~1.3 GB of system data outside the app, so retrying on a full phone only fills it. While
+        /// the free storage cannot be read it keeps the backoff, so the wait always ends.
         private func waiting(_ at: Date, _ count: Int, _ free: Int64?) -> Bool {
-            if let free { return (LocalEngines.freeStorage() ?? 0) < free + Cache.spaceToRetry }
+            if let free, let left = LocalEngines.freeStorage() { return left < free + Cache.spaceToRetry }
             return now() < at + Cache.backoff(count)
         }
         static let spaceToRetry: Int64 = 2 << 30
         /// The free storage at a noSpace failure, nil for any other.
         private static func noSpace(_ error: Error) -> Int64? {
-            PackageProblem("\(error)") == .noSpace ? LocalEngines.freeStorage() ?? 0 : nil
+            PackageProblem("\(error)") == .noSpace ? LocalEngines.freeStorage() : nil
         }
         /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once, or no set
         /// time (noSpace).

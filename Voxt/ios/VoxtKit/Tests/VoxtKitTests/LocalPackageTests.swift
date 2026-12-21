@@ -372,7 +372,7 @@ extension LocalEnginesTests {
         let cache = LocalInstall.Cache()
         cache.now = { t }
         func problem() -> PackageProblem { PackageProblem(LocalEngines.readiness.asr.reason ?? "") }
-        func load(free: Int64, at: Date) -> PackageProblem {
+        func load(free: Int64?, at: Date) -> PackageProblem {
             LocalEngines.freeStorage = { free }
             cache.now = { at }
             #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
@@ -386,6 +386,9 @@ extension LocalEnginesTests {
         #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
         cache.forgetFailures()  // Try again
         #expect(load(free: 1536 << 20, at: t + 7200) == .loadFailed)
+        cache.forgetFailures()
+        #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
+        #expect(load(free: nil, at: t + 9000) == .loadFailed, "free storage unreadable: the backoff applies, so the wait ends")
     }
 }
 extension LocalEnginesTests {
@@ -428,17 +431,25 @@ extension LocalEnginesTests {
     }
 
     /// A launch runs the clear on the main thread and the cache can hold gigabytes: the cache leaves its place at once and
-    /// is deleted in the background, with what an earlier delete left when the app was killed.
+    /// is deleted in the background. What an earlier delete left when the app was killed goes at the next launch, also when
+    /// that launch clears nothing (review 9: gigabytes could stay for good).
     @Test func theCompileCacheIsDeletedInTheBackground() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
         let aside = dir.appendingPathComponent("e5bundlecache.deleting"), events = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
         defer { try? fm.removeItem(at: dir) }
         try fm.createDirectory(at: cache.appendingPathComponent("25C56/key"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: aside.appendingPathComponent("killed/25C56"), withIntermediateDirectories: true)
         LocalInstall.clearCompileCache(cache, why: "test", events: events)
         #expect(!fm.fileExists(atPath: cache.path), "moved aside at once")
         try await require { fm.fileExists(atPath: events.url.path) }
-        #expect(try fm.contentsOfDirectory(atPath: aside.path).isEmpty, "the moved cache and the killed delete's leftover are gone")
+        #expect(try fm.contentsOfDirectory(atPath: aside.path).isEmpty, "the moved cache is gone")
+
+        let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let models = URL(fileURLWithPath: "/a/Documents/Models")
+        LocalInstall.checkCompileCache(models: models, cache: nil, defaults: defaults, osBuild: "25C56", events: nil)
+        try fm.createDirectory(at: aside.appendingPathComponent("killed/25C56"), withIntermediateDirectories: true)
+        LocalInstall.checkCompileCache(models: models, cache: cache, defaults: defaults, osBuild: "25C56", events: events)
+        try await require { try! fm.contentsOfDirectory(atPath: aside.path).isEmpty }
     }
 
     /// Device 12-21: three interrupted compiles left 477 MB of half-written `*.tmp.<pid>_<n>.bundle` folders in the cache,

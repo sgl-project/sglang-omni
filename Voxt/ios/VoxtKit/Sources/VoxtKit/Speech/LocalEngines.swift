@@ -139,12 +139,13 @@ public enum LocalEngines {
     }
 
     /// RC3: a model load's error as the loader reports it. Core ML that cannot build its compile cache (the phone out of
-    /// storage) fails with an unrelated functionName message; that, or under 1 GB free, reads as no space. The free
-    /// amount and the system's text stay in the reason (diagnostics); the user sees PackageProblem's message only.
+    /// storage) fails with an unrelated functionName message; that with under 4 GB free, or any error with under 1 GB,
+    /// reads as no space. A no-space failure stops the retries, so unknown or ample free storage never reads as one. The
+    /// free amount and the system's text stay in the reason (diagnostics); the user sees PackageProblem's message only.
     public static func loadFailure(_ error: Error) -> LocalEngineError {
         if let error = error as? LocalEngineError { return error }
         let free = freeStorage()
-        let noSpace = "\(error)".contains("functionName") || free.map { $0 < 1 << 30 } == true
+        let noSpace = free.map { $0 < ("\(error)".contains("functionName") ? 4 << 30 : 1 << 30) } == true
         let amount = free.map { "\($0 >> 20) MB free" } ?? "free storage unknown"
         return .unavailable("load failed\(noSpace ? ": not enough free storage" : "") (\(amount)): \(error)")
     }

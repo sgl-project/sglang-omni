@@ -423,6 +423,10 @@ extension LocalEnginesTests {
         #expect(PackageProblem("\(LocalEngines.loadFailure(CocoaError(.fileReadCorruptFile)))") == .loadFailed)
         LocalEngines.freeStorage = { 100 << 20 }
         #expect(PackageProblem("\(LocalEngines.loadFailure(CocoaError(.fileReadCorruptFile)))") == .noSpace)
+        for (free, problem) in [(3 << 30, .noSpace), (60 << 30, .loadFailed), (nil, .loadFailed)] as [(Int64?, PackageProblem)] {
+            LocalEngines.freeStorage = { free }
+            #expect(PackageProblem("\(LocalEngines.loadFailure(coreML))") == problem, "functionName with \(free.map { "\($0 >> 30) GB" } ?? "unknown") free")
+        }
     }
 
     /// Device 12-21: each retry on a full phone compiled again, and each compile leaves ~1.3 GB of system data. A load
