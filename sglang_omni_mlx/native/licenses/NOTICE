@@ -16,3 +16,19 @@ https://huggingface.co/Qwen/Qwen2.5-Omni-3B/blob/f75b40e3da2003cdd6e1829b1f420ca
 
 Built with Qwen. The runtime ships no weights; it loads the published
 Qwen2.5-Omni-3B checkpoint as distributed.
+
+GPT-SoVITS native runtime third-party notices
+
+The dictionaries in bin/gpt_sovits_text_data are converted from the data files
+of these packages:
+jieba_fast 0.53 (MIT), with jieba's dictionary and models.
+Copyright (c) 2013 Sun Junyi
+pypinyin 0.55.0 (MIT).
+Copyright (c) 2016 mozillazg, 闲耘 <hotoo.cn@gmail.com>
+
+The server links OpenCC 1.4.2 (Apache-2.0), whose dictionaries are in
+bin/gpt_sovits_text_data/opencc.
+Copyright 2010-2026 Carbo Kuo and contributors
+OpenCC includes marisa-trie 0.3.1 and darts-clone 0.32h (BSD-2-Clause), see
+marisa-trie-BSD.md and darts-clone-BSD.md, and RapidJSON 1.1.0 (MIT).
+Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip.

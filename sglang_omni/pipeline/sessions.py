@@ -179,7 +179,7 @@ class Session:
 
 @dataclass(kw_only=True)
 class NodeInbox:
-    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and `wake`, set whenever either changes."""
+    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and wake, set whenever either changes."""
 
     queued: deque[tuple[str, TimedChunk, int | None]] = field(default_factory=deque)
     counts: Counter[str] = field(default_factory=Counter)
@@ -190,14 +190,14 @@ class NodeInbox:
 class SessionGraphRuntime:
     """One open of a session graph: one node session per node, routed by format.
 
-    Client input goes to every node reading `input`; a node output goes to
+    Client input goes to every node reading input; a node output goes to
     the nodes reading that format from it and, when published, to the
-    client. Each node numbers its own input, so `client_sequences` maps a node's
+    client. Each node numbers its own input, so client_sequences maps a node's
     input seq back to the client seq it carries, and the client's input_done
     arrives once every input node has confirmed its copy. A node's inbox
     holds what its edges carry until its node session accepts it, each
     edge within its own bound. A node that publishes audio publishes
-    through its pacer in `pacers`.
+    through its pacer in pacers.
     """
 
     session_identity: SessionIdentity
@@ -220,6 +220,8 @@ class SessionGraphRuntime:
     held_turn: int | None = None
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
+    reply_admission_queue: asyncio.Queue[TimedChunk] | None = None
+    reply_admission_task: asyncio.Task[None] | None = None
     tentative_barge_in_policy: TentativeBargeInPolicy | None = None
     tentative_barge_in_sources: TentativeBargeInSources | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
@@ -242,6 +244,11 @@ class SessionGraphRuntime:
     is_closing: bool = False
     has_output_consumer: bool = False
     close_task: asyncio.Task[None] | None = None
+
+    @property
+    def reply_admission_target(self) -> str | None:
+        sources = self.tentative_barge_in_sources
+        return sources.reply_admission_target if sources is not None else None
 
 
 class CoordinatorSessions:
@@ -513,7 +520,7 @@ class CoordinatorSessions:
         """Accept input in global seq order, independently of output consumption.
 
         Rejected input keeps its seq for retry; accepted input must not be
-        resubmitted. A chunk that `continues` is a fragment of a graph node's
+        resubmitted. A chunk that continues is a fragment of a graph node's
         chunk over max_chunk_bytes, and the next input continues it.
         """
         graph = self.graphs.get(session_identity.id)
@@ -992,7 +999,8 @@ class CoordinatorSessions:
                     else {self.replica_topology.logical_name(session.stages[-1])}
                 ),
                 replica_bindings=session.bindings,
-                should_bypass_admission=operation in ("close", "read"),
+                should_bypass_admission=operation
+                in ("close", "read", "reply_admission"),
             )
         except BaseException:
             self.session_stream_handlers.pop(request_id, None)
@@ -1001,9 +1009,14 @@ class CoordinatorSessions:
         return request_id
 
     async def finish_session_operation(
-        self, session: Session, operation: SessionOperationKind, request_id: str
+        self,
+        session: Session,
+        operation: SessionOperationKind,
+        request_id: str,
+        *,
+        deadline: float | None = None,
     ) -> None:
-        """Await the operation's completion within the operation timeout; a close and a read have none."""
+        """Await completion within the operation timeout or its shared deadline."""
 
         async def run() -> None:
             await self.completion_futures[request_id]
@@ -1012,7 +1025,12 @@ class CoordinatorSessions:
             if operation in ("close", "read"):
                 await run()
             else:
-                await asyncio.wait_for(run(), session.limits.operation_timeout_s)
+                timeout_s = session.limits.operation_timeout_s
+                if deadline is not None:
+                    timeout_s = max(0, deadline - asyncio.get_running_loop().time())
+                else:
+                    pass
+                await asyncio.wait_for(run(), timeout_s)
         except asyncio.TimeoutError as exc:
             error = TimeoutError(f"session {operation} timed out")
             self.fail_session(session, error)

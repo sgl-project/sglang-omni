@@ -2,6 +2,7 @@
 """Model computations executed by the shared session stage scheduler."""
 
 import logging
+import threading
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     PreparedImageFeatures,
     StreamingAudioProcessor,
     audio_feature_batch,
+    decode_frame,
 )
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
     CHUNK_GRAPH_MAX_STREAMS,
@@ -66,6 +68,7 @@ from sglang_omni.scheduling.session import (
     SessionAppend,
     SessionScheduler,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
 from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.gpu_memory import format_bytes_gib, get_gpu_device_info
@@ -113,34 +116,55 @@ class PerceptionHooks(BatchedSessionHooks):
         self.mel_filter_bank = mel_filter_bank
         self.reference_cache_capacity = reference_cache_capacity
         self.reference_embeds_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
+        self.reference_cache_lock: threading.Lock = threading.Lock()
         self.states: dict[SessionIdentity, MiniCPMOPerceptionState] = {}
         self.silence_unit_plan: PerceptionStepPlan | None = None
+        register_stage_cache(self, "reference_embeds_cache")
+
+    def clear(self) -> None:
+        """Drop cached reference embeddings. Open sessions retain their embeddings."""
+        with self.reference_cache_lock:
+            self.reference_embeds_cache.clear()
+
+    def cache_stats(self) -> StageCacheStats:
+        with self.reference_cache_lock:
+            return {
+                "hits": None,
+                "misses": None,
+                "merged": None,
+                "evictions": None,
+                "entries": len(self.reference_embeds_cache),
+                "bytes": None,
+            }
 
     def reference_embeds(self, reference_audio: bytes) -> torch.Tensor:
         """The thinker embeddings of one reference audio, encoded once per distinct reference."""
         reference_key = hash_bytes(reference_audio)
-        if reference_key in self.reference_embeds_cache:
-            self.reference_embeds_cache.move_to_end(reference_key)
-        else:
-            waveform, _ = AudioMediaIO(target_sr=SAMPLE_RATE).load_bytes(
-                reference_audio
+        with self.reference_cache_lock:
+            cached_embeds = self.reference_embeds_cache.get(reference_key)
+            if cached_embeds is not None:
+                self.reference_embeds_cache.move_to_end(reference_key)
+                return cached_embeds
+            else:
+                pass
+        waveform, _ = AudioMediaIO(target_sr=SAMPLE_RATE).load_bytes(reference_audio)
+        batch = audio_feature_batch(
+            self.processor.process_audio(
+                np.asarray(waveform, dtype=np.float32).reshape(-1),
+                sampling_rate=SAMPLE_RATE,
             )
-            batch = audio_feature_batch(
-                self.processor.process_audio(
-                    np.asarray(waveform, dtype=np.float32).reshape(-1),
-                    sampling_rate=SAMPLE_RATE,
-                )
-            )
-            self.reference_embeds_cache[reference_key] = self.audio_encoder(
-                audio_features=batch.audio_features,
-                audio_feature_lens=batch.audio_feature_lens,
-            )["audio_embeds"]
-            # note (Junnan Li): Open sessions hold their own reference to the embeddings, so eviction does not affect them.
+        )
+        reference_embeds = self.audio_encoder(
+            audio_features=batch.audio_features,
+            audio_feature_lens=batch.audio_feature_lens,
+        )["audio_embeds"]
+        with self.reference_cache_lock:
+            self.reference_embeds_cache[reference_key] = reference_embeds
             if len(self.reference_embeds_cache) > self.reference_cache_capacity:
                 self.reference_embeds_cache.popitem(last=False)
             else:
                 pass
-        return self.reference_embeds_cache[reference_key]
+        return reference_embeds
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         self.states[session_identity] = MiniCPMOPerceptionState.open(
@@ -153,6 +177,7 @@ class PerceptionHooks(BatchedSessionHooks):
             ),
             image_encoder=self.image_encoder,
             max_slice_nums=request.params["max_slice_nums"],
+            stack_frames=request.params["stack_frames"],
             mel_filter_bank=self.mel_filter_bank,
         )
 
@@ -170,15 +195,23 @@ class PerceptionHooks(BatchedSessionHooks):
                 else:
                     pcm, encoded_images = chunk.payload, ()
                 # note (Junnan Li): Frames are acked before decoding, so a bad frame is dropped, not fatal.
-                prepared_image_features: list[PreparedImageFeatures] = []
+                frames: list[Image.Image] = []
                 for encoded_image in encoded_images:
                     try:
-                        prepared_image_features.append(
-                            state.prepare_image(encoded_image)
-                        )
+                        frames.append(decode_frame(encoded_image))
                     except (OSError, ValueError, Image.DecompressionBombError) as exc:
                         logger.warning(
                             f"Dropping undecodable frame of unit {chunk.seq}: {exc}"
+                        )
+                prepared_image_features: list[PreparedImageFeatures] = []
+                for image, max_slice_nums in state.unit_images(frames):
+                    try:
+                        prepared_image_features.append(
+                            state.prepare_image(image, max_slice_nums)
+                        )
+                    except ValueError as exc:
+                        logger.warning(
+                            f"Dropping unprocessable image of unit {chunk.seq}: {exc}"
                         )
                 image_embeds = state.encode_images(tuple(prepared_image_features))
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
@@ -242,6 +275,7 @@ class PerceptionHooks(BatchedSessionHooks):
                     audio_encoder=self.audio_encoder,
                     image_encoder=self.image_encoder,
                     max_slice_nums=1,
+                    stack_frames=1,
                     mel_filter_bank=self.mel_filter_bank,
                 )
                 for _ in range(batch_size)
@@ -618,6 +652,7 @@ def create_speech_scheduler(
     n_timesteps: int = DEFAULT_SPEECH_SETTINGS.n_timesteps,
     enable_chunk_cuda_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_cuda_graph,
     enable_chunk_npu_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_npu_graph,
+    chunk_npu_graph_max_streams: int = DEFAULT_SPEECH_SETTINGS.chunk_npu_graph_max_streams,
     enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
     stream_decode_chunks: bool = DEFAULT_SPEECH_SETTINGS.stream_decode_chunks,
@@ -665,8 +700,10 @@ def create_speech_scheduler(
     reference_audio_bytes = Path(codec.default_prompt_wav).read_bytes()
     # note (Junnan Li): Code2Wav warms only the offline flow, so the streaming chunk graphs and compiled forms are built here.
     if resolved_device.type == "npu":
-        # note (GitWJW): Bound NPU graph storage to one stream; wider batches remain eager.
-        chunk_graph_max_streams = 1 if enable_chunk_npu_graph else 0
+        # note (GitWJW): The widest captured batch sets the size of the shared attention window.
+        chunk_graph_max_streams = (
+            chunk_npu_graph_max_streams if enable_chunk_npu_graph else 0
+        )
     else:
         chunk_graph_max_streams = (
             CHUNK_GRAPH_MAX_STREAMS if enable_chunk_cuda_graph else 0

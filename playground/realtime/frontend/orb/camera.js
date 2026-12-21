@@ -62,13 +62,13 @@ export class Camera {
   }
 }
 
-// One grab per unit of a session's media clock: the first input at or past a unit boundary starts it, and a grab still running at the next boundary makes that unit skip its frame; nothing is queued.
+// framesPerUnit grabs per unit of a session's media clock, one per equal slot: the first input at or past a slot's start starts its grab, and a grab still running when the next slot starts makes that slot skip its frame; nothing is queued.
 export class FrameFeed {
   constructor(grab) {
     this.grab = grab;
     this.busy = false;
     this.generation = 0;
-    this.lastUnit = -1;
+    this.lastSlot = -1;
   }
 
   stop() {
@@ -81,10 +81,11 @@ export class FrameFeed {
     this.stop();
   }
 
-  tick(clockMs, unitMs, onFrame, onError) {
+  tick(clockMs, unitMs, onFrame, onError, framesPerUnit = 1) {
+    const slot = Math.floor((clockMs * framesPerUnit) / unitMs);
+    if (!this.grab || this.busy || slot <= this.lastSlot) return;
+    this.lastSlot = slot;
     const unit = Math.floor(clockMs / unitMs);
-    if (!this.grab || this.busy || unit <= this.lastUnit) return;
-    this.lastUnit = unit;
     this.busy = true;
     const generation = this.generation;
     const tMs = Math.round(clockMs);

@@ -84,7 +84,7 @@ def pacer() -> DeliveryPacer:
 def offer_reply(
     pacer: DeliveryPacer, count: int, *, first: int = 0, turn: int = 1, done=True
 ) -> None:
-    """turn.started, `count` 100 ms audio chunks from chunk `first`, then turn.done when `done`."""
+    """turn.started, count 100 ms audio chunks from chunk first, then turn.done when done."""
     pacer.offer(control("turn.started", first * 100, turn=turn), 10)
     for index in range(first, first + count):
         pacer.offer(audio(index * 100, turn=turn), 3300)
@@ -255,7 +255,7 @@ QWEN_LEAD_MS = 1000
 
 
 def held_qwen_reply(count: int) -> DeliveryPacer:
-    """A pacer holding a Qwen3-Omni reply of `count` 67 ms float chunks behind the first lead, its turn.done after them."""
+    """A pacer holding a Qwen3-Omni reply of count 67 ms float chunks behind the first lead, its turn.done after them."""
     pacer = DeliveryPacer(QWEN_LEAD_MS, asyncio.Event())
     pacer.offer(control("turn.started"), 10)
     for index in range(count):
@@ -338,7 +338,7 @@ async def receive_reply(outputs) -> list[tuple[OutputChunk, float]]:
 async def receive_until(
     outputs: AsyncIterator[OutputChunk], matches: Callable[[OutputChunk], bool]
 ) -> list[OutputChunk]:
-    """Every output through the first one that `matches`."""
+    """Every output through the first one that matches."""
     received = [await asyncio.wait_for(anext(outputs), OUTPUT_TIMEOUT_S)]
     while not matches(received[-1]):
         received.append(await asyncio.wait_for(anext(outputs), OUTPUT_TIMEOUT_S))

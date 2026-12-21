@@ -150,7 +150,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
 			}
-			if state.Answering {
+			if state.DraftAnswer != "" {
+				readingFont(ui.Text(c.Key("mt-draft-answer"), state.DraftAnswer).TextColor(colors.Text2).Selectable(), state.ReadingFont)
+			} else if state.Answering {
 				caption(c, i18n.T("Answering…"))
 			}
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
@@ -210,6 +212,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 					if state.CanReprocess && menu.Item(i18n.T("Reprocess transcript")).Chosen() {
 						actions.meetingReprocess(state.ID)
 					}
+					if state.CanReprocessSpeech && menu.Item(i18n.T("Reprocess with the speech model")).Chosen() {
+						actions.meetingReprocessSpeech(state.ID)
+					}
 					if state.CanCorrect && menu.Item(i18n.T("Correct with the language model")).Chosen() {
 						actions.meetingCorrect(state.ID)
 					}
@@ -254,6 +259,9 @@ func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
 			took := c.Now().Sub(work.Since)
 			ui.Text(c, fmt.Sprintf("%d:%02d", int(took.Minutes()), int(took.Seconds())%60)).TextColor(colors.Text3).FontFeatures("tnum")
 			c.After(time.Second - took%time.Second)
+		}
+		if work != nil && work.Percent > 0 {
+			ui.Text(c, fmt.Sprintf("%d%%", work.Percent)).TextColor(colors.Text3).FontFeatures("tnum")
 		}
 	})
 }

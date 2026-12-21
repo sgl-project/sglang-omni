@@ -22,6 +22,7 @@ from sglang_omni.models.arkasr.encoder_service import (
     expected_audio_tokens,
 )
 from sglang_omni.scheduling.pre_lm_encoder import QueueEntry, QueueSignal
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 HIDDEN_SIZE = 4
 NAMESPACE = "testns"
@@ -39,7 +40,7 @@ def close_services() -> Iterator[None]:
 class StubModel(torch.nn.Module):
     def __init__(self, dtype: torch.dtype = torch.float32) -> None:
         super().__init__()
-        # ARK's model exposes the tower + adapter as ``audio_encoder``.
+        # ARK's model exposes the tower + adapter as audio_encoder.
         self.audio_encoder = torch.nn.Linear(2, 2).to(dtype)
         # ArkasrConfig subclasses Qwen2Config: hidden_size is top level.
         self.config = SimpleNamespace(hidden_size=HIDDEN_SIZE)
@@ -312,7 +313,9 @@ def test_npu_service_streams_and_records_the_embedding_consumer(
 
 def test_cache_hit_skips_reencode() -> None:
     model = StubModel()
-    service = make_service(model)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = make_service(model, cache_max_entries=1)
 
     first = make_item(11, 3)
     second = make_item(11, 3)
@@ -323,6 +326,17 @@ def test_cache_hit_skips_reencode() -> None:
     assert torch.equal(first.precomputed_embeddings, second.precomputed_embeddings)
     assert second.feature is None
     assert service.stats()["hits"] == 1
+
+    service.encode_item(make_item(12, 3))
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": 1,
+        "misses": 2,
+        "merged": 0,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": service.cache.current_bytes,
+    }
 
 
 def test_lookup_cached_embedding_returns_only_valid_entries() -> None:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import os
 from copy import copy
-from typing import TYPE_CHECKING, Iterable, Literal, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Iterable, Literal, Sequence
 
 import torch
 from sglang.srt.environ import envs
@@ -94,7 +94,7 @@ def validate_npu_sampling_graph_buckets(
 
 
 class ChannelLogitsList(list[torch.Tensor | None]):
-    """Per-channel logits; ``fused_audio`` carries the [B, n_vq, vocab] fp32
+    """Per-channel logits; fused_audio carries the [B, n_vq, vocab] fp32
     tensor the audio entries are views of, so consumers can skip re-stacking."""
 
     fused_audio: torch.Tensor | None = None
@@ -123,8 +123,6 @@ class MossNPUAttention(Qwen3Attention):
 def as_qwen3_config(
     config: PretrainedConfig | dict[str, object] | None,
 ) -> Qwen3Config | None:
-    from transformers import Qwen3Config
-
     if isinstance(config, Qwen3Config):
         return config
     else:
@@ -162,7 +160,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     def __init__(
         self,
         config: PretrainedConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -426,9 +424,9 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         omni_prefill_rids: list[str] | None = None,
-        pp_proxy_tensors: Optional[PPProxyTensors] = None,
+        pp_proxy_tensors: PPProxyTensors | None = None,
         input_embeds_are_projected: bool = False,
     ) -> LogitsProcessorOutput | PPProxyTensors:
         del omni_prefill_rids
@@ -483,7 +481,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     ) -> LogitsProcessor:
         """Per-channel LogitsProcessor sized to that channel's own vocab.
 
-        sglang's ``_get_logits`` slices the head output to ``config.vocab_size``
+        sglang's _get_logits slices the head output to config.vocab_size
         to strip the ParallelLMHead vocab padding (1025 -> 1088 for the audio
         heads). Sharing the text config (vocab 152k) for the audio heads leaves
         the padding columns 1025..1087 in the audio logits; with the padding
@@ -845,7 +843,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     ) -> DelaySamplingOutput:
         """Run one fixed-shape full-text-vocabulary sampling/FSM step.
 
-        ``text_rows`` restricts the text draw to the rows that can still choose
+        text_rows restricts the text draw to the rows that can still choose
         a free token at this step; omitting it draws every row.
         """
 
@@ -935,7 +933,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     ) -> DelaySamplingOutput:
         """Replay one full-text-vocabulary sampling/FSM CUDA graph.
 
-        ``text_rows`` selects a captured compacted text-draw graph when one
+        text_rows selects a captured compacted text-draw graph when one
         covers the live row count; otherwise the full-width graph runs.
         """
 
@@ -1018,7 +1016,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
                 )
             )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         stacked_params_mapping = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),

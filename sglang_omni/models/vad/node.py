@@ -36,7 +36,7 @@ SESSION_PORTS = SessionPorts(
 
 
 class VADFactoryArgs(FactoryArgs):
-    """Detector defaults of every session of the stage; a session's `turn_detection` overrides them."""
+    """Detector defaults of every session of the stage; a session's turn_detection overrides them."""
 
     threshold: float | None = Field(default=None, ge=0, le=1)
     prefix_padding_ms: int | None = Field(default=None, ge=0)
