@@ -424,6 +424,7 @@ class MooncakeRelay(Relay):
             device_name=device_name,
         )
         self.slot_size = slot_size_mb * 1024 * 1024
+        self.stream_limits = (self.slot_size, credits)
         total_pool_bytes = self.slot_size * credits
         logger.info(
             f"[{engine_id}] Allocating memory pool: {total_pool_bytes / 1024 ** 2:.2f} MB on {device}"

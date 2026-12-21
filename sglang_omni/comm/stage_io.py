@@ -664,6 +664,17 @@ async def write_stream_chunk(
     metadata: dict[str, object] | None = None,
     transport: TransportKind,
 ) -> tuple[DataRef, list[RelayOperation]]:
+    if metadata and (limits := getattr(relay, "stream_limits", None)):
+        slot_bytes, credits = limits
+        _, tensors = extract_tensors(metadata)
+        if len(tensors) + 1 > credits:
+            raise ValueError("Stream data and metadata exceed available credits")
+        elif any(tensor.nbytes > slot_bytes for tensor in tensors.values()):
+            raise ValueError("Stream metadata exceeds slot size")
+        else:
+            pass
+    else:
+        pass
     if object_id is None:
         object_id = f"{request_id}:stream:{from_stage}:{target_stage}:{chunk_id}"
     else:

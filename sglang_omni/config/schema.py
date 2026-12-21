@@ -136,7 +136,7 @@ class CommConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     slot_size_mb: int | None = Field(default=None, gt=0)
-    credits: int = 2
+    credits: int = Field(default=2, gt=0)
     cuda_ipc_slot_size_kb: int = 64
     cuda_ipc_pool_size_mb: int | None = None
     mooncake_protocol: str = "rdma"
