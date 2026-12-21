@@ -36,6 +36,8 @@ SHORT_SILENCE_S = (
 )
 if SHORT_SILENCE and not LISTEN_AHEAD:
     raise RuntimeError("SHORT_SILENCE=1 requires LISTEN_AHEAD=1")
+# The microphone loop waits for the early check, and it also reads Stop, so a busy page may not hold it for long.
+EARLY_CHECK_S = 0.25
 SENTENCE_END = re.compile(r"[.!?。！？]\s*$")
 # A new partial transcript every this much speech.
 PARTIAL_EVERY_S = (
@@ -444,19 +446,24 @@ class ListenAhead:
             no_events,
             never,
         )
-        if await self.recheck(checker, draft) or draft.generation != self.generation:
+        try:
+            why = await asyncio.wait_for(self.recheck(checker, draft), EARLY_CHECK_S)
+        except (TimeoutError, PlaywrightError):
+            return False
+        if why or draft.generation != self.generation:
             return False
         self.early = pending
         return True
 
-    async def hold_back(self, since: float | None, silence_s: float) -> bool:
+    async def hold_back(
+        self, draft: Draft, since: float | None, silence_s: float
+    ) -> bool:
         """After an early commit whose draft was dropped, waits out the rest of the usual silence; False if the user
         spoke again, so the newer words supersede the truncated request."""
         if self.early is not asyncio.current_task() or since is None:
             return True
-        generation = self.generation
         await asyncio.sleep(max(0.0, since + silence_s - time.perf_counter()))
-        return generation == self.generation
+        return draft.generation == self.generation
 
 
 class AsrPartials:

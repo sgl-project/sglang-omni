@@ -458,8 +458,9 @@ class Gateway:
                             self.executor, draft, settle=not run
                         )
                         if not note and not await self.listen_ahead.hold_back(
-                            since, VAD_SILENCE_S
+                            draft, since, VAD_SILENCE_S
                         ):
+                            await self.broadcast({"type": "ignored", "text": text})
                             return
                         task += note
                     if run:

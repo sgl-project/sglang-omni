@@ -772,10 +772,6 @@ def test_early_commit_with_a_dropped_draft_waits_for_more_words() -> None:
             await pause(session)
             await asyncio.sleep(1)
             assert session.of("ignored")
-        print(
-            "EVENTS",
-            [(e["type"], e.get("why")) for e in session.events if e["type"] != "draft"],
-        )
         assert session.of("draft_dropped")
         assert not session.of("action")
 
@@ -918,3 +914,74 @@ def test_first_step_after_a_draft_click_waits_for_the_page() -> None:
         assert after and after[0] >= 380
 
     run(check, lambda text: "done ok" if "Already" in text else state["line"])
+
+
+@pytest.mark.parametrize("problem", ["navigating", "busy"])
+def test_early_check_never_breaks_or_blocks_the_microphone(problem: str) -> None:
+    state: dict = {"slowest": 0.0}
+
+    async def recheck(self, checker, draft) -> str:
+        if state.get("settled"):
+            if problem == "navigating":
+                raise PlaywrightError("Execution context was destroyed")
+            await asyncio.sleep(5)
+        state["settled"] = True
+        return ""
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        state["line"] = f"click {x} {y} Name"
+        session.asr_text = "Fill the name."
+        on_mic = session.gateway.on_mic
+
+        async def timed(pcm: bytes) -> None:
+            started = time.perf_counter()
+            await on_mic(pcm)
+            state["slowest"] = max(state["slowest"], time.perf_counter() - started)
+
+        session.gateway.on_mic = timed
+        with (
+            patch.object(listen_ahead, "SHORT_SILENCE", True),
+            patch.object(listen_ahead.ListenAhead, "recheck", recheck),
+        ):
+            await speak(session, 12)
+            await asyncio.wait_for(session.gateway.listen_ahead.job, 10)
+            assert await silent_chunks_to_commit(session) == 5
+        assert state["slowest"] < 1
+
+    run(check, lambda text: state["line"])
+
+
+def test_speech_during_the_last_check_stops_the_truncated_request() -> None:
+    state: dict = {"calls": 0}
+    real = Executor.is_risky
+
+    async def check(session: Session) -> None:
+        async def resuming(self, action: dict) -> bool:
+            state["calls"] += 1
+            risky = await real(self, action)
+            if state["calls"] == 3:
+                # The user goes on while the committed draft is being checked for the last time.
+                session.asr_text, session.route = "um", "ignore"
+                await session.gateway.on_mic(LOUD)
+            return risky
+
+        x, y = await session.grid("#name")
+        state["line"] = f"click {x} {y} Name"
+        session.asr_text = "Fill the name."
+        with (
+            patch.object(listen_ahead, "SHORT_SILENCE", True),
+            patch.object(Executor, "is_risky", resuming),
+        ):
+            await speak(session, 12)
+            await asyncio.wait_for(session.gateway.listen_ahead.job, 10)
+            assert 0 < await silent_chunks_to_commit(session, pace_s=0.128) < 5
+            await asyncio.sleep(0.3)
+            assert session.of("draft_dropped")
+            await pause(session)
+            await asyncio.sleep(1)
+        assert not session.of("action")
+        # The dropped request is reported, never silently lost.
+        assert "Fill the name." in [event["text"] for event in session.of("ignored")]
+
+    run(check, lambda text: state["line"])
