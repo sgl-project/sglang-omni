@@ -101,8 +101,12 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 	if !went {
 		mainLang := m.mainLanguage(live)
 		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), chars, draft)
-		if !local && first != window && tooLong(err) {
-			sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), chars, draft)
+		// A model with a small context refuses a window too: halve it, down
+		// to an eighth (a plain 400 may be about something else).
+		for w, i := window, 0; tooLong(err) && w > 0 && i < 4; w, i = w/2, i+1 {
+			if w < first {
+				sum, err = generateSummary(ctx, chat, tpl, mainLang, record, w, m.cfg.together(), chars, draft)
+			}
 		}
 	}
 	if err != nil {

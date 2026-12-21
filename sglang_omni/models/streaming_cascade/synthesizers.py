@@ -7,7 +7,8 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from functools import partial
+from typing import Literal
 
 import httpx
 import numpy as np
@@ -55,7 +56,6 @@ from sglang_omni.proto.streams import (
     REPLY_WORD_TIMING,
     RESUME_OUTPUT,
     SPEECH_ERROR,
-    SPEECH_TEXT_COMPLETE,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
@@ -312,10 +312,7 @@ class TurnSpeaker(Replier):
             speech: asyncio.Queue[TimedChunk | None],
         ) -> AsyncIterator[TimedChunk]:
             async for text in iterate(speech):
-                if text.payload["text"]:
-                    emit(text)
-                else:
-                    pass
+                emit(text)
                 yield text
 
         async def speak_call_then_end(
@@ -361,10 +358,6 @@ class TurnSpeaker(Replier):
                 text = text_chunk(
                     call.arguments["text"], chunk.turn, chunk_language(chunk)
                 )
-                if chunk.payload.get(SPEECH_TEXT_COMPLETE):
-                    text.payload[SPEECH_TEXT_COMPLETE] = True
-                else:
-                    pass
                 is_streamed = chunk.turn == streamed_turn
                 if not is_streamed:
                     await replies.finish()
@@ -445,10 +438,6 @@ class SpeechSpanTrace:
         )
 
 
-class WordTimingEmitter(Protocol):
-    def __call__(self, boundaries: tuple[AlignmentBoundary, ...]) -> None: ...
-
-
 @dataclass(slots=True)
 class SpeechSpan:
     text_end: int
@@ -463,7 +452,7 @@ class SpeechSpan:
     timed_audio: AsyncGenerator[AlignedPCM, None] | None = None
 
     async def samples(
-        self, emit_timing: WordTimingEmitter
+        self, emit_timing: Callable[[tuple[AlignmentBoundary, ...]], None]
     ) -> AsyncGenerator[np.ndarray, None]:
         emit_timing(self.boundaries)
         for samples in self.buffered:
@@ -881,7 +870,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 async def admitted_speech(
                     sentence: str = sentence,
                     language: str | None = language,
-                    style: str = style,
+                    style: str | None = style,
                     trace: SpeechSpanTrace | None = trace,
                 ) -> AsyncGenerator[np.ndarray, None]:
                     await self.wait_for_reply_admission(turn)
@@ -1078,14 +1067,11 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             else:
                 pass
             if self.config.timing_incremental_alignment:
-
-                async def align(
-                    samples: np.ndarray, *, is_final: bool
-                ) -> list[AlignmentBoundary]:
-                    return await self.align_span(span, samples, is_final=is_final)
-
                 span.timed_audio = incremental_alignment(
-                    audio, first, align, MAX_TIMED_SPAN_SECONDS * self.sample_rate_hz
+                    audio,
+                    first,
+                    partial(self.align_span, span),
+                    MAX_TIMED_SPAN_SECONDS * self.sample_rate_hz,
                 )
                 batch = await anext(span.timed_audio)
                 span.buffered = (batch.samples,)
@@ -1109,9 +1095,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                         span.audio = None
                         if count:
                             span.boundaries = tuple(
-                                await self.align_span(
-                                    span, np.concatenate(buffered), is_final=True
-                                )
+                                await self.align_span(span, np.concatenate(buffered))
                             )
                         else:
                             pass
@@ -1132,10 +1116,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             raise
 
     async def align_span(
-        self, span: SpeechSpan, samples: np.ndarray, *, is_final: bool
+        self, span: SpeechSpan, samples: np.ndarray
     ) -> list[AlignmentBoundary]:
         assert self.alignment_client is not None
-        if is_final and span.trace is not None:
+        if span.trace is not None:
             span.trace.mark("align.start")
         else:
             pass
@@ -1146,7 +1130,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             samples,
             span.language,
         )
-        if is_final and span.trace is not None:
+        if span.trace is not None:
             span.trace.mark("align.done")
         else:
             pass

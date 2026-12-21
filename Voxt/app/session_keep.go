@@ -168,7 +168,7 @@ func (a *app) restoreSessions(saved savedSessions, cards map[string]answerCard) 
 // card, which waits in it after a restart, or its empty card.
 func (a *app) showSession(id int) {
 	n := a.slotIndex(id)
-	if id != a.slot || n < 0 {
+	if id != a.slot || n < 0 || a.taskInFront() {
 		a.switchSession(id)
 		return
 	}

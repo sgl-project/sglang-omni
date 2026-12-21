@@ -1,6 +1,7 @@
 """Wire projections; computation emits raw PCM and concrete event values."""
 
 import base64
+from dataclasses import asdict
 from typing import Literal
 
 from typing_extensions import TypedDict
@@ -141,6 +142,7 @@ class ServerEvent(TypedDict, total=False):
     consumed_ms: float
     padding_ms: float
     tail_policy: TailPolicy
+    text_start: int
     text_end: int
     audio_ms: float
     call_id: str
@@ -222,7 +224,7 @@ def project_output(
         else:
             content_name = "output_text"
         server_event: ServerEvent = dict(
-            type=f"response.{content_name}.{'done' if is_done else 'delta'}",
+            type=f'response.{content_name}.{"done" if is_done else "delta"}',
             response_id=event.response_id,
             item_id=event.item_id,
             output_index=0,
@@ -283,41 +285,10 @@ def project_output(
             pass
         return server_event
     elif isinstance(event, ResponseTrace):
-        server_event = dict(
+        return dict(
             type="sglang.response.trace",
-            response_id=event.response_id,
-            stage=event.stage,
-            server_ms=event.server_ms,
+            **{key: value for key, value in asdict(event).items() if value is not None},
         )
-        if event.span_text_end is not None:
-            server_event["span_text_end"] = event.span_text_end
-        else:
-            pass
-        if event.audio_ms is not None:
-            server_event["audio_ms"] = event.audio_ms
-        else:
-            pass
-        if event.audible_start_ms is not None:
-            server_event["audible_start_ms"] = event.audible_start_ms
-        else:
-            pass
-        if event.audible_end_ms is not None:
-            server_event["audible_end_ms"] = event.audible_end_ms
-        else:
-            pass
-        if event.leading_quiet_ms is not None:
-            server_event["leading_quiet_ms"] = event.leading_quiet_ms
-        else:
-            pass
-        if event.trailing_quiet_ms is not None:
-            server_event["trailing_quiet_ms"] = event.trailing_quiet_ms
-        else:
-            pass
-        if event.inserted_pause_ms is not None:
-            server_event["inserted_pause_ms"] = event.inserted_pause_ms
-        else:
-            pass
-        return server_event
     elif isinstance(event, ResponseScreen):
         return dict(
             type="sglang.response.screen",

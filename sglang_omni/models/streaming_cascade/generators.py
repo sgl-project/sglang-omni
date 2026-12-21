@@ -34,9 +34,6 @@ from sglang_omni.models.streaming_cascade.base import (
     stop_running,
     text_chunk,
 )
-from sglang_omni.models.streaming_cascade.synthesizers import (
-    OpenAISpeechSynthesizerConfig,
-)
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     EARLY_TRANSCRIPT_WITHDRAWN,
@@ -83,6 +80,7 @@ def check_extra_body(extra_body: dict[str, object]) -> dict[str, object]:
 
 ChatExtraBody = Annotated[dict[str, object], AfterValidator(check_extra_body)]
 WARM_UP_MESSAGES = [ChatMessage(role="user", content="Hi")]
+
 logger = logging.getLogger(__name__)
 
 
@@ -224,7 +222,7 @@ class OpenAIChatGenerator(Replier):
             {
                 style
                 for node in settings.nodes
-                if isinstance(node.component, OpenAISpeechSynthesizerConfig)
+                if node.component.kind == "openai_speech"
                 and TEXT_DELTA in node.edges().get(name, frozenset())
                 for style in node.component.styles
             }
@@ -258,8 +256,7 @@ class OpenAIChatGenerator(Replier):
                 await self.drop_prefetch()
             elif chunk.format == MESSAGES:
                 if prefill is not None:
-                    prefill.cancel()
-                    await asyncio.gather(prefill, return_exceptions=True)
+                    await stop_running([prefill])
                     prefill = None
                 else:
                     pass
@@ -304,9 +301,7 @@ class OpenAIChatGenerator(Replier):
     async def prefill_history(
         self, messages: list[ChatMessage], tool_choice: str | None
     ) -> None:
-        # A trailing empty user keeps the prior roles and tool template identical to the real request.
-        # The assistant's tool opening follows the *real* transcript. Decoding
-        # zero tokens inside that opening would give the parser incomplete JSON.
+        # A zero-token prefill cannot finish a required tool call's JSON.
         if tool_choice == "required" and self.config.required_call_opening:
             tool_choice = "auto"
         else:

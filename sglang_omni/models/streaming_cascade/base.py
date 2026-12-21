@@ -38,7 +38,6 @@ from sglang_omni.proto.streams import (
     REPLY_TRACE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
-    SPEECH_TEXT_COMPLETE,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT,
     TEXT_DELTA,
@@ -65,9 +64,9 @@ COMPLETE_SENTENCE_END = re.compile(
 )
 # note (luojiaxuan): A word ending in a comma, colon or dash ends a clause, where a sentence too long for one speech request is cut when the cut may fall there.
 CJK_CLAUSE_END = re.compile(r"[，、：]+[\"')\]”’」』）]*(?=\S)")
-HAN_CHARACTER = re.compile(r"[\u3400-\u9fff]")
+CJK_CHARACTER = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 CJK_OPENING = re.compile(
-    r"""[\s"'“‘「『]*([\u3400-\u9fff]+(?:[，、：]+\s*[\u3400-\u9fff]+)*)"""
+    rf"""[\s"'“‘「『]*({CJK_CHARACTER.pattern}+(?:[，、：]+\s*{CJK_CHARACTER.pattern}+)*)"""
 )
 CLAUSE_END = re.compile(r"[,:，、：—–]+[\"')\]”’」』）]*$")
 # note (Haoling Pu): a reply puts what the user should read, not hear, between <screen> and </screen>; a block still being written runs to the end of the text.
@@ -512,6 +511,14 @@ async def replying(
                 pass
 
 
+async def texts(inputs: AsyncIterator[TimedChunk]) -> AsyncIterator[str]:
+    async for chunk in inputs:
+        if chunk.format != TEXT_DELTA or not isinstance(chunk.payload, dict):
+            raise ValueError("expected text delta chunks")
+        else:
+            yield str(chunk.payload["text"])
+
+
 def first_sentence_end(text: str, is_complete: bool) -> int | None:
     """Where the first sentence of text ends: after a whole word with terminal punctuation, after a run of CJK terminal punctuation that something follows, at the end of a line, or at the end of a complete text; None while it may still grow."""
     ends = [len(text)] if is_complete else []
@@ -591,7 +598,7 @@ def speech_span_end(
     if min_cjk_clause_chars:
         for boundary in CJK_CLAUSE_END.finditer(text[:end]):
             if (
-                len(HAN_CHARACTER.findall(text[: boundary.start()]))
+                len(CJK_CHARACTER.findall(text[: boundary.start()]))
                 >= min_cjk_clause_chars
             ):
                 end = boundary.end()
@@ -615,10 +622,9 @@ def speech_span_end(
 
 
 def cjk_opening_segmenter() -> Callable[[str], list[tuple[str, str]]]:
-    try:
-        import rjieba
-    except ImportError as error:
-        raise ValueError("CJK speech span limits require rjieba") from error
+    # Importing rjieba loads its dictionary even when no text is segmented.
+    import rjieba
+
     return rjieba.tag
 
 
@@ -635,7 +641,7 @@ def capped_cjk_span_end(
     else:
         pass
     opening = match[1]
-    opening_chars = len(HAN_CHARACTER.findall(opening))
+    opening_chars = len(CJK_CHARACTER.findall(opening))
     if opening_chars <= max_chars:
         return None
     else:
@@ -652,14 +658,14 @@ def capped_cjk_span_end(
     count = 0
     words = segment(opening)
     for (word, part), (next_word, next_part) in zip(words, words[1:]):
-        word_chars = len(HAN_CHARACTER.findall(word))
+        word_chars = len(CJK_CHARACTER.findall(word))
         if count + word_chars > max_chars:
             break
         else:
             pass
         count += word_chars
         offset += len(word)
-        if not word_chars or HAN_CHARACTER.match(next_word) is None:
+        if not word_chars or CJK_CHARACTER.match(next_word) is None:
             continue
         else:
             pass
@@ -774,12 +780,9 @@ async def sentences(
             clause_chars = min_cjk_clause_chars
             yield span, ends_sentence
 
-    async for chunk in inputs:
-        if chunk.format != TEXT_DELTA or not isinstance(chunk.payload, dict):
-            raise ValueError("expected text delta chunks")
-        else:
-            pending += chunk.payload["text"]
-        for span in split(chunk.payload.get(SPEECH_TEXT_COMPLETE) is True):
+    async for text in texts(inputs):
+        pending += text
+        for span in split(False):
             yield span
     for span in split(True):
         yield span

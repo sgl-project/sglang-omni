@@ -489,13 +489,16 @@ class PrefixPCMStream(httpx.AsyncByteStream):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["committed", "fallback", "cancel"])
-async def test_incremental_alignment_only_releases_committed_pcm(
-    scenario: str,
+@pytest.mark.parametrize(
+    "scenario", ["committed", "cancel", "timeout", "unavailable", "missing", "mixed"]
+)
+async def test_incremental_alignment_streams_pcm_with_or_without_word_times(
+    scenario: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
     stream = PrefixPCMStream()
-    second_probe = asyncio.Event()
     early_pcm = asyncio.Event()
+    alignment_events: list[str] = []
     requested_text: list[str] = []
     outputs: list[TimedChunk] = []
 
@@ -506,40 +509,36 @@ async def test_incremental_alignment_only_releases_committed_pcm(
         )
 
     def align(request: httpx.Request) -> httpx.Response:
+        alignment_events.append("request")
         request_json = json.loads(request.content)
         assert request_json["text"] == "甲乙丙。"
         duration_samples = len(base64.b64decode(request_json["audio"])) // 2
         is_final = duration_samples == 19200
-        if duration_samples == 17280:
-            second_probe.set()
-        else:
-            pass
-        if scenario == "fallback" and not is_final:
+        if scenario == "timeout":
+            raise httpx.ReadTimeout("alignment timed out", request=request)
+        elif scenario == "unavailable" and duration_samples == 17280:
             return httpx.Response(503)
-        else:
-            pass
-        return httpx.Response(
-            200,
-            json={
-                "boundaries": [
-                    {
-                        "text_start_chars": index,
-                        "text_end_chars": index + 1,
-                        "audio_start_samples": start_samples,
-                        "audio_end_samples": end_samples,
-                    }
-                    for index, (start_samples, end_samples) in enumerate(
-                        (
-                            (0, 960 if is_final else 1920),
-                            (960 if is_final else 1920, 7600),
-                            (7600, duration_samples),
-                        )
-                    )
-                ]
-            },
-        )
+        boundaries = []
+        for index, (start_samples, end_samples) in enumerate(
+            (
+                (0, 960 if is_final else 1920),
+                (960 if is_final else 1920, 7600),
+                (7600, duration_samples),
+            )
+        ):
+            boundary = {"text_end_chars": index + 1, "audio_end_samples": end_samples}
+            if scenario != "missing" and not (scenario == "mixed" and index == 1):
+                boundary.update(
+                    text_start_chars=index, audio_start_samples=start_samples
+                )
+            boundaries.append(boundary)
+        return httpx.Response(200, json={"boundaries": boundaries})
 
     def emit(chunk: TimedChunk) -> None:
+        if control_type(chunk) == REPLY_TRACE:
+            if chunk.payload["stage"].startswith("align."):
+                alignment_events.append(chunk.payload["stage"])
+            return
         outputs.append(chunk)
         if chunk.format == PCM_F32:
             early_pcm.set()
@@ -567,11 +566,10 @@ async def test_incremental_alignment_only_releases_committed_pcm(
     reply = asyncio.create_task(synthesizer.speak_reply(deltas(), 1, emit))
     try:
         await asyncio.wait_for(stream.waiting_tail.wait(), timeout=1)
-        await asyncio.wait_for(second_probe.wait(), timeout=1)
-        if scenario == "fallback":
-            assert not early_pcm.is_set()
-        else:
-            await asyncio.wait_for(early_pcm.wait(), timeout=1)
+        await asyncio.wait_for(early_pcm.wait(), timeout=1)
+        probe = ["align.start", "request", "align.done"]
+        if scenario in ("committed", "cancel"):
+            assert alignment_events == probe * 2
             assert [control_type(chunk) or chunk.format for chunk in outputs] == [
                 REPLY_SENTENCE,
                 REPLY_WORD_TIMING,
@@ -579,6 +577,9 @@ async def test_incremental_alignment_only_releases_committed_pcm(
             ]
             assert outputs[-2].payload["audio_ms"] == 80
             assert outputs[-1].duration_ms == 80
+        else:
+            assert outputs[1].format == PCM_F32
+            assert outputs[1].duration_ms == 480
         if scenario == "cancel":
             reply.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -596,20 +597,19 @@ async def test_incremental_alignment_only_releases_committed_pcm(
             for chunk in outputs
             if control_type(chunk) == REPLY_WORD_TIMING
         ]
-        assert timings == [
-            (1, 40 if scenario == "fallback" else 80),
-            (2, 7600 / 24),
-            (3, 800),
-        ]
-        second_word = next(
-            chunk
-            for chunk in outputs
-            if control_type(chunk) == REPLY_WORD_TIMING
-            and chunk.payload["text_end"] == 2
-        )
-        assert second_word.payload["audio_start_ms"] == (
-            40 if scenario == "fallback" else 80
-        )
+        if scenario == "committed":
+            assert alignment_events == probe * 3
+            assert timings == [(1, 80), (2, 7600 / 24), (3, 800)]
+            second_word = next(
+                chunk
+                for chunk in outputs
+                if control_type(chunk) == REPLY_WORD_TIMING
+                and chunk.payload["text_end"] == 2
+            )
+            assert second_word.payload["audio_start_ms"] == 80
+        else:
+            assert alignment_events == probe * (2 if scenario == "unavailable" else 1)
+            assert timings == []
         sent_audio_ms = 0.0
         for chunk in outputs:
             if control_type(chunk) == REPLY_WORD_TIMING:

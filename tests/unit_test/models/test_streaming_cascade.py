@@ -30,6 +30,9 @@ from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.session_audio import StageGroup
 from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
+from sglang_omni.models.streaming_cascade.alignment import (
+    progress as alignment_progress,
+)
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     Replies,
@@ -277,6 +280,18 @@ def test_heard_prefix_is_certain_once_the_whole_reply_was_heard():
         False,
     )
     assert heard_prefix([(8, 1000.0)], 1500, "One two.  ") == (8, False)
+
+
+def test_forced_alignment_marks_its_progress_boundaries():
+    outputs: list[TimedChunk] = []
+    alignment_progress(outputs.append, 1, 4, 500.0, aligned=True)
+    assert control_type(outputs[0]) == REPLY_PROGRESS
+    assert outputs[0].payload == {
+        "type": REPLY_PROGRESS,
+        "text_end": 4,
+        "audio_ms": 500.0,
+        "aligned": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -2924,7 +2939,6 @@ def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_
     assert two_gpu.pop("service_startup_policy") == "gpu_aware"
     assert one_gpu == two_gpu
     nodes = one_gpu["session_nodes"]
-    assert nodes["dialog"]["prefill_history"]
     (speech_tool,) = nodes["llm"]["tools"]
     assert speech_tool["name"] == nodes["dialog"]["speech_tool"]
     assert speech_tool["parameters"]["required"] == ["text"]
@@ -4738,11 +4752,16 @@ async def test_an_untagged_short_utterance_asks_for_the_configured_language(
 
 
 @pytest.mark.asyncio
+async def test_history_prefill_is_opt_in():
+    assert await drain(Dialog(DialogConfig()), [control_chunk(COMMIT)]) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("slow_prefill", [False, True])
 async def test_history_prefill_overlaps_transcription_and_never_owns_the_reply(
     slow_prefill,
 ):
-    """ASR must progress beside prefill, and the reply must read current instructions even if that prefill has not finished."""
+    """ASR must progress beside prefill, the reply must read current instructions even if that prefill has not finished, and prefill must omit the earlier camera frame that the next request drops."""
     asr_started = asyncio.Event()
     prefill_started = asyncio.Event()
     prefill_closed = asyncio.Event()
@@ -4773,9 +4792,12 @@ async def test_history_prefill_overlaps_transcription_and_never_owns_the_reply(
             )
 
     dialog = Dialog(DialogConfig(system_prompt="Before", prefill_history=True))
+    image_url = "data:image/png;base64," + base64.b64encode(b"\x89PNG earlier").decode(
+        "ascii"
+    )
     dialog.messages.extend(
         [
-            ChatMessage(role="user", content="Earlier"),
+            ChatMessage(role="user", content="Earlier", image_url=image_url),
             ChatMessage(role="assistant", content="Heard."),
         ]
     )
@@ -4802,10 +4824,12 @@ async def test_history_prefill_overlaps_transcription_and_never_owns_the_reply(
         outputs = [chunk async for chunk in generator.run(inputs())]
     finally:
         await generator.close()
+        await asr.close()
     assert prefill_closed.is_set()
     prefill, reply = prompts
     assert prefill["max_tokens"] == prefill["min_tokens"] == 0
     assert prefill["messages"][0] == {"role": "system", "content": "Before"}
+    assert prefill["messages"][1] == {"role": "user", "content": "Earlier"}
     assert prefill["messages"][-1] == {"role": "user", "content": ""}
     assert reply["messages"][0] == {"role": "system", "content": "After"}
     assert reply["messages"][1:-1] == prefill["messages"][1:-1]
@@ -5379,9 +5403,10 @@ def test_incremental_chinese_speech_cuts_at_a_complete_clause():
 
 
 @pytest.mark.asyncio
-async def test_shorter_opening_chinese_clause_applies_only_once():
-    async def stream():
-        yield text_chunk("从前啊，有只兔子，在森林里遇见小狗。", 1)
+@pytest.mark.parametrize("opening", ["从前啊，", "ここで、", "그래서，"])
+async def test_shorter_opening_cjk_clause_applies_only_once(opening: str) -> None:
+    async def stream() -> AsyncIterator[TimedChunk]:
+        yield text_chunk(opening + "有只兔子，在森林里遇见小狗。", 1)
 
     spans = [
         span
@@ -5389,12 +5414,11 @@ async def test_shorter_opening_chinese_clause_applies_only_once():
             stream(), max_words=24, min_cjk_clause_chars=6, first_cjk_clause_chars=3
         )
     ]
-    assert spans == ["从前啊，", "有只兔子，在森林里遇见小狗。"]
+    assert spans == [opening, "有只兔子，在森林里遇见小狗。"]
 
 
 @pytest.mark.asyncio
 async def test_first_chinese_span_cap_uses_a_word_boundary_before_text_finishes():
-    pytest.importorskip("rjieba")
     delta_yielded = False
 
     async def stream():
@@ -5413,7 +5437,6 @@ async def test_first_chinese_span_cap_uses_a_word_boundary_before_text_finishes(
 
 @pytest.mark.asyncio
 async def test_short_comma_prefix_does_not_disable_chinese_opening_cap():
-    pytest.importorskip("rjieba")
     opening = "好的，我将为你讲述一个关于魔法图书馆的奇幻故事。"
     finish = asyncio.Event()
 
@@ -5475,7 +5498,6 @@ async def test_complete_sentence_goes_to_speech_without_waiting_for_next_delta(p
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_cap", [0, 7, 14])
 async def test_chinese_span_cap_releases_multiple_spans_before_eof(first_cap):
-    pytest.importorskip("rjieba")
     reply = (
         "从前有只小兔子在森林深处寻找藏起来的小狗豆豆后来终于找到朋友最后高高兴兴回家"
     )
@@ -5515,6 +5537,8 @@ async def test_chinese_span_cap_releases_multiple_spans_before_eof(first_cap):
     ("opening", "expected"),
     [
         ("从前啊，有只兔子住在森林深处。", ["从前啊，", "有只兔子住在森林深处。"]),
+        ("カタカナでかいてください。", ["カタカナでかい", "てください。"]),
+        ("안녕하세요반갑습니다。", ["안녕하세요반갑", "습니다。"]),
         (
             "<screen>这是一段供用户阅读不该播报的内容。</screen>从前有只小兔子在森林里。",
             [
@@ -5526,10 +5550,9 @@ async def test_chinese_span_cap_releases_multiple_spans_before_eof(first_cap):
         ("I know a tale about a rabbit.", ["I know a tale about a rabbit."]),
     ],
 )
-async def test_first_chinese_span_cap_preserves_punctuation_and_screen_offsets(
-    opening, expected
-):
-    pytest.importorskip("rjieba")
+async def test_first_cjk_span_cap_preserves_punctuation_and_screen_offsets(
+    opening: str, expected: list[str]
+) -> None:
 
     async def stream():
         yield text_chunk(opening, 1)

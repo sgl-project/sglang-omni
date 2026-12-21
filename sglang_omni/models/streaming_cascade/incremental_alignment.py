@@ -2,9 +2,8 @@
 """Commit stable word intervals from a growing sentence waveform."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
 
 import numpy as np
 
@@ -14,12 +13,6 @@ from sglang_omni.models.streaming_cascade.base import SPEECH_SAMPLE_RATE_HZ
 # An alignment near the open PCM edge can be a forced match to an incomplete word.
 ALIGNMENT_FRAME_GUARD_SAMPLES = SPEECH_SAMPLE_RATE_HZ * 480 // 1000
 ALIGNMENT_PROBE_STRIDE_SAMPLES = SPEECH_SAMPLE_RATE_HZ * 240 // 1000
-
-
-class AlignPCM(Protocol):
-    async def __call__(
-        self, samples: np.ndarray, *, is_final: bool
-    ) -> list[AlignmentBoundary]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,10 +25,10 @@ class AlignedPCM:
 async def incremental_alignment(
     audio: AsyncGenerator[np.ndarray, None],
     first_samples: np.ndarray,
-    align: AlignPCM,
+    align: Callable[[np.ndarray], Awaitable[list[AlignmentBoundary]]],
     alignment_limit_samples: int,
 ) -> AsyncGenerator[AlignedPCM, None]:
-    """Release an eligible prefix only after two agreeing alignments."""
+    """Release timed PCM after two agreeing alignments and fail open without timings."""
     buffered: list[np.ndarray] = []
     previous_boundaries: dict[int, AlignmentBoundary] = {}
     received_samples = committed_samples = committed_chars = 0
@@ -44,33 +37,29 @@ async def incremental_alignment(
     reader = asyncio.create_task(anext(audio, None))
     try:
         while samples is not None:
+            buffered.append(samples)
             received_samples += len(samples)
             if received_samples > alignment_limit_samples:
-                if buffered:
-                    yield AlignedPCM(np.concatenate(buffered)[committed_samples:])
-                    buffered.clear()
-                else:
-                    pass
-                yield AlignedPCM(samples)
-                while (remaining := await reader) is not None:
-                    reader = asyncio.create_task(anext(audio, None))
-                    yield AlignedPCM(remaining)
-                return
-            else:
-                pass
-            buffered.append(samples)
-            if received_samples >= next_probe_samples:
+                break
+            elif received_samples >= next_probe_samples:
                 next_probe_samples = received_samples + ALIGNMENT_PROBE_STRIDE_SAMPLES
                 waveform = np.concatenate(buffered)
-                boundaries = await align(waveform, is_final=False)
+                boundaries = await align(waveform)
+                if not boundaries or any(
+                    boundary.text_start_chars is None
+                    or boundary.audio_start_samples is None
+                    for boundary in boundaries
+                    if boundary.text_end_chars > committed_chars
+                ):
+                    break
+                else:
+                    pass
                 stable: list[AlignmentBoundary] = []
                 for boundary in boundaries:
                     if boundary.text_end_chars <= committed_chars:
                         continue
                     elif (
-                        boundary.text_start_chars is None
-                        or boundary.audio_start_samples is None
-                        or boundary.text_start_chars < committed_chars
+                        boundary.text_start_chars < committed_chars
                         or boundary.audio_start_samples < committed_samples
                         or boundary.audio_end_samples
                         > received_samples - ALIGNMENT_FRAME_GUARD_SAMPLES
@@ -99,9 +88,20 @@ async def incremental_alignment(
                 reader = asyncio.create_task(anext(audio, None))
             else:
                 pass
-        if received_samples > committed_samples:
+        if samples is not None:
+            for chunk in buffered:
+                if committed_samples < len(chunk):
+                    yield AlignedPCM(chunk[committed_samples:])
+                else:
+                    pass
+                committed_samples = max(0, committed_samples - len(chunk))
+            buffered.clear()
+            while (remaining := await reader) is not None:
+                reader = asyncio.create_task(anext(audio, None))
+                yield AlignedPCM(remaining)
+        elif received_samples > committed_samples:
             waveform = np.concatenate(buffered)
-            final = await align(waveform, is_final=True)
+            final = await align(waveform)
             yield AlignedPCM(
                 waveform[committed_samples:],
                 tuple(

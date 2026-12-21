@@ -33,6 +33,10 @@ from sglang_omni.models.streaming_cascade.base import (
     with_language,
 )
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
+from sglang_omni.models.streaming_cascade.recognizers import (
+    TranscriptionResult,
+    request_transcription,
+)
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     PCM_F32,
@@ -468,11 +472,6 @@ class Alignment(StreamComponent):
 
     async def hear(self, heard: HeardAudio) -> int:
         """How many characters of the sentence's text its audio up to the cut says, by the transcript's strict prefix; 0 when a word end at or after the cut covers the sentence, or when the service fails or the first words differ."""
-        from sglang_omni.models.streaming_cascade.recognizers import (
-            TranscriptionResult,
-            request_transcription,
-        )
-
         sentence_end = heard.start + len(heard.text)
         if (
             self.reply is not None

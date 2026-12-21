@@ -33,6 +33,7 @@ from sglang_omni.proto.streams import (
     PCM16,
     PCM_F32,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
     REPLY_SENTENCE,
     RESUME_OUTPUT,
     SPEECH_ERROR,
@@ -849,9 +850,11 @@ async def prompts_reach(messages: list[list[dict]], count: int) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backends", ["speech_tool"], indirect=True)
+@pytest.mark.parametrize(
+    "backends", ["speech_tool", "speech_tool_late_screen"], indirect=True
+)
 async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_per_utterance(
-    backends, backend_requests
+    backends, backend_requests, tentative_tts_events
 ):
     config, _, words, messages = backends
     async with conversation(config) as session:
@@ -864,9 +867,15 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
                     for o in session.outputs
                 )
             )
+            tentative_tts_events.first_release.set()
+        await session.until(
+            lambda: any(
+                control_type(o) == REPLY_SCREEN and o.turn == 2 for o in session.outputs
+            )
+        )
         # A completed speech prompts nothing, so each utterance took one prompt, and the second read the first call's answer.
         assert len(messages) == 2
-        assert words == ["Hello", "world."] * 2
+        assert words == ["Hello", "world"] * 2
         assert [message["role"] for message in messages[1]] == [
             "system",
             "user",
@@ -877,13 +886,13 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
         assert messages[1][3]["content"] == '{"status": "completed"}'
         arguments = messages[1][2]["tool_calls"][0]["function"]["arguments"]
         assert yaml.safe_load(arguments) == {
-            "text": "Hello world.",
+            "text": "Hello world",
             "screen": "Full details.",
         }
         assert [
             (o.turn, o.payload["text"])
             for o in session.outputs
-            if control_type(o) == "reply.screen"
+            if control_type(o) == REPLY_SCREEN
         ] == [(1, "Full details."), (2, "Full details.")]
         replies = [
             (control_type(o), o.turn)
@@ -903,7 +912,7 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
                 captions[o.turn] = captions.get(o.turn, "") + o.payload["text"]
             else:
                 pass
-        assert captions == {1: "Hello world.", 2: "Hello world."}
+        assert captions == {1: "Hello world", 2: "Hello world"}
         assert [
             request.get("tool_choice")
             for request in backend_requests
@@ -979,9 +988,13 @@ async def test_new_instructions_reach_the_prompt_for_the_next_utterance(backends
 
 
 @pytest.mark.asyncio
-async def test_barge_in_closes_first_chat_stream_before_second_transcription():
+async def test_barge_in_closes_first_chat_stream_before_second_transcription(
+    tentative_tts_events,
+):
     closed = threading.Event()
-    with loopback_backends("streaming", [], first_chat_closed=closed) as services:
+    with loopback_backends(
+        "streaming", [], tentative_tts_events, first_chat_closed=closed
+    ) as services:
         config, transcripts, _, messages = services
         async with conversation(config) as session:
             await session.audio()
