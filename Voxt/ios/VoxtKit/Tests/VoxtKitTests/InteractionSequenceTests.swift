@@ -759,6 +759,16 @@ extension InteractionSequenceTests {
 }
 
 extension InteractionSequenceTests {
+    /// Seed 202612232224: as above, but the app reads the start only after its deadline (its beats were late for 12 s):
+    /// the app ignored the expired start, and the take whose cancel it replaced recorded for nobody.
+    @Test func anExpiredStartThatReplacedACancelStillEndsTheTakeRecording() async {
+        let problem = await SequenceWorld.run([.press, .release, .hostRead, .disappear, .advance(6000), .appear, .press, .advance(6001)],
+                                              seed: 202_612_232_224)
+        #expect(problem == nil, "\(problem ?? "")")
+    }
+}
+
+extension InteractionSequenceTests {
     /// VOXT_SEQ_STEPS="press hostRead ..." replays steps (with VOXT_SEQ_SEED for the fields).
     @Test func replay() async throws {
         let env = ProcessInfo.processInfo.environment

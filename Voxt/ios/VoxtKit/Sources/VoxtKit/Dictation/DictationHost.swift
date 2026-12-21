@@ -373,6 +373,13 @@ public final class DictationHost: ObservableObject {
             publish()
             return
         }
+        if command.action == .start && session.state == .recording && pendingStart == nil {
+            // A newer press, even one past its deadline, while another take records: that take's cancel may never come
+            // (this start replaced it in the one command slot), so the newest press wins and the take is kept as a cancel
+            // keeps it.
+            eventStream?.append("superseded", id: command.id, ["request": command.request ?? NSNull(), "work": work ?? NSNull()])
+            session.cancel()
+        }
         switch command.action {
         case .start where command.expired(at: clock()):
             // The keyboard gave up on this press (and cancels it): recording now would be for nobody.
@@ -380,12 +387,6 @@ public final class DictationHost: ObservableObject {
         case .start:
             eventStream?.append("work_started", id: command.id, ["app_state": appState(), "request": command.request ?? NSNull(),
                                                                  "from": state.phase.rawValue])  // D7: id is the command id
-            if session.state == .recording && pendingStart == nil {
-                // A newer press while another take records: that take's cancel may never come (this start replaced it in
-                // the one command slot), so the newest press wins and the take is kept as a cancel keeps it.
-                eventStream?.append("superseded", id: command.id, ["request": command.request ?? NSNull(), "work": work ?? NSNull()])
-                session.cancel()
-            }
             if !session.isBusy && pendingStart == nil {
                 let speech = session.settings().speech
                 takeChoseCleanup = speech.engine == .local && speech.localCleanup
