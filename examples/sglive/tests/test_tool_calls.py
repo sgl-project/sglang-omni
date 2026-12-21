@@ -556,3 +556,98 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertEqual(actual_route, expected_route)
                 self.assertEqual(http_requests, [])
+
+    async def test_drag_dispatches_browser_pointer_sequence_and_ends_step(self) -> None:
+        page = AsyncMock()
+        page.evaluate.return_value = ["", False, False]
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        agent.may_act.set()
+        replies = iter(
+            (
+                event(
+                    {
+                        "content": (
+                            "drag the Lunch card to Monday\n"
+                            "drag 250 500 to 500 250 Lunch\n"
+                            "type ignored\n"
+                        )
+                    },
+                    "stop",
+                ),
+                event({"content": "done moved\n"}, "stop"),
+            )
+        )
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, text=next(replies))
+            )
+        )
+
+        with (
+            patch.object(executor, "DESKTOP", False),
+            patch.object(executor, "SETTLE_S", 0),
+            patch.object(httpx, "AsyncClient", return_value=client),
+            patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
+            patch.object(executor, "looks_same", return_value=False),
+        ):
+            result = await agent.run("Move Lunch")
+
+        self.assertEqual(result, "moved")
+        self.assertFalse(executor.is_command("drag the slider to the right"))
+        self.assertEqual(
+            executor.parse_action("drag 250 500 500 250 Lunch"),
+            {
+                "action": "drag",
+                "x": 250,
+                "y": 500,
+                "to_x": 500,
+                "to_y": 250,
+                "element": "Lunch",
+            },
+        )
+        self.assertEqual(
+            executor.parse_action("drag #3 to 700 300 Move card"),
+            {"action": "drag", "id": 3, "to_x": 700, "to_y": 300},
+        )
+        page.mouse.down.assert_awaited_once()
+        page.mouse.move.assert_any_await(640.0, 200.0, steps=16)
+        page.mouse.up.assert_awaited_once()
+        page.keyboard.type.assert_not_awaited()
+
+        claude_agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        claude_agent.model = "claude-sonnet-4-6"
+        self.assertEqual(
+            claude_agent.from_pixels(
+                {"action": "drag", "id": 2, "to_x": 640, "to_y": 200}
+            ),
+            {"action": "drag", "id": 2, "to_x": 500, "to_y": 250},
+        )
+
+    async def test_drag_tool_call_parses_destination_coordinates(self) -> None:
+        call = {
+            "index": 0,
+            "id": "drag-1",
+            "function": {
+                "name": "drag",
+                "arguments": '{"x":"250","y":500,"to_x":"750","to_y":500}',
+            },
+        }
+
+        actions = await self.stream_actions(event({"tool_calls": [call]}, "tool_calls"))
+
+        self.assertEqual(
+            actions,
+            [{"action": "drag", "x": 250, "y": 500, "to_x": 750, "to_y": 500}],
+        )
