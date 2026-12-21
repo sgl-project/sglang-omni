@@ -379,6 +379,12 @@ public final class DictationHost: ObservableObject {
         case .start:
             eventStream?.append("work_started", id: command.id, ["app_state": appState(), "request": command.request ?? NSNull(),
                                                                  "from": state.phase.rawValue])  // D7: id is the command id
+            if session.state == .recording && pendingStart == nil {
+                // A newer press while another take records: that take's cancel may never come (this start replaced it in
+                // the one command slot), so the newest press wins and the take is kept as a cancel keeps it.
+                eventStream?.append("superseded", id: command.id, ["request": command.request ?? NSNull(), "work": work ?? NSNull()])
+                session.cancel()
+            }
             if !session.isBusy && pendingStart == nil {
                 let speech = session.settings().speech
                 takeChoseCleanup = speech.engine == .local && speech.localCleanup

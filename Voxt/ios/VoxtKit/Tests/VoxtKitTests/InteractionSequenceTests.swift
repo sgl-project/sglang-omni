@@ -652,6 +652,18 @@ final class SequenceWorld {
     }
 }
 
+/// Shrunk sequences the generator found, kept as regressions.
+extension InteractionSequenceTests {
+    /// Seed 202612214104: the keyboard gives up a take whose recording the app has not reported yet (the field changed)
+    /// and presses again while the app's beats are late: the press's start replaces the unread cancel in the one command
+    /// slot. The app, still recording the given-up take, ignored the start, so it recorded for nobody until its limit.
+    @Test func aPressWhoseStartReplacedTheCancelOfTheTakeStillRecordingEndsThatTake() async {
+        let problem = await SequenceWorld.run([.press, .hostRead, .otherPress, .release, .otherCancel, .advance(6000), .switchField,
+                                               .refresh, .press], seed: 202_612_214_104)
+        #expect(problem == nil, "\(problem ?? "")")
+    }
+}
+
 extension InteractionSequenceTests {
     /// VOXT_SEQ_STEPS="press hostRead ..." replays steps (with VOXT_SEQ_SEED for the fields).
     @Test func replay() async throws {
