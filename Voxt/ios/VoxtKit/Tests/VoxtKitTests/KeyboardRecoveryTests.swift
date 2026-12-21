@@ -425,6 +425,22 @@ extension LocalEnginesTests {
         #expect(PackageProblem("\(LocalEngines.loadFailure(CocoaError(.fileReadCorruptFile)))") == .noSpace)
     }
 
+    /// Device 12-21: each retry on a full phone compiled again, and each compile leaves ~1.3 GB of system data. A load
+    /// the loader refuses after a noSpace failure (a keyboard appearance, a foreground) keeps the no-space reason on
+    /// screen: the readiness never blinks to loading.
+    @MainActor @Test func aRefusedRetryAfterNoSpaceDoesNotShowLoading() async {
+        let noSpace = LocalEngineError.unavailable("load failed: not enough free storage (300 MB free): functionName")
+        LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(noSpace)") }
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var asr: [LocalReadiness.Model] = [] }
+        let seen = Seen()
+        LocalEngines.readinessChanged = { r in seen.lock.withLock { seen.asr.append(r.asr) } }
+        LocalEngines.factory = { _ in throw noSpace }
+        defer { LocalEngines.factory = nil; LocalEngines.readinessChanged = nil; LocalEngines.update { $0.asr = .released(.idle) } }
+        _ = try? await LocalEngines.preload(settings(.local).speech)?.value
+        #expect(!seen.lock.withLock { seen.asr }.contains(.loading), "\(seen.asr)")
+        #expect(PackageProblem(LocalEngines.readiness.asr.reason ?? "") == .noSpace)
+    }
+
     /// APP-05: switching the engine between two dictations moves the next one only; each answer is typed once.
     @MainActor @Test func aSettingsSwitchBetweenDictationsTakesTheNextOne() async {
         LocalEngines.factory = fakeLoader(NamedSpeech(name: "heard"), cleanup: CountingModel())

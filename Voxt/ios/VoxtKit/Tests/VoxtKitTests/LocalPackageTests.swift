@@ -361,6 +361,32 @@ extension LocalEnginesTests {
         #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
         #expect(retryAt() == t + 15, "inside the wait")
     }
+
+    /// Device 12-21: a compile that runs out of storage still leaves ~1.3 GB of system data outside the app, and retries
+    /// on a full phone filled it by ~100 GB over days. After a noSpace failure no request loads again, whatever the
+    /// time, until free storage has grown by 2 GB or Try again; other failures keep their backoff.
+    @Test func aLoadThatRanOutOfStorageWaitsForSpace() throws {
+        let dir = scratchDirectory(), t = Date(timeIntervalSince1970: 1_700_000_000)
+        defer { try? FileManager.default.removeItem(at: dir); LocalEngines.freeStorage = { nil } }
+        try makeASRPackage(dir.appendingPathComponent("qasr06am"))  // passes the shape check, fails in Core ML
+        let cache = LocalInstall.Cache()
+        cache.now = { t }
+        func problem() -> PackageProblem { PackageProblem(LocalEngines.readiness.asr.reason ?? "") }
+        func load(free: Int64, at: Date) -> PackageProblem {
+            LocalEngines.freeStorage = { free }
+            cache.now = { at }
+            #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
+            return problem()
+        }
+        #expect(load(free: 300 << 20, at: t) == .noSpace)
+        #expect(LocalEngines.readiness.asr == .failed(LocalEngines.readiness.asr.reason!, retryAt: nil), "no set time")
+        // 1.5 GB free is no longer noSpace (loadFailure's 1 GB): a load now would fail as loadFailed
+        #expect(load(free: 1536 << 20, at: t + 3600) == .noSpace, "not loaded: not 2 GB more")
+        #expect(load(free: (300 << 20) + (2 << 30), at: t + 3600) == .loadFailed, "2 GB more: loaded")
+        #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
+        cache.forgetFailures()  // Try again
+        #expect(load(free: 1536 << 20, at: t + 7200) == .loadFailed)
+    }
 }
 extension LocalEnginesTests {
     /// Test phone 12-21: Core ML's compile cache reached 7.68 GB, a full copy for each Models path a reinstall moved the

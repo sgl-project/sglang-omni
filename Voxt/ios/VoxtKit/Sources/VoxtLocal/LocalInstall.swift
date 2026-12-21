@@ -492,11 +492,11 @@ public enum LocalInstall {
                     return (nil, true)
                 }
                 cleanup = .out
-                let failure = (at: now(), count: max(cleanupFailure?.count ?? 0, 1) + 1)
+                let failure = (at: now(), count: max(cleanupFailure?.count ?? 0, 1) + 1, free: Int64?.none)
                 cleanupFailure = failure
                 LocalEngines.update {  // installed, only unloaded: not "missing"
                     $0.cleanup = .released(.memory)
-                    $0.cleanupRetryAt = Cache.retryAt(failure.at, failure.count)
+                    $0.cleanupRetryAt = Cache.retryAt(failure.at, failure.count, nil)
                 }
                 return (l.models, false)
             }
@@ -506,17 +506,32 @@ public enum LocalInstall {
 
         /// Item 3: the last failed load (its files) and the failures in a row, and the same for the 4B loaded after
         /// recognition. A request inside the wait gets the error at once, so a bad package is not loaded (or hashed)
-        /// again on every dictation and foreground; new files or Try again (forgetFailures) skip the wait.
-        private var failure: (print: String, error: Error, at: Date, count: Int)?
-        private var cleanupFailure: (at: Date, count: Int)?
+        /// again on every dictation, keyboard appearance and foreground; new files or Try again (forgetFailures) skip
+        /// the wait.
+        /// `free`: the failure was noSpace, with this much free storage then (LocalEngines.freeStorage).
+        private var failure: (print: String, error: Error, at: Date, count: Int, free: Int64?)?
+        private var cleanupFailure: (at: Date, count: Int, free: Int64?)?
         var now: @Sendable () -> Date = { Date() }
         /// Seconds to wait after `failures` failures in a row: the next request retries once at once, then 15 s doubling
         /// to 10 min. Retries come from requests, and from one host timer when a keyboard appearance meets a backoff that
         /// ends within DictationHost.restoreWindow; nothing loops.
         static func backoff(_ failures: Int) -> TimeInterval { failures <= 1 ? 0 : min(LocalEngines.memoryBackoff * pow(2, Double(failures - 2)), 600) }
-        private func waiting(_ at: Date, _ count: Int) -> Bool { now() < at + Cache.backoff(count) }
-        /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once.
-        private static func retryAt(_ at: Date, _ count: Int) -> Date? { backoff(count) > 0 ? at + backoff(count) : nil }
+        /// A noSpace failure waits instead until free storage has grown by `spaceToRetry`: a compile that runs out of
+        /// storage still leaves ~1.3 GB of system data outside the app, so retrying on a full phone only fills it.
+        private func waiting(_ at: Date, _ count: Int, _ free: Int64?) -> Bool {
+            if let free { return (LocalEngines.freeStorage() ?? 0) < free + Cache.spaceToRetry }
+            return now() < at + Cache.backoff(count)
+        }
+        static let spaceToRetry: Int64 = 2 << 30
+        /// The free storage at a noSpace failure, nil for any other.
+        private static func noSpace(_ error: Error) -> Int64? {
+            PackageProblem("\(error)") == .noSpace ? LocalEngines.freeStorage() ?? 0 : nil
+        }
+        /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once, or no set
+        /// time (noSpace).
+        private static func retryAt(_ at: Date, _ count: Int, _ free: Int64?) -> Date? {
+            free == nil && backoff(count) > 0 ? at + backoff(count) : nil
+        }
         /// Runs `work` under the lock when no model is loaded or loading (an ASR load holds the lock), else skips it;
         /// whether it ran.
         func whenIdle(_ work: () -> Void) -> Bool {
@@ -556,7 +571,7 @@ public enum LocalInstall {
                 LocalEngines.update { $0.cleanup = LocalReadiness.Model(problem: rejected.why) }
                 return
             }
-            if let f = cleanupFailure, waiting(f.at, f.count) {  // item 3: failed lately; recognition only
+            if let f = cleanupFailure, waiting(f.at, f.count, f.free) {  // item 3: failed lately; recognition only
                 CoreMLDecoder.trace?("4B retry waits: failed \(f.count)x")
                 return
             }
@@ -602,9 +617,10 @@ public enum LocalInstall {
                     let reported = lock.withLock { () -> Bool in
                         guard current() else { return false }
                         let count = (cleanupFailure?.count ?? 0) + 1
-                        cleanupFailure = (now(), count)
+                        let free = Cache.noSpace(error)
+                        cleanupFailure = (now(), count, free)
                         cleanup = .out  // APP-02: the next recording tries the 4B again
-                        LocalEngines.update { $0.cleanup = .failed("\(error)", retryAt: Cache.retryAt(now(), count)) }
+                        LocalEngines.update { $0.cleanup = .failed("\(error)", retryAt: Cache.retryAt(now(), count, free)) }
                         return true
                     }
                     ended = "4B load failed: \(error)" + (reported ? "" : " (after a newer state: not reported)")
@@ -623,9 +639,9 @@ public enum LocalInstall {
                     if wanted { startCleanup(loaded.models, folder: folder) }
                     return loaded.models
                 }
-                if let f = failure, f.print == print, waiting(f.at, f.count) {
+                if let f = failure, f.print == print, waiting(f.at, f.count, f.free) {
                     CoreMLDecoder.trace?("load skipped: failed \(f.count)x with these files")
-                    LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(f.error)", retryAt: Cache.retryAt(f.at, f.count)) }
+                    LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(f.error)", retryAt: Cache.retryAt(f.at, f.count, f.free)) }
                     throw f.error
                 }
                 let sameASR = loaded?.asr == asrPrint
@@ -674,8 +690,9 @@ public enum LocalInstall {
                 } catch {
                     let error = LocalEngines.loadFailure(error)
                     let count = failure?.print == print ? failure!.count + 1 : 1
-                    failure = (print, error, now(), count)
-                    LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(error)", retryAt: Cache.retryAt(now(), count)) }
+                    let free = Cache.noSpace(error)
+                    failure = (print, error, now(), count, free)
+                    LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(error)", retryAt: Cache.retryAt(now(), count, free)) }
                     throw error
                 }
             }

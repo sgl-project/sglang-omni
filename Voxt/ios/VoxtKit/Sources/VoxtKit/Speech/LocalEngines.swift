@@ -117,8 +117,9 @@ public enum LocalEngines {
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
         guard let factory else { throw LocalEngineError.notInThisBuild }
         let id = stateLock.withLock { started += 1; return started }
-        // a load that finds the models in memory returns at once: a ready ASR does not blink to loading
-        update(load: id) { if $0.asr != .ready { $0.asr = .loading } }
+        // a load that finds the models in memory returns at once: a ready ASR does not blink to loading; nor does a
+        // noSpace failure the loader refuses to retry (it says loading itself when it does load)
+        update(load: id) { if $0.asr != .ready && PackageProblem($0.asr.reason ?? "") != .noSpace { $0.asr = .loading } }
         do {
             let loaded = try factory(s)
             update(load: id) { $0.asr = .ready }
