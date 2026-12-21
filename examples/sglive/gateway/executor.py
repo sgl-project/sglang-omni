@@ -919,6 +919,19 @@ class Executor:
                                 return None
                             if last_click is not None and repeats(point, last_click):
                                 break
+                        if point is not None:
+                            # Native controls can legitimately consume a batch of
+                            # identical clicks and show progress elsewhere.
+                            try:
+                                control = await self.page.evaluate(
+                                    "([x,y]) => !!document.elementFromPoint(x,y)?.closest("
+                                    "'button, input, select, textarea, a[href], [role=button], [role=spinbutton]')",
+                                    list(point),
+                                )
+                            except PlaywrightError:
+                                control = True
+                            if control:
+                                point = None
                         if not await self.allowed(action, fence, focus):
                             return None
                         started = time.perf_counter()

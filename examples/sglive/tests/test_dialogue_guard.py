@@ -86,7 +86,9 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_progress_outside_a_static_button(self) -> None:
         page = AsyncMock()
-        page.evaluate.return_value = "Add one"
+        page.evaluate.side_effect = lambda js, xy: (
+            "Add one" if "innerText" in js else False
+        )
         agent = Executor("offline", "scripted", Tabs([page]), AsyncMock(), AsyncMock())
         agent.may_act.set()
         shots = []
@@ -123,6 +125,41 @@ class DialogueGuardTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(page.mouse.click.await_count, 5)
             for call in model.call_args_list:
                 self.assertNotIn("NO EFFECT", call.args[-1])
+
+    async def test_button_click_batch_preserves_all_actions(self) -> None:
+        page = AsyncMock()
+        # The DOM hit test returns a boolean and the safety check reads the label.
+        page.evaluate.side_effect = lambda js, xy: (
+            "Add one" if "innerText" in js else True
+        )
+        agent = Executor("offline", "scripted", Tabs([page]), AsyncMock(), AsyncMock())
+        agent.may_act.set()
+        with (
+            patch.multiple(
+                executor,
+                DIALOGUE_GUARD=True,
+                DESKTOP=False,
+                MACOS=False,
+                SETTLE_S=0,
+                STYLE="line",
+            ),
+            patch.object(
+                agent,
+                "screenshot",
+                side_effect=[frame("Add one"), frame("Add one", True)],
+            ),
+            patch.object(
+                agent,
+                "deltas",
+                side_effect=[
+                    reply("\n".join(["click 500 500 Add one"] * 4)),
+                    reply("done Complete"),
+                ],
+            ) as model,
+        ):
+            self.assertEqual(await agent.run("Increase to four"), "Complete")
+            self.assertEqual(page.mouse.click.await_count, 4)
+            self.assertEqual(model.call_count, 2)
 
     async def test_lost_panel_only_blocks_a_repeat_in_the_same_request(self) -> None:
         page = AsyncMock()
