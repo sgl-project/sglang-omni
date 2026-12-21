@@ -331,7 +331,8 @@ def name_words(name: str) -> list[str]:
 
 def name_kind(name: str) -> str:
     """The selector of the kind of control a name asks for, from its last role word; empty when it names none."""
-    kinds = [KINDS[word] for word in NAME_WORD.findall(name.lower()) if word in KINDS]
+    words = NAME_WORD.findall(name.lower().replace("radio button", "radio"))
+    kinds = [KINDS[word] for word in words if word in KINDS]
     return kinds[-1] if kinds else ""
 
 
@@ -768,7 +769,13 @@ class Executor:
                 SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
             )
             # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
-            if centre is None and kind and not named:
+            # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
+            if (
+                centre is None
+                and kind
+                and not named
+                and not (target and target["control"])
+            ):
                 centre = await self.page.evaluate(
                     SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
                 )

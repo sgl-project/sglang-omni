@@ -236,7 +236,30 @@ def test_a_role_word_no_control_answers_to_does_not_move_the_click() -> None:
     assert snapped(html, action) == "a mom"
 
 
+@pytest.mark.parametrize(
+    "html,name",
+    [
+        (
+            '<div style="display:flex;gap:8px"><div><input type="checkbox" id="mom" aria-label="Select row">'
+            '</div><a href="#call">Call mom</a></div>',
+            "Call mom checkbox",
+        ),
+        (
+            '<div style="display:flex;gap:8px"><div><input type="radio" id="mom" name="plan">'
+            '</div><a href="#pro">Pro Plan</a></div>',
+            "Pro Plan radio button",
+        ),
+    ],
+)
+def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
+    html: str, name: str
+) -> None:
+    action = {"action": "click", "element": name, "dx": 0, "dy": 0}
+    assert snapped(html, action) == "input mom"
+
+
 def test_role_words_name_a_kind() -> None:
+    assert executor.name_kind("Pro Plan radio button") == executor.KINDS["radio"]
     assert executor.name_kind("Call mom checkbox") == executor.KINDS["checkbox"]
     assert executor.name_kind("Pricing link") == executor.KINDS["link"]
     assert executor.name_kind("Call mom") == ""
