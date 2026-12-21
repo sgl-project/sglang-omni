@@ -1149,6 +1149,37 @@ Measured on two Arc Pro B60 23.91 GiB with torch 2.14.0+xpu, driving `create_sch
 
 **Unverified on XPU.** The cookbook's bundled profile was not run here: Inkling-2-Mini needs 64.4 GB on its own card. Nothing was compared against a CUDA card.
 
+### Sophon-Realtime (speech-to-speech, single XPU)
+
+Follow the [Sophon-Realtime prerequisites](../cookbook/sophon_realtime.md#prerequisites) to download the model. Its talker is Qwen3-TTS, so it needs the `qwen-tts` package from the [Qwen3-TTS section](#qwen3-tts-text-to-speech-single-xpu). The cookbook's memory fractions are shares of an 80 GB H100; a fraction is a share of one card, so a 24 GB Arc Pro B60 needs the shares below. The 12.1 GiB of weights and both KV pools then take 20.2 GiB at idle and 21.6 GiB under load.
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path /path/to/Sophon-Realtime-4B-Flash --host 0.0.0.0 --port 8000 \
+  --thinker.gpu_memory_fraction 0.50 --thinker.engine.mem_fraction_static 0.46 \
+  --tts_engine.gpu_memory_fraction 0.30 --tts_engine.engine.mem_fraction_static 0.26 \
+  --vocoder.gpu_memory_fraction 0.12
+```
+
+**Request**
+
+Send the [cookbook's chat request](../cookbook/sophon_realtime.md#serving-over-http); the server accepts the Hub model name when it was launched from a local path.
+
+**Expected result:** The reply comes back as text and 24 kHz audio. With `"stream": true` the first audio chunk arrives about 0.4 s after the request, and a reply is generated in about half its playing time.
+
+The thinker and the talker are separate processes, and two processes on one XPU run their kernels in turn: a talker step that overlaps a thinker step takes 310 to 400 ms on Arc Pro B60 against 23 ms alone, so speech stalls until the reply is written. When both stages share a card, the thinker therefore waits 40 ms between the decode steps of a spoken reply, which is when the talker runs its step. Text-only requests and turn questions are not paused. `--thinker.factory.spoken_decode_pause_ms 0` turns the pause off.
+
+With a second free XPU, `--tts_engine.gpu 1 --vocoder.gpu 1` gives the talker and the vocoder a card of their own (12.5 GiB and 8.8 GiB in use), and the thinker does not pause. Measured on Arc Pro B60 with streamed replies, medians of 3 to 5 requests; a stall is time a player that starts at the first chunk waits for the next one:
+
+| Layout | First audio | Generation time / audio time | Stalls in a 63 s reply | Stalls with 4 concurrent 9 s replies |
+|---|---|---|---|---|
+| One card, pause off | 0.66 s | 0.60 | 15.2 s | 5.8 s |
+| One card (default) | 0.40 s | 0.48 | 0.6 s | 4.4 s |
+| Two cards | 0.25 s | 0.32 | 0 s | 0.05 s |
+
+One card serves one conversation at a time in real time; the remaining 0.6 s falls in the first second of a reply, while the first three chunks arrive. For concurrent conversations use two cards. The vocoder decodes eagerly, as for Qwen3-TTS on XPU: with `--vocoder.factory.async_decode true` its graphs capture, but the first reply never completes.
+
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
 Follow the [Nemotron VoiceChat prerequisites](../cookbook/nemotron_voicechat.md#prerequisites)
@@ -1633,8 +1664,8 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
 > Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
