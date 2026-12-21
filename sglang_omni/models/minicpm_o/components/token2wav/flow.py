@@ -327,6 +327,7 @@ class CausalConditionalCFM(torch.nn.Module):
         history_capacity: int,
         convolution_cache: torch.Tensor,
         attention_cache: torch.Tensor,
+        capture_stream: torch.Stream | None = None,
     ) -> None:
         """Capture a stream continuation's Euler loop for every stream count and chunk length.
 
@@ -440,7 +441,7 @@ class CausalConditionalCFM(torch.nn.Module):
                 with device_module.stream(side_stream):
                     run_chunk()
                 current_stream.wait_stream(side_stream)
-                with backend.capture(pool=pool) as graph:
+                with backend.capture(pool=pool, stream=capture_stream) as graph:
                     mel, next_convolution_cache = run_chunk()
                 self.chunk_graphs.append(
                     ChunkGraph(

@@ -664,7 +664,9 @@ def test_duplex_speech_settings_reach_the_vocoder(
     assert codec_kwargs["enable_hift_torch_compile"] is True
     assert codec_kwargs["n_timesteps"] == 6
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-        b"reference", chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS
+        b"reference",
+        chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS,
+        chunk_npu_graph_vector_cores=None,
     )
     for block in blocks:
         if enable_fused_qkv:
@@ -741,6 +743,7 @@ def test_each_duplex_session_optimization_turns_off_alone(
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
         b"reference",
         chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS if captures_chunk_graphs else 0,
+        chunk_npu_graph_vector_cores=None,
     )
 
 
@@ -845,6 +848,7 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
     reference_path = tmp_path / "reference.wav"
     reference_path.write_bytes(b"reference")
     manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    vector_cores = 24 if enabled and max_graph_streams == 4 else None
     graph_stream_args = (
         ["--speech.chunk_npu_graph_max_streams", str(max_graph_streams)]
         if max_graph_streams is not None
@@ -860,6 +864,11 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
                 "--speech.n_timesteps",
                 str(steps),
                 *graph_stream_args,
+                *(
+                    ["--speech.chunk_npu_graph_vector_cores", str(vector_cores)]
+                    if vector_cores is not None
+                    else []
+                ),
             ]
         )
     )
@@ -881,6 +890,7 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
         native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
             b"reference",
             chunk_graph_max_streams=expected_graph_streams if enabled else 0,
+            chunk_npu_graph_vector_cores=vector_cores,
         )
         assert npu_config.allow_internal_format is not enabled
 
@@ -929,3 +939,30 @@ def test_npu_chunk_graph_width_rejects_unsupported_limits(
             model_path="unused",
             speech={"chunk_npu_graph_max_streams": max_graph_streams},
         )
+
+
+@pytest.mark.parametrize("cores", [0, -1])
+def test_invalid_npu_flow_vector_cores(cores: int) -> None:
+    with pytest.raises(ValidationError, match="chunk_npu_graph_vector_cores"):
+        MiniCPMODuplexPipelineConfig(
+            model_path="unused",
+            speech={"chunk_npu_graph_vector_cores": cores},
+        )
+
+
+def test_vector_limit_requires_npu_graph_before_loading(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_stage_models: None,
+) -> None:
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    config = manager.merge_config(
+        manager.parse_extra_args(["--speech.chunk_npu_graph_vector_cores", "24"])
+    )
+    monkeypatch.setattr(
+        native_stages, "resolve_concrete_device", lambda *_: Mock(type="npu")
+    )
+    with pytest.raises(ValueError, match="vector core limit requires NPU graphs"):
+        native_stages.create_speech_scheduler(
+            config.model_path, **config.stage_factory_kwargs("speech")
+        )
+    native_stages.MiniCPMOCode2Wav.assert_not_called()

@@ -220,7 +220,13 @@ class MiniCPMOVocoderRuntime:
         else:
             return max(1, unheld_bytes // forward_bytes_per_stream)
 
-    def warm_up(self, reference_audio: bytes, *, chunk_graph_max_streams: int) -> None:
+    def warm_up(
+        self,
+        reference_audio: bytes,
+        *,
+        chunk_graph_max_streams: int,
+        chunk_npu_graph_vector_cores: int | None = None,
+    ) -> None:
         """Capture the flow's chunk graphs for this voice if asked, then decode a stream prefill and an equal-length and a ragged chunk forward of every width a forward can reach."""
         # note (Junnan Li): A forward wider than every graph runs eagerly, and a compiled estimator compiles its equal and ragged forms once each.
         if self.max_open_sessions > CHUNK_GRAPH_MAX_STREAMS:
@@ -259,6 +265,7 @@ class MiniCPMOVocoderRuntime:
             self.token2wav.capture_chunk_graphs(
                 speaker.prompt,
                 speaker.base_caches,
+                chunk_npu_graph_vector_cores=chunk_npu_graph_vector_cores,
                 stream_counts=tuple(
                     2**power
                     for power in range(widest_graph.bit_length())

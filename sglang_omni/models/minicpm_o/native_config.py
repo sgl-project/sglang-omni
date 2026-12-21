@@ -138,6 +138,8 @@ class MiniCPMODuplexSpeech(BaseModel):
     "Replay the flow's chunk loop from CUDA graphs captured at startup; false decodes every chunk eagerly."
     enable_chunk_npu_graph: bool = False
     "Replay FP32 flow chunks on Ascend from graphs captured at startup."
+    chunk_npu_graph_vector_cores: int | None = Field(default=None, ge=1)
+    "Limit vector cores on the Ascend Flow capture stream only. None uses the device default."
     chunk_npu_graph_max_streams: int = Field(default=1, ge=1, le=4)
     "Maximum streams per captured Ascend Flow graph. Wider batches run eagerly."
     # note (Junnan Li): Units that wait for another session's unit wait at most half the forward that unit would otherwise run alone.
@@ -229,6 +231,12 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                 kwargs["chunk_npu_graph_max_streams"] = (
                     self.speech.chunk_npu_graph_max_streams
                 )
+                if self.speech.chunk_npu_graph_vector_cores is not None:
+                    kwargs["chunk_npu_graph_vector_cores"] = (
+                        self.speech.chunk_npu_graph_vector_cores
+                    )
+                else:
+                    pass
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:

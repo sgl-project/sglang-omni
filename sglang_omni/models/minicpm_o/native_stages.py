@@ -653,12 +653,19 @@ def create_speech_scheduler(
     enable_chunk_cuda_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_cuda_graph,
     enable_chunk_npu_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_npu_graph,
     chunk_npu_graph_max_streams: int = DEFAULT_SPEECH_SETTINGS.chunk_npu_graph_max_streams,
+    chunk_npu_graph_vector_cores: (
+        int | None
+    ) = DEFAULT_SPEECH_SETTINGS.chunk_npu_graph_vector_cores,
     enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
     stream_decode_chunks: bool = DEFAULT_SPEECH_SETTINGS.stream_decode_chunks,
 ) -> SessionScheduler:
     resolved_device = resolve_concrete_device(device, gpu_id)
     device = str(resolved_device)
+    if chunk_npu_graph_vector_cores is not None and not enable_chunk_npu_graph:
+        raise ValueError("Speech Flow vector core limit requires NPU graphs")
+    else:
+        pass
     if enable_chunk_npu_graph:
         if resolved_device.type != "npu" or dtype != "float32":
             raise ValueError("Speech Flow NPU graphs require an NPU and float32")
@@ -709,7 +716,9 @@ def create_speech_scheduler(
             CHUNK_GRAPH_MAX_STREAMS if enable_chunk_cuda_graph else 0
         )
     runtime.warm_up(
-        reference_audio_bytes, chunk_graph_max_streams=chunk_graph_max_streams
+        reference_audio_bytes,
+        chunk_graph_max_streams=chunk_graph_max_streams,
+        chunk_npu_graph_vector_cores=chunk_npu_graph_vector_cores,
     )
     return SessionScheduler(
         SpeechHooks(
