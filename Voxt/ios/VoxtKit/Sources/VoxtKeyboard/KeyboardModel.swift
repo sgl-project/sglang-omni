@@ -858,14 +858,15 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         if let wait = waking {
-            if state.listening == working {
-                waking = nil
-                stage = wait.lifted ? .listening : .choosing
-                startedAt = now
-            } else if input.isReadyForInput, recordingDocumentID != nil, input.documentIdentifier != recordingDocumentID {
+            // The field first: a listening that lands on the same read as a field switch is for the field the user left.
+            if input.isReadyForInput, recordingDocumentID != nil, input.documentIdentifier != recordingDocumentID {
                 eventStream?.append("retired", id: started, ["request": working ?? NSNull(), "reason": "field"])
                 endWaking()
                 return
+            } else if state.listening == working {
+                waking = nil
+                stage = wait.lifted ? .listening : .choosing
+                startedAt = now
             } else if now >= wait.deadline {
                 // Nobody took the press: Open Voxt shows once. The cancel keeps an app that wakes later from recording.
                 waking = nil

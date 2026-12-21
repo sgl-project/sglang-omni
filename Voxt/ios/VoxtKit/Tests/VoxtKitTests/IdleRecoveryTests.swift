@@ -286,6 +286,29 @@ import Testing
         }
     }
 
+    /// The user moves from field A to field B while the app wakes, and the app's first listening reaches the keyboard on
+    /// the same read that shows B: the press for A is given up (never listening in B), and B's own press types into B.
+    @Test func aFieldSwitchOnTheSameReadAsTheFirstListeningGivesThePressUp() async throws {
+        let k = await idle()
+        defer { k.host.end() }
+        k.keyboard.appear()
+        let fieldA = try #require(k.input.id)
+        k.keyboard.press()
+        let request = try #require(k.channel.command()?.request)
+        k.host.handleCommand()
+        await waitUntil { k.channel.state()?.listening == request }
+        k.input.id = UUID()  // field B, before the keyboard read the listening
+        k.keyboard.refresh()
+        #expect(!k.keyboard.isRecording && k.keyboard.status == .ready)
+        #expect(k.channel.command()?.action == .cancel && k.channel.command()?.request == request)
+        k.host.handleCommand()
+        await waitUntil { k.session.state != .recording }
+        #expect(k.channel.state()?.listening == nil)
+        k.keyboard.refresh()
+        await k.dictate("Into B.")
+        #expect(k.input.typed == ["Into B."] && k.input.id != fieldA)
+    }
+
     /// The keyboard rebuilt while the app wakes: the new keyboard cancels the old press, which then never records.
     @Test func aKeyboardRebuiltDuringTheHandshakeCancelsThePress() async throws {
         let k = await idle()
