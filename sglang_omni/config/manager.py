@@ -1,6 +1,8 @@
 import os
 from collections.abc import Iterable, Mapping
 
+# note (panxyz123): SGLang registers its HF config classes with AutoConfig when sglang.srt.configs is imported. The model registry used to import it through the model packages before the architecture was read; import it here so AutoConfig still knows those model types.
+import sglang.srt.configs  # noqa: F401
 from transformers import AutoConfig
 
 from sglang_omni.config.patch import ConfigPatchSet
