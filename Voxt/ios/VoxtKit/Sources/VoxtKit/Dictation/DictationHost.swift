@@ -79,8 +79,13 @@ public final class DictationHost: ObservableObject {
     /// P0 LOAD: the app's words for a 4B coming back after a release (AppModel sets them), shown while a keyboard take
     /// that chose the 4B at its press records or waits for it.
     public var restoringMessage = ""
-    /// Whether the current take chose the local engine with the 4B at its press, and whether the 4B is coming back.
+    /// The app's words for the speech model loading, shown while a keyboard take on the local engine records or waits for it.
+    public var loadingMessage = ""
+    /// Whether the current take chose the local engine (and the 4B) at its press, whether the speech model is loading
+    /// and whether the 4B is coming back.
+    private var takeChoseLocal = false
     private var takeChoseCleanup = false
+    private var asrLoading = LocalEngines.readiness.asr == .loading
     private var cleanupRestoring = LocalEngines.readiness.restoringCleanup
     /// The keyboard's last appearance this host has handled (DictationChannel.appeared).
     private var lastAppeared: Date
@@ -389,7 +394,8 @@ public final class DictationHost: ObservableObject {
                                                                  "from": state.phase.rawValue])  // D7: id is the command id
             if !session.isBusy && pendingStart == nil {
                 let speech = session.settings().speech
-                takeChoseCleanup = speech.engine == .local && speech.localCleanup
+                takeChoseLocal = speech.engine == .local
+                takeChoseCleanup = takeChoseLocal && speech.localCleanup
                 session.feature = .transcribe // until the stop names it
                 work = command.request
                 workDeadline = command.deadline
@@ -605,7 +611,7 @@ public final class DictationHost: ObservableObject {
             state.phase = .failed
         }
         if state.phase != .done && state.phase != .failed {
-            state.message = restoringShown ? restoringMessage : ""
+            state.message = waitingMessage
         }
         publish()
     }
@@ -623,16 +629,20 @@ public final class DictationHost: ObservableObject {
         fields["avail_mb"] = os_proc_available_memory() >> 20  // headroom before the app's memory limit
         #endif
         eventStream?.append("readiness", id: state.command, fields)
+        asrLoading = readiness.asr == .loading
         cleanupRestoring = readiness.restoringCleanup
         guard active, state.phase == .recording || state.phase == .processing else { return }
-        let text = restoringShown ? restoringMessage : ""
+        let text = waitingMessage
         guard state.message != text else { return }
         state.message = text
         publish()
     }
 
-    private var restoringShown: Bool {
-        takeChoseCleanup && cleanupRestoring && (state.phase == .recording || state.phase == .processing)
+    /// What the take waits for while it records or is processed: the speech model loading, or the 4B coming back.
+    private var waitingMessage: String {
+        guard state.phase == .recording || state.phase == .processing else { return "" }
+        if takeChoseLocal && asrLoading { return loadingMessage }
+        return takeChoseCleanup && cleanupRestoring ? restoringMessage : ""
     }
 
     /// Passes the live streaming partial transcript on while recording.

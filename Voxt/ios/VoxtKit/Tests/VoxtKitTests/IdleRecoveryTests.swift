@@ -480,4 +480,38 @@ import Testing
         #expect(k.channel.state()?.message == "")
         k.session.cancel()
     }
+
+    /// RC3: a take that waits for the speech model to load (a keyboard retry after a failed load) says so instead of
+    /// plain processing, and a cancel still ends it; a take on another engine says nothing.
+    @Test func aTakeWaitingForTheSpeechModelSaysItIsPreparing() async throws {
+        var chosen = AppSettings()
+        chosen.speech.engine = .local
+        let k = await KeyboardAndHost(settings: { chosen })
+        defer { k.host.end() }
+        k.host.loadingMessage = "Preparing recognition"
+        k.host.localReadinessChanged(LocalReadiness(asr: .loading))
+        k.core.hang = true
+        k.keyboard.press()
+        k.host.handleCommand()
+        await waitUntil(seconds: 10) { k.session.state == .recording }
+        k.keyboard.refresh()
+        k.keyboard.release()
+        k.keyboard.finish()
+        k.host.handleCommand()
+        await waitUntil { k.channel.state()?.phase == .processing }
+        k.keyboard.refresh()
+        #expect(k.keyboard.progressMessage == "Preparing recognition")
+        k.keyboard.cancelProcessing()
+        k.host.handleCommand()
+        await waitUntil { k.channel.state()?.phase == .ready }
+        #expect(k.channel.state()?.message == "", "the take ended")
+
+        chosen.speech.engine = .onDevice
+        k.core.hang = false
+        k.keyboard.press()
+        k.host.handleCommand()
+        await waitUntil(seconds: 10) { k.session.state == .recording }
+        #expect(k.channel.state()?.message == "")
+        k.session.cancel()
+    }
 }

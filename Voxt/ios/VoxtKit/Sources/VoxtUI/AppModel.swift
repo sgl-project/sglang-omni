@@ -126,6 +126,7 @@ public final class AppModel: ObservableObject {
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
         dictation?.restoringMessage = L("Restoring the cleanup")
+        dictation?.loadingMessage = L("Preparing recognition")
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
