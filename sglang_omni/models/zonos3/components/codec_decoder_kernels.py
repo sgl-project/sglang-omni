@@ -24,7 +24,7 @@ from sglang_omni.models.zonos3.components.codec_transformer import (
 from sglang_omni.platforms import current_platform
 
 if current_platform.is_cuda():
-    from sglang.kernels.ops.attention.flash_attention import flash_attn_with_kvcache
+    from sglang.kernels.ops.attention.flash_attention import flash_attn_varlen_func
 else:
     pass
 
@@ -236,17 +236,29 @@ def polyphase_resample(
 
 
 def fused_transformer_forward(
-    stage: ProjectedTransformer, hidden_states: torch.Tensor
+    stage: ProjectedTransformer,
+    hidden_states: torch.Tensor,
+    *,
+    rotary_cos: torch.Tensor | None = None,
+    rotary_signed_sin: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Map (B, C_in, T) to (B, C_out, T) as ProjectedTransformer.forward does, with fused residual norms and FA3 attention."""
     hidden_states = stage.input_proj(hidden_states.transpose(1, 2)).contiguous()
     batch_size, frame_count, model_dimension = hidden_states.shape
     head_count = stage.spec.head_count
     head_dimension = model_dimension // head_count
-    rotary_cos, rotary_signed_sin = rotary_tables(
-        torch.arange(frame_count, device=hidden_states.device, dtype=torch.float32),
-        head_dimension,
-    )
+    if (
+        rotary_cos is not None
+        and rotary_signed_sin is not None
+        and frame_count <= rotary_cos.shape[0]
+    ):
+        stage_rotary_cos = rotary_cos[:frame_count]
+        stage_rotary_signed_sin = rotary_signed_sin[:frame_count]
+    else:
+        stage_rotary_cos, stage_rotary_signed_sin = rotary_tables(
+            torch.arange(frame_count, device=hidden_states.device, dtype=torch.float32),
+            head_dimension,
+        )
     # Key frames (query - context, query] are visible: FA3's left window excludes the query's own frame.
     window_size = (stage.spec.context_frames - 1, 0)
     normalized_states = stage.layers[0].norm1(hidden_states)
@@ -256,11 +268,25 @@ def fused_transformer_forward(
             (3, batch_size, head_count, frame_count, head_dimension)
         )
         write_rotary_states(
-            query_key_value, rotary_cos, rotary_signed_sin, query_key_value_states, 0
+            query_key_value,
+            stage_rotary_cos,
+            stage_rotary_signed_sin,
+            query_key_value_states,
+            0,
         )
         query, key, value = query_key_value_states.transpose(2, 3)
-        attention_output = flash_attn_with_kvcache(
-            query, key, value, causal=True, window_size=window_size
+        # note (XXXXRT666): dense 4D flash_attn_varlen_func with num_splits=1 avoids the per-layer FillFunctor and prepare_varlen_num_blocks kernels of flash_attn_with_kvcache, cutting 130 graph nodes with bitwise-identical waveforms on H200.
+        attention_output = flash_attn_varlen_func(
+            query,
+            key,
+            value,
+            None,
+            None,
+            max_seqlen_q=frame_count,
+            max_seqlen_k=frame_count,
+            causal=True,
+            window_size=window_size,
+            num_splits=1,
         )
         hidden_states, normalized_states = scaled_residual_norm(
             hidden_states,

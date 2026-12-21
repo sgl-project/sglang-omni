@@ -6,15 +6,14 @@ from __future__ import annotations
 import contextlib
 import math
 import threading
+from dataclasses import dataclass
 
 import torch
 
 from sglang_omni.models.zonos3.components.codec import (
     EXTERNAL_RESAMPLE_RATIO,
-    EXTERNAL_SAMPLES_PER_FRAME,
     HEAD_FRAMES_PER_CODE_FRAME,
     INTERNAL_RESAMPLE_RATIO,
-    MAX_DECODER_GRAPH_FRAMES,
     TO_EXTERNAL_KERNEL_TAPS,
     Zonos3CodecDecoder,
 )
@@ -30,9 +29,9 @@ from sglang_omni.models.zonos3.components.istft_head import (
     ISTFT_HOP_SAMPLES,
     ISTFT_MIXER_KERNEL_SIZE,
 )
+from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.scheduling.audio_vocoder import (
     group_codec_rows,
-    plan_codec_synthesis,
     stack_padded_codec_frames,
 )
 
@@ -49,6 +48,14 @@ TAIL_CONTEXT_BLOCKS = math.ceil(
     )
     / INTERNAL_RESAMPLE_RATIO
 )
+
+
+@dataclass(kw_only=True)
+class SynthesisGraph:
+    graph: ReplayableGraph
+    spectra: list[torch.Tensor]
+    frame_counts: torch.Tensor
+    waveforms: torch.Tensor
 
 
 class Zonos3BatchedDecode:
@@ -69,34 +76,67 @@ class Zonos3BatchedDecode:
         self.slots = slots
         self.decode_stream: torch.cuda.Stream | None = None
         self.decode_lock: threading.Lock = threading.Lock()
-        if slots is None:
-            pass
+        self.synthesis_graphs: dict[tuple[int, int], SynthesisGraph] = {}
+        if slots is not None:
+            self.capture_synthesis(slots)
         else:
-            device = decoder.to_external_kernel.device
-            # note (zhaochenyang20): A window after a stream's first decode starts TAIL_CONTEXT_BLOCKS blocks before its unsent samples, so it spans a whole number of frames plus those blocks, lengths the decoder's synthesis warm-up never builds; SeedTTS EN streaming at concurrency 16 on one H100 built about 250 such FFT plans while serving, 8 module loads each on the vocoder thread, and the engine's launches that overlapped them stalled.
-            with torch.inference_mode():
-                for frame_count in range(MAX_DECODER_GRAPH_FRAMES):
-                    head_frames = (
-                        frame_count * HEAD_FRAMES_PER_CODE_FRAME
-                        + TAIL_CONTEXT_BLOCKS * HEAD_FRAMES_PER_BLOCK
+            pass
+
+    def synthesize_padded(
+        self, spectra: list[torch.Tensor], frame_counts: torch.Tensor
+    ) -> torch.Tensor:
+        return polyphase_resample(
+            self.decoder.head.synthesize_padded(spectra, frame_counts),
+            self.decoder.to_external_kernel,
+            INTERNAL_RESAMPLE_RATIO,
+            EXTERNAL_RESAMPLE_RATIO,
+        )
+
+    @torch.inference_mode()
+    def capture_synthesis(self, slots: Zonos3DecoderSlots) -> None:
+        """Capture the synthesis windows on the slot schedule, including the retained tail."""
+        backend = self.decoder.graph_backend
+        assert backend is not None
+        device = self.decoder.to_external_kernel.device
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(torch.cuda.current_stream(device))
+        pool = backend.graph_pool_handle()
+        tail_frames = TAIL_CONTEXT_BLOCKS * HEAD_FRAMES_PER_BLOCK
+        window_sizes = [
+            frames * HEAD_FRAMES_PER_CODE_FRAME + tail_frames
+            for frames in slots.schedule.pass_frame_buckets
+        ]
+        max_rows = slots.schedule.row_buckets[-1]
+        with torch.cuda.stream(stream):
+            # note (XXXXRT666): The decode lock serializes replays, so every shape can read the same buffers.
+            buffers = [
+                torch.zeros(
+                    (max_rows, fft_size // 2 + 1, window_sizes[-1]),
+                    dtype=torch.complex64,
+                    device=device,
+                )
+                for fft_size in ISTFT_FFT_SIZES
+            ]
+            counts = torch.ones(max_rows, dtype=torch.long, device=device)
+            for rows in reversed(slots.schedule.row_buckets):
+                for frames in reversed(window_sizes):
+                    spectra = [buffer[:rows, :, :frames] for buffer in buffers]
+                    frame_counts = counts[:rows]
+                    self.synthesize_padded(spectra, frame_counts)
+                    with backend.capture(
+                        pool=pool,
+                        stream=stream,
+                        thread_local_errors=True,
+                        reclaim_memory=False,
+                    ) as graph:
+                        waveforms = self.synthesize_padded(spectra, frame_counts)
+                    self.synthesis_graphs[rows, frames] = SynthesisGraph(
+                        graph=graph,
+                        spectra=spectra,
+                        frame_counts=frame_counts,
+                        waveforms=waveforms,
                     )
-                    polyphase_resample(
-                        decoder.head.synthesize(
-                            [
-                                torch.zeros(
-                                    (1, fft_size // 2 + 1, head_frames),
-                                    dtype=torch.complex64,
-                                    device=device,
-                                )
-                                for fft_size in ISTFT_FFT_SIZES
-                            ],
-                            head_frames * ISTFT_HOP_SAMPLES,
-                        ),
-                        decoder.to_external_kernel,
-                        INTERNAL_RESAMPLE_RATIO,
-                        EXTERNAL_RESAMPLE_RATIO,
-                    )
-            torch.cuda.synchronize(device)
+        stream.synchronize()
 
     def stream_context(
         self,
@@ -118,12 +158,11 @@ class Zonos3BatchedDecode:
         prefixes: list[torch.Tensor],
         sample_ranges: list[tuple[int, int]],
         *,
-        exact_prefix_count: int,
         decoder_streams: list[Zonos3DecoderStream | None],
     ) -> list[torch.Tensor]:
         """Host samples [start, stop) of each code prefix [codebooks, frames]; a prefix with a decoder stream runs only its new frames through the stream's slot.
 
-        The others decode as right-padded batches of similar lengths: the first exact_prefix_count prefixes emit their last frame, so one shorter than its batch is synthesized at its own length; the rest of a batch share one synthesis whose padding reaches only their held-back boundary frame.
+        The others decode as right-padded batches of similar lengths, each row synthesized at its own length.
         """
         frame_counts = [prefix.shape[-1] for prefix in prefixes]
         slotted_indices = [
@@ -138,7 +177,6 @@ class Zonos3BatchedDecode:
         ]
         device = self.decoder.to_external_kernel.device
         chunks: dict[int, torch.Tensor] = {}
-        waveforms: dict[int, torch.Tensor] = {}
         with self.decode_lock, self.stream_context():
             if slotted_indices:
                 assert self.slots is not None
@@ -164,6 +202,13 @@ class Zonos3BatchedDecode:
                 )
             else:
                 pass
+            # One device-to-host copy serves every request of the step.
+            sample_offsets = [0]
+            for start_sample, stop_sample in sample_ranges:
+                sample_offsets.append(sample_offsets[-1] + stop_sample - start_sample)
+            samples = torch.empty(sample_offsets[-1], device=device)
+            for index, chunk in chunks.items():
+                samples[sample_offsets[index] : sample_offsets[index + 1]].copy_(chunk)
             for group in [
                 [prefix_indices[position] for position in group]
                 for group in group_codec_rows(
@@ -171,49 +216,36 @@ class Zonos3BatchedDecode:
                     max_padding_frames=MAX_STEP_PADDING_FRAMES,
                 )
             ]:
-                group_frame_count = max(frame_counts[index] for index in group)
-                synthesis_rows = plan_codec_synthesis(
-                    group,
-                    frame_counts,
-                    final_rows=range(exact_prefix_count),
-                    padded_frame_count=group_frame_count,
-                )
-                separate_rows = synthesis_rows.separate_rows
-                shared_rows = synthesis_rows.shared_rows
                 codes = stack_padded_codec_frames(
-                    [prefixes[index] for index in separate_rows + shared_rows],
-                    padded_frame_count=group_frame_count,
+                    [prefixes[index] for index in group],
+                    padded_frame_count=max(frame_counts[index] for index in group),
                 )
+                row_count = codes.shape[0]
+                padded_row_count = 1 << (row_count - 1).bit_length()
+                if padded_row_count > row_count:
+                    # Batches pad to a power of two rows so batched graphs stay within the decoder's graph budget; each row decodes alone, so the copies of the first row change no real row.
+                    codes = torch.cat(
+                        [codes, codes[:1].expand(padded_row_count - row_count, -1, -1)]
+                    )
+                else:
+                    pass
                 if device.type == "cuda":
                     # A pinned copy queues on the decode stream; a pageable one first waits for that stream to drain.
                     codes = codes.pin_memory().to(device, non_blocking=True)
                 else:
                     pass
-                hidden_states = self.decoder.decode_hidden_states(codes)
-                states_per_frame = hidden_states.shape[-1] // group_frame_count
-                for row, index in enumerate(separate_rows):
-                    waveforms[index] = self.decoder.synthesize(
-                        hidden_states[
-                            row : row + 1,
-                            :,
-                            : frame_counts[index] * states_per_frame,
-                        ]
-                    )[0]
-                waveforms.update(
-                    zip(
-                        shared_rows,
-                        self.decoder.synthesize(hidden_states[len(separate_rows) :]),
-                        strict=True,
-                    )
+                waveforms = self.decoder.decode_waveforms(
+                    codes,
+                    [frame_counts[index] for index in group]
+                    + [frame_counts[group[0]]] * (padded_row_count - row_count),
                 )
-            for index in prefix_indices:
-                start_sample, stop_sample = sample_ranges[index]
-                chunks[index] = waveforms[index][start_sample:stop_sample]
-            # One device-to-host copy serves every request of the step.
-            samples = (
-                torch.cat([chunks[index] for index in range(len(prefixes))])
-                * self.headroom_gain
-            )
+                # Replayed waveforms last only until the next decode, so each row is copied out now.
+                for row, index in enumerate(group):
+                    start_sample, stop_sample = sample_ranges[index]
+                    samples[sample_offsets[index] : sample_offsets[index + 1]].copy_(
+                        waveforms[row, start_sample:stop_sample]
+                    )
+            samples *= self.headroom_gain
             if device.type == "cuda":
                 # note (zhaochenyang20): The driver queues a pageable copy behind any other thread's, and a reference encoder's waits for its whole pass; on one H100 serving SeedTTS EN at concurrency 16 a third of the vocoder's copies waited 7-8 ms (up to 17 ms) behind one, 12% of the vocoder thread's time, so the samples land in pinned memory. With the stream wait dropped too, it served 3.9% more requests per second non-streaming (median of 16 ABBA pairs) and 3.9% more streaming with first audio 9 ms earlier (4 pairs), with bit-identical audio.
                 host_samples = torch.empty(
@@ -240,9 +272,8 @@ class Zonos3BatchedDecode:
     ) -> list[torch.Tensor]:
         """Each stream's external samples [start, stop) from its kept spectra; start and stop lie on resampler blocks.
 
-        A stop short of the stream's last frame leaves its held-back boundary unsent, so its window is right-padded to the longest and synthesized in one batch; a stream that sends its end is synthesized at its own length.
+        Each row contributes only its valid spectra, including the row that sends its last sample.
         """
-        head = self.decoder.head
         window_first_blocks: list[int] = []
         windows: list[list[torch.Tensor]] = []
         for decoder_stream, (start_sample, stop_sample) in zip(
@@ -269,51 +300,43 @@ class Zonos3BatchedDecode:
         # note (zhaochenyang20): Slot passes append the same number of head frames to every resolution, so one frame count applies to all spectra in a row.
         window_head_frames = [window[0].shape[-1] for window in windows]
         batch_head_frames = max(window_head_frames)
-        final_rows = {
-            row
-            for row, (decoder_stream, (_, stop_sample)) in enumerate(
-                zip(decoder_streams, sample_ranges, strict=True)
-            )
-            if stop_sample
-            == decoder_stream.pushed_frame_count * EXTERNAL_SAMPLES_PER_FRAME
-        }
-        synthesis_rows = plan_codec_synthesis(
-            range(len(windows)),
-            window_head_frames,
-            final_rows=final_rows,
-            padded_frame_count=batch_head_frames,
+        shape = min(
+            (
+                (rows, frames)
+                for rows, frames in self.synthesis_graphs
+                if rows >= len(windows) and frames >= batch_head_frames
+            ),
+            default=None,
         )
-        separate_rows = synthesis_rows.separate_rows
-        shared_rows = synthesis_rows.shared_rows
-        waveforms: dict[int, torch.Tensor] = {}
-        for row_group, group_head_frames in [
-            ([row], window_head_frames[row]) for row in separate_rows
-        ] + [(shared_rows, batch_head_frames)]:
-            if row_group:
-                internal_waveform = head.synthesize(
-                    [
-                        stack_padded_codec_frames(
-                            [windows[row][resolution] for row in row_group],
-                            padded_frame_count=group_head_frames,
-                        )
-                        for resolution in range(len(ISTFT_FFT_SIZES))
-                    ],
-                    group_head_frames * ISTFT_HOP_SAMPLES,
+        padded_rows = len(windows) if shape is None else shape[0]
+        frame_counts = torch.tensor(
+            window_head_frames + [0] * (padded_rows - len(windows)),
+            dtype=torch.long,
+            pin_memory=True,
+        )
+        if shape is None:
+            # A single synthesis window can span multiple slot passes.
+            spectra = [
+                stack_padded_codec_frames(
+                    [window[resolution] for window in windows],
+                    padded_frame_count=batch_head_frames,
                 )
-                waveforms.update(
-                    zip(
-                        row_group,
-                        polyphase_resample(
-                            internal_waveform,
-                            self.decoder.to_external_kernel,
-                            INTERNAL_RESAMPLE_RATIO,
-                            EXTERNAL_RESAMPLE_RATIO,
-                        ),
-                        strict=True,
-                    )
-                )
-            else:
-                pass
+                for resolution in range(len(ISTFT_FFT_SIZES))
+            ]
+            waveforms = self.synthesize_padded(
+                spectra,
+                frame_counts.to(
+                    self.decoder.to_external_kernel.device, non_blocking=True
+                ),
+            )
+        else:
+            captured = self.synthesis_graphs[shape]
+            captured.frame_counts.copy_(frame_counts, non_blocking=True)
+            for row, window in enumerate(windows):
+                for buffer, spectrum in zip(captured.spectra, window, strict=True):
+                    buffer[row, :, : spectrum.shape[1]].copy_(spectrum)
+            captured.graph.replay()
+            waveforms = captured.waveforms
         chunks: list[torch.Tensor] = []
         for row, (start_sample, stop_sample) in enumerate(sample_ranges):
             window_first_sample = window_first_blocks[row] * EXTERNAL_RESAMPLE_RATIO

@@ -13,6 +13,7 @@ from sglang_omni.models.zonos3.batched_decode import Zonos3BatchedDecode
 from sglang_omni.models.zonos3.components.codec import (
     CODEBOOK_COUNT,
     EXTERNAL_SAMPLES_PER_FRAME,
+    FULL_DECODE_BATCH_SIZES,
     SAMPLE_RATE_HZ,
     Zonos3CodecDecoder,
 )
@@ -31,6 +32,7 @@ from sglang_omni.models.zonos3.stream_steps import (
     step_urgency,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.streams import TEXT
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
@@ -74,40 +76,65 @@ class Zonos3StreamingVocoderScheduler(
         self.initial_chunk_frames = initial_chunk_frames
         self.steady_chunk_frames = steady_chunk_frames
         self.max_step_streams = max_step_streams
+        batch_full = current_platform.is_cuda() and decoder.to_external_kernel.is_cuda
         super().__init__(
             self.decode_full,
             sample_rate=SAMPLE_RATE_HZ,
             stream_source_hint="Zonos3",
+            batch_compute_fn=self.decode_full_batch if batch_full else None,
+            max_batch_size=FULL_DECODE_BATCH_SIZES[-1] if batch_full else 1,
         )
 
     def decode_full(self, payload: StagePayload) -> StagePayload:
         """Non-streaming requests decode their whole result at once."""
-        result = payload.data
-        assert isinstance(result, Zonos3GenerationResult)
-        if result.codes.shape[1] == 0 and result.text is not None:
-            # A request that generated only text has no waveform.
-            return StagePayload(
-                request_id=payload.request_id,
-                request=payload.request,
-                data=result_metadata(result),
+        [result_payload] = self.decode_full_batch([payload])
+        return result_payload
+
+    def decode_full_batch(self, payloads: list[StagePayload]) -> list[StagePayload]:
+        """Whole results queued together share the codec trunk passes of their length groups."""
+        results = [payload.data for payload in payloads]
+        assert all(isinstance(result, Zonos3GenerationResult) for result in results)
+        prefixes = [result.codes for result in results if result.codes.shape[1]]
+        waveforms = []
+        if prefixes:
+            waveforms = self.batched_decode.decode_waveforms(
+                prefixes,
+                [
+                    (0, codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME)
+                    for codes in prefixes
+                ],
+                decoder_streams=[None] * len(prefixes),
             )
-        elif result.codes.shape[1] == 0:
-            waveform = torch.zeros(NO_SPEECH_SAMPLE_COUNT)
         else:
-            [waveform] = self.batched_decode.decode_waveforms(
-                [result.codes],
-                [(0, result.codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME)],
-                exact_prefix_count=1,
-                decoder_streams=[None],
+            pass
+        assert len(waveforms) == len(prefixes)
+        audio = iter(waveforms)
+        outputs = []
+        for payload, result in zip(payloads, results, strict=True):
+            metadata: dict[
+                str,
+                bytes | list[int] | str | int | dict[str, int] | list[TextTokenLogprob],
+            ] = {**result_metadata(result)}
+            if result.codes.shape[1]:
+                waveform = next(audio)
+            elif result.text is None:
+                waveform = torch.zeros(NO_SPEECH_SAMPLE_COUNT)
+            else:
+                waveform = None
+            if waveform is not None:
+                metadata.update(
+                    audio_waveform_payload(waveform, sample_rate=SAMPLE_RATE_HZ)
+                )
+            else:
+                pass
+            outputs.append(
+                StagePayload(
+                    request_id=payload.request_id,
+                    request=payload.request,
+                    data=metadata,
+                )
             )
-        return StagePayload(
-            request_id=payload.request_id,
-            request=payload.request,
-            data={
-                **audio_waveform_payload(waveform, sample_rate=SAMPLE_RATE_HZ),
-                **result_metadata(result),
-            },
-        )
+        return outputs
 
     def create_stream_state(self, request_id: str) -> Zonos3StreamState:
         """The base keys the state by request_id."""

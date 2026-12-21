@@ -6,6 +6,11 @@ import torch
 import torch.nn.functional as F
 
 from sglang_omni.models.zonos3.backbone_kernels import store_and_mix_values
+from sglang_omni.models.zonos3.components.istft_head import (
+    ISTFT_FFT_SIZES,
+    ISTFT_HOP_SAMPLES,
+    IstftHead,
+)
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 
@@ -35,3 +40,27 @@ def test_residual_mix_reads_only_the_written_prefix() -> None:
         mixed = (scores.softmax(0).unsqueeze(-1) * prefix).sum(0)
         expected = F.rms_norm(mixed, (1024,), eps=1e-6)
         torch.testing.assert_close(actual, expected.bfloat16())
+
+
+@torch.inference_mode()
+def test_padded_spectra_preserve_the_end_of_each_clip() -> None:
+    torch.manual_seed(42)
+    head = IstftHead(convnext_hidden_channels=4)
+    frame_counts = [12, 32, 20]
+    spectra = [
+        torch.randn(4, fft_size // 2 + 1, max(frame_counts), dtype=torch.complex64)
+        for fft_size in ISTFT_FFT_SIZES
+    ]
+    for spectrum in spectra:
+        for row, length in enumerate([*frame_counts, 0]):
+            spectrum[row, :, length:] = torch.nan
+    waveforms = head.synthesize_padded(spectra, torch.tensor([*frame_counts, 0]))
+    assert not waveforms[-1].count_nonzero()
+    for row, frame_count in enumerate(frame_counts):
+        sample_count = frame_count * ISTFT_HOP_SAMPLES
+        expected = head.synthesize(
+            [spectrum[row : row + 1, :, :frame_count] for spectrum in spectra],
+            sample_count,
+        )
+        torch.testing.assert_close(waveforms[row, :sample_count], expected[0])
+        assert not waveforms[row, sample_count:].count_nonzero()

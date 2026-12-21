@@ -140,30 +140,6 @@ def stack_padded_codec_frames(
     )
 
 
-@dataclass(kw_only=True)
-class CodecSynthesisRows:
-    separate_rows: list[int]
-    shared_rows: list[int]
-
-
-def plan_codec_synthesis(
-    rows: list[int] | range,
-    frame_counts: list[int],
-    *,
-    final_rows: range | set[int],
-    padded_frame_count: int,
-) -> CodecSynthesisRows:
-    """Separate short final rows whose last sample would otherwise see padding during synthesis."""
-    separate_rows: list[int] = []
-    shared_rows: list[int] = []
-    for row in rows:
-        if row in final_rows and frame_counts[row] < padded_frame_count:
-            separate_rows.append(row)
-        else:
-            shared_rows.append(row)
-    return CodecSynthesisRows(separate_rows=separate_rows, shared_rows=shared_rows)
-
-
 class StreamingVocoderScheduler(StreamingSimpleScheduler, ABC):
     """Schedule codec windows while model subclasses provide final frame payloads."""
 

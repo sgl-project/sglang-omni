@@ -191,6 +191,5 @@ def decode_prefixes(
     return batched_decode.decode_waveforms(
         prefixes,
         sample_ranges,
-        exact_prefix_count=len(final_codes),
         decoder_streams=decoder_streams,
     )
