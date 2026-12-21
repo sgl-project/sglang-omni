@@ -415,6 +415,30 @@ extension LocalEnginesTests {
         #expect(try fm.contentsOfDirectory(atPath: aside.path).isEmpty, "the moved cache and the killed delete's leftover are gone")
     }
 
+    /// Device 12-21: three interrupted compiles left 477 MB of half-written `*.tmp.<pid>_<n>.bundle` folders in the cache,
+    /// which nothing reads or deletes. A launch deletes them, sparing finished entries and this process's own compiles.
+    @Test func aLaunchDeletesHalfFinishedCompiles() async throws {
+        let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
+        let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
+        let events = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
+        defer { try? fm.removeItem(at: dir); defaults.removePersistentDomain(forName: suite) }
+        let key = cache.appendingPathComponent("25C56/key"), pid = ProcessInfo.processInfo.processIdentifier
+        let done = key.appendingPathComponent("model.bundle"), killed = key.appendingPathComponent("model.tmp.123_1.bundle")
+        let mine = key.appendingPathComponent("model.tmp.\(pid)_1.bundle")
+        for folder in [done, killed, mine] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data(count: 3 << 20).write(to: killed.appendingPathComponent("weights"))
+        LocalInstall.checkCompileCache(models: URL(fileURLWithPath: "/a/Documents/Models"), cache: cache, defaults: defaults, osBuild: "25C56", events: events)
+        try await require { fm.fileExists(atPath: events.url.path) }
+        #expect(!fm.fileExists(atPath: killed.path))
+        #expect(fm.fileExists(atPath: done.path) && fm.fileExists(atPath: mine.path))
+        let line = try JSONSerialization.jsonObject(with: Data(contentsOf: events.url)) as! [String: Any]
+        #expect(line["e"] as? String == "compile_cache_cleared" && line["why"] as? String == "tmp_leftovers" && line["freed_mb"] as? Int == 3)
+        try? fm.removeItem(at: events.url)
+        LocalInstall.checkCompileCache(models: URL(fileURLWithPath: "/a/Documents/Models"), cache: cache, defaults: defaults, osBuild: "25C56", events: events)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!fm.fileExists(atPath: events.url.path), "nothing found: nothing logged")
+    }
+
     /// A reinstalled pack moves in files with new inodes, so the cache's entries for the files they replaced can never
     /// match again: the install's end deletes the cache while nothing is loaded.
     @Test func anInstallClearsTheCompileCache() throws {

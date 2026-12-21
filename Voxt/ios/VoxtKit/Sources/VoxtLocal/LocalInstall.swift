@@ -254,6 +254,35 @@ public enum LocalInstall {
         }
         defaults.set(models.path, forKey: pathKey)
         defaults.set(osBuild, forKey: buildKey)
+        if let cache { clearUnfinishedCompiles(cache, events: events) }
+    }
+
+    /// Deletes what compiles left half-written in `cache` (`*.tmp.<pid>_<n>.bundle`) when the app was killed or storage
+    /// ran out: nothing reads or deletes them (477 MB from three on a test phone). In the background, sparing this
+    /// process's own, as a load may start compiling meanwhile.
+    static func clearUnfinishedCompiles(_ cache: URL, events: EventStream?) {
+        let own = ".tmp.\(ProcessInfo.processInfo.processIdentifier)_"
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let walk = fm.enumerator(at: cache, includingPropertiesForKeys: nil) else { return }
+            var bytes = 0, found = false
+            for case let item as URL in walk where item.lastPathComponent.contains(".tmp.") {
+                walk.skipDescendants()
+                guard !item.lastPathComponent.contains(own) else { continue }
+                bytes += allocatedSize(item)
+                found = true
+                try? fm.removeItem(at: item)
+            }
+            guard found else { return }
+            CoreMLDecoder.trace?("compile cache cleared (tmp_leftovers): \(bytes >> 20) MB")
+            events?.append("compile_cache_cleared", id: 0, ["why": "tmp_leftovers", "freed_mb": bytes >> 20])
+        }
+    }
+
+    /// The bytes `item` and everything under it take on disk.
+    static func allocatedSize(_ item: URL) -> Int {
+        let files = [item] + (FileManager.default.enumerator(at: item, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])?.compactMap { $0 as? URL } ?? [])
+        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize ?? 0) ?? 0) }
     }
 
     /// After an install: deletes `compileCache` when no model is loaded or loading, else blanks the launch check's
@@ -282,8 +311,7 @@ public enum LocalInstall {
             return
         }
         DispatchQueue.global(qos: .utility).async {
-            let files = fm.enumerator(at: moved, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])?.compactMap { $0 as? URL } ?? []
-            let bytes = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize ?? 0) ?? 0) }
+            let bytes = allocatedSize(moved)
             // each item on its own: another clear may be moving its cache in
             for item in (try? fm.contentsOfDirectory(at: aside, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: item) }
             guard !fm.fileExists(atPath: moved.path) else {
