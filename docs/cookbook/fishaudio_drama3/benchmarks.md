@@ -64,6 +64,43 @@ Table 4 compares the layouts under [Tensor Parallelism](tuning.md#tensor-paralle
 
 The two RTX 5090 tensor-parallel rows above predate enabling Triton codebook and head sampling on compute capability 12.0.
 
+## Single RTX 5090 Streaming and Quality
+
+`stateful_decode` also covers SM120, where the FA3-based incremental path
+(`--vocoder.factory.stream_decode incremental`) is unavailable and otherwise
+falls back to overlap decoding. Measured with all 1,088 SeedTTS English
+prompts, streaming and cloning each prompt's own reference, on one RTX 5090:
+
+| Concurrency | Stateful throughput (audio s/s) | Overlap throughput (audio s/s) | Stateful first audio | Overlap first audio |
+|---:|---:|---:|---:|---:|
+| 1 | 7.12 | 7.15 | 74 ms | 74 ms |
+| 8 | 27.16 | 27.41 | 112 ms | 109 ms |
+| 16 | 38.86 | 37.68 | 144 ms | 204 ms |
+
+*Table 5. Drama 3 int4 streaming throughput and mean time to first audio on one
+RTX 5090.*
+
+Stateful and overlap are within 1% at concurrency 1 and 8. At 16 stateful is
+3.1% faster and its first-audio tail is much shorter (p99 0.29 s versus 4.83 s).
+Stateful costs about 1.7 GiB more GPU memory (31,732 MiB versus 30,072 MiB peak
+at concurrency 8).
+
+Quality on the same 1,088 prompts, one run per path:
+
+| Metric | Stateful | Overlap |
+|---|---:|---:|
+| WER (corpus) | 1.52% | 1.95% |
+| WER, excluding samples above 50% | 1.45% | 1.79% |
+| Speaker similarity | 63.25 | 63.15 |
+| UTMOS | 3.905 | 3.895 |
+
+*Table 6. Drama 3 int4 quality on SeedTTS English, one RTX 5090.*
+
+The two paths are within stochastic sampling noise: stateful has slightly lower
+WER and slightly higher speaker similarity and UTMOS. Rare requests can end at
+the first frame (`Drama 3 generated no audio frames`, HTTP 500); both paths
+showed this in 0-1 of 1,088 requests per run, on different prompts.
+
 ## Native MLX Parity and Performance
 
 The numerical reference for the [native MLX server](platforms.md) is mlx-audio 0.6.2 (`f6d5da9`: `mlx_audio/tts/models/fish_drama3` and `mlx_audio/codec/models/fish_s1_dac`) on the same checkpoint and MLX 0.32.3; `native/licenses/fishaudio_drama3-MIT.txt` holds its license. The native runtime runs the gated delta rule on MLX's `mx::fast::gated_delta_update`, where mlx-audio runs its own Metal kernel, and the two round their bf16 outputs differently. With mlx-audio's gated delta step on the same MLX primitive and the same seed (given to `fishaudio_drama3_synthesize`), the native runtime samples the same codes and decodes the same PCM16 samples on every seeded test request.
