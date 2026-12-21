@@ -17,6 +17,7 @@ from sglang_omni.models.zonos3.components.codec import (
     CONVNEXT_HIDDEN_DIMENSION,
     EXTERNAL_RESAMPLE_RATIO,
     EXTERNAL_SAMPLES_PER_FRAME,
+    FLASH_ATTENTION_DEVICE_MAJOR,
     GENERATOR_CHECKPOINT,
     INTERNAL_RESAMPLE_RATIO,
     INTERNAL_SAMPLES_PER_FRAME,
@@ -100,7 +101,7 @@ RESIDUAL_UNIT_INFIX_RENAMES: list[tuple[str, str]] = [
 
 @dataclass(frozen=True, kw_only=True)
 class ReferenceLane:
-    """One lane on the CPU: its internal-rate waveform zero padded to its length bucket, its whole zero-padded 16 kHz teacher waveform, and the frames it contributes.
+    """One lane on its clip's device: its internal-rate waveform zero padded to its length bucket, its whole zero-padded 16 kHz teacher waveform, and the frames it contributes.
 
     Lane frame f is clip frame source_frame + f; the lane contributes clip frames [output_start_frame, output_end_frame).
     """
@@ -134,7 +135,7 @@ class Zonos3CodecEncoder(nn.Module):
         to_internal_kernel: torch.Tensor,
     ) -> None:
         super().__init__()
-        # A plain CPU attribute, not a buffer: the internal-rate waveform is resampled on the CPU, as the codec's training data pipeline did.
+        # Keep the original float32 kernel on the host. The resampler caches its device matrix.
         self.to_internal_kernel: torch.Tensor = to_internal_kernel
         self.input_conv = CausalConv1d(
             1, ENCODER_INPUT_CHANNELS, ENCODER_INPUT_KERNEL_SIZE
@@ -160,6 +161,7 @@ class Zonos3CodecEncoder(nn.Module):
         self.rotary_cos: torch.Tensor | None = None
         self.rotary_signed_sin: torch.Tensor | None = None
         self.uses_fused_encoder: bool = False
+        self.uses_flash_attention: bool = False
 
     @classmethod
     def from_model_directory(
@@ -254,6 +256,10 @@ class Zonos3CodecEncoder(nn.Module):
                 current_platform.is_cuda()
                 and compute_capability_major >= FUSED_ENCODER_MIN_DEVICE_MAJOR
             )
+            encoder.uses_flash_attention = (
+                current_platform.is_cuda()
+                and compute_capability_major == FLASH_ATTENTION_DEVICE_MAJOR
+            )
         else:
             pass
         return encoder
@@ -288,6 +294,7 @@ class Zonos3CodecEncoder(nn.Module):
                     self.rotary_cos,
                     self.rotary_signed_sin,
                     self.uses_fused_encoder,
+                    uses_flash_attention=self.uses_flash_attention,
                 )
         semantic_states = self.semantic_features(teacher_waveform, LANE_FRAMES)[
             ..., : hidden_states.shape[-1]
@@ -349,7 +356,7 @@ class Zonos3CodecEncoder(nn.Module):
                 )
 
     def reference_lanes(self, waveform: torch.Tensor) -> list[ReferenceLane]:
-        """Cut a (1, samples) 44.1 kHz CPU waveform into lanes; both resamplers run on the CPU here."""
+        """Cut a (1, samples) 44.1 kHz waveform into lanes on its device, where both resamplers run."""
         assert waveform.dim() == 2 and waveform.shape[0] == 1, waveform.shape
         waveform = waveform.float()
         frame_count = math.ceil(waveform.shape[-1] / EXTERNAL_SAMPLES_PER_FRAME)

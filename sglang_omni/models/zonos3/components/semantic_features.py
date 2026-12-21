@@ -112,13 +112,13 @@ class W2vBertSemanticFeatures(nn.Module):
                 requires_grad=False,
             )
             del attention.linear_q, attention.linear_k, attention.linear_v
-        # A plain attribute, not a buffer: the teacher audio is resampled on the CPU with the float64-derived kernel the codec was trained with.
+        # A plain attribute, not a buffer: the float64-derived float32 kernel the codec was trained with stays on the CPU; sinc_resample copies its phases to a CUDA waveform's device.
         self.teacher_resample_kernel: torch.Tensor = torchaudio_transforms.Resample(
             input_sample_rate_hz, TEACHER_SAMPLE_RATE_HZ
         ).kernel
 
     def teacher_waveform(self, waveform: torch.Tensor) -> torch.Tensor:
-        """The (1, samples) CPU waveform resampled to the teacher's 16 kHz on the CPU."""
+        """The (1, samples) waveform resampled to the teacher's 16 kHz on its device."""
         rate_divisor = math.gcd(self.input_sample_rate_hz, TEACHER_SAMPLE_RATE_HZ)
         return sinc_resample(
             waveform,

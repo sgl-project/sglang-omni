@@ -8,15 +8,21 @@ import math
 import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 import torch
 from tokenizers import Tokenizer
 
 from sglang_omni.models.zonos3.components.codec import (
+    CODEBOOK_COUNT,
     EXTERNAL_SAMPLES_PER_FRAME,
     SAMPLE_RATE_HZ,
 )
-from sglang_omni.models.zonos3.components.codec_encoder import Zonos3CodecEncoder
+from sglang_omni.models.zonos3.components.codec_encoder import (
+    ReferenceLane,
+    Zonos3CodecEncoder,
+)
+from sglang_omni.models.zonos3.components.codec_layers import sinc_resample
 from sglang_omni.models.zonos3.hf_config import Zonos3Config
 from sglang_omni.models.zonos3.request_builders import (
     REQUEST_ERROR_PREFIX,
@@ -29,7 +35,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
-from sglang_omni.utils.audio import load_audio
+from sglang_omni.utils.audio import decode_audio, resample_kernel
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
 # Sampling defaults of the model's reference server.
@@ -40,6 +46,7 @@ DEFAULT_REPETITION_PENALTY = 2.4
 MIN_REFERENCE_SECONDS = 0.5
 REFERENCE_AUDIO_FIELDS = ("audio_path", "ref_audio", "audio")
 REFERENCE_CODE_CACHE_MAX_ITEMS = 256
+INITIAL_PINNED_REFERENCE_FRAMES = 1024
 
 
 def build_prompt_rows(
@@ -141,8 +148,41 @@ def resolve_condition_buckets(
     return tuple(resolved)
 
 
-class Zonos3ReferenceHook(TensorReferenceEncodeHook[torch.Tensor, torch.Tensor]):
-    """Cache each waveform by content and serialize CUDA work on an encoder-specific stream."""
+@dataclass(frozen=True)
+class ReferenceAudio:
+    """A reference clip as decoded: mono float32 samples [samples] on the CPU at their own rate, and how many leading 44.1 kHz samples to encode."""
+
+    samples: torch.Tensor
+    sample_rate: int
+    kept_samples: int
+
+
+def external_waveform(reference: ReferenceAudio, device: torch.device) -> torch.Tensor:
+    """The clip's (1, samples) 44.1 kHz waveform on device, cut to its kept samples."""
+    waveform = reference.samples.to(device)[None]
+    if reference.sample_rate != SAMPLE_RATE_HZ:
+        divisor = math.gcd(reference.sample_rate, SAMPLE_RATE_HZ)
+        kernel, _ = resample_kernel(
+            reference.sample_rate,
+            SAMPLE_RATE_HZ,
+            divisor,
+            (),
+            torch.device("cpu"),
+            torch.float32,
+        )
+        waveform = sinc_resample(
+            waveform,
+            kernel,
+            reference.sample_rate // divisor,
+            SAMPLE_RATE_HZ // divisor,
+        )
+    else:
+        pass
+    return waveform[:, : reference.kept_samples].contiguous()
+
+
+class Zonos3ReferenceHook(TensorReferenceEncodeHook[ReferenceAudio, ReferenceAudio]):
+    """Cache each decoded clip by content and serialize CUDA work on an encoder-specific stream."""
 
     model_id = "zonos3"
     model_revision = ""
@@ -152,8 +192,11 @@ class Zonos3ReferenceHook(TensorReferenceEncodeHook[torch.Tensor, torch.Tensor])
         self.encode_stream: torch.cuda.Stream | None = None
         self.encode_lock: threading.Lock = threading.Lock()
 
-    def input_key(self, waveform: torch.Tensor) -> str:
-        return hash_bytes(waveform.contiguous().numpy().tobytes())
+    def input_key(self, reference: ReferenceAudio) -> str:
+        return hash_bytes(reference.samples.contiguous().numpy().tobytes())
+
+    def options_key(self, reference: ReferenceAudio) -> str:
+        return f"{reference.sample_rate}:{reference.kept_samples}"
 
     @contextmanager
     def encoding_stream(self, device: torch.device) -> Iterator[None]:
@@ -181,11 +224,75 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
     def __init__(self, encoder: Zonos3CodecEncoder) -> None:
         super().__init__()
         self.encoder = encoder
+        # Each preprocessing worker prepares its clips' lanes on its own stream, outside the lock.
+        self.worker_streams = threading.local()
 
-    def encode_one(self, waveform: torch.Tensor) -> torch.Tensor:
-        lanes = self.encoder.reference_lanes(waveform)
-        with self.encoding_stream(self.encoder.input_conv.weight.device):
-            return self.encoder.encode_lanes(lanes).cpu()
+    def reference_lanes(
+        self, reference: ReferenceAudio, device: torch.device
+    ) -> list[ReferenceLane]:
+        """The clip's lanes prepared on device, scaled down to a peak of 1 if louder."""
+        waveform = external_waveform(reference, device)
+        # Dividing by a peak clamped to 1 leaves a quieter clip as it is without reading the peak on the host.
+        return self.encoder.reference_lanes(
+            waveform / waveform.abs().amax().clamp(min=1.0)
+        )
+
+    def encode_one(self, reference: ReferenceAudio) -> torch.Tensor:
+        """Host codes. On CUDA the clip goes to the GPU as decoded and is resampled, scaled and cut into lanes on the worker's stream, then encoded under the lock on the encoder's own stream; neither is the engine's stream, which is never synchronized."""
+        device = self.encoder.input_conv.weight.device
+        if device.type != "cuda":
+            return self.encoder.encode_lanes(self.reference_lanes(reference, device))
+        else:
+            pass
+        # note (XXXXRT666): the CPU resampling (to 44.1 kHz, then each 20 s lane to the teacher's 16 kHz) took about a fifth of the four preprocessing workers' time at concurrency 64 on one H200; on the GPU it is a few float32 matmuls, kept out of the lock: inside it they took SeedTTS EN concurrency 64 from 87 to 73 requests/s.
+        worker_stream = getattr(self.worker_streams, "stream", None)
+        if worker_stream is None:
+            worker_stream = torch.cuda.Stream(device=device)
+            worker_stream.wait_stream(torch.cuda.current_stream(device))
+            self.worker_streams.stream = worker_stream
+        else:
+            pass
+        with torch.cuda.stream(worker_stream):
+            lanes = self.reference_lanes(reference, device)
+        frame_count = lanes[-1].output_end_frame
+        host_buffer: torch.Tensor | None = getattr(
+            self.worker_streams, "host_codes", None
+        )
+        if host_buffer is None or host_buffer.shape[1] < frame_count:
+            host_buffer = torch.empty(
+                (CODEBOOK_COUNT, max(frame_count, INITIAL_PINNED_REFERENCE_FRAMES)),
+                dtype=torch.int64,
+                pin_memory=True,
+            )
+            self.worker_streams.host_codes = host_buffer
+        else:
+            pass
+        done_event: torch.cuda.Event | None = getattr(
+            self.worker_streams, "done_event", None
+        )
+        if done_event is None:
+            done_event = torch.cuda.Event()
+            self.worker_streams.done_event = done_event
+        else:
+            pass
+        staged_codes = host_buffer[:, :frame_count]
+        with self.encode_lock:
+            if self.encode_stream is None:
+                self.encode_stream = torch.cuda.Stream(device=device)
+                self.encode_stream.wait_stream(torch.cuda.current_stream(device))
+            else:
+                pass
+            self.encode_stream.wait_stream(worker_stream)
+            for lane in lanes:
+                lane.internal_waveform.record_stream(self.encode_stream)
+                lane.teacher_waveform.record_stream(self.encode_stream)
+            with torch.cuda.stream(self.encode_stream):
+                device_codes = self.encoder.encode_lanes(lanes)
+                staged_codes.copy_(device_codes, non_blocking=True)
+                done_event.record(self.encode_stream)
+        # Wait for the D2H copy outside encode_lock so the next worker can queue its graph launch while this replay runs.
+        done_event.synchronize()
+        return staged_codes.clone()
 
 
 class Zonos3ReferenceLatentHook(Zonos3ReferenceHook):
@@ -200,7 +307,8 @@ class Zonos3ReferenceLatentHook(Zonos3ReferenceHook):
         super().__init__()
         self.encoder = encoder
 
-    def encode_one(self, waveform: torch.Tensor) -> torch.Tensor:
+    def encode_one(self, reference: ReferenceAudio) -> torch.Tensor:
+        waveform = external_waveform(reference, torch.device("cpu"))
         with self.encoding_stream(self.encoder.to_internal.kernel.device):
             return self.encoder.encode(waveform).t().contiguous()
 
@@ -210,7 +318,7 @@ def encode_clip(
     *,
     config: Zonos3Config,
     reference_service: ReferenceEncodeService[
-        torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+        ReferenceAudio, torch.Tensor, torch.Tensor, ReferenceAudio
     ],
     max_frames: int,
 ) -> torch.Tensor:
@@ -247,22 +355,22 @@ def encode_clip(
         raise ValueError(f"{REQUEST_ERROR_PREFIX} a reference needs {required}")
     else:
         pass
-    waveform = torch.from_numpy(
-        load_audio(audio_sources[0], target_sample_rate=SAMPLE_RATE_HZ, mono=True)
-    ).reshape(1, -1)
-    if waveform.shape[1] < MIN_REFERENCE_SECONDS * SAMPLE_RATE_HZ:
+    samples, sample_rate = decode_audio(audio_sources[0])
+    if samples.shape[0] < MIN_REFERENCE_SECONDS * sample_rate:
         raise ValueError(
             f"{REQUEST_ERROR_PREFIX} reference audio is shorter than "
             f"{MIN_REFERENCE_SECONDS:g} s"
         )
     else:
         pass
-    if not reads_latents:
-        waveform = waveform / waveform.abs().amax().clamp_min(1.0)
-    else:
-        pass
-    waveform = waveform[:, : max_frames * EXTERNAL_SAMPLES_PER_FRAME]
-    return reference_service.get_or_encode(waveform.contiguous())
+    # Longer clips keep their first whole frames up to the limit.
+    return reference_service.get_or_encode(
+        ReferenceAudio(
+            samples=samples,
+            sample_rate=sample_rate,
+            kept_samples=max_frames * EXTERNAL_SAMPLES_PER_FRAME,
+        )
+    )
 
 
 def number_parameter(
