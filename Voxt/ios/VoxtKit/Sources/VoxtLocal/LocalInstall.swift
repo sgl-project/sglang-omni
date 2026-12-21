@@ -233,16 +233,27 @@ public enum LocalInstall {
     /// last launch's, as no entry in it can match again. The same path and build keep it, so a launch compiles nothing
     /// again. No recorded launch also deletes it: the cache is then empty (a new install) or written by a build without
     /// this check, which may have left stale copies.
+    static let pathKey = "compileCache.modelsPath", buildKey = "compileCache.osBuild"
+
     public static func checkCompileCache(models: URL, cache: URL? = compileCache, defaults: UserDefaults = .standard,
                                          osBuild: String = ProcessInfo.processInfo.operatingSystemVersionString,
                                          events: EventStream? = DictationChannel.shared()?.events("app")) {
-        let pathKey = "compileCache.modelsPath", buildKey = "compileCache.osBuild"
         let lastPath = defaults.string(forKey: pathKey), lastBuild = defaults.string(forKey: buildKey)
         if let cache, lastPath != models.path || lastBuild != osBuild {
             clearCompileCache(cache, why: lastPath == nil ? "first_check" : lastPath != models.path ? "models_moved" : "os_updated", events: events)
         }
         defaults.set(models.path, forKey: pathKey)
         defaults.set(osBuild, forKey: buildKey)
+    }
+
+    /// After an install: deletes `compileCache` when no model is loaded or loading, else forgets the launch check's
+    /// Models path, so the next launch deletes it (`first_check`); a model in use may hold entries of the old files.
+    static func clearAfterInstall(_ compileCache: URL, cache: Cache, defaults: UserDefaults = .standard,
+                                  events: EventStream? = DictationChannel.shared()?.events("app")) {
+        if cache.whenIdle({ clearCompileCache(compileCache, why: "pack_installed", events: events) }) { return }
+        defaults.removeObject(forKey: pathKey)
+        CoreMLDecoder.trace?("compile cache kept: a model is in use, the next launch clears it")
+        events?.append("compile_cache_kept", id: 0, ["why": "pack_installed"])
     }
 
     /// Deletes Core ML's compile cache and logs how much it held; nothing when there is none.
@@ -270,8 +281,8 @@ public enum LocalInstall {
     /// import's manifest digest): a downloaded part replaces one of another release, but an installed ASR and 4B of
     /// one release are replaced only all at once, and `problem` keeps a 4B from loading beside an ASR or
     /// tokenizer of another release.
-    /// `compileCache` is deleted after an install while no model is loaded or loading: the moved-in files have new
-    /// inodes, so the entries of the files they replaced can never match again.
+    /// `compileCache` is deleted after an install (`clearAfterInstall`): the moved-in files have new inodes, so the
+    /// entries of the files they replaced can never match again.
     public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil, compileCache: URL? = nil) {
         let preparer = Preparer(), cache = Cache(installing: { preparer.progress != nil }), disk = status(folder)
         LocalEngines.update {
@@ -314,7 +325,7 @@ public enum LocalInstall {
                 }
             }) { left in
                 CoreMLDecoder.trace?(left.isEmpty ? "import installed: \(need)" : "import waits: \(left.prefix(5))")
-                if left.isEmpty, let compileCache { cache.whenIdle { clearCompileCache(compileCache, why: "pack_installed") } }
+                if left.isEmpty, let compileCache { clearAfterInstall(compileCache, cache: cache) }
                 // a source file still copying or damaged stays in Import: the part it belongs to says so
                 func after(_ ps: [String]) -> LocalReadiness.Model {
                     let mine = left.filter { l in ps.contains { l == $0 || l.hasPrefix($0 + "/") } || !parts.contains { l.hasPrefix($0) } }
@@ -453,9 +464,14 @@ public enum LocalInstall {
         private func waiting(_ at: Date, _ count: Int) -> Bool { now() < at + Cache.backoff(count) }
         /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once.
         private static func retryAt(_ at: Date, _ count: Int) -> Date? { backoff(count) > 0 ? at + backoff(count) : nil }
-        /// Runs `work` under the lock when no model is loaded or loading (an ASR load holds the lock), else skips it.
-        func whenIdle(_ work: () -> Void) {
-            lock.withLock { if loaded == nil && !loadInFlight { work() } }
+        /// Runs `work` under the lock when no model is loaded or loading (an ASR load holds the lock), else skips it;
+        /// whether it ran.
+        func whenIdle(_ work: () -> Void) -> Bool {
+            lock.withLock {
+                guard loaded == nil && !loadInFlight else { return false }
+                work()
+                return true
+            }
         }
         func forgetFailures() {
             lock.withLock {
@@ -469,7 +485,7 @@ public enum LocalInstall {
         /// under an older generation neither attaches nor reports, so a late callback cannot overwrite a newer state.
         private var generation = 0
         /// A 4B load thread runs, current or dropped: one copy is near the app's memory limit, so no second starts.
-        private var loadInFlight = false
+        var loadInFlight = false
 
         /// APP-02: the 4B on its own thread, checked against manifest.json and attached only if `models` are still the
         /// ones in use. Call with `lock` held.

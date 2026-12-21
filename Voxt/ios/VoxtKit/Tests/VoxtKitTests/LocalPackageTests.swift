@@ -406,6 +406,25 @@ extension LocalEnginesTests {
         #expect(LocalEngines.readiness.asr == .released(.idle))
         #expect(!fm.fileExists(atPath: cache.path))
     }
+
+    /// An install that ends while a model is loaded or loading (an update downloaded during use) cannot delete the
+    /// cache: it forgets the launch check's Models path instead, so the next launch deletes it.
+    @Test func anInstallDuringUseLeavesTheCompileCacheToTheNextLaunch() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
+        let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
+        let events = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
+        defer { try? fm.removeItem(at: dir); defaults.removePersistentDomain(forName: suite) }
+        let models = URL(fileURLWithPath: "/a/Documents/Models")
+        LocalInstall.checkCompileCache(models: models, cache: cache, defaults: defaults, osBuild: "25C56", events: nil)
+        try fm.createDirectory(at: cache.appendingPathComponent("25C56/key"), withIntermediateDirectories: true)
+        let inUse = LocalInstall.Cache()
+        inUse.loadInFlight = true
+        LocalInstall.clearAfterInstall(cache, cache: inUse, defaults: defaults, events: events)
+        #expect(fm.fileExists(atPath: cache.path), "a model in use may hold its entries")
+        LocalInstall.checkCompileCache(models: models, cache: cache, defaults: defaults, osBuild: "25C56", events: nil)
+        #expect(!fm.fileExists(atPath: cache.path), "the next launch deletes it")
+        #expect(try String(contentsOf: events.url, encoding: .utf8).contains("compile_cache_kept"))
+    }
 }
 
 #endif
