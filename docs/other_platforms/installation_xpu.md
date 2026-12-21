@@ -1095,7 +1095,7 @@ The forced-alignment worker has no XPU path of its own and runs on the CPU.
 
 The three model services of [SGLive](../cookbook/sglive.md) run on XPU without XPU-specific code. Download `Qwen/Qwen3.8-27B`, `Qwen/Qwen3-ASR-1.7B` and `openbmb/MiniCPM-o-4_5`, then run the commands below from the repository root.
 
-The services need six 24 GB cards. Qwen3.8-27B takes 55.6 GB in BF16, so it runs tensor parallel over four cards, as `examples/sglive/scripts/serve_models.sh` does on 24 GB GPUs. That script places the services with `CUDA_VISIBLE_DEVICES`, which XPU ignores, so the commands below use each launcher's placement flags. The MiniCPM-o front takes a fifth card for its thinker and shares the sixth with Qwen3-ASR. Keep the front's speech stage off the first card: its decode stream has high priority, and on `torch==2.14.0+xpu` a convolution on a high-priority stream of the first card segfaults, so the server stops with `Process speech died during startup (exit code -11)`.
+The services need six 24 GB cards. Qwen3.8-27B takes 55.6 GB in BF16, so it runs tensor parallel over four cards, as `examples/sglive/scripts/serve_models.sh` does on 24 GB GPUs. `CUDA_VISIBLE_DEVICES` does not select XPU cards, so `SGLIVE_DEVICE=xpu WORK_DIR=/path/to/work bash examples/sglive/scripts/serve_models.sh` places the services with each launcher's placement flags and runs the commands below. `LLM_BASE_GPU`, `FRONT_GPU` and `SHARED_GPU` move the layout to other cards. The MiniCPM-o front takes a fifth card for its thinker and shares the sixth with Qwen3-ASR. Keep the front's speech stage off the first card: its decode stream has high priority, and on `torch==2.14.0+xpu` a convolution on a high-priority stream of the first card segfaults, so the server stops with `Process speech died during startup (exit code -11)`.
 
 Qwen3-ASR takes 0.25 of its card, as in that script, with plain decoding. A Hub ID or a Hugging Face cache snapshot turns its DFlash draft on by default on XPU, so `--asr.engine.disable_speculative_decoding true` keeps the configuration measured here. The cookbook's 0.06 is a share of an H200, and on a 23.91 GiB Arc Pro B60 it refuses to start with `Raise --mem-fraction-static above 0.161`.
 
@@ -1103,7 +1103,7 @@ Decode graphs are opt-in on XPU, so the 27B command turns them on. In interleave
 
 The 27B command also selects the `intel_xpu` attention backend, which SGLang does not pick by default on XPU. With decode graphs on, in the same kind of A/B it cut decode from 48 ms to 37 ms per token, the executor step from 5.2 s to 4.1 s and its time to first token from 1.8 s to 1.5 s, with identical greedy output and 14 s of capture. It needs `--disable-radix-cache`: with the prefix cache on, this model's linear-attention state cache requires a KV page size of 1, which the backend cannot capture in a graph, and the server stops with `MambaComponent requires page_size=1 when mamba_extra_buffer is disabled, got 128`. Qwen3-ASR already defaults to `intel_xpu` attention, and the front's thinker and talker take it through their engine options, where it measured the same as Triton.
 
-`--served-model-name` and `--model-name` keep the Hub names the gateway asks for while the weights come from a local copy.
+`--enable-priority-scheduling` lets the router's requests go ahead of queued executor steps, as in that script. `--served-model-name` and `--model-name` keep the Hub names the gateway asks for while the weights come from a local copy.
 
 **Launch**
 
@@ -1112,7 +1112,7 @@ The 27B command also selects the `intel_xpu` attention backend, which SGLang doe
 python -m sglang.launch_server \
   --model-path /path/to/Qwen3.8-27B --served-model-name Qwen/Qwen3.8-27B \
   --tp 4 --mem-fraction-static 0.85 --cuda-graph-backend-decode full \
-  --attention-backend intel_xpu --disable-radix-cache \
+  --attention-backend intel_xpu --disable-radix-cache --enable-priority-scheduling \
   --host 127.0.0.1 --port 28903
 
 # MiniCPM-o front: thinker on card 4, the other stages on card 5

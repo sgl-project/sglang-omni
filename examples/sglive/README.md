@@ -21,6 +21,7 @@ Model services (one GPU box; ports are loopback only):
 
 ```bash
 WORK_DIR=/path/to/work bash scripts/serve_models.sh   # MiniCPM-o :28900, Qwen3-ASR :28902, Qwen3.8-27B :28903
+SGLIVE_DEVICE=xpu WORK_DIR=/path/to/work bash scripts/serve_models.sh   # the same services on six Intel XPUs
 ```
 
 Gateway and client, from this folder, on the machine whose screen should be operated:
