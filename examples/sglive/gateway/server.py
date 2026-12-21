@@ -316,6 +316,7 @@ class Gateway:
             self.tabs,
             self.on_executor_event,
             self.ask_confirm,
+            http=self.http,
         )
         self.executor.may_act.set()
 
@@ -641,6 +642,10 @@ gateway = Gateway()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    if gateway.http.is_closed:
+        gateway.http = httpx.AsyncClient(timeout=60)
+    else:
+        pass
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
@@ -724,10 +729,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await gateway.close_bar()
-        frames.cancel()
-        await asyncio.gather(frames, return_exceptions=True)
-        await playwright.stop()
+        try:
+            await gateway.stop("shutdown")
+            await gateway.close_bar()
+            frames.cancel()
+            await asyncio.gather(frames, return_exceptions=True)
+            await gateway.close_front()
+            await playwright.stop()
+        finally:
+            await gateway.http.aclose()
 
 
 app = FastAPI(lifespan=lifespan)
