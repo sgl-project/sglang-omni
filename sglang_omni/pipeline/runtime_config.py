@@ -190,7 +190,7 @@ def build_comm_config(
         pass
 
     return {
-        "slot_size_mb": 512,
+        "slot_size_mb": None,
         "credits": 2,
         "cuda_ipc_slot_size_kb": 64,
         "cuda_ipc_pool_size_mb": None,

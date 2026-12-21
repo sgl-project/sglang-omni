@@ -197,11 +197,19 @@ class ShmRelay(Relay):
         slot_size_mb: int = 64,
         credits: int = 2,
         device: str = "cpu",
+        enforce_limit: bool = False,
     ):
         self.engine_id = engine_id
         self.device = device
         self.sem = asyncio.Semaphore(credits)
         self.slot_size_bytes = slot_size_mb * 1024 * 1024
+        self.stream_limits = (self.slot_size_bytes, credits) if enforce_limit else None
+
+    async def acquire_slot(self, size_bytes: int) -> None:
+        if self.stream_limits and size_bytes > self.slot_size_bytes:
+            raise ValueError(f"{size_bytes} exceeds slot size {self.slot_size_bytes}")
+        else:
+            await self.sem.acquire()
 
     async def put_async(
         self,
@@ -210,13 +218,11 @@ class ShmRelay(Relay):
         dst_rank: int | None = None,
         receiver_id: str | None = None,
     ) -> ShmPutOperation:
-        await self.sem.acquire()
+        await self.acquire_slot(tensor.nbytes)
 
         try:
             shm = shm_create_from_tensor(tensor)
-            return self.put_operation(
-                shm, tensor.numel() * tensor.element_size(), request_id
-            )
+            return self.put_operation(shm, tensor.nbytes, request_id)
         except Exception:
             self.sem.release()
             raise
@@ -225,13 +231,12 @@ class ShmRelay(Relay):
         self, chunks: list[torch.Tensor], request_id: str | None = None
     ) -> ShmPutOperation:
         """Sends byte chunks as one block, copying each chunk into it once."""
-        await self.sem.acquire()
+        size_bytes = sum(chunk.nbytes for chunk in chunks)
+        await self.acquire_slot(size_bytes)
 
         try:
             shm = shm_create_from_chunks(chunks)
-            return self.put_operation(
-                shm, sum(chunk.numel() for chunk in chunks), request_id
-            )
+            return self.put_operation(shm, size_bytes, request_id)
         except Exception:
             self.sem.release()
             raise

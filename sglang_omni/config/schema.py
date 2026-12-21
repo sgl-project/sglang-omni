@@ -135,7 +135,7 @@ class CommConfig(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    slot_size_mb: int = 512
+    slot_size_mb: int | None = Field(default=None, gt=0)
     credits: int = 2
     cuda_ipc_slot_size_kb: int = 64
     cuda_ipc_pool_size_mb: int | None = None

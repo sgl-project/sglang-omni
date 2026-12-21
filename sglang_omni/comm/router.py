@@ -340,7 +340,9 @@ class CommRouter:
         engine_id = (
             cfg["worker_id"] if "worker_id" in cfg else f"{self.stage_name}_relay"
         )
-        slot_size_mb = cfg["slot_size_mb"] if "slot_size_mb" in cfg else 512
+        is_npu = current_platform.device_type == "npu"
+        configured_mb = cfg.get("slot_size_mb")
+        slot_size_mb = 512 if configured_mb is None else configured_mb
         credits = cfg["credits"] if "credits" in cfg else 2
         cuda_ipc_slot_size_kb = (
             cfg["cuda_ipc_slot_size_kb"] if "cuda_ipc_slot_size_kb" in cfg else 64
@@ -401,6 +403,7 @@ class CommRouter:
                 device="cpu",
                 slot_size_mb=slot_size_mb,
                 credits=credits,
+                enforce_limit=is_npu and configured_mb is not None,
             )
         else:
             pass
