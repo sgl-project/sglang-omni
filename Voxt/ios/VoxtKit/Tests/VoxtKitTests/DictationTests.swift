@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import VoxtBridge
@@ -881,14 +882,70 @@ final class FakeInput: TextInput {
         #expect(s.opened.urls.count == 1 && s.channel!.command() == nil)
     }
 
+    /// A press on a warm app heard within the quiet window goes straight to recording: waking never shows.
+    @Test func aWarmPressHeardInTimeNeverShowsWaking() {
+        let s = Setup(state: Self.alive(.ready, command: 4))
+        let t0 = Date()
+        s.model.clock = { t0 }
+        var seen: [KeyboardModel.Status] = []
+        let watch = s.model.$status.sink { seen.append($0) }
+        defer { watch.cancel() }
+        s.model.press()
+        s.model.clock = { t0.addingTimeInterval(KeyboardModel.warmQuiet / 2) }
+        s.model.refresh()
+        s.model.listened(s.channel!)
+        #expect(s.model.isRecording && s.model.status == .recording(0))
+        #expect(!seen.contains(.waking) && s.model.caption != .waking, "\(seen)")
+    }
+
+    /// A press on a warm app not heard within the quiet window shows waking, then the deadline gives it up as before.
+    @Test func aWarmPressNotHeardInTimeShowsWakingThenTheDeadline() throws {
+        let s = Setup(state: Self.alive(.ready, command: 4))
+        let t0 = Date()
+        s.model.clock = { t0 }
+        s.model.press()
+        let start = try #require(s.channel?.command())
+        #expect(s.model.status == .ready && s.model.caption != .waking)
+        s.model.clock = { t0.addingTimeInterval(KeyboardModel.warmQuiet + 0.01) }
+        s.model.refresh()
+        #expect(s.model.status == .waking && s.model.caption == .waking && !s.model.isRecording)
+        s.model.clock = { t0.addingTimeInterval(s.model.handshakeTimeout + 0.01) }
+        s.model.refresh()
+        #expect(s.model.status == .off && !s.model.isRecording)
+        #expect(s.channel?.command()?.action == .cancel && s.channel?.command()?.request == start.request)
+    }
+
+    /// No notification comes at the end of the quiet window: the keyboard looks again by itself and shows waking.
+    @Test func aWarmPressShowsWakingAfterTheWindowWithoutANotification() async throws {
+        let s = Setup(state: Self.alive(.ready, command: 4))
+        s.model.poll = .seconds(3600)
+        s.model.appear()
+        defer { s.model.disappear() }
+        s.model.press()
+        try await require(within: 5) { s.model.status == .waking }
+    }
+
+    /// A press on an idle or late app shows waking at once.
+    @Test func aColdPressShowsWakingAtOnce() {
+        var late = Self.alive(.ready, command: 4)
+        late.aliveUntil = Date().addingTimeInterval(-2)
+        for state in [Self.alive(.idle, command: 4), late] {
+            let s = Setup(state: state)
+            s.model.press()
+            #expect(s.model.status == .waking && s.model.caption == .waking, "\(state.phase)")
+        }
+    }
+
     @Test func pressChooseLetGoThenTapToFinish() throws {
         let s = Setup(state: Self.alive(.ready, command: 4))
+        let t0 = Date()
+        s.model.clock = { t0 }
         #expect(s.model.status == .ready)
         s.model.press()
-        #expect(s.model.stage == nil && s.model.status == .waking && s.model.startedAt != nil)
+        #expect(s.model.stage == nil && s.model.status == .ready && s.model.startedAt != nil)  // a warm press: no waking yet
         #expect(s.channel!.command()?.unnamed == DictationCommand(id: 5, action: .start))
         s.model.refresh() // the app has not started yet: not shown as recording
-        #expect(s.model.status == .waking)
+        #expect(s.model.status == .ready && !s.model.isRecording)
         s.model.listened(s.channel!)
         #expect(s.model.stage == .choosing && s.model.status == .recording(0))
         s.handled(.recording, level: 0.4)

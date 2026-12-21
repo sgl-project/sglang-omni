@@ -131,9 +131,10 @@ import Testing
         k.recorder.holds = true
         k.keyboard.press()
         let start = try #require(k.channel.command())
-        #expect(start.deadline != nil && k.keyboard.status == .waking && !k.keyboard.isRecording)
+        #expect(start.deadline != nil && k.keyboard.status == .ready && !k.keyboard.isRecording)  // warm: no waking yet
         k.host.handleCommand()
         try await require { k.recorder.isHolding }
+        k.keyboard.clock = { t0.addingTimeInterval(KeyboardModel.warmQuiet + 0.01) }
         k.keyboard.refresh()
         #expect(k.channel.state()?.phase == .recording && k.keyboard.status == .waking && !k.keyboard.isRecording,
                 "\(String(describing: k.channel.state())) \(k.keyboard.status)")

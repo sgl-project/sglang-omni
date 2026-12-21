@@ -238,14 +238,17 @@ public final class KeyboardModel: ObservableObject {
     private var cancelledBefore = 0
     /// A press the app did not take: Open Voxt shows, and its tap opens Voxt, until the app holds the microphone again.
     private var unanswered = false
-    /// The press waiting for an idle or late app to record: past deadline it is given up; lifted, the finger is up.
-    private var waking: (deadline: Date, lifted: Bool)?
+    /// The press waiting for an idle or late app to record: past deadline it is given up; lifted, the finger is up;
+    /// before quietUntil the press on a warm app shows ready, not waking.
+    private var waking: (deadline: Date, lifted: Bool, quietUntil: Date)?
     /// The last request whose recording was logged as confirmed.
     private var confirmed: String?
     /// How long after the app's last heartbeat a press still tries the app before opening Voxt (the app may be busy,
     /// such as loading a model, rather than gone), and how long that press waits for the app to take it.
     var staleGrace: TimeInterval = 30
     var handshakeTimeout: TimeInterval = 6
+    /// How long a press on a ready app shows no waking: its listening comes in tens of ms, so waking would only flash.
+    static let warmQuiet: TimeInterval = 0.3
     /// Avoids re-reading language.json on 100 ms recording level ticks.
     private static let languageRefreshInterval: TimeInterval = 5
     private var lastPhase: DictationState.Phase?
@@ -446,8 +449,15 @@ public final class KeyboardModel: ObservableObject {
             liveTranscript = ""
             levels = []
             startedAt = Date()
-            waking = (deadline, false)
-            show(.waking)
+            let warm = state.isAlive(at: now) && (state.phase == .ready || state.phase == .done)
+            waking = (deadline, false, warm ? now.addingTimeInterval(Self.warmQuiet) : now)
+            show(warm ? .ready : .waking)
+            if warm {  // no notification may come at the window's end: look again then
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(Self.warmQuiet))
+                    self?.follow()
+                }
+            }
         }
     }
 
@@ -884,7 +894,7 @@ public final class KeyboardModel: ObservableObject {
                 eventStream?.append("wake_end", id: started, ["request": working ?? NSNull(), "reason": "declined", "phase": state.phase.rawValue])
                 waking = nil
             } else {
-                show(.waking)
+                show(now < wait.quietUntil ? .ready : .waking)
                 return
             }
         }

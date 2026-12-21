@@ -184,7 +184,7 @@ import Testing
         let s = ready()
         #expect(s.model.caption == .speak)
         s.model.press()
-        #expect(s.model.caption == .waking)
+        #expect(s.model.caption == .speak)  // a warm press shows no waking at first
         s.model.listened(s.channel!)
         s.model.choice = .translate
         #expect(s.model.caption == .choosing(.translate))
