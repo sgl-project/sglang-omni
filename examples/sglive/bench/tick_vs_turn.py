@@ -1,0 +1,278 @@
+"""A sign-in code that shows for a moment: the tick policy against the turn-based screenshot executor.
+
+testpage/code.html slides in a text message with a 6-digit code at 3 s and takes it away after --show seconds. Each
+seed plays the page twice at the same moment, in two browsers: once with the tick policy of gateway.tick, once with the
+executor's turn-based line style (screenshot, reply, act, look again) on any vision model. Both get the same request
+and the same time budget; the page's own check scores them. --video keeps each run's recording and puts the first
+seed the tick policy solved and the turn-based executor did not side by side in OUT/side_by_side.mp4 (needs ffmpeg).
+
+    python bench/tick_vs_turn.py --tick-url http://127.0.0.1:30000/v1 --turn-url http://127.0.0.1:30001/v1 \
+        --turn-model Qwen/Qwen3-VL-32B-Instruct --out results/tick_vs_turn --video
+"""
+
+import argparse
+import asyncio
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from gateway import executor  # noqa: E402
+from gateway.tick import (  # noqa: E402
+    PHONE_USER_AGENT,
+    PHONE_VIEWPORT,
+    TickPolicy,
+    phone_context,
+    summary,
+)
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+from playwright.async_api import async_playwright  # noqa: E402
+
+PAGE = Path(__file__).resolve().parent.parent / "testpage" / "code.html"
+TASK = "Enter the sign-in code from the text message and press Verify."
+LABELS = ("tick policy, a decision every 0.2 s", "turn-based screenshot executor")
+
+
+def turn_context() -> dict:
+    """The same phone page at one device pixel per CSS pixel: the smallest screenshot, the fastest turn."""
+    width, height = PHONE_VIEWPORT
+    return {
+        "viewport": {"width": width, "height": height},
+        "device_scale_factor": 1,
+        "is_mobile": True,
+        "has_touch": True,
+        "user_agent": PHONE_USER_AGENT,
+    }
+
+
+async def open_page(browser, context_args: dict, url: str, video: Path | None):
+    """A fresh context on url; also the seconds from its creation (its recording's start) to the page's load."""
+    created = time.monotonic()
+    context = await browser.new_context(**context_args, **recording(video))
+    page = await context.new_page()
+    await page.goto(url, wait_until="load")
+    return context, page, time.monotonic() - created
+
+
+async def finish(context, page, started: float, args, video: Path | None) -> dict:
+    """Scores the page as the executor left it; a recording runs on to the end of the budget."""
+    record = {
+        "solved": await page.evaluate("window.getTaskResult()"),
+        "seconds": time.monotonic() - started,
+    }
+    if video:
+        await asyncio.sleep(max(0.0, started + args.budget - time.monotonic()))
+    await context.close()
+    record["video"] = str(await page.video.path()) if video else None
+    return record
+
+
+async def play_tick(browser, url: str, args, video: Path | None) -> dict:
+    context, page, load_s = await open_page(browser, phone_context(), url, video)
+    started = time.monotonic()
+    episode = await TickPolicy(args.tick_url, args.tick_model).run(
+        page, TASK, limit_s=args.budget
+    )
+    return {
+        **await finish(context, page, started, args, video),
+        "load_s": load_s,
+        "log": episode["log"],
+        "requests": episode["requests"],
+        "ticks": episode["ticks"],
+        "skipped": episode["skipped"],
+    }
+
+
+async def play_turn(browser, url: str, args, video: Path | None) -> dict:
+    context, page, load_s = await open_page(browser, turn_context(), url, video)
+    events: list[dict] = []
+    started = time.monotonic()
+
+    async def emit(event: dict) -> None:
+        if event["type"] != "frame":
+            events.append({**event, "at": time.monotonic() - started})
+
+    async def confirm(action: dict) -> bool:
+        return True
+
+    agent = executor.Executor(
+        args.turn_url, args.turn_model, executor.Tabs([page]), emit, confirm
+    )
+    agent.image_size = PHONE_VIEWPORT
+    agent.may_act.set()
+    try:
+        await asyncio.wait_for(agent.run(TASK), args.budget)
+    except asyncio.TimeoutError:
+        events.append({"type": "budget", "at": args.budget})
+    except ValueError as exc:
+        # note (luojiaxuan): a reply the executor cannot parse ends the run as a miss.
+        events.append(
+            {"type": "error", "message": str(exc), "at": time.monotonic() - started}
+        )
+    return {
+        **await finish(context, page, started, args, video),
+        "load_s": load_s,
+        "events": [
+            {key: value for key, value in event.items() if key != "summary"}
+            for event in events
+        ],
+    }
+
+
+def recording(video: Path | None) -> dict:
+    if video is None:
+        return {}
+    width, height = PHONE_VIEWPORT
+    return {
+        "record_video_dir": str(video),
+        "record_video_size": {"width": width, "height": height},
+    }
+
+
+def side_by_side(tick: dict, turn: dict, out: Path) -> None:
+    """Both recordings from their page's load, side by side under a header that names them."""
+    width, height = PHONE_VIEWPORT
+    header = out.with_name("header.png")
+    image = Image.new("RGB", (2 * width, 40), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=17)
+    for i, label in enumerate(LABELS):
+        draw.text(
+            (i * width + width / 2, 20), label, fill="black", font=font, anchor="mm"
+        )
+    image.save(header)
+    subprocess.run(
+        [
+            shutil.which("ffmpeg") or "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{tick['load_s']:.2f}",
+            "-i",
+            tick["video"],
+            "-ss",
+            f"{turn['load_s']:.2f}",
+            "-i",
+            turn["video"],
+            "-loop",
+            "1",
+            "-i",
+            str(header),
+            "-filter_complex",
+            "[0:v][1:v]hstack=inputs=2:shortest=1[v];[2:v][v]vstack=inputs=2:shortest=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            "25",
+            str(out),
+        ],
+        check=True,
+    )
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--tick-url", required=True)
+    parser.add_argument("--tick-model", default="gui-duplex-agent-tick")
+    parser.add_argument("--turn-url", required=True)
+    parser.add_argument("--turn-model", required=True)
+    parser.add_argument("--seeds", type=int, default=10)
+    parser.add_argument(
+        "--show",
+        type=float,
+        nargs="+",
+        default=[1.2, 6.0],
+        help="seconds the message stays on screen; one round of seeds each",
+    )
+    parser.add_argument(
+        "--budget",
+        type=float,
+        default=20.0,
+        help="seconds each executor gets per run",
+    )
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--video", action="store_true")
+    args = parser.parse_args()
+    if executor.STYLE != "line":
+        parser.error("the turn-based side runs the line style: unset EXECUTOR_STYLE")
+    args.out.mkdir(parents=True, exist_ok=True)
+    rows, done = [], set()
+    results = args.out / "runs.jsonl"
+    if results.exists():
+        rows = [json.loads(line) for line in results.read_text().splitlines()]
+        done = {(row["show"], row["seed"]) for row in rows}
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        for show in args.show:
+            for seed in range(args.seeds):
+                if (show, seed) in done:
+                    continue
+                url = f"{PAGE.as_uri()}?seed={seed}&at=3000&for={round(show * 1000)}"
+                video = args.out / "video" / f"show{show:g}_seed{seed}"
+                tick, turn = await asyncio.gather(
+                    play_tick(
+                        browser, url, args, video / "tick" if args.video else None
+                    ),
+                    play_turn(
+                        browser, url, args, video / "turn" if args.video else None
+                    ),
+                )
+                row = {"show": show, "seed": seed, "tick": tick, "turn": turn}
+                rows.append(row)
+                with results.open("a") as file:
+                    file.write(json.dumps(row, ensure_ascii=False) + "\n")
+                print(
+                    f"show {show:g} s  seed {seed}  tick {'solved' if tick['solved'] else 'missed'}  "
+                    f"turn {'solved' if turn['solved'] else 'missed'}",
+                    flush=True,
+                )
+        await browser.close()
+    report = {}
+    for show in args.show:
+        group = [row for row in rows if row["show"] == show]
+        requests = [rec for row in group for rec in row["tick"]["requests"]]
+        report[f"{show:g}"] = {
+            "seeds": len(group),
+            "tick_solved": sum(row["tick"]["solved"] for row in group),
+            "turn_solved": sum(row["turn"]["solved"] for row in group),
+            "tick": summary(
+                requests,
+                sum(row["tick"]["ticks"] for row in group),
+                sum(row["tick"]["skipped"] for row in group),
+            ),
+        }
+    (args.out / "summary.json").write_text(json.dumps(report, indent=1))
+    print(
+        json.dumps(
+            {
+                show: {k: v for k, v in r.items() if k != "tick"}
+                for show, r in report.items()
+            }
+        )
+    )
+    if args.video:
+        pick = next(
+            (
+                row
+                for row in rows
+                if row["tick"]["solved"] and not row["turn"]["solved"]
+            ),
+            None,
+        )
+        if pick:
+            side_by_side(
+                pick["tick"]["video"],
+                pick["turn"]["video"],
+                args.out / "side_by_side.mp4",
+            )
+            print(f"side by side: show {pick['show']:g} s, seed {pick['seed']}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
