@@ -60,6 +60,7 @@ const listeners = new Map();
 const sent = [];
 let activeWs = null;
 const contexts = [];
+let firstBuffer;
 
 class FakeWebSocket {
   constructor() {
@@ -89,6 +90,7 @@ class FakeAudioContext {
   }
   createBuffer(channels, length, sampleRate) {
     const data = new Float32Array(length);
+    firstBuffer ??= data;
     return {
       duration: length / sampleRate,
       getChannelData: () => data,
@@ -133,7 +135,9 @@ vm.runInNewContext(match[1], sandbox, { filename: "client/index.html" });
 
 const makePcmBase64 = (durationSec, sampleRate = 24000) => {
   const samples = Math.round(durationSec * sampleRate);
-  return Buffer.alloc(samples * 2).toString("base64");
+  const data = Buffer.alloc(samples * 2);
+  [-32768, -1, 0, 1, 32767].forEach((value, i) => data.writeInt16LE(value, 2 * i));
+  return data.toString("base64");
 };
 
 const sendAudio = (durationSec) => {
@@ -210,6 +214,7 @@ sendAudio(0.2);
 console.log(JSON.stringify({
   sent,
   sentAfterNonEsc,
+  samples: Array.from(firstBuffer.slice(0, 5)),
   ctx1ClosedAfterNonEsc,
   contexts: contexts.map((c) => ({
     sampleRate: c.sampleRate,
@@ -237,6 +242,9 @@ class ClientPlaybackClockTest(unittest.TestCase):
         result = self.run_client_harness()
         contexts = result["contexts"]
 
+        self.assertEqual(
+            result["samples"], [-1, -1 / 32768, 0, 1 / 32768, 32767 / 32768]
+        )
         self.assertEqual(len(contexts), 4)
         self.assertEqual(
             result["sent"],
