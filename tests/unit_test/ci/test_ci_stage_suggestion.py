@@ -468,7 +468,6 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
         (["run-lint-only"], [DOCS_ONLY_PATH]),
         (["run-mac-ci"], [VOXT_DOCS_PATH]),
         (["run-mac-ci"], [MLX_DOCS_PATH]),
-        (["run-mac-ci"], [".github/workflows/voxtnew-ci.yaml"]),
         (["run-mac-metal-ci"], [MLX_DOCS_PATH]),
     ],
 )
@@ -1001,3 +1000,77 @@ def test_docs_only_change_does_not_create_a_comment_for_the_preview_hint(
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert recording_github.writes == []
+
+
+def test_workflow_change_adds_actions_policy_hint_to_the_notice(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=[".github/workflows/lint.yaml"],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "repository Actions Policies" in body
+    assert "`pull_request_target` workflows execute the default branch copy" in body
+
+
+@pytest.mark.parametrize(
+    ("labels", "changed_paths"),
+    [
+        (["run-mac-ci"], [".github/workflows/voxtnew-ci.yaml"]),
+        (["run-lint-only"], [".github/workflows/lint.yaml"]),
+    ],
+)
+def test_workflow_change_with_non_approval_label_posts_policy_hint_without_ci_approval(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    labels: list[str],
+    changed_paths: list[str],
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=labels,
+        changed_paths=changed_paths,
+        head_repository_full_name=FORK_REPOSITORY,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    assert (
+        suggester.build_comment_body(
+            changed_paths, frozenset(labels), PULL_REQUEST_NUMBER, False
+        )
+        is None
+    )
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "All set." in body
+    assert "repository Actions Policies" in body
+    assert "/approve-ci" not in body
+    assert "approved-to-run-ci" not in body
+
+
+def test_non_workflow_change_gets_no_actions_policy_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=[MINICPM_PATH],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "repository Actions Policies" not in recording_github.writes[0][2]

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 import torch
 from torch import nn
@@ -82,8 +84,8 @@ def test_relative_attention_matches_explicit_key_offsets(length: int) -> None:
 @torch.inference_mode()
 def test_narrow_waveform_convolution_respects_sentence_edges(channels: int) -> None:
     torch.manual_seed(14)
-    frames = 137
-    lengths = torch.tensor([1, 75, frames], device="cuda")
+    frames = 517
+    lengths = torch.tensor([1, 256, frames], dtype=torch.int32, device="cuda")
     mask = (torch.arange(frames, device="cuda") < lengths[:, None]).unsqueeze(-1).half()
     hidden = torch.randn(3, frames, channels, device="cuda", dtype=torch.float16) * mask
     for width in (3, 7, 11):
@@ -95,12 +97,27 @@ def test_narrow_waveform_convolution_respects_sentence_edges(channels: int) -> N
             hidden, mask, torch.nn.functional.leaky_relu(hidden, 0.1)
         )
         assert not torch.count_nonzero(actual * (1 - mask))
+        by_length = block.forward_channels_last(
+            hidden,
+            None,
+            torch.nn.functional.leaky_relu(hidden, 0.1),
+            valid_lengths=lengths,
+        )
+        assert torch.equal(by_length, actual)
         running = hidden.clone()
         combined = block.forward_channels_last(
             hidden, mask, torch.nn.functional.leaky_relu(hidden, 0.1), running
         )
         assert combined is running
         assert torch.equal(combined, hidden + actual)
+        by_length = block.forward_channels_last(
+            hidden,
+            None,
+            torch.nn.functional.leaky_relu(hidden, 0.1),
+            hidden.clone(),
+            valid_lengths=lengths,
+        )
+        assert torch.equal(by_length, combined)
         torch.testing.assert_close(
             actual, expected.transpose(1, 2), rtol=0.005, atol=0.004
         )
@@ -234,11 +251,22 @@ def test_waveform_replay_keeps_earlier_clips_and_ignores_stale_padding(
     pair = inputs[0][0].repeat(2, 1, 1)
     bias = inputs[0][1]
     expected_pair = generator(pair, bias, lengths)
-    generator.capture_waveforms((64,))
+    shorter = pair[:, :, :48]
+    other_bias = torch.cat([bias, -bias]) if bias is not None else None
+    expected_shorter = generator(shorter, other_bias)
+    generator.capture_waveforms((48, 64), max_batch_size=2 if conditioned else 1)
+    for graphs in generator.waveform_graphs.values():
+        assert [graph.latent.shape[-1] for graph in graphs] == [48, 64]
     outputs = [generator(*args) for args in inputs]
     for actual, single in zip(outputs, expected, strict=True):
         torch.testing.assert_close(actual, single, rtol=0.005, atol=0.002)
-    actual_pair = generator(pair, bias, lengths)
+    with patch.object(
+        generator, "forward_channels_last", wraps=generator.forward_channels_last
+    ) as eager:
+        actual_pair = generator(pair, bias, lengths)
+        actual_shorter = generator(shorter, other_bias)
+        assert eager.call_count == (0 if conditioned else 2)
+    torch.testing.assert_close(actual_shorter, expected_shorter, rtol=0.005, atol=0.002)
     torch.testing.assert_close(actual_pair, expected_pair, rtol=0.005, atol=0.002)
     assert actual_pair[0, :, 33 * 8 :].count_nonzero() == 0
 
@@ -516,7 +544,7 @@ def test_sentence_batch_matches_independent_decodes(
         torch.testing.assert_close(waveform, single, rtol=1e-4, atol=1e-5)
 
 
-def test_folding_the_batch_norms_keeps_the_speaker_embedding() -> None:
+def small_speaker_encoder() -> ERes2NetV2:
     config = ERes2NetV2Config(
         base_width=26,
         scale=2,
@@ -527,10 +555,53 @@ def test_folding_the_batch_norms_keeps_the_speaker_embedding() -> None:
     )
     model = ERes2NetV2(config).eval()
     randomize_parameters(model)
-    filter_bank_features = torch.randn(1, FILTER_BANK_FRAMES, config.mel_bins)
+    return model
+
+
+def test_folding_the_batch_norms_keeps_the_speaker_embedding() -> None:
+    model = small_speaker_encoder()
+    filter_bank_features = torch.randn(1, FILTER_BANK_FRAMES, model.config.mel_bins)
     with torch.no_grad():
         expected = model(filter_bank_features)
         model.fold_batch_norms()
         embedding = model(filter_bank_features)
     assert not any(isinstance(module, nn.BatchNorm2d) for module in model.modules())
     torch.testing.assert_close(embedding, expected, rtol=1e-4, atol=1e-4)
+
+
+@torch.inference_mode()
+def test_speaker_padding_does_not_leak_through_time_convolutions() -> None:
+    model = small_speaker_encoder()
+    model.fold_batch_norms()
+    features = torch.randn(1, FILTER_BANK_FRAMES, model.config.mel_bins)
+    for frames in range(FILTER_BANK_FRAMES - 8, FILTER_BANK_FRAMES + 1):
+        mask = torch.arange(FILTER_BANK_FRAMES) < frames
+        padded = model.frame_features(features * mask[:, None], mask)
+        expected = model.frame_features(features[:, :frames])
+        torch.testing.assert_close(padded[..., : expected.shape[-1]], expected)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.version.hip is not None
+    or torch.cuda.get_device_capability()[0] < 8,
+    reason="NVIDIA speaker graphs",
+)
+@torch.inference_mode()
+def test_speaker_graph_replays_alternating_reference_lengths() -> None:
+    model = small_speaker_encoder()
+    model.fold_batch_norms()
+    model.cuda().half()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        audio = [
+            torch.randn(1, samples, device="cuda")
+            for samples in (160000, 48000, 82480, 82240, 49920, 159999, 48000)
+        ]
+        expected = [model.embed(waveform) for waveform in audio]
+        model.capture_graphs(stream, torch.cuda.graph_pool_handle())
+        with patch.object(model, "forward", side_effect=AssertionError("eager")):
+            outputs = [model.embed(waveform) for waveform in audio]
+        for output, reference in zip(outputs, expected, strict=True):
+            torch.testing.assert_close(output, reference, rtol=2e-3, atol=2e-4)

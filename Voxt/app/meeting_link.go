@@ -34,10 +34,11 @@ type meetingState struct {
 	speakerSetupGeneration  int
 	meetMgr                 *meeting.Manager
 	meetSnap                meeting.Snapshot
-	meetSummarizing         func(id string) (time.Time, bool) // meetMgr.Summarizing; tests set their own
-	meetingUI               *meetingSettingsUI                // settings_meeting.go
-	meetingDetectState                                        // meeting_detect.go
-	meetingANEState                                           // meeting_ane.go: power-saving meeting mode
+	meetSummarizing         func(id string) (time.Time, bool)          // meetMgr.Summarizing; tests set their own
+	meetFinishing           func(id string) (time.Time, float64, bool) // meetMgr.Finishing; tests set their own
+	meetingUI               *meetingSettingsUI                         // settings_meeting.go
+	meetingDetectState                                                 // meeting_detect.go
+	meetingANEState                                                    // meeting_ane.go: power-saving meeting mode
 	// savedNotice is the meeting "Meeting saved" was last shown for: a
 	// meeting kept from its question says it once, after its final pass.
 	savedNotice string
@@ -104,6 +105,7 @@ func (a *app) openMeetings() {
 		},
 	})
 	a.meetSummarizing = a.meetMgr.Summarizing
+	a.meetFinishing = a.meetMgr.Finishing
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {
 		a.post(func() {
 			// Audio and caption callbacks may post in a different order than they committed.
@@ -399,10 +401,7 @@ func (a *app) meetingCorrect(id string) {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
-		err := a.meetMgr.CorrectTranscript(ctx, id)
-		if err == nil {
-			err = a.meetMgr.GenerateMeetingSummary(ctx, id)
-		}
+		err := a.meetMgr.CorrectAndSummarize(ctx, id)
 		a.post(func() {
 			if err != nil {
 				a.toast(i18n.T("Could not correct the transcript: %v", err))

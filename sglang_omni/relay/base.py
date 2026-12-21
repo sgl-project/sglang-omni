@@ -5,14 +5,13 @@ import asyncio
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import Dict, Optional, Type
 
 import torch
 
 logger = logging.getLogger(__name__)
 
 # Registry mapping relay type names to Relay classes
-RELAY_REGISTRY: Dict[str, Type[Relay]] = {}
+RELAY_REGISTRY: dict[str, type[Relay]] = {}
 
 
 def register_relay(name: str):
@@ -164,8 +163,8 @@ class CreditAllocator:
     def __init__(
         self,
         credits: int,
-        slot_size: Optional[int] = None,
-        base_ptr: Optional[int] = None,
+        slot_size: int | None = None,
+        base_ptr: int | None = None,
     ):
         self.credits = credits
         self.slot_size = slot_size

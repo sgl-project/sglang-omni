@@ -240,20 +240,13 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 						}
 					})
 				})
-				// The microphone: speak the next instruction, or, while it
-				// listens, finish and send what was said.
-				speakTip := i18n.T("Speak")
-				if state.SpeakKeys != "" {
-					speakTip += " (" + state.SpeakKeys + ")"
-				}
-				if state.Recording {
-					if cardIconButton(context.Key("box-mic"), i18n.T("Stop and send"), i18n.T("Stop and send"), icons.Stop, true) {
+				if cardMicrophone(context, &state.cardVoiceState, "", i18n.T("Stop and send")) {
+					if state.Recording {
 						actions.textChanged(local.text)
 						actions.send()
+					} else {
+						actions.speak()
 					}
-					cardWave(context, state.Levels[:], state.Wave, state.Recording, state.Heard, state.Motion, state.Phase)
-				} else if cardIconButton(context.Key("box-mic"), i18n.T("Speak"), speakTip, icons.VoxtTranscribe, state.CanSpeak) {
-					actions.speak()
 				}
 				ui.Box(context).Grow(1).MinWidth(0)
 				tip := i18n.T("Send")
@@ -269,6 +262,26 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 		})
 	})
 	actions.textChanged(local.text)
+}
+
+// The task card labels the microphone. The Rewrite box keeps its compact icon.
+func cardMicrophone(c *ui.Context, voice *cardVoiceState, start, stop string) bool {
+	if voice.Recording {
+		clicked := cardIconButton(c.Key("box-mic"), stop, stop, icons.Stop, true)
+		cardWave(c, voice.Levels[:], voice.Wave, true, voice.Heard, voice.Motion, voice.Phase)
+		return clicked
+	}
+	tip := start
+	if tip == "" {
+		tip = i18n.T("Speak")
+	}
+	if voice.SpeakKeys != "" {
+		tip += " (" + voice.SpeakKeys + ")"
+	}
+	if start != "" {
+		return cardCapsuleWithIcon(c.Key("box-mic"), start, tip, voice.CanSpeak, &icons.VoxtTranscribe)
+	}
+	return cardIconButton(c.Key("box-mic"), i18n.T("Speak"), tip, icons.VoxtTranscribe, voice.CanSpeak)
 }
 
 func boxClipboardEditor(state rewriteBoxViewState, local *rewriteBoxLocalUI) (index, start, end int) {

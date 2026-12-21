@@ -112,6 +112,8 @@ The speech tokenizer's 968 MB of weights are loaded only to encode a reference t
 
 Measured on an Apple M5 (24 GB, macOS 26.3.1), warm, over 8 utterances (76 s of audio): 0.2 s load, real-time factor 0.33, about 2.4 GB peak MLX memory (3.2 GB with a reference). With the same speech tokens, the legacy Python MLX implementation from [#1964](https://github.com/sgl-project/sglang-omni/pull/1964) takes RTF 0.36 on the same MLX build. Transcribed back with Qwen3-ASR-1.7B-8bit, 16 English corpus sentences give 0.62% WER and 16 Chinese ones 0.97% CER. Against the official ONNX front end, the native one gives identical reference speech tokens on 20 of 20 corpus clips (speaker embedding cosine 0.99999, prompt mel within 7e-4), and with the same seed identical cloned speech tokens; cloned output transcribes at 1.03% WER (English) and 5.83% CER (Chinese, mostly digits and Latin names), the same with either front end. Mac CI checks seven seeded requests' speech tokens (English, Chinese, Chinese with instructions, a `max_new_tokens` cap, the default length limit, an English clone and a cross-lingual clone) against `sglang_omni_mlx/native/ci/model_golden/fun-cosyvoice3-0.5b-2512.json`, and on every chip the mel of two of them vocoded from the recorded tokens, within a tolerance.
 
+Both `cosyvoice3_server` and `cosyvoice3_synthesize` also accept `--draft-model-path DIR [--draft-bits 4|6|8] [--draft-policy adaptive|fixed]` to run the Apache-2.0 DSpark draft [`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) (`695fbc9d88a99389cbe70a26b81c5fc404dcc83a`), verifying 7 proposed speech tokens per step against the target's exact distribution (including stop suppression, repetition penalty, top-k/top-p and the 10-token repetition-aware redraw). Measured on an Apple M4 (16 GB) with interleaved A/B/B/A runs on fresh processes under default sampling, `--draft-bits 4 --draft-policy fixed` lowers warm 6-utterance English+Chinese `cosyvoice3_server` end-to-end RTF from 0.272 to 0.245 (1.11x, startup 0.98 s to 1.13 s) and raises `cosyvoice3_synthesize` LLM throughput from 258 to 428 tokens/s (1.66x, 3.04 tokens/round, end-to-end RTF 0.286 to 0.244, 1.95 GB to 2.09 GB peak MLX memory).
+
 For Intel GPUs, follow the [Fun-CosyVoice3 XPU recipe](../other_platforms/installation_xpu.md#fun-cosyvoice3-text-to-speech-single-xpu). On Intel XPU the stage also serves its DSpark draft by default; see [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
 
 ## Intel CPU
@@ -427,12 +429,11 @@ sgl-omni serve \
   --port 8000
 ```
 
-Gain over the same server without a draft, on one H200 with SGLang 0.5.23 and the default sampling, streamed, 400 SeedTTS utterances per language, two passes per load, A B B A on fresh servers. Each draft ran on its own GPU of one node against its own server without a draft, with [`examples/configs/fun_cosyvoice3_dspark.yaml`](../../examples/configs/fun_cosyvoice3_dspark.yaml) or the same file naming SpeechSpec's path, and `tts-seedtts-zh` for Chinese. The sweep runs on the one GPU in `CUDA_VISIBLE_DEVICES` and ends every process left on it after each leg, so pick a GPU nothing else uses:
+Gain over the same server without a draft, on one H200 with SGLang 0.5.23 and the default sampling, streamed, 400 SeedTTS utterances per language, two passes per load, A B B A on fresh servers. Each draft ran on its own GPU of one node against its own server without a draft, with [`examples/configs/fun_cosyvoice3_dspark.yaml`](../../examples/configs/fun_cosyvoice3_dspark.yaml) or the same file naming SpeechSpec's path, and `tts/seedtts-zh` for Chinese. The sweep runs on the one GPU in `CUDA_VISIBLE_DEVICES` and ends every process left on it after each leg, so pick a GPU nothing else uses:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.speculative_sweep \
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks ab tts/seedtts-en \
   --draft-config examples/configs/fun_cosyvoice3_dspark.yaml \
-  --workload tts-seedtts-en \
   --output-dir results/fun_cosyvoice3_dspark_en \
   --repeats 2 --max-samples 400 -- --stream
 ```

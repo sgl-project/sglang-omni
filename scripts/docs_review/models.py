@@ -53,7 +53,8 @@ class ModelSettings(BaseModel):
     max_output_tokens: int = Field(gt=0)
     api_key_environment_variable: str
     reasoning_effort: ReasoningEffort | None = None
-    max_tool_rounds: int = Field(default=20, ge=1)
+    max_tool_rounds: int = Field(default=30, ge=1)
+    max_tool_result_bytes: int = Field(default=300_000, ge=512)
     request_timeout_seconds: int = Field(default=120, gt=0)
 
     @model_validator(mode="after")

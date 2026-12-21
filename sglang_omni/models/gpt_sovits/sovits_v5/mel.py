@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 
 import torch
-from librosa.filters import mel as librosa_mel_filterbank
+from torchaudio.functional import melscale_fbanks
 
 from sglang_omni.models.gpt_sovits.sovits.spectrogram import spectrogram
 
@@ -24,14 +24,16 @@ MAX_CACHED_FILTERBANKS = 4
 @functools.lru_cache(maxsize=MAX_CACHED_FILTERBANKS)
 def mel_filterbank(device: torch.device) -> torch.Tensor:
     """Slaney mel filters [100, 641] over 0-16 kHz in float32."""
-    filters = librosa_mel_filterbank(
-        sr=MEL_SAMPLE_RATE,
-        n_fft=MEL_FILTER_LENGTH,
+    filters = melscale_fbanks(
+        n_freqs=MEL_FILTER_LENGTH // 2 + 1,
+        f_min=0.0,
+        f_max=MEL_SAMPLE_RATE / 2,
         n_mels=MEL_CHANNELS,
-        fmin=0,
-        fmax=None,
+        sample_rate=MEL_SAMPLE_RATE,
+        norm="slaney",
+        mel_scale="slaney",
     )
-    return torch.from_numpy(filters).to(device)
+    return filters.T.contiguous().to(device)
 
 
 def log_mel_spectrogram(waveform: torch.Tensor) -> torch.Tensor:
