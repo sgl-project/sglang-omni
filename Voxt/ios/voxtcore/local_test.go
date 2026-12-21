@@ -182,9 +182,9 @@ func TestLocalCleanedPartKeepsTerms(t *testing.T) {
 }
 
 // Chinese speech gets an HTTP verb in capitals only where it is said as
-// one (a request word after it, 改成 or 换成 before it, or 不是 contrasting
-// such a verb); the same words as everyday loan words keep their case, in a
-// part kept as recognised and in a cleaned one.
+// one (a request word after it, or 改成 or 换成 before it), and then the
+// other bare verbs of its sentence too; the same words as everyday loan
+// words keep their case, in a part kept as recognised and in a cleaned one.
 func TestLocalHTTPVerbsOnlyInRequestContext(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{"我没get你的意思", "我没get你的意思"},
@@ -202,7 +202,11 @@ func TestLocalHTTPVerbsOnlyInRequestContext(t *testing.T) {
 		{"先别发，改成post，不是put，可以吗？", "先别发，改成POST，不是PUT，可以吗？"},
 		{"改成 patch，不是 post", "改成 PATCH，不是 POST"},
 		{"接口用post方法，再用 delete 接口", "接口用POST方法，再用 DELETE 接口"},
-		{"不是put，是post请求", "不是put，是POST请求"},
+		{"不是put，是post请求", "不是PUT，是POST请求"},
+		{"不是put，改成post", "不是PUT，改成POST"},
+		{"get和post请求都要支持", "GET和POST请求都要支持"},
+		{"把这行delete掉，改成post请求", "把这行delete掉，改成POST请求"},
+		{"我get方法了", "我GET方法了"}, // 方法 after the verb is a request word
 		{"改成post。不是put进去的", "改成POST。不是put进去的"},
 		{"这个url不对，用ios的键盘提个pr看api", "这个URL不对，用iOS的键盘提个PR看API"},
 	} {

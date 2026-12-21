@@ -221,28 +221,40 @@ func rawCase(text string, list []Term, chinese bool) string {
 }
 
 // httpVerb is an HTTP verb with the words around it that make it one.
-var httpVerb = regexp.MustCompile(`(?i)(改成|换成|不是)?\s*\b(get|post|put|patch|delete)\b(\s*(?:请求|接口|方法|调用))?`)
+var httpVerb = regexp.MustCompile(`(?i)(改成|换成)?\s*\b(get|post|put|patch|delete)\b(\s*(?:请求|接口|方法|调用))?`)
 
 // httpVerbs writes in capitals an HTTP verb in Chinese speech said as one:
-// a request word after it ("用get请求"), 改成 or 换成 before it, or 不是
-// before it in the sentence of such a verb ("改成post，不是put"). Elsewhere
-// the words are loan words ("我get了", "发了个post", "delete掉").
+// a request word after it ("用get请求") or 改成 or 换成 before it. A
+// sentence with such a verb also gets the other verbs that stand bare in
+// capitals ("get和post请求", "不是put，改成post"). Elsewhere, or with Chinese
+// right after them, the words are loan words ("我get了", "发了个post",
+// "delete掉").
 func httpVerbs(text string) string {
-	b := []byte(text)
-	up, end := false, 0
-	for _, m := range httpVerb.FindAllStringSubmatchIndex(text, -1) {
-		cue := ""
-		if m[2] >= 0 {
-			cue = text[m[2]:m[3]]
+	ms := httpVerb.FindAllStringSubmatchIndex(text, -1)
+	said := map[int]bool{} // by sentence: a verb in it is said as one
+	for _, m := range ms {
+		if m[2] >= 0 || m[6] >= 0 {
+			said[sentenceStart(text, m[4])] = true
 		}
-		contrast := cue == "不是" && up && !strings.ContainsAny(text[end:m[4]], "。？！.?!\n")
-		up = m[6] >= 0 || cue == "改成" || cue == "换成" || contrast
-		if up {
+	}
+	b := []byte(text)
+	for _, m := range ms {
+		if m[2] >= 0 || m[6] >= 0 || said[sentenceStart(text, m[4])] && bare(text[m[5]:]) {
 			copy(b[m[4]:m[5]], strings.ToUpper(text[m[4]:m[5]]))
 		}
-		end = m[5]
 	}
 	return string(b)
+}
+
+// sentenceStart is where the sentence holding byte i starts.
+func sentenceStart(text string, i int) int {
+	return strings.LastIndexAny(text[:i], "。？！.?!\n") + 1
+}
+
+// bare reports a verb followed by no Chinese word, or by 和 or 或 in a list.
+func bare(rest string) bool {
+	r, _ := utf8.DecodeRuneInString(strings.TrimLeft(rest, " "))
+	return !unicode.Is(unicode.Han, r) || r == '和' || r == '或'
 }
 
 // takenBack is a correction cue: a term the speaker takes back may go.
