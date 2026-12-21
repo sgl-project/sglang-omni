@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Finding sources, on synthetic saved runs only."""
+"""Finding sources and the evaluation views, on synthetic saved runs only."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zlib
 from datetime import datetime, timezone
@@ -12,14 +13,26 @@ import pytest
 
 from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.matching import (
+    EVIDENCE_V2,
+    LINES_V1,
     ReplayDefect,
+    finding_key,
 )
 from scripts.docs_review.models import Finding, Report
-from scripts.docs_review.replay import ReplayCase
+from scripts.docs_review.replay import ReplayCase, rescore_run
 from scripts.docs_review.sources import (
     AuditRerun,
+    SourceRecords,
     recover_by_marker,
     recover_case_sources,
+    recover_run_sources,
+)
+from scripts.docs_review.views import (
+    DuplicateGroup,
+    ViewFigures,
+    load_duplicate_groups,
+    render_views,
+    score_views,
 )
 
 THRESHOLDS = EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5)
@@ -159,6 +172,15 @@ def write_run(
     return root
 
 
+def figure(result_figures: list[ViewFigures], view: str, split: str) -> ViewFigures:
+    return next(f for f in result_figures if f.view == view and f.split == split)
+
+
+def counts(f: ViewFigures) -> tuple[int | None, int | None, int | None]:
+    return (f.true_positive_count, f.false_positive_count, f.false_negative_count)
+
+
+# Sources
 
 
 def test_the_audit_prefix_and_the_model_findings_are_told_apart() -> None:
@@ -295,3 +317,317 @@ def test_the_audit_rerun_confirms_or_withdraws_the_marker(
         method,
         source,
     )
+
+
+def test_recovering_sources_never_changes_the_saved_report(tmp_path: Path) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([audit_pe()]))])
+    before = hashlib.sha256((run / "s/report.json").read_bytes()).hexdigest()
+
+    records = recover_run_sources(run, ["s"])
+    score_views([case], run, THRESHOLDS, LINES_V1, source_records=records)
+
+    assert hashlib.sha256((run / "s/report.json").read_bytes()).hexdigest() == before
+    assert records.cases[0].report_sha256 == before
+    assert records.run_id == "synthetic-run"
+
+
+def test_source_records_of_another_report_are_refused(tmp_path: Path) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([audit_pe()]))])
+    records = recover_run_sources(run, ["s"])
+    (run / "s/report.json").write_text(
+        make_report([audit_pe(), audit_cc()]).model_dump_json(), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="report_sha256 differs"):
+        score_views([case], run, THRESHOLDS, LINES_V1, source_records=records)
+
+
+def test_a_case_missing_from_the_source_records_is_unknown_not_guessed(
+    tmp_path: Path,
+) -> None:
+    case = make_case("s")
+    run = write_run(
+        tmp_path / "run",
+        [(case, make_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)]))],
+    )
+
+    result = score_views(
+        [case], run, THRESHOLDS, LINES_V1, source_records=SourceRecords()
+    )
+
+    assert (
+        figure(result.figures, "model_only", "held_out").unknown_source_finding_count
+        == 1
+    )
+    assert counts(figure(result.figures, "model_only", "held_out")) == (0, 0, 1)
+    assert counts(figure(result.figures, "e2e_technical", "held_out")) == (1, 0, 0)
+
+
+# Views
+
+
+def test_legacy_equals_rescore_and_the_views_split_the_sources(tmp_path: Path) -> None:
+    hit = make_case("hit")
+    clean = make_case("clean", labels=[], split="calibration")
+    reports: list[tuple[ReplayCase, Report | dict[str, object]]] = [
+        (
+            hit,
+            make_report(
+                [audit_cc(), audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)]
+            ),
+        ),
+        (
+            clean,
+            make_report(
+                [audit_pe(), model("PERFORMANCE_EVIDENCE", 9, "No benchmark backs it.")]
+            ),
+        ),
+    ]
+    run = write_run(tmp_path / "run", reports)
+
+    for scoring in (LINES_V1, EVIDENCE_V2):
+        rescored = rescore_run(
+            [hit, clean],
+            run,
+            tmp_path / f"rescored-{scoring}",
+            THRESHOLDS,
+            scoring=scoring,
+        )
+        views = score_views([hit, clean], run, THRESHOLDS, scoring)
+        legacy = figure(views.figures, "legacy", "total")
+        assert counts(legacy) == (
+            rescored.evaluation.true_positive_count,
+            rescored.evaluation.false_positive_count,
+            rescored.evaluation.false_negative_count,
+        )
+    views = score_views([hit, clean], run, THRESHOLDS, LINES_V1)
+    assert counts(figure(views.figures, "legacy", "total")) == (1, 3, 0)
+    # The model's own PERFORMANCE_EVIDENCE stays a false positive; the audit's two leave.
+    assert counts(figure(views.figures, "model_only", "total")) == (1, 1, 0)
+    assert figure(views.figures, "model_only", "total").out_of_scope_finding_count == 3
+    assert counts(figure(views.figures, "e2e_technical", "total")) == (1, 1, 0)
+
+
+def test_audit_only_reports_counts_and_no_metric_without_audit_labels(
+    tmp_path: Path,
+) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([audit_cc(), audit_pe()]))])
+
+    audit = figure(
+        score_views([case], run, THRESHOLDS, LINES_V1).figures, "audit_only", "held_out"
+    )
+
+    assert counts(audit) == (None, None, None)
+    for value in (
+        audit.precision,
+        audit.recall,
+        audit.f1,
+        audit.false_positives_per_case,
+    ):
+        assert value.value == "not_computable"
+        assert "audit" in value.reason
+    assert audit.finding_count_by_source == {"deterministic_audit": 2}
+
+
+def test_checklist_findings_are_out_of_scope_or_pending_never_false_positives(
+    tmp_path: Path,
+) -> None:
+    case = make_case("s")
+    model_checklist = model(
+        "CONTRIBUTOR_CHECKLIST",
+        3,
+        "The pull request misses the CONTRIBUTING.md checklist.",
+    )
+    run = write_run(
+        tmp_path / "run", [(case, make_report([audit_cc(), model_checklist]))]
+    )
+
+    views = score_views([case], run, THRESHOLDS, LINES_V1)
+
+    for view in ("model_only", "e2e_technical"):
+        f = figure(views.figures, view, "held_out")
+        assert counts(f) == (0, 0, 1)
+        assert (f.out_of_scope_finding_count, f.pending_scope_finding_count) == (1, 1)
+    # legacy ignores both by the case's ignored_rule_ids, as before.
+    assert counts(figure(views.figures, "legacy", "held_out")) == (0, 0, 1)
+
+
+def test_two_sources_on_one_defect_count_once(tmp_path: Path) -> None:
+    case = make_case("s")
+    run = write_run(
+        tmp_path / "run",
+        [
+            (
+                case,
+                make_report(
+                    [
+                        model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+                        model(
+                            "API_CONTRACT",
+                            5,
+                            "Port 8000 in the guide, 8080 in the server.",
+                        ),
+                    ]
+                ),
+            )
+        ],
+    )
+
+    views = score_views([case], run, THRESHOLDS, LINES_V1)
+
+    assert counts(figure(views.figures, "e2e_technical", "held_out")) == (1, 0, 0)
+
+
+def duplicate_fixture(tmp_path: Path) -> tuple[ReplayCase, Path, list[str]]:
+    case = make_case("s", labels=[])
+    pe = audit_pe(line=3)
+    claims = model("CLAIMS_HAVE_EVIDENCE", 3, "The 2x speedup has no benchmark.")
+    run = write_run(tmp_path / "run", [(case, make_report([pe, claims]))])
+    return case, run, [finding_key(pe), finding_key(claims)]
+
+
+def test_a_confirmed_group_counts_one_false_positive_and_legacy_merges_nothing(
+    tmp_path: Path,
+) -> None:
+    case, run, ids = duplicate_fixture(tmp_path)
+    group = DuplicateGroup(
+        group_id="g1",
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=ids,
+        status="confirmed",
+        decided_by="a person",
+    )
+
+    views = score_views([case], run, THRESHOLDS, LINES_V1, duplicate_groups=[group])
+
+    assert counts(figure(views.figures, "legacy", "held_out")) == (0, 2, 0)
+    # The audit finding is out of the technical scope, so nothing is left to merge there.
+    assert counts(figure(views.figures, "e2e_technical", "held_out")) == (0, 1, 0)
+
+
+def test_two_model_findings_in_a_confirmed_group_count_once(tmp_path: Path) -> None:
+    case = make_case("s", labels=[])
+    first = model("CLAIMS_HAVE_EVIDENCE", 3, "The 2x speedup has no benchmark.")
+    second = model("OTHER", 3, "The speedup claim is unsupported.")
+    run = write_run(tmp_path / "run", [(case, make_report([first, second]))])
+    ids = [finding_key(first), finding_key(second)]
+
+    def run_with(status: str) -> ViewFigures:
+        group = DuplicateGroup(
+            group_id="g",
+            sample_id="s",
+            head_commit_sha=HEAD,
+            finding_ids=ids,
+            status=status,  # type: ignore[arg-type]
+            decided_by="a person",
+        )
+        views = score_views([case], run, THRESHOLDS, LINES_V1, duplicate_groups=[group])
+        return figure(views.figures, "model_only", "held_out")
+
+    confirmed, candidate = run_with("confirmed"), run_with("candidate")
+    assert (counts(confirmed), confirmed.merged_duplicate_count) == ((0, 1, 0), 1)
+    assert (counts(candidate), candidate.merged_duplicate_count) == ((0, 2, 0), 0)
+
+
+def test_candidate_duplicates_across_sources_are_listed_not_merged(
+    tmp_path: Path,
+) -> None:
+    case, run, ids = duplicate_fixture(tmp_path)
+
+    views = score_views([case], run, THRESHOLDS, LINES_V1)
+
+    assert views.cases[0]["duplicate_candidates"] == [ids]
+    assert figure(views.figures, "legacy", "held_out").merged_duplicate_count == 0
+
+
+def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:
+    path = tmp_path / "groups.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "group_id": "g",
+                    "sample_id": "s",
+                    "head_commit_sha": HEAD,
+                    "finding_ids": ["a", "b"],
+                    "status": "confirmed",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="names no decided_by"):
+        load_duplicate_groups(path)
+
+
+def test_denominators_are_the_same_in_every_view_and_metrics_say_when_they_cannot_exist(
+    tmp_path: Path,
+) -> None:
+    hit = make_case("hit")
+    failed = make_case("failed")
+    clean = make_case("clean", labels=[])
+    run = write_run(
+        tmp_path / "run",
+        [
+            (hit, make_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)])),
+            (failed, make_report([], complete=False)),
+            (clean, make_report([])),
+        ],
+    )
+
+    views = score_views([hit, failed, clean], run, THRESHOLDS, LINES_V1)
+
+    for view in ("legacy", "model_only", "audit_only", "e2e_technical"):
+        f = figure(views.figures, view, "held_out")
+        assert (f.case_count, f.complete_case_count) == (3, 2)
+        assert f.completion_rate.value == round(2 / 3, 6)
+    model_only = figure(views.figures, "model_only", "held_out")
+    assert model_only.false_positives_per_case.value == 0.0
+    assert model_only.precision.value == 1.0
+    empty = figure(views.figures, "model_only", "calibration")
+    assert empty.case_count == 0
+    assert empty.precision.value == "not_computable"
+    assert empty.recall.value == "not_computable"
+    assert empty.f1.value == "not_computable"
+    assert "n/c" in render_views(views)
+
+
+def test_a_report_from_before_sources_existed_is_scored_from_its_markers(
+    tmp_path: Path,
+) -> None:
+    # The fields of a v1.2 report, with no source field anywhere.
+    case = make_case("s")
+    raw = json.loads(
+        make_report(
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)]
+        ).model_dump_json()
+    )
+    assert "finding_source" not in raw["findings"][0]
+    run = write_run(tmp_path / "run", [(case, raw)])
+
+    views = score_views([case], run, THRESHOLDS, LINES_V1)
+
+    assert views.source_records == {
+        "provided": False,
+        "method": "marker, recovered while scoring",
+    }
+    assert counts(figure(views.figures, "model_only", "held_out")) == (1, 0, 0)
+    assert counts(figure(views.figures, "legacy", "held_out")) == (1, 1, 0)
+
+
+def test_views_use_only_reports_of_the_same_input(tmp_path: Path) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([audit_pe()]))])
+    changed = case.model_copy(update={"title": "Another title"})
+
+    views = score_views([changed], run, THRESHOLDS, LINES_V1)
+
+    assert views.fresh_replay_required == {
+        "s": "the title or the text visible to the reviewer changed"
+    }
+    assert figure(views.figures, "legacy", "held_out").case_count == 0

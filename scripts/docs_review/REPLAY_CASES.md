@@ -509,6 +509,72 @@ writes the frozen dataset as a workbook (it needs `openpyxl`), and
 `judge-agreement` compares the judge with a person's decisions, keeping
 the decisions made without seeing a draft apart from the others.
 
+## Finding sources and evaluation views
+
+A report lists the findings of the deterministic pull request audit
+(`audit.py`) before the model's and does not say which is which. Three
+kinds of source are kept apart:
+
+- **Finding source**: who reported the finding: `model_reviewer`,
+  `deterministic_audit` or `unknown`.
+- **Evidence source**: what the finding rests on, such as a repository file,
+  a CI run, a package manifest or the audit's output. A model finding whose
+  evidence came from the audit is still the model's. Saved reports do not
+  record it, and it is never filled in afterwards.
+- **Label source**: where a label comes from (`origin` on the label).
+
+```
+python -m scripts.review_docs sources --cases scripts/docs_review/replay_cases \
+  --run replay-out --output finding_sources.json \
+  [--verify-audit --repository . [--model-file model.json]]
+```
+
+writes the source of every finding to `finding_sources.json` next to the
+run; `report.json` is never rewritten, and each entry carries the hash of
+the report it was made from. A finding field `finding_source` (or
+`source`) is used when a report has one. Otherwise the audit's findings
+are the leading findings marked `introduced` under `CONTRIBUTOR_CHECKLIST`
+or `PERFORMANCE_EVIDENCE`, and the model's are marked `undetermined`;
+anything else is `unknown` and is never folded into either source.
+`--verify-audit` runs this checkout's `audit.py` again, offline, when its
+policy version is the report's: `matched` means the audit findings and the
+review input hash were reproduced, `prefix_matched` that the findings were
+but the hash could not be checked, `differs` turns every finding of the case
+to `unknown`.
+
+```
+python -m scripts.review_docs views --cases scripts/docs_review/replay_cases \
+  --run replay-out --output-directory replay-views \
+  [--sources finding_sources.json] [--duplicates groups.json] [--match-decisions undecided.json]
+```
+
+scores the run four ways on the same cases and writes `views.json` and
+`views.md`:
+
+| view | findings scored | labels |
+| --- | --- | --- |
+| `legacy` | every finding, as the published figures counted them; equals `rescore` | technical |
+| `model_only` | the model's | technical |
+| `audit_only` | the audit's | audit labels; without them, counts only |
+| `e2e_technical` | the model's and those of unknown source, with a warning | technical |
+
+The audit's findings are pull request process checks and are out of scope
+in the technical views. The model's `CONTRIBUTOR_CHECKLIST` findings are
+listed as pending scope and count neither way, as `ignored_rule_ids` already
+treats them, until a person says whether any describes a documentation
+defect. `e2e_technical` is not the whole reviewer: process compliance has
+no labels yet. A metric without a denominator, and every `audit_only`
+metric until audit labels exist, is `not_computable` with the reason;
+false positives per case divide by the complete cases of the split, which
+are the same in every view.
+
+Duplicate groups name findings of one case that report one underlying
+issue. Only a group with `status` `confirmed` and a `decided_by` merges
+findings, and never in `legacy`: a credited member stands for the group,
+otherwise the first one, and the others are dropped. `views.json` lists
+findings of different sources on overlapping lines as
+`duplicate_candidates` for a person; they merge nothing.
+
 ## Growing the dataset
 
 ```

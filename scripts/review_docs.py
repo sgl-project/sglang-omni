@@ -64,6 +64,7 @@ from scripts.docs_review.models import (
 )
 from scripts.docs_review.replay import (
     compare_runs,
+    dataset_version,
     freeze_dataset,
     load_cases,
     load_run,
@@ -74,9 +75,11 @@ from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
 from scripts.docs_review.sources import (
     audit_rerun_for_case,
+    load_source_records,
     recover_run_sources,
 )
 from scripts.docs_review.transport import HttpChatSender
+from scripts.docs_review.views import load_duplicate_groups, render_views, score_views
 from scripts.docs_review.visibility import find_visibility_issues
 
 # Apart from 1 (an error) and 2 (bad arguments), so automation can tell them apart.
@@ -196,6 +199,31 @@ def run_command(argv: list[str] | None) -> int:
         type=Path,
         help="The run's model settings, to also check the review input hash.",
     )
+    views_parser = subcommands.add_parser(
+        "views",
+        help="Score a saved run as legacy, model_only, audit_only and e2e_technical.",
+    )
+    views_parser.add_argument("--cases", required=True, type=Path)
+    views_parser.add_argument("--run", required=True, type=Path)
+    views_parser.add_argument("--output-directory", required=True, type=Path)
+    views_parser.add_argument(
+        "--sources",
+        type=Path,
+        help="finding_sources.json from the sources command; without it the sources "
+        "are recovered by the marker while scoring.",
+    )
+    views_parser.add_argument(
+        "--duplicates",
+        type=Path,
+        help="JSON list of duplicate groups; only confirmed groups merge findings.",
+    )
+    add_scoring_argument(views_parser)
+    views_parser.add_argument("--allow-unverified-inputs", action="store_true")
+    views_parser.add_argument(
+        "--match-decisions", type=Path, action="append", default=[]
+    )
+    views_parser.add_argument("--precision-minimum", type=float, default=0.5)
+    views_parser.add_argument("--recall-minimum", type=float, default=0.5)
     visibility_parser = subcommands.add_parser("check-visibility")
     visibility_parser.add_argument("--cases", required=True, type=Path)
     visibility_parser.add_argument("--repository", required=True, type=Path)
@@ -284,6 +312,8 @@ def run_command(argv: list[str] | None) -> int:
         return run_rescore_command(parsed)
     elif parsed.command == "sources":
         return run_sources_command(parsed)
+    elif parsed.command == "views":
+        return run_views_command(parsed)
     elif parsed.command == "check-visibility":
         issues = find_visibility_issues(
             load_cases(parsed.cases), parsed.repository, parsed.target_branch
@@ -677,6 +707,35 @@ def run_sources_command(parsed: argparse.Namespace) -> int:
     print(f"{len(records.cases)} reports; findings by source {records.counts()}")
     print(f"audit re-run: {reruns}")
     print(parsed.output)
+    return 0
+
+
+def run_views_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    result = score_views(
+        cases,
+        parsed.run,
+        EvaluationThresholds(
+            precision_minimum=parsed.precision_minimum,
+            recall_minimum=parsed.recall_minimum,
+        ),
+        parsed.scoring,
+        source_records=(
+            load_source_records(parsed.sources) if parsed.sources is not None else None
+        ),
+        decisions=load_match_decisions(parsed.match_decisions),
+        duplicate_groups=load_duplicate_groups(parsed.duplicates),
+        allow_unverified_inputs=parsed.allow_unverified_inputs,
+        dataset=dataset_version(parsed.cases, cases),
+    )
+    parsed.output_directory.mkdir(parents=True, exist_ok=True)
+    (parsed.output_directory / "views.json").write_text(
+        result.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    (parsed.output_directory / "views.md").write_text(
+        render_views(result), encoding="utf-8"
+    )
+    print(parsed.output_directory / "views.md")
     return 0
 
 
