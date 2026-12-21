@@ -212,6 +212,9 @@ func TestLocalHTTPVerbsOnlyInRequestContext(t *testing.T) {
 		{"改成post，我还是没get", "改成POST，我还是没get"},
 		{"他发了个post，说要把接口改成get", "他发了个post，说要把接口改成GET"},
 		{"这个url不对，用ios的键盘提个pr看api", "这个URL不对，用iOS的键盘提个PR看API"},
+		{"接口支持get、post、put请求", "接口支持GET、POST、PUT请求"}, // a list takes the capitals of its last item
+		{"get，post和put请求都要支持", "GET，POST和PUT请求都要支持"},
+		{"这个接口要用get, post请求", "这个接口要用GET, POST请求"},
 	} {
 		req := ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: "zh", Feature: Feature{Cleanup: true}}
 		prep, err := Prepare(context.Background(), req)

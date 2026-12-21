@@ -226,24 +226,35 @@ var httpVerb = regexp.MustCompile(`(?i)(改成|换成)?\s*\b(get|post|put|patch|
 // httpVerbs writes in capitals an HTTP verb in Chinese speech said as one:
 // a request word after it ("用get请求") or 改成 or 换成 before it. The other
 // verbs that stand bare in the same clause get capitals too ("get和post请求"),
+// as do the items of a list that ends in that clause ("get、post、put请求"),
 // and so does a bare verb set against it with 是 or 不是 in the same sentence
 // ("不是put，改成post"). Elsewhere, or with Chinese right after them, the
 // words are loan words ("我get了", "发了个post", "delete掉", "我没get，然后
 // 改成post").
 func httpVerbs(text string) string {
 	ms := httpVerb.FindAllStringSubmatchIndex(text, -1)
+	// a verb's clause; a list item followed only by a separator and the next verb is in the next verb's clause
+	in := make([]int, len(ms))
+	for i := len(ms) - 1; i >= 0; i-- {
+		in[i] = breakBefore(text, ms[i][4], clauseEnds)
+		if i+1 < len(ms) {
+			if sep := strings.TrimSpace(text[ms[i][5]:ms[i+1][4]]); sep == "、" || sep == "，" || sep == "," {
+				in[i] = in[i+1]
+			}
+		}
+	}
 	clause, sentence := map[int]bool{}, map[int]bool{} // a verb in it is said as one
-	for _, m := range ms {
+	for i, m := range ms {
 		if m[2] >= 0 || m[6] >= 0 {
-			clause[breakBefore(text, m[4], clauseEnds)] = true
+			clause[in[i]] = true
 			sentence[breakBefore(text, m[4], sentenceEnds)] = true
 		}
 	}
 	b := []byte(text)
-	for _, m := range ms {
+	for i, m := range ms {
 		contrast := strings.HasSuffix(strings.TrimRight(text[:m[4]], " "), "是")
 		if m[2] >= 0 || m[6] >= 0 || bare(text[m[5]:]) &&
-			(clause[breakBefore(text, m[4], clauseEnds)] || contrast && sentence[breakBefore(text, m[4], sentenceEnds)]) {
+			(clause[in[i]] || contrast && sentence[breakBefore(text, m[4], sentenceEnds)]) {
 			copy(b[m[4]:m[5]], strings.ToUpper(text[m[4]:m[5]]))
 		}
 	}
