@@ -609,6 +609,41 @@ person's adjudication, a reviewer run), and the private benchmark's
 both ways. A label whose only source is the evaluated run itself is named,
 so that it can be kept out of that run's held-out score.
 
+## Ablation runs
+
+An ablation compares reviewer variants (a new tool, a memory update, all
+changes together) on the same frozen cases. Each arm is a replay run plus a
+manifest:
+
+```
+python -m scripts.review_docs experiment-manifest --cases scripts/docs_review/replay_cases \
+  --run arm-run --experiment-id tools-2027-01 --arm inspect_ci_runs \
+  --repository . --declared-change enabled_tools --output inspect_ci_runs.json
+python -m scripts.review_docs ablation --cases scripts/docs_review/replay_cases \
+  --baseline-run base-run --baseline-manifest base.json \
+  --candidate-run arm-run --candidate-manifest inspect_ci_runs.json \
+  --split held_out --output-directory ablation-out
+```
+
+The manifest records the dataset and label fingerprints, protocol, view,
+reviewer commit, model settings without endpoint or key, and the skill,
+memory and tool definitions hashed apart, because the prompt version hashes
+them together. The arm's owner adds the memory version, the pull requests
+the memory was built from and a seed when the model supports one. Arms on
+different labels, protocol, view or cases are refused; any other
+difference the candidate did not declare is listed as a confound, so an
+arm that also changed the base prompt is not presented as a
+single-variable change.
+
+The comparison pairs the cases both arms completed and reports, per arm,
+precision, recall, F1, false positives per case, completion and failure
+reasons over every case of the split, latency, requests, tool calls,
+tokens and cost when the run recorded them (`not_recorded` otherwise),
+and the cases that gained or lost a caught defect or false positives. It
+claims no significance: repeat each arm to estimate run-to-run noise. It
+also reports memory built from held-out pull requests and tool evidence
+read after a case's cutoff or from another revision.
+
 ## Growing the dataset
 
 ```

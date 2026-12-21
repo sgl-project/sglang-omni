@@ -1,0 +1,636 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Ablation runs of the reviewer: what each arm ran with, and a paired comparison on the same cases.
+
+An arm is one saved replay run plus a manifest of everything that could
+change its findings: the dataset and label fingerprints, the scoring
+protocol and view, the reviewer commit, the model and its settings, and the
+parts of the prompt apart (skill, memory, tool definitions), because the
+recorded prompt version hashes all of them together and cannot say which
+one changed. An arm declares the fields it means to change; any other
+difference is reported as a confound, so an arm that also edited the base
+prompt does not pass for a single-variable change.
+
+Two arms are compared only on the cases both completed, with the same
+labels, protocol and view. Figures a run did not record (tool calls,
+tokens) are reported as not recorded, never estimated.
+
+Leakage checks: memory built from held-out pull requests, and evidence
+read after a case's cutoff or from another revision.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import statistics
+import subprocess
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from scripts.docs_review.evaluate import EvaluationThresholds
+from scripts.docs_review.matching import ScoringProtocol
+from scripts.docs_review.provenance import evidence_of_report, evidence_problems
+from scripts.docs_review.replay import ReplayCase
+from scripts.docs_review.sources import SourceRecords
+from scripts.docs_review.views import ViewName, score_views
+
+EXPERIMENT_SCHEMA = "experiment-manifest/1"
+COMPARISON_SCHEMA = "ablation-comparison/1"
+# Settings that only bound waiting; they cannot change what the reviewer finds.
+NOT_BEHAVIOURAL = frozenset({"request_timeout_seconds"})
+# Fields that must be equal for two arms to be compared at all.
+MUST_MATCH = (
+    "dataset_cases_sha256",
+    "labels_sha256",
+    "scoring_protocol",
+    "evaluation_view",
+)
+NotRecorded = Literal["not_recorded"]
+
+
+class ReviewerComponents(BaseModel):
+    """The parts of the reviewer that the prompt version hashes together, kept apart."""
+
+    skill_sha256: str | None = None
+    memory_sha256: str | None = None
+    agent_sha256: str | None = None
+    tool_names: list[str] = Field(default_factory=list)
+
+
+class ExperimentManifest(BaseModel):
+    schema_version: Literal["experiment-manifest/1"] = EXPERIMENT_SCHEMA
+    experiment_id: str = Field(min_length=1)
+    arm: str = Field(min_length=1)
+    run_id: str | None
+    dataset_version: str
+    dataset_cases_sha256: str
+    labels_sha256: str
+    scoring_protocol: ScoringProtocol
+    evaluation_view: ViewName
+    reviewer_commit_sha: str | None
+    model_name: str | None
+    model_settings_sha256: str | None
+    model_settings: dict[str, object] = Field(default_factory=dict)
+    prompt_versions: list[str] = Field(default_factory=list)
+    policy_versions: list[str] = Field(default_factory=list)
+    components: ReviewerComponents = Field(default_factory=ReviewerComponents)
+    memory_version: str | None = None
+    memory_source_pull_requests: list[int] = Field(default_factory=list)
+    enabled_tools: list[str] = Field(default_factory=list)
+    tool_budget: dict[str, object] = Field(default_factory=dict)
+    seed: int | None = None
+    # Fields this arm means to change relative to the baseline.
+    declared_changes: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+def labels_sha256(cases: list[ReplayCase]) -> str:
+    """A hash of every label of the cases, apart from their inputs."""
+    labels = sorted(
+        (
+            case.sample_id,
+            case.head_commit_sha,
+            [d.model_dump(mode="json") for d in case.labeled_defects],
+        )
+        for case in cases
+    )
+    return hashlib.sha256(json.dumps(labels, sort_keys=True).encode()).hexdigest()
+
+
+def git_text(repository: Path, commit: str, path: str) -> str | None:
+    completed = subprocess.run(
+        ["git", "-C", str(repository), "show", f"{commit}:{path}"],
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        return None
+    else:
+        return completed.stdout.decode("utf-8")
+
+
+def components_at(repository: Path, commit: str) -> ReviewerComponents:
+    """The reviewer's skill, memory and tool definitions at a commit, read with git."""
+
+    def digest(text: str | None) -> str | None:
+        return hashlib.sha256(text.encode()).hexdigest() if text is not None else None
+
+    agent = git_text(repository, commit, "scripts/docs_review/agent.py")
+    return ReviewerComponents(
+        skill_sha256=digest(
+            git_text(repository, commit, "scripts/docs_review/skill.md")
+        ),
+        memory_sha256=digest(
+            git_text(repository, commit, "scripts/docs_review/memory.md")
+        ),
+        agent_sha256=digest(agent),
+        tool_names=sorted(set(re.findall(r'\bname="([a-z_]+)"', agent or ""))),
+    )
+
+
+def manifest_from_run(
+    run_directory: Path,
+    cases: list[ReplayCase],
+    experiment_id: str,
+    arm: str,
+    scoring: ScoringProtocol,
+    view: ViewName,
+    dataset: dict[str, object],
+    repository: Path | None = None,
+    declared_changes: list[str] | None = None,
+) -> ExperimentManifest:
+    """What can be read from the run itself; memory version, sources and seed are left for the arm's owner."""
+    baseline: object = json.loads(
+        (run_directory / "baseline.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(baseline, dict):
+        raise ValueError(f"{run_directory}: not a replay output directory")
+    else:
+        settings = dict(baseline.get("model_settings") or {})
+    behavioural = {
+        key: value
+        for key, value in settings.items()
+        if key not in NOT_BEHAVIOURAL
+        and key not in ("endpoint_url", "api_key_environment_variable")
+    }
+    commit = baseline.get("reviewer_commit_sha")
+    components = (
+        components_at(repository, commit)
+        if repository is not None and isinstance(commit, str)
+        else ReviewerComponents()
+    )
+    return ExperimentManifest(
+        experiment_id=experiment_id,
+        arm=arm,
+        run_id=(
+            baseline.get("run_id") if isinstance(baseline.get("run_id"), str) else None
+        ),
+        dataset_version=str(dataset.get("version", "unversioned")),
+        dataset_cases_sha256=str(dataset.get("cases_sha256", "")),
+        labels_sha256=labels_sha256(cases),
+        scoring_protocol=scoring,
+        evaluation_view=view,
+        reviewer_commit_sha=commit if isinstance(commit, str) else None,
+        model_name=(str(settings["model_name"]) if "model_name" in settings else None),
+        model_settings_sha256=(
+            hashlib.sha256(json.dumps(behavioural, sort_keys=True).encode()).hexdigest()
+            if settings
+            else None
+        ),
+        model_settings=behavioural,
+        prompt_versions=list(baseline.get("prompt_versions") or []),
+        policy_versions=list(baseline.get("policy_versions") or []),
+        components=components,
+        enabled_tools=list(components.tool_names),
+        tool_budget={
+            key: settings[key]
+            for key in ("max_tool_rounds", "max_output_tokens", "max_tool_result_bytes")
+            if key in settings
+        },
+        declared_changes=list(declared_changes or []),
+    )
+
+
+class ManifestDifference(BaseModel):
+    field: str
+    baseline: object
+    candidate: object
+    declared: bool
+
+
+def compare_manifests(
+    baseline: ExperimentManifest, candidate: ExperimentManifest
+) -> list[ManifestDifference]:
+    """Every field that differs between two arms; a must-match field is an error."""
+    for name in MUST_MATCH:
+        if getattr(baseline, name) != getattr(candidate, name):
+            raise ValueError(
+                f"the arms differ in {name} ({getattr(baseline, name)} and "
+                f"{getattr(candidate, name)}), so their figures are not comparable"
+            )
+        else:
+            pass
+    ignored = {
+        "schema_version",
+        "experiment_id",
+        "arm",
+        "run_id",
+        "declared_changes",
+        "notes",
+    }
+    first = baseline.model_dump(mode="json")
+    second = candidate.model_dump(mode="json")
+    differences: list[ManifestDifference] = []
+    for name in first:
+        if name in ignored or first[name] == second[name]:
+            continue
+        elif isinstance(first[name], dict) and isinstance(second[name], dict):
+            for key in sorted(set(first[name]) | set(second[name])):
+                if first[name].get(key) != second[name].get(key):
+                    dotted = f"{name}.{key}"
+                    differences.append(
+                        ManifestDifference(
+                            field=dotted,
+                            baseline=first[name].get(key),
+                            candidate=second[name].get(key),
+                            declared=dotted in candidate.declared_changes
+                            or name in candidate.declared_changes,
+                        )
+                    )
+                else:
+                    pass
+        else:
+            differences.append(
+                ManifestDifference(
+                    field=name,
+                    baseline=first[name],
+                    candidate=second[name],
+                    declared=name in candidate.declared_changes,
+                )
+            )
+    return differences
+
+
+class ArmFigures(BaseModel):
+    arm: str
+    case_count: int
+    complete_case_count: int
+    completion_rate: float | None
+    paired_case_count: int
+    true_positive_count: int
+    false_positive_count: int
+    false_negative_count: int
+    precision: float | Literal["not_computable"]
+    recall: float | Literal["not_computable"]
+    f1: float | Literal["not_computable"]
+    false_positives_per_case: float | Literal["not_computable"]
+    median_latency_seconds: float | NotRecorded
+    total_latency_seconds: float | NotRecorded
+    model_requests: int | NotRecorded
+    tool_calls: int | NotRecorded
+    tokens: int | NotRecorded
+    cost_units: float | NotRecorded
+    failure_reasons: dict[str, int]
+
+
+class CaseDelta(BaseModel):
+    sample_id: str
+    caught_gained: list[str]
+    caught_lost: list[str]
+    false_positive_change: int
+
+
+class AblationComparison(BaseModel):
+    schema_version: Literal["ablation-comparison/1"] = COMPARISON_SCHEMA
+    experiment_id: str
+    split: str
+    view: ViewName
+    scoring_protocol: ScoringProtocol
+    baseline: ArmFigures
+    candidate: ArmFigures
+    manifest_differences: list[ManifestDifference]
+    confounds: list[str]
+    unpaired_cases: dict[str, list[str]]
+    case_deltas: list[CaseDelta]
+    # Paired counts of cases that moved; no significance is claimed here.
+    cases_with_more_caught: int
+    cases_with_fewer_caught: int
+    cases_with_more_false_positives: int
+    cases_with_fewer_false_positives: int
+    leakage: list[str]
+    notes: list[str]
+
+
+def ratio(numerator: float, denominator: float) -> float | Literal["not_computable"]:
+    return round(numerator / denominator, 6) if denominator else "not_computable"
+
+
+def recorded_sum(rows: list[dict[str, object]], key: str) -> int | NotRecorded:
+    values = [row.get(key) for row in rows]
+    if not values or any(not isinstance(v, int) or isinstance(v, bool) for v in values):
+        return "not_recorded"
+    else:
+        return sum(int(v) for v in values)  # type: ignore[arg-type]
+
+
+def arm_figures(
+    arm: str,
+    run_directory: Path,
+    view_cases: dict[str, dict[str, object]],
+    paired: list[str],
+    split_cases: list[str],
+    call_cost_cents: object,
+) -> ArmFigures:
+    """One arm on the paired cases; completion and failures over every case of the split."""
+    summary: object = json.loads(
+        (run_directory / "cases.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(summary, list):
+        raise ValueError(f"{run_directory}: cases.json is not a list")
+    else:
+        rows = {
+            str(r["sample_id"]): r
+            for r in summary
+            if str(r["sample_id"]) in split_cases
+        }
+    complete = [
+        s for s in split_cases if s in rows and rows[s].get("execution") == "complete"
+    ]
+    tp = sum(len(view_cases[s]["matched"]) for s in paired)  # type: ignore[arg-type]
+    fp = sum(len(view_cases[s]["false_positive_ids"]) for s in paired)  # type: ignore[arg-type]
+    fn = sum(len(view_cases[s]["missed"]) for s in paired)  # type: ignore[arg-type]
+    precision, recall = ratio(tp, tp + fp), ratio(tp, tp + fn)
+    if isinstance(precision, float) and isinstance(recall, float):
+        f1: float | Literal["not_computable"] = (
+            round(2 * precision * recall / (precision + recall), 6)
+            if precision + recall
+            else 0.0
+        )
+    else:
+        f1 = "not_computable"
+    paired_rows = [rows[s] for s in paired]
+    latencies = [r.get("latency_seconds") for r in paired_rows]
+    has_latency = bool(latencies) and all(
+        isinstance(v, (int, float)) for v in latencies
+    )
+    cost_cents = recorded_sum(paired_rows, "usage_cost_cents")
+    failures: dict[str, int] = {}
+    for sample_id in split_cases:
+        row = rows.get(sample_id)
+        if row is None:
+            reason = "no output"
+        elif row.get("execution") != "complete":
+            reason = str(row.get("incomplete_reason") or "incomplete")[:80]
+        else:
+            continue
+        failures[reason] = failures.get(reason, 0) + 1
+    return ArmFigures(
+        arm=arm,
+        case_count=len(split_cases),
+        complete_case_count=len(complete),
+        completion_rate=(
+            round(len(complete) / len(split_cases), 6) if split_cases else None
+        ),
+        paired_case_count=len(paired),
+        true_positive_count=tp,
+        false_positive_count=fp,
+        false_negative_count=fn,
+        precision=precision,
+        recall=recall,
+        f1=f1,
+        false_positives_per_case=ratio(fp, len(paired)),
+        median_latency_seconds=(
+            round(float(statistics.median(latencies)), 3)  # type: ignore[arg-type]
+            if has_latency
+            else "not_recorded"
+        ),
+        total_latency_seconds=(
+            round(float(sum(latencies)), 3)  # type: ignore[arg-type]
+            if has_latency
+            else "not_recorded"
+        ),
+        model_requests=recorded_sum(paired_rows, "request_count"),
+        tool_calls=recorded_sum(paired_rows, "tool_call_count"),
+        tokens=recorded_sum(paired_rows, "token_count"),
+        cost_units=(
+            round(cost_cents / call_cost_cents, 3)
+            if isinstance(cost_cents, int)
+            and isinstance(call_cost_cents, int)
+            and call_cost_cents
+            else "not_recorded"
+        ),
+        failure_reasons=failures,
+    )
+
+
+def leakage_problems(
+    manifest: ExperimentManifest,
+    cases: list[ReplayCase],
+    run_directory: Path,
+) -> list[str]:
+    """Held-out pull requests in the memory's sources, and evidence a historical review could not have had."""
+    problems: list[str] = []
+    held_out = {c.pull_request_number for c in cases if c.split == "held_out"}
+    leaked = sorted(set(manifest.memory_source_pull_requests) & held_out)
+    if leaked:
+        problems.append(
+            f"arm {manifest.arm}: the memory was built from held-out pull requests "
+            f"{leaked}"
+        )
+    else:
+        pass
+    for case in cases:
+        report_path = run_directory / case.sample_id / "report.json"
+        if not report_path.exists():
+            continue
+        else:
+            raw: object = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            continue
+        else:
+            merge_base = raw.get("merge_base_commit_sha")
+        for index, record in enumerate(evidence_of_report(raw)):
+            if record == "not_recorded":
+                continue
+            else:
+                pass
+            for ref in record:
+                for problem in evidence_problems(
+                    case, merge_base if isinstance(merge_base, str) else None, ref
+                ):
+                    problems.append(
+                        f"arm {manifest.arm}: {case.sample_id} finding {index}: {problem}"
+                    )
+    return problems
+
+
+def compare_arms(
+    cases: list[ReplayCase],
+    baseline_run: Path,
+    candidate_run: Path,
+    baseline_manifest: ExperimentManifest,
+    candidate_manifest: ExperimentManifest,
+    split: str,
+    thresholds: EvaluationThresholds,
+    baseline_sources: SourceRecords | None = None,
+    candidate_sources: SourceRecords | None = None,
+    decisions: dict[tuple[str, str], dict[str, str]] | None = None,
+    allow_unverified_inputs: bool = False,
+) -> AblationComparison:
+    """Two arms on the cases both completed; every difference between them is named."""
+    differences = compare_manifests(baseline_manifest, candidate_manifest)
+    view = baseline_manifest.evaluation_view
+    scoring = baseline_manifest.scoring_protocol
+    scored = {}
+    for name, run, sources in (
+        ("baseline", baseline_run, baseline_sources),
+        ("candidate", candidate_run, candidate_sources),
+    ):
+        result = score_views(
+            cases,
+            run,
+            thresholds,
+            scoring,
+            source_records=sources,
+            decisions=decisions,
+            allow_unverified_inputs=allow_unverified_inputs,
+        )
+        scored[name] = {
+            str(row["sample_id"]): row["views"][view]  # type: ignore[index]
+            for row in result.cases
+        }
+    split_cases = [c.sample_id for c in cases if split == "total" or c.split == split]
+
+    def done(name: str, sample_id: str) -> bool:
+        row = scored[name].get(sample_id)
+        return row is not None and not row.get("incomplete")
+
+    paired = [s for s in split_cases if done("baseline", s) and done("candidate", s)]
+    unpaired = {
+        name: [s for s in split_cases if not done(name, s)]
+        for name in ("baseline", "candidate")
+    }
+    deltas: list[CaseDelta] = []
+    for sample_id in paired:
+        before, after = scored["baseline"][sample_id], scored["candidate"][sample_id]
+        deltas.append(
+            CaseDelta(
+                sample_id=sample_id,
+                caught_gained=sorted(set(after["matched"]) - set(before["matched"])),  # type: ignore[arg-type]
+                caught_lost=sorted(set(before["matched"]) - set(after["matched"])),  # type: ignore[arg-type]
+                false_positive_change=len(after["false_positive_ids"])  # type: ignore[arg-type]
+                - len(before["false_positive_ids"]),  # type: ignore[arg-type]
+            )
+        )
+    costs = {}
+    for name, run in (("baseline", baseline_run), ("candidate", candidate_run)):
+        record: object = json.loads((run / "baseline.json").read_text(encoding="utf-8"))
+        costs[name] = (
+            record.get("call_cost_cents") if isinstance(record, dict) else None
+        )
+    notes = [
+        "Paired on the cases both arms completed; completion and failures are over "
+        "every case of the split.",
+        "No significance is claimed: repeat each arm to estimate run-to-run noise "
+        "before reading a difference as an effect.",
+    ]
+    confounds = [d.field for d in differences if not d.declared]
+    if confounds:
+        notes.append(
+            "Undeclared differences make this more than a single-variable comparison: "
+            + ", ".join(confounds)
+        )
+    else:
+        pass
+    return AblationComparison(
+        experiment_id=candidate_manifest.experiment_id,
+        split=split,
+        view=view,
+        scoring_protocol=scoring,
+        baseline=arm_figures(
+            baseline_manifest.arm,
+            baseline_run,
+            scored["baseline"],
+            paired,
+            split_cases,
+            costs["baseline"],
+        ),
+        candidate=arm_figures(
+            candidate_manifest.arm,
+            candidate_run,
+            scored["candidate"],
+            paired,
+            split_cases,
+            costs["candidate"],
+        ),
+        manifest_differences=differences,
+        confounds=confounds,
+        unpaired_cases=unpaired,
+        case_deltas=[
+            d
+            for d in deltas
+            if d.caught_gained or d.caught_lost or d.false_positive_change
+        ],
+        cases_with_more_caught=sum(
+            len(d.caught_gained) > len(d.caught_lost) for d in deltas
+        ),
+        cases_with_fewer_caught=sum(
+            len(d.caught_gained) < len(d.caught_lost) for d in deltas
+        ),
+        cases_with_more_false_positives=sum(
+            d.false_positive_change > 0 for d in deltas
+        ),
+        cases_with_fewer_false_positives=sum(
+            d.false_positive_change < 0 for d in deltas
+        ),
+        leakage=[
+            *leakage_problems(baseline_manifest, cases, baseline_run),
+            *leakage_problems(candidate_manifest, cases, candidate_run),
+        ],
+        notes=notes,
+    )
+
+
+def render_comparison(comparison: AblationComparison) -> str:
+    def shown(value: object) -> str:
+        if isinstance(value, float):
+            return f"{value:.3f}"
+        else:
+            return str(value)
+
+    fields = (
+        "case_count",
+        "complete_case_count",
+        "completion_rate",
+        "paired_case_count",
+        "true_positive_count",
+        "false_positive_count",
+        "false_negative_count",
+        "precision",
+        "recall",
+        "f1",
+        "false_positives_per_case",
+        "median_latency_seconds",
+        "total_latency_seconds",
+        "model_requests",
+        "tool_calls",
+        "tokens",
+        "cost_units",
+    )
+    base = comparison.baseline.model_dump()
+    cand = comparison.candidate.model_dump()
+    lines = [
+        f"# Ablation {comparison.experiment_id}: {comparison.baseline.arm} vs "
+        f"{comparison.candidate.arm}",
+        "",
+        f"Split `{comparison.split}`, view `{comparison.view}`, scoring "
+        f"`{comparison.scoring_protocol}`.",
+        "",
+        f"| figure | {comparison.baseline.arm} | {comparison.candidate.arm} |",
+        "| --- | --- | --- |",
+        *(f"| {name} | {shown(base[name])} | {shown(cand[name])} |" for name in fields),
+        "",
+        f"Cases with more caught defects: {comparison.cases_with_more_caught}; fewer: "
+        f"{comparison.cases_with_fewer_caught}. More false positives: "
+        f"{comparison.cases_with_more_false_positives}; fewer: "
+        f"{comparison.cases_with_fewer_false_positives}.",
+        "",
+        "## Differences between the arms",
+        "",
+        *(
+            f"- {d.field}: {d.baseline} -> {d.candidate}"
+            + ("" if d.declared else " (undeclared)")
+            for d in comparison.manifest_differences
+        ),
+        "",
+    ]
+    if comparison.leakage:
+        lines.extend(["## Leakage", "", *(f"- {p}" for p in comparison.leakage), ""])
+    else:
+        pass
+    lines.extend(f"- {note}" for note in comparison.notes)
+    lines.append("")
+    return "\n".join(lines)

@@ -45,6 +45,12 @@ from scripts.docs_review.evaluate import (
     EvaluationThresholds,
     evaluate_samples,
 )
+from scripts.docs_review.experiments import (
+    ExperimentManifest,
+    compare_arms,
+    manifest_from_run,
+    render_comparison,
+)
 from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, load_match_decisions
 from scripts.docs_review.mine import (
     GhClient,
@@ -236,6 +242,50 @@ def run_command(argv: list[str] | None) -> int:
     )
     views_parser.add_argument("--precision-minimum", type=float, default=0.5)
     views_parser.add_argument("--recall-minimum", type=float, default=0.5)
+    manifest_parser = subcommands.add_parser(
+        "experiment-manifest",
+        help="Record what an ablation arm ran with, read from its run and git.",
+    )
+    manifest_parser.add_argument("--cases", required=True, type=Path)
+    manifest_parser.add_argument("--run", required=True, type=Path)
+    manifest_parser.add_argument("--experiment-id", required=True)
+    manifest_parser.add_argument("--arm", required=True)
+    manifest_parser.add_argument(
+        "--view",
+        default="model_only",
+        choices=["legacy", "model_only", "audit_only", "e2e_technical"],
+    )
+    add_scoring_argument(manifest_parser)
+    manifest_parser.add_argument(
+        "--repository",
+        type=Path,
+        help="Checkout holding the reviewer commit, to hash skill, memory and tools apart.",
+    )
+    manifest_parser.add_argument(
+        "--declared-change",
+        action="append",
+        default=[],
+        help="A manifest field this arm means to change; repeat for more.",
+    )
+    manifest_parser.add_argument("--output", required=True, type=Path)
+    ablation_parser = subcommands.add_parser(
+        "ablation", help="Compare two arms on the cases both completed."
+    )
+    ablation_parser.add_argument("--cases", required=True, type=Path)
+    ablation_parser.add_argument("--baseline-run", required=True, type=Path)
+    ablation_parser.add_argument("--candidate-run", required=True, type=Path)
+    ablation_parser.add_argument("--baseline-manifest", required=True, type=Path)
+    ablation_parser.add_argument("--candidate-manifest", required=True, type=Path)
+    ablation_parser.add_argument(
+        "--split", default="held_out", choices=["held_out", "calibration", "total"]
+    )
+    ablation_parser.add_argument("--baseline-sources", type=Path)
+    ablation_parser.add_argument("--candidate-sources", type=Path)
+    ablation_parser.add_argument(
+        "--match-decisions", type=Path, action="append", default=[]
+    )
+    ablation_parser.add_argument("--allow-unverified-inputs", action="store_true")
+    ablation_parser.add_argument("--output-directory", required=True, type=Path)
     visibility_parser = subcommands.add_parser("check-visibility")
     visibility_parser.add_argument("--cases", required=True, type=Path)
     visibility_parser.add_argument("--repository", required=True, type=Path)
@@ -326,6 +376,10 @@ def run_command(argv: list[str] | None) -> int:
         return run_sources_command(parsed)
     elif parsed.command == "views":
         return run_views_command(parsed)
+    elif parsed.command == "experiment-manifest":
+        return run_manifest_command(parsed)
+    elif parsed.command == "ablation":
+        return run_ablation_command(parsed)
     elif parsed.command == "check-visibility":
         issues = find_visibility_issues(
             load_cases(parsed.cases), parsed.repository, parsed.target_branch
@@ -754,6 +808,68 @@ def run_views_command(parsed: argparse.Namespace) -> int:
         render_views(result), encoding="utf-8"
     )
     print(parsed.output_directory / "views.md")
+    return 0
+
+
+def run_manifest_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    manifest = manifest_from_run(
+        parsed.run,
+        cases,
+        parsed.experiment_id,
+        parsed.arm,
+        parsed.scoring,
+        parsed.view,
+        dataset_version(parsed.cases, cases),
+        parsed.repository,
+        parsed.declared_change,
+    )
+    parsed.output.parent.mkdir(parents=True, exist_ok=True)
+    parsed.output.write_text(
+        manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        f"{parsed.output}: fill in memory_version, memory_source_pull_requests and "
+        "seed if they apply"
+    )
+    return 0
+
+
+def run_ablation_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    comparison = compare_arms(
+        cases,
+        parsed.baseline_run,
+        parsed.candidate_run,
+        ExperimentManifest.model_validate_json(
+            parsed.baseline_manifest.read_text(encoding="utf-8")
+        ),
+        ExperimentManifest.model_validate_json(
+            parsed.candidate_manifest.read_text(encoding="utf-8")
+        ),
+        parsed.split,
+        EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+        baseline_sources=(
+            load_source_records(parsed.baseline_sources)
+            if parsed.baseline_sources is not None
+            else None
+        ),
+        candidate_sources=(
+            load_source_records(parsed.candidate_sources)
+            if parsed.candidate_sources is not None
+            else None
+        ),
+        decisions=load_match_decisions(parsed.match_decisions),
+        allow_unverified_inputs=parsed.allow_unverified_inputs,
+    )
+    parsed.output_directory.mkdir(parents=True, exist_ok=True)
+    (parsed.output_directory / "comparison.json").write_text(
+        comparison.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    (parsed.output_directory / "comparison.md").write_text(
+        render_comparison(comparison), encoding="utf-8"
+    )
+    print(parsed.output_directory / "comparison.md")
     return 0
 
 
