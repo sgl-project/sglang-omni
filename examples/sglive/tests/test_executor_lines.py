@@ -303,7 +303,9 @@ def test_repeated_click_sequence_feedback(
         assert answer == "finished"
         assert all("REPEATED CLICKS" not in text for text in texts[:3])
         assert ("REPEATED CLICKS" in texts[3]) == expected
-        assert texts[4].count("REPEATED CLICKS") == int(expected)
+        assert texts[4].count("REPEATED CLICKS") == 2 * int(expected)
+        assert ("BATCH COUNT: 3" in texts[3]) == enabled
+        assert ("BATCH COUNT: 4" in texts[4]) == enabled
 
     run_script(monkeypatch, [batch] * 4 + ["done finished"], check, html)
 
@@ -329,3 +331,56 @@ def test_quiet_target_near_screen_edge() -> None:
     difference.paste(255, (125, 77, 128, 80))
     assert not executor.quiet_target(difference, (1000, 1000))
     assert not executor.quiet_target(difference, (-100, 500))
+
+
+def test_batched_rounds_and_new_request(monkeypatch):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    async def check(page, runner, answer, texts):
+        assert await page.title() == "8"
+        assert "BATCH COUNT: 3 rounds of 2 clicks" in texts[1]
+        assert "screen is identical" in texts[1]
+        assert "NOT CONFIRMED" in texts[2]
+        assert "BATCH COUNT: 4" in texts[2]
+        await runner.run("request")
+        assert "BATCH COUNT" not in texts[-1]
+
+    run_script(
+        monkeypatch,
+        [pair * 3, pair + "done four", "done confirmed", "done"],
+        check,
+        html,
+    )
+
+
+@pytest.mark.parametrize(
+    "different",
+    ["click 750 500 B\nclick 250 500 A", "click 250 500 A\nclick 750 600 C"],
+)
+def test_order_or_position_change_breaks_streak(monkeypatch, different):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+
+    async def check(page, runner, answer, texts):
+        assert len(texts) == 5
+        assert all("BATCH COUNT" not in t for t in texts)
+
+    run_script(
+        monkeypatch, [pair, pair, different, pair, "done"], check, "<p>Empty</p>"
+    )
+
+
+def test_count_reports_executed_rounds_without_truncating_reply(monkeypatch):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    async def check(page, runner, answer, texts):
+        assert await page.title() == "20"
+        assert "BATCH COUNT" not in texts[1]
+        assert "BATCH COUNT: 4 rounds of 2 clicks" in texts[2]
+        assert "BATCH COUNT: 10 rounds of 2 clicks" in texts[3]
+
+    run_script(monkeypatch, [pair * 2, pair * 2, pair * 6, "done"], check, html)

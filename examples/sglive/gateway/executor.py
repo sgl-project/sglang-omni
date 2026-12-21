@@ -14,6 +14,7 @@ import sys
 import time
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -96,7 +97,6 @@ THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 REPEATED_BATCHES = 3
-SCREEN_CHANGE = 0.5
 # Note (EddieTzy): allow sparse animation noise around each click in the 128 by 80 comparison.
 LOCAL_CHANGE = 24
 LOCAL_CHANGE_FRACTION = 0.05
@@ -272,17 +272,25 @@ LINE_COMMANDS = (
 )
 
 
-def screen_difference(a: bytes, b: bytes) -> Image.Image:
+@dataclass
+class ScreenSample:
+    """Keep the comparison image only while this screenshot is in use."""
+
+    data: bytes
+
+    def next_sample(self, data: bytes) -> ScreenSample:
+        return self if self.data == data else ScreenSample(data)
+
+    @cached_property
+    def thumbnail(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
+
+
+def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
-    small = [
-        Image.open(io.BytesIO(shot)).convert("L").resize((128, 80)) for shot in (a, b)
-    ]
-    return ImageChops.difference(*small)
-
-
-def looks_same(a: bytes, b: bytes, limit: float = SCREEN_CHANGE) -> bool:
-    return ImageStat.Stat(screen_difference(a, b)).mean[0] < limit
+    difference = ImageChops.difference(a.thumbnail, b.thumbnail)
+    return ImageStat.Stat(difference).mean[0] < limit
 
 
 def quiet_target(difference: Image.Image, point: tuple[int, int]) -> bool:
@@ -301,6 +309,38 @@ def quiet_target(difference: Image.Image, point: tuple[int, int]) -> bool:
     )
     changed = sum(region.histogram()[LOCAL_CHANGE:])
     return changed < region.width * region.height * LOCAL_CHANGE_FRACTION
+
+
+def sequence_feedback(
+    previous: ScreenSample,
+    current: ScreenSample,
+    batch: list[tuple[int, int]],
+    repetitions: int,
+) -> str:
+    """Report observed repetitions without deciding whether the user requested them."""
+    finish = "the answer tool" if STYLE == "tools" else "done"
+    if current is previous:
+        return (
+            f"REPEATED CLICKS. BATCH COUNT: {repetitions} rounds of {len(batch)} clicks already executed. "
+            "The screen is identical. Only repeat for an explicit input count that has not been reached. "
+            "A target value is not an input count. If the requested state is still missing, "
+            f"use {finish} now, without more clicks, to report the actual state and the blocker."
+        )
+    difference = ImageChops.difference(current.thumbnail, previous.thumbnail)
+    quiet = all(quiet_target(difference, point) for point in batch)
+    note = (
+        f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed. "
+        "For a requested click count, perform only the remaining rounds even if nothing changed. "
+        "Otherwise inspect the actual goal including counters and each target location. "
+        f"If complete, use {finish} now without clicking. "
+    )
+    if quiet:
+        note += (
+            "REPEATED CLICKS: little changed near the targets. "
+            "If the goal is not advancing, do not try the same sequence again. "
+            f"Try a different approach or use {finish} to report what is blocked."
+        )
+    return note
 
 
 def is_command(line: str) -> bool:
@@ -1004,10 +1044,10 @@ class Executor:
             await asyncio.sleep(1.5)
             return
         await asyncio.sleep(0.5)
-        last = await self.screenshot()
+        last = ScreenSample(await self.screenshot())
         for _ in range(10):
             await asyncio.sleep(0.25)
-            shot = await self.screenshot()
+            shot = last.next_sample(await self.screenshot())
             # Note (Jiaxin Deng): a fight's particles alone move 0.4-0.5 between two shots; an attack moves 2 or more.
             if looks_same(shot, last, 1.5):
                 return
@@ -1021,7 +1061,6 @@ class Executor:
         guessed = ""
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
-        warned = False
         last_fence = None
         async with httpx.AsyncClient(timeout=60) as client:
             clicked = False
@@ -1045,35 +1084,47 @@ class Executor:
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
+                sample = (
+                    previous_shot.next_sample(shot)
+                    if previous_shot is not None
+                    else ScreenSample(shot)
+                )
                 if previous_shot is None or fence != last_fence:
                     repetitions = 0
                 last_fence = fence
-                if previous_shot and history and "   " not in history[-1]:
+                check = repetitions >= REPEATED_BATCHES
+                if (
+                    previous_shot
+                    and previous_shot.data
+                    and history
+                    and ("   " not in history[-1] or check)
+                ):
                     note = ""
-                    if repetitions >= REPEATED_BATCHES and not warned:
-                        difference = screen_difference(shot, previous_shot)
-                        unchanged = ImageStat.Stat(difference).mean[0] < SCREEN_CHANGE
-                        if all(quiet_target(difference, point) for point in last_batch):
-                            warned = True
+                    if check:
+                        note = sequence_feedback(
+                            previous_shot, sample, last_batch, repetitions
+                        )
+                    elif looks_same(sample, previous_shot):
+                        # A small but visible counter can change outside the click regions.
+                        if (
+                            not repetitions
+                            or ImageChops.difference(
+                                sample.thumbnail, previous_shot.thumbnail
+                            ).getextrema()[1]
+                            < LOCAL_CHANGE
+                        ):
                             note = (
-                                "REPEATED CLICKS: little changed near these clicks on the last pass. "
-                                "Check for progress or a requested repeat before trying the same sequence again."
+                                "NOTHING HAPPENED: it is your move"
+                                if history[-1] == "wait"
+                                else "NO EFFECT: the screen did not change"
                             )
-                    else:
-                        unchanged = looks_same(shot, previous_shot)
-                    if unchanged:
-                        note = (
-                            "NOTHING HAPPENED: it is your move"
-                            if history[-1] == "wait"
-                            else "NO EFFECT: the screen did not change"
-                        ) + (" " + note if note else "")
                     if note:
                         history[-1] += "   " + note
                         if self.messages and self.messages[-1]["role"] == "tool":
                             self.messages[-1]["content"] += "\n" + note
                         else:
                             outcome += "\n" + note
-                previous_shot = shot
+                previous_shot = sample
                 if (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
@@ -1253,11 +1304,21 @@ class Executor:
                     ):
                         count -= 1
                     if len(batch) == count and len(set(batch)) >= 2:
-                        repetitions = repetitions + 1 if batch == last_batch else 1
+                        # A single reply can contain more than one complete round.
+                        rounds = 1
+                        for width in range(2, len(batch) // 2 + 1):
+                            if (
+                                len(batch) % width == 0
+                                and batch[:width] * (len(batch) // width) == batch
+                            ):
+                                rounds = len(batch) // width
+                                batch = batch[:width]
+                                break
+                        repetitions = (
+                            repetitions + rounds if batch == last_batch else rounds
+                        )
                     else:
                         repetitions = 0
-                    if repetitions <= 1:
-                        warned = False
                     last_batch = batch
                 outcome = "\n".join(results)
         return None

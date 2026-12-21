@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
+import importlib.util
 import io
 import json
 import os
 import re
-import statistics
 import subprocess
 import sys
 import time
@@ -86,9 +86,12 @@ VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
-# Desktop mode shows what was heard and what the agent is doing in a bar above every window.
+# Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
 STATUS_BAR = os.environ.get("STATUS_BAR") != "0"
-BAR_MODULE = "gateway.bar_macos" if MACOS else "gateway.bar_windows"
+HEADED = os.environ.get("HEADED") == "1"
+BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_windows"
+# What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
+BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 
 
 class Gateway:
@@ -148,22 +151,35 @@ class Gateway:
             except Exception:
                 self.clients.discard(client)
 
+    def start_bar(self) -> None:
+        self.bar = BarProcess(
+            subprocess.Popen(
+                [sys.executable, "-m", BAR_MODULE], stdin=subprocess.PIPE, cwd=ROOT
+            )
+        )
+
+    async def close_bar(self) -> None:
+        if self.bar:
+            bar, self.bar = self.bar, None
+            await asyncio.to_thread(bar.close)
+
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
-
-    def session_lines(self) -> list[str]:
-        lines = self.memory.lines()
-        self.record("context_characters", len("\n".join(lines)))
-        return lines
 
     def summary(self) -> dict:
         def stats(values: list[float]) -> dict | None:
             if not values:
                 return None
             ordered = sorted(values)
+            middle = len(ordered) // 2
+            median = (
+                ordered[middle]
+                if len(ordered) % 2
+                else (ordered[middle - 1] + ordered[middle]) / 2
+            )
             return {
                 "n": len(values),
-                "p50": round(statistics.median(ordered), 1),
+                "p50": round(median, 1),
                 "p90": round(
                     ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))], 1
                 ),
@@ -366,12 +382,14 @@ class Gateway:
                 await self.broadcast({"type": "ignored", "text": text})
                 return
             await self.begin_task(text, since, vision=route["action"] == "look")
-            session = "\n".join(self.session_lines()) or "(nothing yet)"
+            session = "\n".join(self.memory.lines())
+            self.record("context_characters", len(session))
             self.memory.record(EventKind.INSTRUCTION, text)
             await self.broadcast(
                 {"type": "task", "text": text, "route": route["action"]}
             )
             if route["action"] == "look":
+                session = session or "(nothing yet)"
                 task = f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. If the new words revise or continue an earlier request, carry on from the current state of the screen.)'
                 if await self.executor.run(task) == IGNORED:
                     await self.broadcast({"type": "ignored", "text": text})
@@ -645,11 +663,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             loop.call_soon_threadsafe(on_input, is_escape)
 
         if STATUS_BAR:
-            gateway.bar = BarProcess(
-                subprocess.Popen(
-                    [sys.executable, "-m", BAR_MODULE], stdin=subprocess.PIPE, cwd=ROOT
-                )
-            )
+            gateway.start_bar()
         if MACOS:
             monitor = InputMonitor(notify)
             try:
@@ -674,9 +688,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             for listener in listeners:
                 listener.stop()
             await gateway.stop("shutdown")
-            if gateway.bar:
-                bar, gateway.bar = gateway.bar, None
-                await asyncio.to_thread(bar.close)
+            await gateway.close_bar()
             frames.cancel()
             await asyncio.gather(frames, return_exceptions=True)
             await gateway.close_front()
@@ -690,9 +702,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if os.environ.get("CDP_PORT")
         else []
     )
-    browser = await playwright.chromium.launch(
-        headless=os.environ.get("HEADED") != "1", args=debug
-    )
+    browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
     context = await browser.new_context(viewport=VIEWPORT)
     pages = []
     for url in START_URL.split(","):
@@ -700,10 +710,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await pages[-1].goto(url)
     gateway.tabs = Tabs(pages)
     await pages[0].bring_to_front()
+    # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
+    if (
+        HEADED
+        and STATUS_BAR
+        and sys.platform in BAR_PACKAGES
+        and all(
+            importlib.util.find_spec(package) for package in BAR_PACKAGES[sys.platform]
+        )
+    ):
+        gateway.start_bar()
     frames = asyncio.create_task(gateway.frame_loop())
     try:
         yield
     finally:
+        await gateway.close_bar()
         frames.cancel()
         await asyncio.gather(frames, return_exceptions=True)
         await playwright.stop()
