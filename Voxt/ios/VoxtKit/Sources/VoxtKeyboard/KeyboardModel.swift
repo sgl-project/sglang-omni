@@ -314,11 +314,7 @@ public final class KeyboardModel: ObservableObject {
         if let state = channel?.state() {
             let alive = state.isAlive(at: now)
             if alive && state.phase == .recording && waking == nil {
-                if stage == nil {
-                    stage = .listening
-                    choice = state.feature
-                    if startedAt == nil { startedAt = now }
-                }
+                // refresh() below attaches to the app's recording, the one path for appearing, polling and a press
             } else if pendingReturnCheck && state.resultID > lastTyped && !state.result.isEmpty {
                 if !input.isReadyForInput {
                     // Wait for viewDidAppear / live textDocumentProxy before
@@ -426,11 +422,7 @@ public final class KeyboardModel: ObservableObject {
         case .recording:
             // Re-attach to an already-active host recording (e.g. after keyboard
             // extension reload while recording continued in the background).
-            stage = .listening
-            choice = state.feature
-            if startedAt == nil { startedAt = Date() }
-            if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
-            show(.recording(state.level))
+            refresh()
         default:
             // Every press has a deadline and shows listening only once the app says it records: a ready app can still
             // stall in its recorder start while it keeps beating.

@@ -94,8 +94,10 @@ import Testing
     }
 
     /// Keyboard A still waits for an earlier request (rebuilt with it pending) when keyboard B starts a take in another
-    /// app. A cancel naming A's old request stays harmless, but once A shows B's take its own Cancel ends it.
-    @Test func aKeyboardThatReattachesToAnotherKeyboardsTakeCancelsIt() async throws {
+    /// app. A cancel naming A's old request stays harmless, but once A shows B's take its own Cancel ends it, however A
+    /// came to show it: polling, coming on screen or a press.
+    @Test(arguments: ["refresh", "appear", "press"])
+    func aKeyboardThatReattachesToAnotherKeyboardsTakeCancelsIt(_ path: String) async throws {
         let k = await KeyboardAndHost()
         let session = try #require(k.channel.state()?.session)
         try k.channel.setPendingRequest(PendingRequest(request: "W", session: session, document: nil))
@@ -107,7 +109,11 @@ import Testing
         try k.channel.send(DictationCommand(id: startB.id + 1, action: .cancel, request: "W"))  // A's old request
         k.host.handleCommand()
         #expect(k.session.state == .recording, "a cancel for a take nobody shows still does not end B's")
-        a.refresh()
+        switch path {
+        case "appear": a.appear()
+        case "press": a.press()
+        default: a.refresh()
+        }
         #expect(a.stage == .listening)
         a.cancel()
         #expect(k.channel.command()?.request == startB.request)
