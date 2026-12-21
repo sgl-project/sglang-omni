@@ -59,6 +59,14 @@ def setup() -> None:
     STATE.update(automation=automation, request=request, condition=condition)
 
 
+def focused() -> str:
+    """The name of the control that has keyboard focus. Runs on THREAD."""
+    if not STATE:
+        setup()
+    element = STATE["automation"].GetFocusedElement()
+    return " ".join((element.CurrentName or "").split()) if element else ""
+
+
 def read(window: int) -> list[dict]:
     """Named, enabled, on-screen controls of a window: role, name and screen rectangle. Runs on THREAD."""
     if not STATE:

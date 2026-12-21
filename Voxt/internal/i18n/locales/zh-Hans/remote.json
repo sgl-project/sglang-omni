@@ -7,7 +7,7 @@
   "2 minutes": "2 分钟",
   "API key": "API Key",
   "Tasks · %s": "任务 · %s",
-  "Paste your DeepSeek API key and save to return to your draft. You can review it before sending.": "粘贴 DeepSeek API Key，保存后返回草稿。任务不会自动发送。",
+  "Save your DeepSeek key to return to your draft.": "保存 DeepSeek 密钥后会返回草稿。",
   "DeepSeek in Language models shares this key. Check its custom address before replacing the key.": "“语言模型”中的 DeepSeek 使用了自定义地址，也会用到这把密钥。替换前请先核对地址。",
   "Replacing this key also updates DeepSeek in Language models. Your draft stays unsent.": "替换密钥后，“语言模型”中的 DeepSeek 也会使用新密钥。任务不会自动发送。",
   "Enter a DeepSeek API key.": "请输入 DeepSeek API Key。",

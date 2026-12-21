@@ -42,6 +42,17 @@ func (s *seqFileASR) Transcribe(context.Context, asr.FileRequest) (asr.Result, e
 	return asr.Result{Text: text}, nil
 }
 
+// watchedFileASR calls during before each request.
+type watchedFileASR struct {
+	*seqFileASR
+	during func()
+}
+
+func (w watchedFileASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	w.during()
+	return w.seqFileASR.Transcribe(ctx, req)
+}
+
 type fakeDiarizer struct {
 	result   asr.Result
 	requests []asr.FileRequest
@@ -429,7 +440,9 @@ func TestReprocessInterruptedMeeting(t *testing.T) {
 	_ = db.Meetings().AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
 		{Source: store.SegmentMic, Text: "live", StartMS: 0, EndMS: 500},
 	})
-	micASR := &seqFileASR{texts: []string{"final"}}
+	var mgr *meeting.Manager
+	var during bool // the pass is reported while the recogniser works
+	micASR := watchedFileASR{&seqFileASR{texts: []string{"final"}}, func() { _, _, during = mgr.Finishing("m3") }}
 	sysASR := &seqFileASR{texts: []string{"sys final"}}
 	cfg := meeting.Config{
 		Store:    db.Meetings(),
@@ -447,9 +460,15 @@ func TestReprocessInterruptedMeeting(t *testing.T) {
 			}
 		},
 	}
-	mgr := meeting.NewManager(cfg)
+	mgr = meeting.NewManager(cfg)
+	redraws := 0
+	mgr.Subscribe(func(meeting.Snapshot) { redraws++ })
 	if err := mgr.Reprocess(ctx, "m3"); err != nil {
 		t.Fatal(err)
+	}
+	// An earlier meeting (not the manager's current one) shows its pass too.
+	if _, progress, after := mgr.Finishing("m3"); !during || after || redraws < 2 {
+		t.Fatalf("pass reported during %v, after %v (progress %v), %d redraws", during, after, progress, redraws)
 	}
 	updated, _, err := db.Meetings().Meeting(ctx, "m3")
 	if err != nil || updated.Status != store.MeetingDone {
