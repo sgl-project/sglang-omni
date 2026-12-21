@@ -1745,3 +1745,142 @@ def test_reference_stage_hooks_build_the_prompt_the_vocoder_prepares_itself(
         torch.testing.assert_close(
             getattr(actual, field), getattr(expected, field), rtol=0, atol=0
         )
+
+
+def test_hift_remove_weight_norm_folds_all_layers_and_matches_eager() -> None:
+    """Folding weight_norm and caching Snake reciprocals preserves exact waveform output."""
+    from torch.nn.utils.parametrize import is_parametrized
+
+    from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import Snake
+
+    torch.manual_seed(11)
+    hift = HiFTGenerator(base_channels=32).eval()
+    mel = torch.randn(2, 80, 6)
+    source = torch.randn(2, 1, 6 * int(hift.f0_upsamp.scale_factor)) * 0.01
+
+    with torch.inference_mode():
+        before_decode = hift.decode(mel, source).clone()
+        before_forward, before_source = hift(mel)
+
+    removed = hift.remove_weight_norm()
+    assert removed == 82
+    assert hift.remove_weight_norm() == 0
+    assert not any(is_parametrized(module) for module in hift.modules())
+    snakes = [module for module in hift.modules() if isinstance(module, Snake)]
+    assert snakes
+    assert all(
+        snake.cached_alpha is not None and snake.cached_inv_alpha is not None
+        for snake in snakes
+    )
+
+    hift.noise_generator = None
+    with torch.inference_mode():
+        after_decode = hift.decode(mel, source)
+        after_forward, after_source = hift(mel)
+
+    torch.testing.assert_close(after_decode, before_decode, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(after_forward, before_forward, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(after_source, before_source, rtol=1e-5, atol=1e-5)
+
+    # Switching back to train mode invalidates the cached Snake reciprocals.
+    hift.train(True)
+    assert all(
+        snake.cached_alpha is None and snake.cached_inv_alpha is None
+        for snake in snakes
+    )
+
+
+def test_token2wav_stream_batch_single_int16_quantization_matches_reference() -> None:
+    """GPU int16 quantization and batched D2H transfer preserve exact PCM bytes across groups."""
+    from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+        StreamChunk,
+        Token2Wav,
+    )
+
+    token2wav = object.__new__(Token2Wav)
+    token2wav.device = torch.device("cpu")
+    token2wav.dtype = torch.float32
+    token2wav.n_timesteps = 1
+    token2wav.mel_cache_len = 2
+    token2wav.source_cache_len = 2
+    token2wav.speech_window = torch.ones(4, dtype=torch.float32)
+    token2wav.flow = MagicMock()
+    token2wav.flow.up_rate = 2
+    token2wav.flow.pre_lookahead_len = 3
+    token2wav.trim_attention_history = MagicMock()
+
+    mel_a = torch.full((1, 80, 4), 0.25, dtype=torch.float32)
+    mel_b = torch.full((1, 80, 3), 0.5, dtype=torch.float32)
+    mel_c = torch.full((1, 80, 4), -0.75, dtype=torch.float32)
+    flow_cache = {"history": torch.zeros(1, 2)}
+    token2wav.flow.inference_chunks.return_value = [
+        (mel_a, flow_cache),
+        (mel_b, flow_cache),
+        (mel_c, flow_cache),
+    ]
+
+    wave_samples = [
+        torch.tensor([[-1.5, -0.5, 0.0, 0.5, 1.5, 0.25]], dtype=torch.float32),
+        torch.tensor([[0.1, -0.2, 0.3, -0.4, 0.5, -0.6]], dtype=torch.float32),
+        torch.tensor([[0.9, -0.9, 0.0, 0.125]], dtype=torch.float32),
+    ]
+    hift_calls = 0
+
+    def fake_hift_call(
+        mel: torch.Tensor, source_cache: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        nonlocal hift_calls
+        hift_calls += 1
+        if mel.shape[0] == 2:
+            speech = torch.cat([wave_samples[0], wave_samples[1]], dim=0)
+            return speech, torch.zeros(2, 1, 6, dtype=torch.float32)
+        else:
+            return wave_samples[2], torch.zeros(1, 1, 4, dtype=torch.float32)
+
+    token2wav.hift = fake_hift_call
+    prompt = SpeakerPrompt(
+        prompt_tokens=torch.zeros(1, 2, dtype=torch.int32),
+        prompt_token_lengths=torch.tensor([2], dtype=torch.int32),
+        speaker_embedding=torch.zeros(1, 4),
+        prompt_mel=torch.zeros(1, 4, 80),
+    )
+    empty_hift_cache = {
+        "mel": torch.zeros(1, 80, 0),
+        "source": torch.zeros(1, 1, 0),
+        "speech": torch.zeros(1, 0),
+    }
+    base_cache = (flow_cache, empty_hift_cache)
+    chunks = [
+        StreamChunk(
+            token_ids=[1, 2, 3, 4],
+            prompt=prompt,
+            caches=base_cache,
+            is_last_chunk=False,
+        ),
+        StreamChunk(
+            token_ids=[5, 6, 7],
+            prompt=prompt,
+            caches=base_cache,
+            is_last_chunk=True,
+        ),
+        StreamChunk(
+            token_ids=[8, 9, 10, 11],
+            prompt=prompt,
+            caches=base_cache,
+            is_last_chunk=False,
+        ),
+    ]
+    results = token2wav.stream_batch(chunks)
+
+    assert hift_calls == 2
+    assert len(results) == 3
+    expected_waves = [
+        wave_samples[0][:, :-2],
+        wave_samples[2],
+        wave_samples[1][:, :-2],
+    ]
+    expected_bytes = [
+        (sample.squeeze(0).clamp(-1.0, 1.0).numpy() * 32767.0).astype("<i2").tobytes()
+        for sample in expected_waves
+    ]
+    assert [pcm for pcm, _ in results] == expected_bytes
