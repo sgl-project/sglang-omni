@@ -118,7 +118,6 @@ extension LocalEnginesTests {
         let local = settings(.local)
         let k = await KeyboardAndHost(settings: { local }, diagnostics: true)
         defer { k.host.end() }
-        LocalEngines.dictating = nil  // an AppModel of a test running beside this one may say it dictates
         appear(k)
         await waitUntil(seconds: 5) { (try? appEvents(k, "kb_appear").isEmpty) == false }
         k.host.localReadinessChanged(LocalEngines.readiness)

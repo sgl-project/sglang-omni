@@ -31,6 +31,9 @@ public final class DictationHost: ObservableObject {
     /// counts, how long an unused session holds the microphone before it lets
     /// it go (idle), and how long an unacknowledged answer stays on disk.
     var beat: Duration = .seconds(2)
+    /// A take is in progress anywhere in the app (the loader's `LocalEngines.dictating`, set by the one AppModel); a
+    /// test's host answers for itself, since app models of tests running beside it set that global too.
+    var appDictating: @MainActor () -> Bool = { LocalEngines.dictating?() == true }
     private let beatLife: TimeInterval = 6
     var idleTimeout: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
@@ -464,7 +467,7 @@ public final class DictationHost: ObservableObject {
         var fields: [String: Any] = ["asr": r.asr.logKey, "cleanup": r.cleanup.logKey, "mic": holding ? "held" : "idle",
                                      "ms": Int(Date().timeIntervalSince(at) * 1000)]
         if retry { fields["retry"] = true }  // asked again when the 4B's memory backoff ended
-        let busy = isBusy || LocalEngines.dictating?() == true
+        let busy = isBusy || appDictating()
         if restore == "asked" && LocalEngines.asrReleasedForMemoryLately {
             restore = "skipped"  // let go for low memory just now: the press loads it, if one comes
             fields["why"] = "asr released:memory"
