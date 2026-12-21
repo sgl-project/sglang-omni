@@ -97,9 +97,6 @@ THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 REPEATED_BATCHES = 3
-# Note (EddieTzy): allow sparse animation noise around each click in the 128 by 80 comparison.
-LOCAL_CHANGE = 24
-LOCAL_CHANGE_FRACTION = 0.05
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -293,24 +290,6 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     return ImageStat.Stat(difference).mean[0] < limit
 
 
-def quiet_target(difference: Image.Image, point: tuple[int, int]) -> bool:
-    """Look for a visible change near one click, independent of distant motion."""
-    if not all(0 <= coordinate <= 1000 for coordinate in point):
-        return False
-    x = round(point[0] * difference.width / 1000)
-    y = round(point[1] * difference.height / 1000)
-    region = difference.crop(
-        (
-            max(0, x - 8),
-            max(0, y - 5),
-            min(x + 8, difference.width),
-            min(y + 5, difference.height),
-        )
-    )
-    changed = sum(region.histogram()[LOCAL_CHANGE:])
-    return changed < region.width * region.height * LOCAL_CHANGE_FRACTION
-
-
 def sequence_feedback(
     previous: ScreenSample,
     current: ScreenSample,
@@ -326,21 +305,8 @@ def sequence_feedback(
             "A target value is not an input count. If the requested state is still missing, "
             f"use {finish} now, without more clicks, to report the actual state and the blocker."
         )
-    difference = ImageChops.difference(current.thumbnail, previous.thumbnail)
-    quiet = all(quiet_target(difference, point) for point in batch)
-    note = (
-        f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed. "
-        "For a requested click count, perform only the remaining rounds even if nothing changed. "
-        "Otherwise inspect the actual goal including counters and each target location. "
-        f"If complete, use {finish} now without clicking. "
-    )
-    if quiet:
-        note += (
-            "REPEATED CLICKS: little changed near the targets. "
-            "If the goal is not advancing, do not try the same sequence again. "
-            f"Try a different approach or use {finish} to report what is blocked."
-        )
-    return note
+    # A counter or page number can advance far from the clicks.
+    return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
 def is_command(line: str) -> bool:
@@ -1104,20 +1070,16 @@ class Executor:
                         note = sequence_feedback(
                             previous_shot, sample, last_batch, repetitions
                         )
-                    elif looks_same(sample, previous_shot):
-                        # A small but visible counter can change outside the click regions.
-                        if (
-                            not repetitions
-                            or ImageChops.difference(
-                                sample.thumbnail, previous_shot.thumbnail
-                            ).getextrema()[1]
-                            < LOCAL_CHANGE
-                        ):
-                            note = (
-                                "NOTHING HAPPENED: it is your move"
-                                if history[-1] == "wait"
-                                else "NO EFFECT: the screen did not change"
-                            )
+                    elif (
+                        sample is previous_shot
+                        if repetitions
+                        else looks_same(sample, previous_shot)
+                    ):
+                        note = (
+                            "NOTHING HAPPENED: it is your move"
+                            if history[-1] == "wait"
+                            else "NO EFFECT: the screen did not change"
+                        )
                     if note:
                         history[-1] += "   " + note
                         if self.messages and self.messages[-1]["role"] == "tool":

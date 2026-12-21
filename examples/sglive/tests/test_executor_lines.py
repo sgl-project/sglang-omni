@@ -7,7 +7,6 @@ import httpx
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
-from PIL import Image
 from playwright.async_api import async_playwright
 
 PAGE = """<ul><li style="padding:8px 8px 8px 100px"><a href="javascript:void(0)" onclick="document.title='pricing'">Pricing</a></li></ul>
@@ -270,16 +269,11 @@ def test_role_words_name_a_kind() -> None:
 
 
 @pytest.mark.parametrize(
-    "enabled,progress,expected",
-    [
-        (False, "", False),
-        (True, "", True),
-        (True, "Source", False),
-        (True, "Destination", False),
-    ],
+    "enabled,progress",
+    [(False, ""), (True, ""), (True, "Source"), (True, "Destination")],
 )
 def test_repeated_click_sequence_feedback(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool, progress: str, expected: bool
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, progress: str
 ) -> None:
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
     # Note (EddieTzy): move a distant panel while keeping both click targets in place.
@@ -301,11 +295,12 @@ def test_repeated_click_sequence_feedback(
     async def check(page, runner, answer, texts) -> None:
         assert await page.title() == "8"
         assert answer == "finished"
-        assert all("REPEATED CLICKS" not in text for text in texts[:3])
-        assert ("REPEATED CLICKS" in texts[3]) == expected
-        assert texts[4].count("REPEATED CLICKS") == 2 * int(expected)
-        assert ("BATCH COUNT: 3" in texts[3]) == enabled
-        assert ("BATCH COUNT: 4" in texts[4]) == enabled
+        assert all("BATCH COUNT" not in text for text in texts[:3])
+        assert all("REPEATED CLICKS" not in text for text in texts)
+        for rounds in (3, 4):
+            expected = f"BATCH COUNT: {rounds} consecutive rounds of 2 clicks already executed."
+            assert (expected in texts[rounds]) == enabled
+            assert "If complete" not in texts[rounds]
 
     run_script(monkeypatch, [batch] * 4 + ["done finished"], check, html)
 
@@ -318,19 +313,40 @@ def test_click_sequence_resets_on_another_action(
 
     async def check(page, runner, answer, texts) -> None:
         assert len(texts) == 6
-        assert all("REPEATED CLICKS" not in text for text in texts)
+        assert all("BATCH COUNT" not in text for text in texts)
 
     run_script(
         monkeypatch, [batch, batch, "key ArrowDown", batch, batch, "done"], check
     )
 
 
-def test_quiet_target_near_screen_edge() -> None:
-    difference = Image.new("L", (128, 80))
-    assert executor.quiet_target(difference, (1000, 1000))
-    difference.paste(255, (125, 77, 128, 80))
-    assert not executor.quiet_target(difference, (1000, 1000))
-    assert not executor.quiet_target(difference, (-100, 500))
+def test_small_distant_change_does_not_suggest_a_stall():
+    before = executor.ScreenSample(b"score 3")
+    current = before.next_sample(b"score 4")
+    batch = [(250, 500), (750, 500)]
+    assert executor.sequence_feedback(before, current, batch, 4) == (
+        "BATCH COUNT: 4 consecutive rounds of 2 clicks already executed."
+    )
+    assert "REPEATED CLICKS" in executor.sequence_feedback(
+        current, current.next_sample(current.data), batch, 4
+    )
+
+
+def test_counter_advances_away_from_clicks(monkeypatch):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    html = """<output>0</output><script>
+    document.onclick = () => document.querySelector("output").textContent++;
+    </script>"""
+
+    async def check(page, runner, answer, texts):
+        assert await page.locator("output").text_content() == "8"
+        assert "BATCH COUNT: 4 consecutive rounds" in texts[-1]
+        for text in texts:
+            assert "NO EFFECT" not in text and "REPEATED CLICKS" not in text
+
+    run_script(
+        monkeypatch, ["click 250 500 A\nclick 750 500 B"] * 4 + ["done"], check, html
+    )
 
 
 def test_batched_rounds_and_new_request(monkeypatch):
