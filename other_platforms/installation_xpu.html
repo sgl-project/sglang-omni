@@ -671,6 +671,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ark-asr-3b-speech-to-text-single-xpu">ARK-ASR-3B (speech-to-text, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cohere-transcribe-2-nano-speech-to-text-single-xpu">Cohere Transcribe 2 Nano (speech-to-text, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#hy-simulmt-speech-translation-multi-xpu-tensor-parallel">Hy-SimulMT (speech translation, multi-XPU tensor parallel)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#index-translate-omni-text-image-and-speech-translation-single-xpu">Index-Translate Omni (text, image and speech translation, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#index-echo-s2tt-bilingual-subtitles-single-xpu">Index-Echo S2TT (bilingual subtitles, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel">Nemotron Transcribe (speech-to-text, multi-XPU tensor parallel)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-3-diarization-speaker-diarization-single-xpu">Nemotron 3 Diarization (speaker diarization, single XPU)</a></li>
@@ -994,6 +995,24 @@ curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>
 </div>
 <p>Decode graphs capture on XPU for this model and stay on by default, as on CUDA. The oneCCL 2022.1.1 which <code class="docutils literal notranslate"><span class="pre">torch==2.14.0+xpu</span></code> pins drops the tensor-parallel all-reduce from that capture, which a decode graph then replays as a no-op, so install oneCCL 2022.1.2 as in the <a class="reference internal" href="#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">Nemotron Transcribe section</span></a> below, or pass <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_cuda_graph</span> <span class="pre">true</span></code>. On 2022.1.2 the four-rank all-reduce is recorded, checked by replaying a captured all-reduce against its eager result on every rank.</p>
 <p><strong>Expected result:</strong> The JSON response contains the translated text in <code class="docutils literal notranslate"><span class="pre">text</span></code>.</p>
+</section>
+<section id="index-translate-omni-text-image-and-speech-translation-single-xpu">
+<h3>Index-Translate Omni (text, image and speech translation, single XPU)<a class="headerlink" href="#index-translate-omni-text-image-and-speech-translation-single-xpu" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">Index-Translate-omni-2B</span></code> serves on the <a class="reference internal" href="../cookbook/index_translate.html#text-image-and-audio"><span class="std std-ref">cookbook</span></a> defaults and holds about 12 GiB of a 24 GB card with the default 131,072-token KV pool, measured on Arc Pro B60. The translation engine captures its breakable prefill graphs (up to 2048 tokens) and decode graphs (1 to 16 requests) as on CUDA, while the gated delta network layers run eagerly between prefill graph segments. The audio tower attends over each recording with PyTorch SDPA, because the packed attention and audio layer graphs are CUDA-only. The image encoder runs in FP32, because its BF16 autocast is CUDA-only, so image requests log a <code class="docutils literal notranslate"><span class="pre">Disabling</span> <span class="pre">autocast</span></code> warning.</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>IndexTeam/Index-Translate-omni-2B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p><strong>Request</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"messages":[{"role":"user","content":"Translate into Chinese. The last train leaves at 8 pm."}],"temperature":0}'</span>
+curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:8000/v1/audio/translations<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@Voxt/testdata/eval/en-4.wav<span class="w"> </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>en
+</pre></div>
+</div>
+<p><strong>Expected result:</strong> The chat reply reads <code class="docutils literal notranslate"><span class="pre">最后一班火车在晚上8点出发。</span></code>, and the audio response contains <code class="docutils literal notranslate"><span class="pre">季度营收同比增长了12%，这比我们预期的要好。</span></code> under <code class="docutils literal notranslate"><span class="pre">text</span></code>. Image requests work as in the cookbook. Only the 2B package has been run on XPU.</p>
 </section>
 <section id="index-echo-s2tt-bilingual-subtitles-single-xpu">
 <h3>Index-Echo S2TT (bilingual subtitles, single XPU)<a class="headerlink" href="#index-echo-s2tt-bilingual-subtitles-single-xpu" title="Link to this heading">#</a></h3>
@@ -2123,9 +2142,9 @@ in a graph.</p>
 — those CUDA-only transfer backends are omitted; tensors move through the <code class="docutils literal notranslate"><span class="pre">shm</span></code> relay instead.</p>
 </div></blockquote>
 <blockquote>
-<div><p>Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
+<div><p>Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
 Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
-(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 Cosmos3 Nano one card per stage, per its <a class="reference internal" href="../cookbook/cosmos3_nano.html#intel-xpu"><span class="std std-ref">cookbook</span></a>;
 LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
@@ -2285,6 +2304,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ark-asr-3b-speech-to-text-single-xpu">ARK-ASR-3B (speech-to-text, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cohere-transcribe-2-nano-speech-to-text-single-xpu">Cohere Transcribe 2 Nano (speech-to-text, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#hy-simulmt-speech-translation-multi-xpu-tensor-parallel">Hy-SimulMT (speech translation, multi-XPU tensor parallel)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#index-translate-omni-text-image-and-speech-translation-single-xpu">Index-Translate Omni (text, image and speech translation, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#index-echo-s2tt-bilingual-subtitles-single-xpu">Index-Echo S2TT (bilingual subtitles, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel">Nemotron Transcribe (speech-to-text, multi-XPU tensor parallel)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-3-diarization-speaker-diarization-single-xpu">Nemotron 3 Diarization (speaker diarization, single XPU)</a></li>
