@@ -191,6 +191,7 @@ public final class DictationHost: ObservableObject {
         }
         active = true
         state.session = UUID().uuidString  // a keyboard's request to an earlier session is not this one's
+        state.command = lastCommand  // the commands it skipped: a keyboard waiting for one stops waiting
         state.offReason = nil
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }

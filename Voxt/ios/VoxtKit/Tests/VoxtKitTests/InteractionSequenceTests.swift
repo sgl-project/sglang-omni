@@ -717,6 +717,14 @@ extension InteractionSequenceTests {
                                               seed: 202_612_214_104)
         #expect(problem == nil, "\(problem ?? "")")
     }
+
+    /// Seed 202612224800 (shrunk further by hand): the keyboard on screen shows another press's take (attached) and
+    /// finishes it, and Voxt turns its session off and on before it read that stop. The new session skips the stop but
+    /// said it had not reached it, so the keyboard showed the answer being written until the user cancelled.
+    @Test func aStopTheNewSessionSkipsDoesNotLeaveTheKeyboardWaiting() async {
+        let problem = await SequenceWorld.run([.switchApp, .otherPress, .hostRead, .switchApp, .finish, .relaunch], seed: 202_612_224_800)
+        #expect(problem == nil, "\(problem ?? "")")
+    }
 }
 
 extension InteractionSequenceTests {
