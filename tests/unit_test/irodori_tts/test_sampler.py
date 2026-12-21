@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import math
 import weakref
 from types import SimpleNamespace
 
@@ -16,7 +17,9 @@ from sglang_omni.models.irodori_tts.attention import PagedContext
 from sglang_omni.models.irodori_tts.generator import LatentGenerator
 from sglang_omni.models.irodori_tts.model import IrodoriModel
 from sglang_omni.models.irodori_tts.request import (
+    CODEC_SAMPLE_RATE,
     DEFAULT_MEANFLOW_STEPS,
+    MIN_SECONDS,
     GenerationParameters,
     IrodoriRequest,
 )
@@ -532,3 +535,54 @@ def test_huge_lengths_are_capped_at_one_clip_instead_of_overflowing() -> None:
     frames, samples = generator.target_lengths(batch, generator.conditions(batch))
     assert frames == [config.max_clip_frames, config.max_clip_frames]
     assert samples == [config.max_clip_frames * FrameCodec.hop_length] * 2
+
+
+def test_predicted_lengths_round_to_the_nearest_frame_with_ties_to_even() -> None:
+    model = tiny_model()
+    config = model.config
+    generator = generator_for(model)
+    free = dataclasses.replace(
+        request([1, 12, 13], seconds=1.0, seed=7), parameters=GenerationParameters()
+    )
+    continued = continuation([1, 30, 31], [1, 12, 13], frames=10, seconds=None, seed=7)
+    batch = [free] * 6 + [continued]
+    predicted = [20.49, 20.5, 20.51, 21.5, 3.2, 63.6, 45.0]
+    frames, samples = generator.target_lengths(
+        batch, generator.conditions(batch), predicted
+    )
+    min_frames = math.ceil(MIN_SECONDS * CODEC_SAMPLE_RATE / FrameCodec.hop_length)
+    assert frames == [
+        20,
+        20,
+        21,
+        22,
+        min_frames,
+        config.max_clip_frames,
+        config.max_clip_frames - config.min_frames,
+    ]
+    assert samples == [count * FrameCodec.hop_length for count in frames]
+
+
+def test_requested_seconds_keep_their_samples_and_generate_whole_frames_over_them() -> (
+    None
+):
+    model = tiny_model()
+    config = model.config
+    generator = generator_for(model)
+    hop_length = FrameCodec.hop_length
+    batch = [
+        request([1, 12, 13], seconds=samples / CODEC_SAMPLE_RATE, seed=7)
+        for samples in (20 * hop_length - 1, 20 * hop_length, 20 * hop_length + 1)
+    ] + [request([1, 12, 13], seconds=0.1, seed=7)]
+    frames, samples = generator.target_lengths(
+        batch, generator.conditions(batch), [0.0] * len(batch)
+    )
+    min_samples = int(MIN_SECONDS * CODEC_SAMPLE_RATE)
+    assert frames == [20, 20, 21, math.ceil(min_samples / hop_length)]
+    assert samples == [
+        20 * hop_length - 1,
+        20 * hop_length,
+        20 * hop_length + 1,
+        min_samples,
+    ]
+    assert max(frames) <= config.max_clip_frames
