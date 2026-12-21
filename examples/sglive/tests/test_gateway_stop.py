@@ -1,10 +1,11 @@
-"""Regression tests for stopping input before the first browser action."""
+"""Regression tests for stopping input before and during browser actions."""
 
 import asyncio
 import json
 import unittest
 from array import array
-from unittest.mock import AsyncMock, patch
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from gateway import server
@@ -158,3 +159,78 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.gateway.stop("button"), timeout=5)
             self.assertTrue(request.done())
             self.page.keyboard.press.assert_not_awaited()
+
+    async def test_hold_during_type(self) -> None:
+        """Speech during select-all used to let typing start while still on hold."""
+        await self.check_interrupted_write("type After", release=False)
+
+    async def test_ignore_during_append(self) -> None:
+        """A hold followed by release used to let append write into a new field."""
+        await self.check_interrupted_write("append After", release=True)
+
+    async def test_ignore_during_select(self) -> None:
+        """A stale selection used to overwrite a choice made during a hold."""
+        await self.check_interrupted_write("select 100 100 After", release=True)
+
+    async def check_interrupted_write(self, command: str, *, release: bool) -> None:
+        async def pause(first_call: str) -> list[str]:
+            self.started.set()
+            await self.resume.wait()
+            return ["Before", "After"]
+
+        if command.startswith("select"):
+            selection = AsyncMock()
+            self.page.evaluate_handle.return_value.as_element = Mock(
+                return_value=selection
+            )
+            selection.evaluate.side_effect = pause
+            write = selection.select_option
+        else:
+            self.page.keyboard.press.side_effect = pause
+            write = self.page.keyboard.type
+
+        async def deltas(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield "done checked\n" if write.await_count else command + "\n"
+
+        self.page.screenshot.return_value = b""
+        route = AsyncMock(return_value={"action": "look"})
+        with (
+            patch.object(server, "route_request", route),
+            patch.object(server.Executor, "deltas", side_effect=deltas) as model,
+        ):
+            self.gateway.start_text(command, 0)
+            original = self.gateway.pending
+            await asyncio.wait_for(self.started.wait(), timeout=5)
+            if release:
+                route.return_value = {"action": "ignore"}
+                self.gateway.start_text("um", 0)
+                await asyncio.wait_for(self.gateway.pending, timeout=5)
+                self.assertTrue(self.gateway.executor.may_act.is_set())
+            else:
+                await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            self.resume.set()
+            await asyncio.wait_for(original, timeout=5)
+            write.assert_not_awaited()
+            self.assertEqual(model.call_count, 1)
+            events = [
+                call.args[0]["type"] for call in self.gateway.broadcast.await_args_list
+            ]
+            self.assertEqual(events.count("stopped"), 1)
+            stopped = self.gateway.broadcast.await_args.args[0]
+            self.assertEqual(stopped["reason"], "interrupted_write")
+            self.assertIn("summary", stopped)
+            self.assertIn("gateway_ms", stopped)
+            self.assertNotIn("action", events)
+            self.assertNotIn("done", events)
+            if not release:
+                self.assertTrue(self.gateway.speech)
+            else:
+                self.assertIn("ignored", events)
+
+            route.return_value = {"action": "look"}
+            self.gateway.start_text(command, 0)
+            await asyncio.wait_for(self.gateway.pending, timeout=5)
+            write.assert_awaited_once()
+            self.assertEqual(self.gateway.broadcast.await_args.args[0]["type"], "done")
