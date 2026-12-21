@@ -12,6 +12,10 @@ QUERY_BLOCK = 32
 # note (zhaochenyang20): with these, the residual of a 14-token forward took 297 us against 700 us for the torch ops it replaces (both with the 22 sublayer matmuls, CUDA graph, one H100).
 HIDDEN_CHUNK = 256
 RESIDUAL_WARPS = 4
+# note (XXXXRT666): a decode step's 23 residual calls are latency bound; on one H200 eight warps over 512 columns took them from 126 to 108 us at 1 token and 136 to 116 us at 64, bit-identical up to 128 tokens, and slower from 512 tokens.
+DECODE_RESIDUAL_MAX_TOKENS = 128
+DECODE_RESIDUAL_HIDDEN_CHUNK = 512
+DECODE_RESIDUAL_WARPS = 8
 # note (zhaochenyang20): A single warp per 512 columns cut the 16-token chat residual mix on H200 from 8.2 to 4.6 microseconds.
 CHAT_RESIDUAL_HIDDEN_CHUNK = 512
 CHAT_RESIDUAL_WARPS = 1
@@ -22,6 +26,10 @@ CHAT_ROUTER_TOKEN_BLOCK = 1
 CHAT_ROUTER_WARPS = 2
 # The completed blocks of one token fit one power-of-two block.
 BLOCK_SLOTS = 16
+# note (XXXXRT666): ZONOS3-Mini's router ran as five kernels per layer (a float32 copy, the RMS norm, a cuBLAS float32 GEMV or SIMT GEMM with its split-K reduce, the top-k); one kernel per token does them all: the 10 routers of a step took 45 to 48 us instead of 103 at 1 token and 150 at 64, and 90 instead of 159 at 256, but as long at 512 and longer above (CUDA graph, one H200), choosing the same experts.
+ROUTE_MAX_TOKENS = 256
+ROUTE_HIDDEN_CHUNK = 128
+ROUTE_WARPS = 16
 
 
 # note (zhaochenyang20): every stored sublayer output is mixed for its own query next, so one launch does both; the 23 pairs of a 13-token step took 156 us against 193 us as separate store and mix kernels, with bit-identical outputs at 1 to 1024 tokens (CUDA graph, one H100).
@@ -33,7 +41,7 @@ def store_and_mix_kernel(
     value_logits_pointer,
     norm_weight_pointer,
     output_pointer,
-    value_index,
+    VALUE_INDEX: tl.constexpr,
     value_row_stride,
     store_epsilon,
     mix_epsilon,
@@ -42,12 +50,17 @@ def store_and_mix_kernel(
     BLOCK_QUERIES: tl.constexpr,
     BLOCK_HIDDEN: tl.constexpr,
 ):
-    """One token: values[token, value_index] = value in float32 and value_logits[token, value_index] = (value @ queries.T) / rms(value); then the softmax of query value_index's logits over the values stored so far weighs their sum, which leaves RMS-normed and scaled by norm_weight in the output's dtype."""
+    """One token: values[token, value_index] = value and value_logits[token, value_index] = (value @ queries.T) / rms(value); then the softmax of query value_index's logits over the values stored so far weighs their sum, which leaves RMS-normed and scaled by norm_weight in the output's dtype.
+
+    Only queries from value_index on ever mix this value, so the earlier queries' logits are stored as zero without reading those queries.
+    """
     token = tl.program_id(0).to(tl.int64)
     query_index = tl.arange(0, BLOCK_QUERIES)
     query_mask = query_index < QUERY_COUNT
+    # note (XXXXRT666): reading only the queries that mix this value halves the query rows a step's 23 calls read on average.
+    mixing_query_mask = query_mask & (query_index >= VALUE_INDEX)
     stored_row_pointer = (
-        values_pointer + (token * QUERY_COUNT + value_index) * HIDDEN_SIZE
+        values_pointer + (token * QUERY_COUNT + VALUE_INDEX) * HIDDEN_SIZE
     )
     square_sums = tl.zeros((BLOCK_HIDDEN,), dtype=tl.float32)
     dot_products = tl.zeros((BLOCK_QUERIES,), dtype=tl.float32)
@@ -62,7 +75,7 @@ def store_and_mix_kernel(
             queries_pointer
             + query_index[:, None] * HIDDEN_SIZE
             + hidden_index[None, :],
-            mask=query_mask[:, None],
+            mask=mixing_query_mask[:, None],
             other=0.0,
         )
         dot_products += tl.sum(queries * value[None, :], axis=1)
@@ -71,16 +84,16 @@ def store_and_mix_kernel(
     )
     tl.store(
         value_logits_pointer
-        + (token * QUERY_COUNT + value_index) * QUERY_COUNT
+        + (token * QUERY_COUNT + VALUE_INDEX) * QUERY_COUNT
         + query_index,
         dot_products * inverse_rms,
         mask=query_mask,
     )
     # The mix reads back through global memory the row and logits other threads of this program just stored.
     tl.debug_barrier()
-    available = value_index + 1
+    available = VALUE_INDEX + 1
     query_logits_pointer = (
-        value_logits_pointer + token * QUERY_COUNT * QUERY_COUNT + value_index
+        value_logits_pointer + token * QUERY_COUNT * QUERY_COUNT + VALUE_INDEX
     )
     logits = tl.load(
         query_logits_pointer + query_index * QUERY_COUNT,
@@ -92,20 +105,13 @@ def store_and_mix_kernel(
     mixed_index = tl.arange(0, HIDDEN_SIZE)
     token_values_pointer = values_pointer + token * QUERY_COUNT * HIDDEN_SIZE
     mixed = tl.zeros((HIDDEN_SIZE,), dtype=tl.float32)
-    # note (zhaochenyang20): a runtime-length loop waited out each row's load in turn; unrolled over every query with the unstored rows masked to zero weight, the loads overlap and the sum keeps its order: the 23 calls of a 12-token step took 126 us against 154 us (CUDA graph, one H100), bit-identical at 1 to 2048 tokens.
-    for stored_index in tl.static_range(QUERY_COUNT):
-        is_stored = stored_index < available
-        stored_logit = tl.load(
-            query_logits_pointer + stored_index * QUERY_COUNT,
-            mask=is_stored,
-            other=float("-inf"),
-        )
+    # note (XXXXRT666): Each layer has a fixed prefix. Unroll just that prefix in the original summation order.
+    for stored_index in tl.static_range(VALUE_INDEX + 1):
+        stored_logit = tl.load(query_logits_pointer + stored_index * QUERY_COUNT)
         weight = tl.exp(stored_logit - largest_logit) / weight_sum
         mixed += weight * tl.load(
-            token_values_pointer + stored_index * HIDDEN_SIZE + mixed_index,
-            mask=is_stored,
-            other=0.0,
-        )
+            token_values_pointer + stored_index * HIDDEN_SIZE + mixed_index
+        ).to(tl.float32)
     mixed_inverse_rms = 1.0 / tl.sqrt_rn(
         tl.sum(mixed * mixed, axis=0) / HIDDEN_SIZE + mix_epsilon
     )
@@ -455,7 +461,32 @@ def select_experts_kernel(
             pass
     else:
         pass
-    expert_ranks = tl.full((BLOCK_TOKENS, EXPERT_COUNT), -1, dtype=tl.int32)
+    store_top_experts(
+        probabilities,
+        biased_logits,
+        expert_weights_pointer,
+        expert_ids_pointer,
+        token_index,
+        token_mask,
+        EXPERT_COUNT,
+        TOP_K,
+    )
+
+
+@triton.jit
+def store_top_experts(
+    probabilities,
+    biased_logits,
+    expert_weights_pointer,
+    expert_ids_pointer,
+    token_index,
+    token_mask,
+    EXPERT_COUNT: tl.constexpr,
+    TOP_K: tl.constexpr,
+):
+    """Stores the ids of each token's TOP_K largest biased_logits [tokens, experts], in descending order and the lower id first on ties, with their probabilities renormalized over the chosen experts."""
+    expert_index = tl.arange(0, EXPERT_COUNT)
+    expert_ranks = tl.full(biased_logits.shape, -1, dtype=tl.int32)
     for rank in tl.static_range(TOP_K):
         best_logits = tl.max(biased_logits, axis=1)
         best_experts = tl.min(
@@ -482,6 +513,69 @@ def select_experts_kernel(
         expert_ids_pointer + chosen_offsets,
         expert_index[None, :] + tl.zeros_like(expert_ranks),
         mask=chosen_mask,
+    )
+
+
+@triton.jit
+def route_tokens_kernel(
+    hidden_pointer,
+    norm_weight_pointer,
+    router_weight_pointer,
+    balancing_biases_pointer,
+    router_logits_pointer,
+    expert_weights_pointer,
+    expert_ids_pointer,
+    hidden_row_stride,
+    epsilon,
+    HIDDEN_SIZE: tl.constexpr,
+    EXPERT_COUNT: tl.constexpr,
+    TOP_K: tl.constexpr,
+    BLOCK_HIDDEN: tl.constexpr,
+):
+    """One token: router_logits = the float32 RMS norm of its hidden state against the float32 router weight [experts, hidden], then select_experts_kernel's choice of experts."""
+    token = tl.program_id(0).to(tl.int64)
+    expert_index = tl.arange(0, EXPERT_COUNT)
+    hidden_row_pointer = hidden_pointer + token * hidden_row_stride
+    square_sums = tl.zeros((BLOCK_HIDDEN,), dtype=tl.float32)
+    for chunk_start in tl.static_range(0, HIDDEN_SIZE, BLOCK_HIDDEN):
+        hidden = tl.load(
+            hidden_row_pointer + chunk_start + tl.arange(0, BLOCK_HIDDEN)
+        ).to(tl.float32)
+        square_sums += hidden * hidden
+    inverse_rms = 1.0 / tl.sqrt_rn(tl.sum(square_sums, axis=0) / HIDDEN_SIZE + epsilon)
+    products = tl.zeros((EXPERT_COUNT, BLOCK_HIDDEN), dtype=tl.float32)
+    for chunk_start in tl.static_range(0, HIDDEN_SIZE, BLOCK_HIDDEN):
+        hidden_index = chunk_start + tl.arange(0, BLOCK_HIDDEN)
+        normalized = (
+            tl.load(hidden_row_pointer + hidden_index).to(tl.float32)
+            * inverse_rms
+            * tl.load(norm_weight_pointer + hidden_index)
+        )
+        products += (
+            tl.load(
+                router_weight_pointer
+                + expert_index[:, None] * HIDDEN_SIZE
+                + hidden_index[None, :]
+            )
+            * normalized[None, :]
+        )
+    logits = tl.sum(products, axis=1)[None, :]
+    tl.store(
+        router_logits_pointer + token * EXPERT_COUNT + expert_index[None, :], logits
+    )
+    probabilities = tl.exp(logits - tl.max(logits, axis=1)[:, None])
+    probabilities = probabilities / tl.sum(probabilities, axis=1)[:, None]
+    biased_logits = logits - tl.load(balancing_biases_pointer + expert_index)[None, :]
+    biased_logits = tl.where(tl.abs(biased_logits) < float("inf"), biased_logits, 0.0)
+    store_top_experts(
+        probabilities,
+        biased_logits,
+        expert_weights_pointer,
+        expert_ids_pointer,
+        token + tl.zeros((1,), dtype=tl.int64),
+        tl.full((1,), True, dtype=tl.int1),
+        EXPERT_COUNT,
+        TOP_K,
     )
 
 
@@ -528,6 +622,48 @@ def select_experts(
     return expert_weights, expert_ids
 
 
+def route_tokens(
+    hidden_states: torch.Tensor,
+    norm_weight: torch.Tensor,
+    epsilon: float,
+    router_weight: torch.Tensor,
+    balancing_biases: torch.Tensor,
+    *,
+    top_k: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Float32 expert weights and int32 expert ids [tokens, top_k], and the float32 router logits [tokens, experts], of hidden_states [tokens, hidden] under the float32 RMS norm and router weight [experts, hidden]."""
+    token_count, hidden_size = hidden_states.shape
+    expert_count = router_weight.shape[0]
+    assert hidden_states.stride(1) == 1 and router_weight.is_contiguous()
+    assert hidden_size % ROUTE_HIDDEN_CHUNK == 0
+    assert expert_count == triton.next_power_of_2(expert_count)
+    device = hidden_states.device
+    router_logits = torch.empty(
+        (token_count, expert_count), dtype=torch.float32, device=device
+    )
+    expert_weights = torch.empty(
+        (token_count, top_k), dtype=torch.float32, device=device
+    )
+    expert_ids = torch.empty((token_count, top_k), dtype=torch.int32, device=device)
+    route_tokens_kernel[(token_count,)](
+        hidden_states,
+        norm_weight,
+        router_weight,
+        balancing_biases,
+        router_logits,
+        expert_weights,
+        expert_ids,
+        hidden_states.stride(0),
+        epsilon,
+        HIDDEN_SIZE=hidden_size,
+        EXPERT_COUNT=expert_count,
+        TOP_K=top_k,
+        BLOCK_HIDDEN=ROUTE_HIDDEN_CHUNK,
+        num_warps=ROUTE_WARPS,
+    )
+    return expert_weights, expert_ids, router_logits
+
+
 def store_and_mix_values(
     value: torch.Tensor,
     values: torch.Tensor,
@@ -540,10 +676,12 @@ def store_and_mix_values(
     mix_epsilon: float,
     output_dtype: torch.dtype,
 ) -> torch.Tensor:
-    """Stores value [tokens, hidden] in float32 at values[:, value_index] and its logits against queries [queries, hidden] at value_logits[:, value_index], then returns the RMS-normed softmax mix [tokens, hidden] of values[:, : value_index + 1] for query value_index; values [tokens, queries, hidden] and value_logits [tokens, queries, queries] are float32."""
+    """Stores value [tokens, hidden] at values[:, value_index] and its logits against queries [queries, hidden] at value_logits[:, value_index], then returns the RMS-normed softmax mix [tokens, hidden] of values[:, : value_index + 1] for query value_index; values [tokens, queries, hidden] keep the input dtype and value_logits [tokens, queries, queries] are float32."""
     token_count, query_count, hidden_size = values.shape
+    is_decode_size = token_count <= DECODE_RESIDUAL_MAX_TOKENS
+    hidden_chunk = DECODE_RESIDUAL_HIDDEN_CHUNK if is_decode_size else HIDDEN_CHUNK
     assert value.stride(1) == 1 and values.is_contiguous() and queries.is_contiguous()
-    assert query_count <= QUERY_BLOCK and hidden_size % HIDDEN_CHUNK == 0
+    assert query_count <= QUERY_BLOCK and hidden_size % hidden_chunk == 0
     assert hidden_size == triton.next_power_of_2(hidden_size)
     output = torch.empty(
         (token_count, hidden_size), dtype=output_dtype, device=values.device
@@ -562,8 +700,8 @@ def store_and_mix_values(
         HIDDEN_SIZE=hidden_size,
         QUERY_COUNT=query_count,
         BLOCK_QUERIES=QUERY_BLOCK,
-        BLOCK_HIDDEN=HIDDEN_CHUNK,
-        num_warps=RESIDUAL_WARPS,
+        BLOCK_HIDDEN=hidden_chunk,
+        num_warps=DECODE_RESIDUAL_WARPS if is_decode_size else RESIDUAL_WARPS,
     )
     return output
 

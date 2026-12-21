@@ -23,10 +23,12 @@ from sglang.srt.runtime_context import get_parallel, get_schedule
 from torch import nn
 
 from sglang_omni.models.zonos3.backbone_kernels import (
+    ROUTE_MAX_TOKENS,
     add_and_mix_chat_block,
     mix_blocks,
     mix_running_block,
     normalize_chat_router,
+    route_tokens,
     select_experts,
     store_and_mix_values,
 )
@@ -136,6 +138,32 @@ SMALL_BATCH_EXPERT_KERNEL_CONFIG = {
     "num_stages": 4,
 }
 SMALL_BATCH_EXPERT_MAX_TOKENS = 64
+# note (XXXXRT666): searched on one H200 at 8 to 1024 tokens; every tile here gives bitwise the outputs of the small-batch tile. Above 64 tokens the experts took sglang's generic table, 69 to 79 us per call at 128 to 1024 prefill tokens against 51 to 68 us with these tiles, and three pipeline stages beat four by 3 to 9 % at 8 to 64 decode tokens.
+H200_EXPERT_KERNEL_CONFIGS = (
+    (256, {**SMALL_BATCH_EXPERT_KERNEL_CONFIG, "num_stages": 3}),
+    (
+        768,
+        {
+            "BLOCK_SIZE_M": 32,
+            "BLOCK_SIZE_N": 64,
+            "BLOCK_SIZE_K": 64,
+            "GROUP_SIZE_M": 1,
+            "num_warps": 4,
+            "num_stages": 4,
+        },
+    ),
+    (
+        None,
+        {
+            "BLOCK_SIZE_M": 64,
+            "BLOCK_SIZE_N": 64,
+            "BLOCK_SIZE_K": 64,
+            "GROUP_SIZE_M": 1,
+            "num_warps": 4,
+            "num_stages": 3,
+        },
+    ),
+)
 # note (zhaochenyang20): Wider output tiles with two pipeline stages improve the chat model's 8-to-32-token bf16 experts on H200 without changing their accumulation depth.
 CHAT_EXPERT_KERNEL_CONFIG = {
     **SMALL_BATCH_EXPERT_KERNEL_CONFIG,
@@ -274,6 +302,27 @@ class Zonos3Router(nn.Module):
         )
 
     def forward(self, hidden_states: torch.Tensor) -> StandardTopKOutput:
+        if (
+            not self.is_chat_format
+            and hidden_states.is_cuda
+            and hidden_states.ndim == 2
+            and hidden_states.shape[0] <= ROUTE_MAX_TOKENS
+        ):
+            expert_weights, expert_ids, router_logits = route_tokens(
+                hidden_states,
+                self.rmsnorm_eda.weight,
+                self.rmsnorm_eda.epsilon,
+                self.router_linear.weight,
+                self.balancing_biases,
+                top_k=self.top_k,
+            )
+            return StandardTopKOutput(
+                topk_weights=expert_weights,
+                topk_ids=expert_ids,
+                router_logits=router_logits,
+            )
+        else:
+            pass
         router_logits = self.router_linear(self.rmsnorm_eda(hidden_states))
         expert_weights, expert_ids = select_experts(
             router_logits,
@@ -339,6 +388,17 @@ class Zonos3LatentMoE(nn.Module):
                 *QUANT_BLOCK,
             )
             else SMALL_BATCH_EXPERT_KERNEL_CONFIG
+        )
+        # Tiles by token count, each for counts up to its bound (None: any).
+        self.expert_kernel_configs: tuple[tuple[int | None, dict | None], ...] = (
+            H200_EXPERT_KERNEL_CONFIGS
+            if self.small_batch_config is SMALL_BATCH_EXPERT_KERNEL_CONFIG
+            and current_platform.is_cuda()
+            and "H200" in torch.cuda.get_device_name()
+            else (
+                (SMALL_BATCH_EXPERT_MAX_TOKENS, self.small_batch_config),
+                (None, None),
+            )
         )
         self.is_chat_expert_kernel: bool = (
             config.chat_format is not None
@@ -416,10 +476,12 @@ class Zonos3LatentMoE(nn.Module):
             <= CHAT_EXPERT_MAX_TOKENS
         ):
             kernel_config = CHAT_EXPERT_KERNEL_CONFIG
-        elif hidden_states.shape[0] <= SMALL_BATCH_EXPERT_MAX_TOKENS:
-            kernel_config = self.small_batch_config
         else:
-            kernel_config = None
+            kernel_config = next(
+                config
+                for max_tokens, config in self.expert_kernel_configs
+                if max_tokens is None or hidden_states.shape[0] <= max_tokens
+            )
         with override_config(kernel_config):
             expert_output = self.experts(
                 self.latent_down(hidden_states), self.router(hidden_states)
@@ -657,10 +719,10 @@ class Zonos3Backbone(nn.Module):
         token_count, hidden_size = input_embeds.shape
         epsilon = self.config.rms_norm_eps
         model_dtype = input_embeds.dtype
-        # Model-dtype sublayer outputs held in float32, and each one's logits against every query.
+        # Keep sublayer outputs in model precision and compute the residual mix in float32.
         values = torch.empty(
             (token_count, self.query_count, hidden_size),
-            dtype=torch.float32,
+            dtype=model_dtype,
             device=input_embeds.device,
         )
         value_logits = torch.empty(
