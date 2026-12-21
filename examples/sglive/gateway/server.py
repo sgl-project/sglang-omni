@@ -290,6 +290,9 @@ class Gateway:
             )
         if self.executor:
             self.executor.may_act.clear()
+            # A quick hold and release must still invalidate an unclaimed draft.
+            if self.executor.draft is not None:
+                self.executor.draft_body = None
 
     def release(self) -> None:
         if self.executor and not self.speech and not self.pending:

@@ -108,6 +108,7 @@ KEPT_TURNS = 8
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
 # Prefill screenshots taken while a step settles, so the next step whose screenshot is one of them only decodes.
 PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
+EARLY_DECODE = os.environ.get("EXECUTOR_EARLY_DECODE", "0") == "1"
 PREFILL_PERIOD_S = 0.125
 # Note (Jiaxin Deng): one step decoding plus two frames prefilling, as in the Skydive replica; an older frame
 # that is still prefilling is cancelled so that a newer one never waits behind it.
@@ -701,6 +702,9 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # Delay parsing the stream until the normal step verifies its complete request.
+    draft: asyncio.Task[httpx.Response] | None = None
+    draft_body: dict | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -955,12 +959,8 @@ class Executor:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
-        async with client.stream(
-            "POST",
-            f"{self.base_url}/chat/completions",
-            json=line_body(self.model, image, text),
-            headers=executor_headers(),
-        ) as reply:
+        body = line_body(self.model, image, text)
+        async with self.line_response(client, body) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
                 if raw.startswith("data: {"):
@@ -968,6 +968,46 @@ class Executor:
                     self.usage = data.get("usage") or self.usage
                     for choice in data.get("choices", []):
                         yield choice["delta"].get("content") or ""
+
+    async def discard_draft(self) -> None:
+        if self.draft is not None:
+            self.draft.cancel()
+            (result,) = await asyncio.gather(self.draft, return_exceptions=True)
+            self.draft = self.draft_body = None
+            if isinstance(result, httpx.Response):
+                await result.aclose()
+
+    @asynccontextmanager
+    async def line_response(self, client: httpx.AsyncClient, body: dict):
+        if self.draft is not None:
+            try:
+                if (
+                    body == self.draft_body
+                    and self.may_act.is_set()
+                    and not self.stopped.is_set()
+                ):
+                    try:
+                        response = await self.draft
+                        response.raise_for_status()
+                    except httpx.HTTPError:
+                        pass
+                    else:
+                        if (
+                            body == self.draft_body
+                            and self.may_act.is_set()
+                            and not self.stopped.is_set()
+                        ):
+                            yield response
+                            return
+            finally:
+                await self.discard_draft()
+        async with client.stream(
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=body,
+            headers=executor_headers(),
+        ) as reply:
+            yield reply
 
     def read_action(self, line: str) -> dict:
         try:
@@ -1262,6 +1302,7 @@ class Executor:
         finally:
             if self.prefill:
                 self.prefill.close()
+            await self.discard_draft()
 
     async def screen_note(
         self,
@@ -1280,30 +1321,102 @@ class Executor:
             note += FIELD_NOTE
         return note
 
+    async def draft_frame(
+        self, previous: ScreenSample | None, deadline: float
+    ) -> bytes | None:
+        """Use a late probe for delayed updates and animations that stop."""
+        first = await self.screenshot()
+        unchanged = previous is not None and looks_same(
+            previous, previous.next_sample(first)
+        )
+        if not unchanged:
+            await asyncio.sleep(PREFILL_PERIOD_S / 2)
+            second = await self.screenshot()
+            if first == second:
+                return first
+
+        # Leave time for the probe itself before the normal observation.
+        delay = deadline - time.perf_counter() - SETTLE_S * 0.2
+        if delay <= 0:
+            return None
+        await asyncio.sleep(delay)
+        late = await self.screenshot()
+        if unchanged:
+            if looks_same(previous, previous.next_sample(late)):
+                return None
+            return late
+        return late if late == second else None
+
     async def settle(
         self,
         task: str,
         history: list[str],
         previous_shot: ScreenSample | None,
         clicked_at: tuple[int, int] | None,
+        client: httpx.AsyncClient,
     ) -> None:
-        """Waits SETTLE_S for the page to react to a click, prefilling the frames it shows meanwhile."""
+        """Keep the normal observation deadline even when requesting a draft."""
         deadline = time.perf_counter() + SETTLE_S
+        early = (
+            EARLY_DECODE
+            and not self.prefill
+            and not DESKTOP
+            and STYLE == "line"
+            and not self.claude
+        )
         while (left := deadline - time.perf_counter()) > 0:
-            await asyncio.sleep(min(PREFILL_PERIOD_S, left) if self.prefill else left)
-            # A frame taken just before the step's own screenshot would not finish prefilling ahead of it.
-            if self.prefill and deadline - time.perf_counter() > PREFILL_PERIOD_S / 2:
+            await asyncio.sleep(
+                min(PREFILL_PERIOD_S, left) if self.prefill or early else left
+            )
+            remaining = deadline - time.perf_counter()
+            if remaining <= PREFILL_PERIOD_S / 2:
+                continue
+            if self.prefill:
                 shot = await self.screenshot()
-                sample = (
-                    previous_shot.next_sample(shot)
-                    if previous_shot is not None
-                    else ScreenSample(shot)
-                )
+            elif early:
+                early = False
+                if not self.may_act.is_set() or self.stopped.is_set():
+                    continue
+                try:
+                    shot = await asyncio.wait_for(
+                        self.draft_frame(previous_shot, deadline), remaining
+                    )
+                except (asyncio.TimeoutError, PlaywrightError):
+                    continue
+                if shot is None:
+                    continue
+            else:
+                continue
+            sample = (
+                previous_shot.next_sample(shot)
+                if previous_shot is not None
+                else ScreenSample(shot)
+            )
+            try:
                 note = await self.screen_note(
                     sample, previous_shot, history, clicked_at
                 )
                 seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
-                self.prefill.warm(await self.step_request(task, seen, shot))
+                body = await self.step_request(task, seen, shot)
+            except PlaywrightError:
+                if self.prefill:
+                    raise
+                continue
+            if self.prefill:
+                self.prefill.warm(body)
+            elif (
+                time.perf_counter() < deadline
+                and self.may_act.is_set()
+                and not self.stopped.is_set()
+            ):
+                request = client.build_request(
+                    "POST",
+                    f"{self.base_url}/chat/completions",
+                    json=body,
+                    headers=executor_headers(),
+                )
+                self.draft_body = body
+                self.draft = asyncio.create_task(client.send(request, stream=True))
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
@@ -1320,7 +1433,7 @@ class Executor:
             clicked = False
             for step in range(MAX_STEPS):
                 if clicked:
-                    await self.settle(task, history, previous_shot, clicked_at)
+                    await self.settle(task, history, previous_shot, clicked_at, client)
                 fence = self.page.foreground() if DESKTOP else None
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
