@@ -61,6 +61,8 @@ DOWN_CHECKPOINT_SUFFIX = ".experts.down_proj"
 RUNTIME_PARAMETER_NAMES = frozenset({"decode_input_embedding.weight"})
 # The frozen dequantizer loads from its own file.
 DEQUANTIZER_PARAMETER_PREFIX = "context_dequantizer."
+# Pad the audio head output dimension to a 16-column boundary so Hopper cuBLAS picks an SM90 kernel instead of SM80 align2.
+MULTI_OUTPUT_ALIGNMENT = 16
 # Token-mixer tensors whose heads are split across tensor-parallel ranks, by the axis that lists the heads.
 HEAD_ROW_SUFFIXES = (
     ".attention.wq.weight",
@@ -811,6 +813,7 @@ class Zonos3SGLangModel(nn.Module):
         self.multi_output = nn.Linear(
             hidden_size, config.codebook_count * config.audio_vocab_size, bias=False
         )
+        self.padded_multi_output_weight: torch.Tensor | None = None
         if config.has_text_head:
             self.multi_output_text: nn.Linear | None = nn.Linear(
                 hidden_size, config.text_pad_id, bias=False
@@ -940,9 +943,17 @@ class Zonos3SGLangModel(nn.Module):
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """Model-dtype logits [tokens, codebooks, audio vocab] before the soft cap, which the sampler applies."""
-        return self.multi_output(hidden_states).view(
-            -1, self.config.codebook_count, self.config.audio_vocab_size
-        )
+        if self.padded_multi_output_weight is not None:
+            raw_logits = F.linear(hidden_states, self.padded_multi_output_weight)[
+                :, : self.multi_output.out_features
+            ]
+            return raw_logits.unflatten(
+                1, (self.config.codebook_count, self.config.audio_vocab_size)
+            )
+        else:
+            return self.multi_output(hidden_states).view(
+                -1, self.config.codebook_count, self.config.audio_vocab_size
+            )
 
     def compute_text_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """Model-dtype text logits [tokens, text vocab]."""
@@ -1069,6 +1080,24 @@ class Zonos3SGLangModel(nn.Module):
             raise ValueError(f"checkpoint is missing {sorted(missing_names)}")
         else:
             pass
+        self.prepare_for_inference()
+
+    def prepare_for_inference(self) -> None:
+        """Build inference-only packed/aligned weight views after weights finish loading."""
+        for layer in self.model.layers:
+            if isinstance(layer.attention, Zonos3Attention):
+                layer.attention.prepare_for_inference()
+            else:
+                pass
+        # note (XXXXRT666): ZONOS3-Mini's audio head has 40980 rows (4 mod 16), which fell back to an SM80 align2 CUTLASS GEMM on H200; padding 12 zero rows to 40992 enables SM90 Hopper GEMM (1.3-1.9x faster) with zero-copy strided logits read by sample_code_rows.
+        remainder = self.multi_output.out_features % MULTI_OUTPUT_ALIGNMENT
+        if self.multi_output.weight.is_cuda and remainder != 0:
+            pad_rows = MULTI_OUTPUT_ALIGNMENT - remainder
+            self.padded_multi_output_weight = F.pad(
+                self.multi_output.weight, (0, 0, 0, pad_rows)
+            ).contiguous()
+        else:
+            self.padded_multi_output_weight = None
 
     def load_expert_weight(
         self,

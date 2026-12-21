@@ -96,6 +96,8 @@ def sample_code_rows_kernel(
     windows_pointer,
     window_counts_pointer,
     codes_pointer,
+    logits_request_stride,
+    logits_codebook_stride,
     vocabulary_size,
     codebook_count,
     slot_count,
@@ -127,7 +129,11 @@ def sample_code_rows_kernel(
     top_k = tl.load(top_k_pointer + slot)
     seed = tl.load(seeds_pointer + slot)
     step = tl.load(steps_pointer + slot)
-    row_logits_pointer = logits_pointer + row.to(tl.int64) * vocabulary_size
+    row_logits_pointer = (
+        logits_pointer
+        + request.to(tl.int64) * logits_request_stride
+        + codebook.to(tl.int64) * logits_codebook_stride
+    )
     head_index = tl.arange(0, BLOCK_HEAD)
     head_logits = tl.load(
         row_logits_pointer + head_index, mask=head_index < vocabulary_size, other=0.0
@@ -318,12 +324,13 @@ def sample_code_rows(
     pad_id: int,
     codebook_size: int,
     softcap: float | None,
-    use_chat_short_keys: bool = False,
+    use_short_keys: bool = False,
 ) -> torch.Tensor:
     """Codes [requests, codebooks] drawn from logits [requests, codebooks, vocabulary], soft-capped first unless softcap is None (logits capped already, such as guided ones).
 
     Per-slot state, indexed by slots [requests]: knobs [3, slots] holds temperature, top-p and repetition penalty, top_k [slots] the top-k, seeds [slots] the Philox seed, steps [slots] the generated row count, windows [slots, penalized codebooks, window rows] the latest codes of the leading codebooks as a ring (NO_CODE where none), and window_counts [slots, penalized codebooks, codebook size] int32 how often the ring holds each code; the draw advances both.
     """
+    assert logits.stride(2) == 1, logits.stride()
     request_count, codebook_count, vocabulary_size = logits.shape
     candidate_count = max(MIN_CANDIDATE_COUNT, triton.next_power_of_2(max_top_k))
     vocabulary_block = triton.next_power_of_2(vocabulary_size)
@@ -346,6 +353,8 @@ def sample_code_rows(
         windows,
         window_counts,
         codes,
+        logits.stride(0),
+        logits.stride(1),
         vocabulary_size,
         codebook_count,
         knobs.shape[1],
@@ -363,13 +372,13 @@ def sample_code_rows(
         SPECIAL_IDS=vocabulary_size - head_block if is_split else 0,
         CANDIDATES=candidate_count,
         USE_SHORT_KEYS=(
-            use_chat_short_keys
+            use_short_keys
             and logits.dtype == torch.bfloat16
             and softcap is not None
             and codebook_count == 10
             and codebook_size == 4096
             and vocabulary_size == codebook_size + 2
-            and candidate_count == 256
+            and candidate_count in (128, 256)
         ),
         num_warps=SAMPLE_WARPS,
     )
