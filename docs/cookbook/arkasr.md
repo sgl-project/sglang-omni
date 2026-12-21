@@ -98,11 +98,12 @@ substitution: replace the `model` value `Qwen/Qwen3-ASR-1.7B` with
 ### Stream Transcription
 
 Set the multipart `stream` field to `true` and keep `response_format` as
-`json` or `text` to receive Server-Sent Events (SSE). The curl command, the
-event sequence, and the Python delta consumer in
-[ASR Model Usage](../basic_usage/asr.md#stream-transcription) work with the same
-`model` substitution. Streaming primarily reduces time to first text; it does
-not change the final transcript.
+`json` or `text` to receive Server-Sent Events (SSE). The curl command and
+event sequence in [ASR Model Usage](../basic_usage/asr.md#stream-transcription)
+and the Python delta consumer in
+[Consume the Delta Stream](../basic_usage/asr.md#consume-the-delta-stream) work
+with the same `model` substitution. Streaming primarily reduces time to first
+text; it does not change the final transcript.
 
 Treat `transcript.text.done` as the authoritative transcript: it is the same
 post-processed string as the non-stream `text` field. Incremental
@@ -288,7 +289,9 @@ tensors can accumulate without limit.
 | `pre_lm_max_batch_wait_ms` | `0` | Batch-formation window. `0` is a greedy drain: items queued while the previous group encoded are taken instantly, so an idle-arrival request pays no batching latency. |
 | `pre_lm_max_pending` | `32` | Max encoder items waiting behind the active batch. |
 
-### How this relates to `encoder_max_batch_size`
+(how-this-relates-to-encoder-max-batch-size)=
+
+**How `pre_lm_max_batch_size` relates to `encoder_max_batch_size`**
 
 The two batch knobs act at different levels and both stay in force:
 
