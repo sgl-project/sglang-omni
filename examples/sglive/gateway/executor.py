@@ -19,6 +19,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
+from gateway.dialogue import PanelChange, compare_panel, repeats
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -94,6 +95,7 @@ IGNORED = "ignored"
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
+DIALOGUE_GUARD = os.environ.get("SGLIVE_DIALOGUE_GUARD") == "1"
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -989,6 +991,7 @@ class Executor:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
         previous_shot = None
+        last_click = None
         outcome = ""
         guessed = ""
         async with httpx.AsyncClient(timeout=60) as client:
@@ -1012,12 +1015,21 @@ class Executor:
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
-                if (
-                    previous_shot
-                    and history
-                    and "   " not in history[-1]
-                    and looks_same(shot, previous_shot)
-                ):
+                lost_target = None
+                unchanged = False
+                if previous_shot and history and "   " not in history[-1]:
+                    change = (
+                        compare_panel(previous_shot, shot, last_click)
+                        if last_click is not None
+                        else None
+                    )
+                    if change is PanelChange.LOST:
+                        lost_target = last_click
+                    elif change is not PanelChange.CHANGED:
+                        # A static button can update a counter elsewhere on the page.
+                        unchanged = looks_same(shot, previous_shot)
+                last_click = None
+                if unchanged:
                     note = (
                         "NOTHING HAPPENED: it is your move"
                         if history[-1] == "wait"
@@ -1121,6 +1133,37 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
+                        point = None
+                        if (
+                            DIALOGUE_GUARD
+                            and not DESKTOP
+                            and action["action"] in ("click", "double_click")
+                            and "x" in action
+                        ):
+                            point = self.pixel(action)
+                            if lost_target is not None and repeats(point, lost_target):
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "answer": "Target changed. Review before retrying.",
+                                    }
+                                )
+                                return None
+                            if last_click is not None and repeats(point, last_click):
+                                break
+                        if point is not None:
+                            # Native controls can legitimately consume a batch of
+                            # identical clicks and show progress elsewhere.
+                            try:
+                                control = await self.page.evaluate(
+                                    "([x,y]) => !!document.elementFromPoint(x,y)?.closest("
+                                    "'button, input, select, textarea, a[href], [role=button], [role=spinbutton]')",
+                                    list(point),
+                                )
+                            except PlaywrightError:
+                                control = True
+                            if control:
+                                point = None
                         if not await self.allowed(action, fence, focus):
                             return None
                         started = time.perf_counter()
@@ -1133,6 +1176,7 @@ class Executor:
                                     focus = self.page.focus(fence)
                             else:
                                 await self.execute(action)
+                            last_click = point
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
