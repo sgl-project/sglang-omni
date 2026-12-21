@@ -417,7 +417,11 @@ public final class DictationChannel: @unchecked Sendable {
         return data.flatMap { try? JSONDecoder().decode(type, from: $0) }
     }
 
+    /// Tests only: posts nothing, so a test decides when each side reads.
+    var muted = false
+
     private func post(_ signal: Signal) {
+        guard !muted else { return }
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                              CFNotificationName(notificationName(signal) as CFString), nil, nil, true)
     }

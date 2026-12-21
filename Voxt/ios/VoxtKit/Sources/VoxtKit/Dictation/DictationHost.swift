@@ -46,6 +46,8 @@ public final class DictationHost: ObservableObject {
     var maxRecordingDuration: Duration = .seconds(600)
     /// Now, for a press's deadline (tests move it past the deadline instead of sleeping).
     var clock: () -> Date = Date.init
+    /// Now on the monotonic clock, for the idle period, the recording limit and the answer's retention.
+    var uptime: () -> ContinuousClock.Instant = { .now }
 
     private var state: DictationState
     private var lastCommand: Int
@@ -55,11 +57,14 @@ public final class DictationHost: ObservableObject {
     private var heartbeat: Task<Void, Never>?
     private var turningOn: Task<Void, Never>?
     private var activationGeneration: UInt = 0
-    private var pendingStart: Task<Void, Never>?
+    private(set) var pendingStart: Task<Void, Never>?
     /// Which start pendingStart is: a cancelled one ending later leaves a newer one in place.
     private var startGeneration: UInt = 0
     /// Since when the session has been unused: the heartbeat lets the microphone go once it is idleTimeout old.
     private var idleSince = ContinuousClock.now
+    private var recordingSince: ContinuousClock.Instant?
+    /// The last command a beat saw: a new one is use.
+    private var seenCommand = 0
     private var pendingStopAfterStart = false
     /// The request (DictationCommand.request) the session is working for: the answer it gives is named for it.
     private var work: String?
@@ -229,7 +234,7 @@ public final class DictationHost: ObservableObject {
             Task { @MainActor in self?.lost(error) }
         })
         holding = true
-        idleSince = .now  // a hold is use: a wake (Voxt opened, a press) gets a whole idle period before rest() lets go again
+        idleSince = uptime()  // a hold is use: a wake (Voxt opened, a press) gets a whole idle period before rest() lets go again
     }
 
     private static func problem(_ error: Error) -> SessionProblem {
@@ -576,7 +581,7 @@ public final class DictationHost: ObservableObject {
             state.resultID += 1
             state.resultFor = work
             resultLocal = session.local
-            resultPublishedAt = state.result.isEmpty ? nil : ContinuousClock().now
+            resultPublishedAt = state.result.isEmpty ? nil : uptime()
             state.message = session.warningProblem.map(describe) ?? ""
             state.phase = .done
         case .failed(let problem):
@@ -652,57 +657,59 @@ public final class DictationHost: ObservableObject {
     private func startHeartbeat() {
         heartbeat?.cancel()
         let beat = self.beat
-        let idleTimeout = self.idleTimeout
-        let resultRetention = self.resultRetention
-        let maxRecordingDuration = self.maxRecordingDuration
+        idleSince = uptime()
+        recordingSince = nil
+        seenCommand = lastCommand
         heartbeat = Task { [weak self] in
-            let clock = ContinuousClock()
-            self?.idleSince = clock.now
-            var recordingSince: ContinuousClock.Instant?
-            var seenCommand = self?.lastCommand ?? 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: beat)
                 guard let self, !Task.isCancelled else { return }
-                // Poll command.json on each heartbeat so a coalesced/dropped Darwin
-                // notification can never leave the keyboard stuck in Transcribing.
-                self.handleCommand()
-                guard self.active else { return }
-                if self.session.state == .recording {
-                    let startedAt = recordingSince ?? clock.now
-                    recordingSince = startedAt
-                    if startedAt.duration(to: clock.now) >= maxRecordingDuration {
-                        recordingSince = nil
-                        self.session.cancel()
-                    }
-                } else {
-                    recordingSince = nil
-                }
-                if self.session.isBusy || self.lastCommand != seenCommand {
-                    self.idleSince = clock.now
-                    seenCommand = self.lastCommand
-                } else if self.holding && self.idleSince.duration(to: clock.now) >= idleTimeout {
-                    self.rest()
-                }
-                if self.state.phase != .recording && self.state.partial != nil {
-                    self.state.partial = nil
-                }
-                if !self.state.result.isEmpty {
-                    let acked = self.channel.acknowledgedResultID() >= self.state.resultID
-                    let expired = self.resultPublishedAt.map { $0.duration(to: clock.now) >= resultRetention } ?? true
-                    if acked || expired {
-                        self.eventStream?.append("cleared", id: self.state.resultID, ["reason": acked ? "acknowledged" : "expired"])
-                        self.state.result = ""
-                        self.state.partial = nil
-                        self.resultPublishedAt = nil
-                    }
-                }
-                self.publish()
+                self.beatOnce()
             }
         }
     }
 
+    /// One heartbeat (tests call it with uptime moved instead of sleeping).
+    func beatOnce() {
+        // Poll command.json on each heartbeat so a coalesced/dropped Darwin
+        // notification can never leave the keyboard stuck in Transcribing.
+        handleCommand()
+        guard active else { return }
+        let now = uptime()
+        if session.state == .recording {
+            let startedAt = recordingSince ?? now
+            recordingSince = startedAt
+            if startedAt.duration(to: now) >= maxRecordingDuration {
+                recordingSince = nil
+                session.cancel()
+            }
+        } else {
+            recordingSince = nil
+        }
+        if session.isBusy || lastCommand != seenCommand {
+            idleSince = now
+            seenCommand = lastCommand
+        } else if holding && idleSince.duration(to: now) >= idleTimeout {
+            rest()
+        }
+        if state.phase != .recording && state.partial != nil {
+            state.partial = nil
+        }
+        if !state.result.isEmpty {
+            let acked = channel.acknowledgedResultID() >= state.resultID
+            let expired = resultPublishedAt.map { $0.duration(to: now) >= resultRetention } ?? true
+            if acked || expired {
+                eventStream?.append("cleared", id: state.resultID, ["reason": acked ? "acknowledged" : "expired"])
+                state.result = ""
+                state.partial = nil
+                resultPublishedAt = nil
+            }
+        }
+        publish()
+    }
+
     private func publish() {
-        state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast
+        state.aliveUntil = active ? clock().addingTimeInterval(beatLife) : .distantPast
         do {
             try channel.publish(state) // the keyboard reads it again on its next beat
             if !state.result.isEmpty && loggedPublish != state.resultID {

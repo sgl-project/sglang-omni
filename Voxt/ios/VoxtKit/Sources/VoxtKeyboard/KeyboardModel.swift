@@ -257,10 +257,11 @@ public final class KeyboardModel: ObservableObject {
     private var lastPhase: DictationState.Phase?
     private var lastLanguageCheck = Date.distantPast
 
-    public init(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void) {
+    public init(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void, clock: @escaping () -> Date = Date.init) {
         self.channel = channel
         self.input = input
         self.openApp = openApp
+        self.clock = clock
         eventStream = channel?.events("keyboard")  // the app's diagnostics switch, read once per keyboard load
         // A keyboard recreated after an extension reload does not blindly auto-type
         // into an unknown field, but surfaces any fresh unacknowledged answer for
@@ -275,14 +276,14 @@ public final class KeyboardModel: ObservableObject {
                 lastTyped = acknowledged  // its own answer, never taken: refresh types it if the field is the same
             } else {
                 lastTyped = state.resultID
-                if state.resultID > acknowledged, !state.result.isEmpty, state.isAlive(at: Date()) {
+                if state.resultID > acknowledged, !state.result.isEmpty, state.isAlive(at: clock()) {
                     recoveryText = state.result
                 }
             }
         } else {
             lastTyped = 0
         }
-        if let command = channel?.command(), command.action == .start, !command.expired(at: Date()),
+        if let command = channel?.command(), command.action == .start, !command.expired(at: clock()),
            command.deadline != nil, channel?.state()?.listening != command.request {
             // A keyboard rebuilt while the app woke for its press: nobody shows that press any more.
             working = command.request
@@ -306,7 +307,7 @@ public final class KeyboardModel: ObservableObject {
         onScreen = true
         disappearTimeout?.cancel()
         disappearTimeout = nil
-        let now = Date()
+        let now = clock()
         if let channel {
             // P0: the app restores the models a release let go before the press. "host" tells a phone run apart:
             // ready/recording/..., idle (microphone let go after idling), off, or gone (no heartbeat: suspended or ended)
@@ -500,7 +501,7 @@ public final class KeyboardModel: ObservableObject {
         stage = nil
         liveTranscript = ""
         recordingDocumentID = nil
-        cancelled = send(.cancel, feature: choice).map { ($0, Date()) }
+        cancelled = send(.cancel, feature: choice).map { ($0, clock()) }
         show(.ready)
     }
 
@@ -560,7 +561,7 @@ public final class KeyboardModel: ObservableObject {
             show(.ready)
             return
         }
-        guard let channel, let state = channel.state(), state.isAlive(at: Date()) else {
+        guard let channel, let state = channel.state(), state.isAlive(at: clock()) else {
             refresh()
             return
         }
@@ -581,7 +582,7 @@ public final class KeyboardModel: ObservableObject {
             show(.needsFullAccess)
             return
         }
-        if let state = channel.state(), state.isAlive(at: Date()), !unanswered {
+        if let state = channel.state(), state.isAlive(at: clock()), !unanswered {
             refresh()
             return
         }
