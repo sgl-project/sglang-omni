@@ -1,10 +1,13 @@
 """A sign-in code that shows for a moment: the tick policy against the turn-based screenshot executor.
 
-testpage/code.html slides in a text message with a 6-digit code at 3 s and takes it away after --show seconds. Each
-seed plays the page twice at the same moment, in two browsers: once with the tick policy of gateway.tick, once with the
-executor's turn-based line style (screenshot, reply, act, look again) on any vision model. Both get the same request
-and the same time budget; the page's own check scores them. --video keeps each run's recording and puts the first
-seed the tick policy solved and the turn-based executor did not side by side in OUT/side_by_side.mp4 (needs ffmpeg).
+testpage/code.html slides in a text message with a 6-digit code and takes it away after --show seconds; the seed
+draws the code and the moment it arrives, between 2.5 s and 5.5 s. Each seed plays the page twice at the same moment,
+in two browsers: once with the tick policy of gateway.tick, once with the executor's turn-based line style
+(screenshot, reply, act, look again) on any vision model, given the cheapest screenshot (one device pixel per CSS
+pixel). Both get the same request and the same time budget; the page's own check scores them, and an executor that
+navigated away from the page missed. One unrecorded pair warms both servers up first. --video keeps each run's
+recording and puts the first seed, shortest --show first, that the tick policy solved and the turn-based executor did
+not side by side in OUT/side_by_side.mp4 (needs ffmpeg).
 
     python bench/tick_vs_turn.py --tick-url http://127.0.0.1:30000/v1 --turn-url http://127.0.0.1:30001/v1 \
         --turn-model Qwen/Qwen3-VL-32B-Instruct --out results/tick_vs_turn --video
@@ -13,6 +16,7 @@ seed the tick policy solved and the turn-based executor did not side by side in 
 import argparse
 import asyncio
 import json
+import random
 import shutil
 import subprocess
 import sys
@@ -60,7 +64,10 @@ async def open_page(browser, context_args: dict, url: str, video: Path | None):
 async def finish(context, page, started: float, args, video: Path | None) -> dict:
     """Scores the page as the executor left it; a recording runs on to the end of the budget."""
     record = {
-        "solved": await page.evaluate("window.getTaskResult()"),
+        "solved": await page.evaluate(
+            "typeof window.getTaskResult === 'function' && window.getTaskResult()"
+        ),
+        "url": page.url,
         "seconds": time.monotonic() - started,
     }
     if video:
@@ -187,7 +194,7 @@ async def main() -> None:
         "--show",
         type=float,
         nargs="+",
-        default=[1.2, 6.0],
+        default=[0.4, 0.8, 1.2, 6.0],
         help="seconds the message stays on screen; one round of seeds each",
     )
     parser.add_argument(
@@ -209,11 +216,16 @@ async def main() -> None:
         done = {(row["show"], row["seed"]) for row in rows}
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
+        warm = f"{PAGE.as_uri()}?seed=1000&at=3000&for=6000"
+        await asyncio.gather(
+            play_tick(browser, warm, args, None), play_turn(browser, warm, args, None)
+        )
         for show in args.show:
             for seed in range(args.seeds):
                 if (show, seed) in done:
                     continue
-                url = f"{PAGE.as_uri()}?seed={seed}&at=3000&for={round(show * 1000)}"
+                at = round(random.Random(seed).uniform(2.5, 5.5) * 1000)
+                url = f"{PAGE.as_uri()}?seed={seed}&at={at}&for={round(show * 1000)}"
                 video = args.out / "video" / f"show{show:g}_seed{seed}"
                 tick, turn = await asyncio.gather(
                     play_tick(
@@ -223,7 +235,13 @@ async def main() -> None:
                         browser, url, args, video / "turn" if args.video else None
                     ),
                 )
-                row = {"show": show, "seed": seed, "tick": tick, "turn": turn}
+                row = {
+                    "show": show,
+                    "seed": seed,
+                    "at_ms": at,
+                    "tick": tick,
+                    "turn": turn,
+                }
                 rows.append(row)
                 with results.open("a") as file:
                     file.write(json.dumps(row, ensure_ascii=False) + "\n")
