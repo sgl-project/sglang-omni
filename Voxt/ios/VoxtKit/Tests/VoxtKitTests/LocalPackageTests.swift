@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import VoxtBridge
 @testable import VoxtKit
 @testable import VoxtLocal
 
@@ -359,6 +360,51 @@ extension LocalEnginesTests {
         #expect(retryAt() == t + 15)
         #expect(throws: (any Error).self) { try cache.models(folder: dir, cleanup: false) }
         #expect(retryAt() == t + 15, "inside the wait")
+    }
+}
+extension LocalEnginesTests {
+    /// Test phone 12-21: Core ML's compile cache reached 7.68 GB, a full copy for each Models path a reinstall moved the
+    /// app's container to, never evicted. A launch deletes it when the path or the OS build changed (or no launch
+    /// recorded them), and keeps it when both are the same, so an ordinary launch compiles nothing again.
+    @Test func aLaunchClearsTheCompileCacheOnlyWhenItCannotMatch() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), cache = dir.appendingPathComponent("e5bundlecache")
+        let suite = "voxt.tests.\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
+        let events = EventStream(url: dir.appendingPathComponent("events-app.jsonl"))
+        defer { try? fm.removeItem(at: dir); defaults.removePersistentDomain(forName: suite) }
+        func fill() throws {
+            try fm.createDirectory(at: cache.appendingPathComponent("25C56/key"), withIntermediateDirectories: true)
+            try Data(count: 3 << 20).write(to: cache.appendingPathComponent("25C56/key/config.bundle"))
+        }
+        func launch(_ path: String, _ build: String) -> Bool {
+            LocalInstall.checkCompileCache(models: URL(fileURLWithPath: path), cache: cache, defaults: defaults, osBuild: build, events: events)
+            return fm.fileExists(atPath: cache.path)
+        }
+        try fill()
+        #expect(!launch("/a/Documents/Models", "Build 1"), "no launch recorded: a build without this check may have left stale copies")
+        try fill()
+        #expect(launch("/a/Documents/Models", "Build 1"), "same path and build: the entries still match")
+        #expect(!launch("/a/Documents/Models", "Build 2"), "OS updated")
+        try fill()
+        #expect(!launch("/b/Documents/Models", "Build 2"), "the container moved")
+        let lines = try String(contentsOf: events.url, encoding: .utf8).split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        #expect(lines.map { $0["why"] as? String } == ["first_check", "os_updated", "models_moved"])
+        #expect(lines.allSatisfy { $0["e"] as? String == "compile_cache_cleared" && $0["freed_mb"] as? Int == 3 })
+    }
+
+    /// A reinstalled pack moves in files with new inodes, so the cache's entries for the files they replaced can never
+    /// match again: the install's end deletes the cache while nothing is loaded.
+    @Test func anInstallClearsTheCompileCache() throws {
+        let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Import")
+        let cache = root.appendingPathComponent("e5bundlecache")
+        defer { try? fm.removeItem(at: root) }
+        try makeSplitPackage(src)
+        try fm.createDirectory(at: cache.appendingPathComponent("25C56/key"), withIntermediateDirectories: true)
+        LocalInstall.register(models: models, incoming: src, compileCache: cache)
+        defer { LocalEngines.factory = nil; LocalEngines.prepare = nil }
+        #expect(LocalEngines.prepare?(AppSettings().speech) == true)  // engine not local: the install's end loads nothing
+        for _ in 0..<200 where LocalEngines.readiness.asr != .released(.idle) { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(LocalEngines.readiness.asr == .released(.idle))
+        #expect(!fm.fileExists(atPath: cache.path))
     }
 }
 

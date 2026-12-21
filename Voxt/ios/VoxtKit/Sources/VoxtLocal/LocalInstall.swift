@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import VoxtBridge
 import VoxtKit
 
 /// The app's local models, from one folder: the Qwen3-ASR 0.6B package (qasr06am), the Core ML 4B (coreml-4b-am)
@@ -218,6 +219,46 @@ public enum LocalInstall {
         }
     }
 
+    /// Core ML's compiled-model cache. It keys each entry on a model's absolute path and the inode of its weights and
+    /// never evicts one, so a moved app container or a reinstalled pack leaves a full stale copy behind (7.68 GB in 512
+    /// entries on a test phone). nil without a bundle id.
+    public static var compileCache: URL? {
+        Bundle.main.bundleIdentifier.map {
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent($0).appendingPathComponent("com.apple.e5rt.e5bundlecache", isDirectory: true)
+        }
+    }
+
+    /// At launch, before anything loads: deletes `cache` when the Models folder's path or the OS build differs from the
+    /// last launch's, as no entry in it can match again. The same path and build keep it, so a launch compiles nothing
+    /// again. No recorded launch also deletes it: the cache is then empty (a new install) or written by a build without
+    /// this check, which may have left stale copies.
+    public static func checkCompileCache(models: URL, cache: URL? = compileCache, defaults: UserDefaults = .standard,
+                                         osBuild: String = ProcessInfo.processInfo.operatingSystemVersionString,
+                                         events: EventStream? = DictationChannel.shared()?.events("app")) {
+        let pathKey = "compileCache.modelsPath", buildKey = "compileCache.osBuild"
+        let lastPath = defaults.string(forKey: pathKey), lastBuild = defaults.string(forKey: buildKey)
+        if let cache, lastPath != models.path || lastBuild != osBuild {
+            clearCompileCache(cache, why: lastPath == nil ? "first_check" : lastPath != models.path ? "models_moved" : "os_updated", events: events)
+        }
+        defaults.set(models.path, forKey: pathKey)
+        defaults.set(osBuild, forKey: buildKey)
+    }
+
+    /// Deletes Core ML's compile cache and logs how much it held; nothing when there is none.
+    static func clearCompileCache(_ cache: URL, why: String, events: EventStream? = DictationChannel.shared()?.events("app")) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: cache.path) else { return }
+        let files = fm.enumerator(at: cache, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])?.compactMap { $0 as? URL } ?? []
+        let bytes = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize ?? 0) ?? 0) }
+        do { try fm.removeItem(at: cache) } catch {
+            CoreMLDecoder.trace?("compile cache not cleared: \(error)")
+            return
+        }
+        CoreMLDecoder.trace?("compile cache cleared (\(why)): \(bytes >> 20) MB")
+        events?.append("compile_cache_cleared", id: 0, ["why": why, "freed_mb": bytes >> 20])
+    }
+
     /// Registers the local engines with VoxtKit and says what the files allow before anything loads. Nothing loads
     /// until a preload or the first recording with engine .local. The 4B loads after recognition when cleanup is
     /// chosen or the settings page asks for it (`LocalEngines.retry`); choosing recognition only does not unload it.
@@ -229,7 +270,9 @@ public enum LocalInstall {
     /// import's manifest digest): a downloaded part replaces one of another release, but an installed ASR and 4B of
     /// one release are replaced only all at once, and `problem` keeps a 4B from loading beside an ASR or
     /// tokenizer of another release.
-    public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil) {
+    /// `compileCache` is deleted after an install while no model is loaded or loading: the moved-in files have new
+    /// inodes, so the entries of the files they replaced can never match again.
+    public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil, compileCache: URL? = nil) {
         let preparer = Preparer(), cache = Cache(installing: { preparer.progress != nil }), disk = status(folder)
         LocalEngines.update {
             $0.asr = onDisk(disk, [asr])
@@ -271,6 +314,7 @@ public enum LocalInstall {
                 }
             }) { left in
                 CoreMLDecoder.trace?(left.isEmpty ? "import installed: \(need)" : "import waits: \(left.prefix(5))")
+                if left.isEmpty, let compileCache { cache.whenIdle { clearCompileCache(compileCache, why: "pack_installed") } }
                 // a source file still copying or damaged stays in Import: the part it belongs to says so
                 func after(_ ps: [String]) -> LocalReadiness.Model {
                     let mine = left.filter { l in ps.contains { l == $0 || l.hasPrefix($0 + "/") } || !parts.contains { l.hasPrefix($0) } }
@@ -409,6 +453,10 @@ public enum LocalInstall {
         private func waiting(_ at: Date, _ count: Int) -> Bool { now() < at + Cache.backoff(count) }
         /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once.
         private static func retryAt(_ at: Date, _ count: Int) -> Date? { backoff(count) > 0 ? at + backoff(count) : nil }
+        /// Runs `work` under the lock when no model is loaded or loading (an ASR load holds the lock), else skips it.
+        func whenIdle(_ work: () -> Void) {
+            lock.withLock { if loaded == nil && !loadInFlight { work() } }
+        }
         func forgetFailures() {
             lock.withLock {
                 failure = nil

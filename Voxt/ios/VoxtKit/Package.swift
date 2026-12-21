@@ -15,7 +15,7 @@ let macLibraries = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let local = ProcessInfo.processInfo.environment["VOXT_LOCAL"] == "1"
 let localTargets: [Target] = local ? [
     .binaryTarget(name: "llama", path: ".local/llama.xcframework"),
-    .target(name: "VoxtLocal", dependencies: ["VoxtKit", "llama"]),
+    .target(name: "VoxtLocal", dependencies: ["VoxtKit", "VoxtBridge", "llama"]),
 ] : []
 
 let package = Package(

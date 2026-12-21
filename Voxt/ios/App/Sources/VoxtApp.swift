@@ -22,8 +22,9 @@ struct VoxtApp: App {
         // Experimental (project.local.yml): the local models, downloaded in the app (P0 UI), copied into Documents/Models
         // with the Files app, or (H3) into Documents/Import; they install checked, file by file.
         AppDelegate.downloader = Self.modelDownloader(reuse: models)
+        LocalInstall.checkCompileCache(models: models)
         LocalInstall.register(models: models, incoming: models.deletingLastPathComponent().appendingPathComponent("Import", isDirectory: true),
-                              downloaded: AppDelegate.downloader?.readyFolder)
+                              downloaded: AppDelegate.downloader?.readyFolder, compileCache: LocalInstall.compileCache)
         #endif
     }
 
