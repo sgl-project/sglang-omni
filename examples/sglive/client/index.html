@@ -1,56 +1,180 @@
 <!doctype html>
-<html lang="zh">
+<html lang="en" translate="no">
 <meta charset="utf-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SGLive</title>
 <style>
-  body { margin: 0; font: 14px system-ui; background: #111; color: #eee; display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
-  #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 8px; }
-  #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; }
+  :root { --bg: #0d1117; --panel: #161b22; --line: #2a313c; --text: #e6edf3; --dim: #8b949e; --blue: #58a6ff; --green: #3fb950; --amber: #d29922; --red: #f85149; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: grid; grid-template: auto 1fr auto / minmax(0, 1fr) 400px; gap: 10px; padding: 10px; }
+  header { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px; }
+  header b { font-size: 18px; letter-spacing: .3px; }
+  #models { margin-left: auto; color: var(--dim); font-size: 12px; text-align: right; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #21262d; color: var(--dim); white-space: nowrap; }
+  .pill.ok { background: #12351f; color: var(--green); } .pill.warn { background: #3a2d0c; color: var(--amber); } .pill.bad { background: #47191a; color: var(--red); } .pill.busy { background: #10294a; color: var(--blue); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 0; }
+  button, input, select { font: inherit; color: var(--text); background: #0d1117; border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; }
+  button { cursor: pointer; background: #21262d; } button:hover { border-color: var(--blue); } button:disabled { opacity: .5; cursor: default; }
+  input:focus, select:focus { outline: 1px solid var(--blue); }
+  h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim); display: flex; align-items: center; gap: 8px; }
+  #work { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row input { flex: 1; min-width: 0; }
+  #tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+  .tab { padding: 3px 10px; border-radius: 6px; background: #21262d; color: var(--dim); font-size: 12px; cursor: pointer; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab.active { background: #30363d; color: var(--text); }
+  #viewport { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #010409; border-radius: 8px; position: relative; }
+  #stage { position: relative; max-width: 100%; max-height: 100%; aspect-ratio: 1280 / 800; height: 100%; }
   #screen, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
-  #side { padding: 12px; overflow: auto; border-left: 1px solid #333; display: flex; flex-direction: column; gap: 10px; }
-  #stop { background: #c62828; color: #fff; font-size: 22px; padding: 14px; border: 0; border-radius: 8px; cursor: pointer; }
-  button { font: inherit; padding: 8px 12px; }
-  input { font: inherit; padding: 8px; width: 100%; box-sizing: border-box; }
-  .box { background: #1c1c1c; border-radius: 6px; padding: 8px; }
-  #log { flex: 1; overflow: auto; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
-  #confirm { display: none; background: #5d4037; padding: 12px; border-radius: 8px; }
-  table { border-collapse: collapse; width: 100%; } td { padding: 2px 6px; border-bottom: 1px solid #333; }
-  .you { color: #81d4fa; } .front { color: #a5d6a7; } .err { color: #ef9a9a; }
-#tabs { display: flex; gap: 4px; margin-bottom: 4px; }
-.tab { padding: 3px 10px; border-radius: 6px 6px 0 0; background: #2a2a2a; color: #999; font-size: 12px; }
-.tab.active { background: #444; color: #fff; }
+  #empty { position: absolute; color: var(--dim); text-align: center; padding: 20px; }
+  #pageinfo { display: flex; gap: 10px; align-items: baseline; font-size: 12px; color: var(--dim); min-width: 0; }
+  #pagetitle { color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+  #pageurl { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, monospace; }
+  #side { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  #assistant { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  #state { font-size: 20px; font-weight: 650; }
+  #statedetail { color: var(--dim); font-size: 12px; min-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #meter { display: flex; align-items: center; gap: 3px; height: 38px; }
+  #meter div { flex: 1; background: #30363d; border-radius: 2px; height: 3px; }
+  #meter.on div { background: var(--blue); } #meter.voice div { background: var(--green); }
+  #talk { flex: 1; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  #captions { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 6px; min-height: 60px; }
+  .msg { padding: 7px 10px; border-radius: 9px; max-width: 92%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg small { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: var(--dim); }
+  .you { align-self: flex-end; background: #10294a; } .front { align-self: flex-start; background: #12351f; } .result { align-self: flex-start; background: #21262d; border-left: 3px solid var(--green); }
+  .note { align-self: center; color: var(--dim); font-size: 12px; } .live { opacity: .65; font-style: italic; }
+  #confirm { display: none; background: #3a2d0c; border: 1px solid var(--amber); padding: 10px; border-radius: 8px; }
+  #confirmText { margin-bottom: 8px; overflow-wrap: anywhere; }
+  #details { padding: 10px 12px; max-height: 34%; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+  #timeline, #metrics { font-size: 12px; width: 100%; border-collapse: collapse; } #timeline td, #metrics td { padding: 1px 6px 1px 0; color: var(--dim); } #timeline td:last-child { color: var(--text); text-align: right; }
+  #log { font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .err { color: var(--red); }
+  footer { grid-column: 1 / 3; display: flex; gap: 8px; align-items: center; padding: 10px; }
+  #mic { width: 150px; padding: 12px; font-weight: 650; border-radius: 999px; background: #1f6feb; border-color: #1f6feb; }
+  #mic.on { background: #b62324; border-color: #b62324; }
+  #textform { flex: 1; display: flex; gap: 8px; } #text { flex: 1; padding: 11px; }
+  #stop { background: #b62324; border-color: #b62324; font-weight: 700; padding: 11px 16px; }
+  #chips { display: flex; gap: 6px; flex-wrap: wrap; } #chips button { font-size: 12px; padding: 3px 9px; border-radius: 999px; color: var(--dim); }
+  @media (max-width: 1000px) { body { grid-template-columns: minmax(0, 1fr); height: auto; } header, footer { grid-column: 1; flex-wrap: wrap; } #viewport { min-height: 320px; } }
 </style>
-<div id="main"><div id="tabs"></div>
-<div id="stage"><img id="screen" alt=""><canvas id="overlay" width="1280" height="800"></canvas></div></div>
-<div id="side">
-  <button id="stop">■ 急停 STOP (Esc)</button>
-  <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span></div>
-  <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
-  <div id="confirm"><div id="confirmText"></div><button id="yes">确认</button> <button id="no">取消</button></div>
-  <div class="box"><b>任务</b> <span id="task">—</span></div>
-  <div class="box"><b>字幕</b><div id="captions"></div></div>
-  <div class="box"><b>延迟</b><table id="metrics"></table></div>
-  <div id="log" class="box"></div>
+<header>
+  <b>SGLive</b>
+  <span id="status" class="pill">Connecting</span>
+  <span id="frontstate" class="pill">Voice replies: —</span>
+  <span id="models"></span>
+</header>
+<div id="work" class="panel">
+  <div class="row" id="browserbar">
+    <h3>Browser</h3>
+    <select id="engine"></select>
+    <input id="attach" placeholder="http://127.0.0.1:9222" style="display:none">
+    <button id="connect">Connect</button>
+    <span id="browserstate" class="pill">Not connected</span>
+  </div>
+  <form class="row" id="gotoform">
+    <input id="url" placeholder="Web address to open in the selected browser, for example en.wikipedia.org">
+    <button>Go</button>
+  </form>
+  <div id="tabs"></div>
+  <div id="viewport">
+    <div id="stage"><img id="screen" alt=""><canvas id="overlay" width="1280" height="800"></canvas></div>
+    <div id="empty">No picture from the browser yet.</div>
+  </div>
+  <div id="pageinfo"><span id="pagetitle"></span><span id="pageurl"></span><span id="updated"></span></div>
 </div>
+<div id="side">
+  <div id="assistant" class="panel">
+    <h3>Assistant</h3>
+    <div id="state">Idle</div>
+    <div id="statedetail"></div>
+    <div id="meter"></div>
+    <div id="micstate" class="note" style="align-self:flex-start">Microphone off</div>
+  </div>
+  <div id="talk" class="panel">
+    <h3>Conversation <button id="clear" style="margin-left:auto;padding:2px 8px;font-size:11px">Clear session</button></h3>
+    <div id="captions"></div>
+    <div id="confirm"><div id="confirmText"></div><button id="yes">Confirm</button> <button id="no">Cancel</button></div>
+  </div>
+  <div id="details" class="panel">
+    <h3>Task <span id="task" style="text-transform:none;letter-spacing:0;color:var(--text)">—</span></h3>
+    <table id="timeline"></table>
+    <table id="metrics"></table>
+    <div id="log"></div>
+  </div>
+</div>
+<footer class="panel">
+  <button id="mic">Start listening</button>
+  <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+    <form id="textform"><input id="text" placeholder="Say it, or type what the assistant should do in this browser and press Enter"><button>Send</button></form>
+    <div id="chips"></div>
+  </div>
+  <button id="stop">■ STOP (Esc)</button>
+</footer>
 <script>
 const $ = (id) => document.getElementById(id);
-const ws = new WebSocket(`ws://${location.host}/ws`);
-ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
-let marks = [], playCtx = null, playAt = 0, confirmationId;
-$("screen").onload = () => {
-  const { naturalWidth: width, naturalHeight: height } = $("screen");
-  if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
-    overlay.canvas.width = width;
-    overlay.canvas.height = height;
-    $("stage").style.aspectRatio = width + " / " + height;
-    marks = [];
-  }
+const ENGINE_LABELS = {
+  chromium: "Chromium, isolated (launched by the gateway)",
+  firefox: "Firefox, isolated (launched by the gateway)",
+  webkit: "WebKit, isolated (launched by the gateway)",
+  cdp: "Running Chrome or Edge (attach by debugging address)",
 };
+const EXAMPLES = ["Summarize this page", "Find the pricing information", "What can I do on this page?", "Fill in the form: name Ada Lovelace, email ada@example.com, then submit"];
+const METER_BARS = 28;
+let ws, retryMs = 1000, session = {}, browser = {};
+let marks = [], playCtx = null, playAt = 0, confirmationId;
+let micCtx = null, micStream = null, micNode = null, micError = "", levels = [], lastChunkAt = 0;
+let inSpeech = false, userBubble = null, userUtterance = null, frontBubble = null, frontTextAt = 0;
+let phase = "", phaseDetail = "", turn = null, lastFrameAt = 0, pageUrl = "";
 
+for (let i = 0; i < METER_BARS; i++) $("meter").appendChild(document.createElement("div"));
+for (const example of EXAMPLES) {
+  const chip = document.createElement("button");
+  chip.textContent = example;
+  chip.onclick = () => { $("text").value = example; };
+  $("chips").appendChild(chip);
+}
+
+function send(event) { if (ws.readyState === 1) ws.send(JSON.stringify(event)); }
+function pill(id, text, kind) { $(id).textContent = text; $(id).className = "pill " + (kind || ""); }
 function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
-function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
+function bubble(cls, who, text) {
+  const d = document.createElement("div"), label = document.createElement("small"), body = document.createElement("span");
+  d.className = "msg " + cls; label.textContent = who; body.textContent = text;
+  d.appendChild(label); d.appendChild(body); d.body = body;
+  $("captions").appendChild(d);
+  $("captions").scrollTop = $("captions").scrollHeight;
+  return d;
+}
+function note(text) { const d = document.createElement("div"); d.className = "note"; d.textContent = text; $("captions").appendChild(d); $("captions").scrollTop = $("captions").scrollHeight; }
+function setPhase(name, detail) { phase = name; phaseDetail = detail || ""; }
 function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
+
+function describe(action) {
+  const target = action.element || action.target || action.text || action.key || action.url || "";
+  const point = action.x !== undefined ? ` (${action.x}, ${action.y})` : "";
+  return `${action.action}${target ? ` “${target}”` : ""}${point}`;
+}
+
+function timing(label, ts) {
+  if (!turn || turn[label] !== undefined) return;
+  turn[label] = ts - turn.start;
+  const row = document.createElement("tr"), name = document.createElement("td"), value = document.createElement("td");
+  name.textContent = label; value.textContent = `${(turn[label] / 1000).toFixed(2)} s`;
+  row.appendChild(name); row.appendChild(value); $("timeline").appendChild(row);
+}
+
+function showMetrics(summary) {
+  $("metrics").innerHTML = Object.entries(summary || {}).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
+}
+
+function showBrowser() {
+  const labels = { connected: ["Connected", "ok"], connecting: ["Connecting…", "busy"], disconnected: ["Not connected", "bad"] };
+  const [text, kind] = labels[browser.state] || ["Not connected", "bad"];
+  pill("browserstate", session.desktop ? "This computer's desktop" : text + (browser.engine && browser.state === "connected" ? `: ${browser.engine === "cdp" ? browser.address : browser.engine}` : ""), session.desktop ? "ok" : kind);
+  $("attach").style.display = $("engine").value === "cdp" ? "" : "none";
+}
 
 function draw() {
   overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
@@ -62,9 +186,23 @@ function draw() {
     overlay.beginPath(); overlay.arc(m.x, m.y, 14 + age * 30, 0, 7); overlay.stroke();
     overlay.fillStyle = `rgba(255,235,59,${1 - age})`; overlay.font = "16px system-ui"; overlay.fillText(m.label, m.x + 18, m.y - 14);
   }
+  // The meter shows the level of the audio blocks actually captured; it is flat when nothing is captured.
+  const bars = $("meter").children;
+  for (let i = 0; i < bars.length; i++) bars[i].style.height = `${3 + Math.min(35, (levels[levels.length - bars.length + i] || 0) * 260)}px`;
+  $("meter").className = micCtx ? (inSpeech ? "on voice" : "on") : "";
+  const streaming = micCtx && now - lastChunkAt < 600 && ws.readyState === 1;
+  $("micstate").textContent = micError || (micCtx ? (streaming ? "Microphone on, audio streaming to the gateway" : "Microphone on, not streaming (no connection)") : "Microphone off");
+  $("micstate").className = "note" + (micError ? " err" : "");
+  const speaking = playCtx && playAt > playCtx.currentTime;
+  let label = micCtx ? "Listening" : "Idle", detail = micCtx ? "Speak when ready" : "Start listening or type a request";
+  if (phase) { label = phase; detail = phaseDetail; }
+  if (speaking) { label = "Speaking"; detail = phaseDetail; }
+  if (inSpeech) { label = "Hearing you"; detail = "Actions are paused while you speak"; }
+  if (ws.readyState !== 1) { label = "Disconnected"; detail = "Reconnecting to the gateway"; }
+  $("state").textContent = label; $("statedetail").textContent = detail;
+  if (lastFrameAt) $("updated").textContent = `screen last changed ${Math.round((now - lastFrameAt) / 1000)} s ago`;
   requestAnimationFrame(draw);
 }
-draw();
 
 function playPcm(b64) {
   playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
@@ -79,60 +217,149 @@ function playPcm(b64) {
   playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
 }
 
-function showMetrics(summary) {
-  $("metrics").innerHTML = Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
+function onUserText(e) {
+  // Every transcript of one spoken utterance updates one bubble; a typed request has no utterance number.
+  if (!userBubble || e.utterance == null || e.utterance !== userUtterance) { userBubble = bubble("you", "You", ""); userUtterance = e.utterance; }
+  userBubble.body.textContent = e.text;
+  userBubble.className = "msg you" + (e.partial && inSpeech ? " live" : "");
+  if (e.live) return;
+  if (e.after_speech_ms != null) {
+    turn = { start: e.ts - e.after_speech_ms };
+    $("timeline").innerHTML = "";
+    timing("Transcript shown", e.ts);
+  }
+  setPhase("Understanding", e.text);
 }
 
-ws.onclose = () => { $("status").textContent = "连接已关闭"; };
-ws.onopen = () => { $("status").textContent = "已连接"; };
-ws.onmessage = (message) => {
+function onMessage(message) {
   const e = JSON.parse(message.data);
   if (e.type === "frame") {
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
+    $("empty").style.display = "none";
     $("tabs").innerHTML = "";
-    (e.tabs || []).forEach((title, i) => { const t = document.createElement("span"); t.className = "tab" + (i === e.active ? " active" : ""); t.textContent = title; $("tabs").appendChild(t); });
+    (e.tabs || []).forEach((title, i) => {
+      const t = document.createElement("span"); t.className = "tab" + (i === e.active ? " active" : ""); t.textContent = title;
+      t.onclick = () => send({ type: "tab", index: i });
+      $("tabs").appendChild(t);
+    });
+    pageUrl = e.url || "";
+    $("pagetitle").textContent = (e.tabs || [])[e.active] || ""; $("pageurl").textContent = pageUrl;
+    lastFrameAt = performance.now();
     return;
   }
-  if (e.type === "front_audio") { playPcm(e.pcm); return; }
-  if (e.type === "front_text") { caption(e.text, "front"); return; }
-  if (e.type === "user_text" && !e.partial) caption("你: " + e.text, "you");
-  if (e.type === "task") $("task").textContent = e.text;
-  if (e.type === "dictation") $("task").textContent = e.on ? "听写模式：每句话直接打出（说“结束听写”退出）" : "—";
+  if (e.type === "front_audio") { timing("First spoken audio", e.ts); playPcm(e.pcm); return; }
+  if (e.type === "session") {
+    session = e; browser = e.browser || {};
+    $("models").textContent = `ASR ${e.asr_model} · router ${e.executor_model}` + (e.vision_model !== e.executor_model ? ` · screen ${e.vision_model}` : "") + (e.front_voice ? ` · voice ${e.front_voice}` : "");
+    pill("frontstate", e.front_ready ? "Voice replies: ready" : e.front ? "Voice replies: connecting" : "Voice replies: off", e.front_ready ? "ok" : e.front ? "warn" : "");
+    $("engine").innerHTML = "";
+    for (const engine of e.browsers || []) { const o = document.createElement("option"); o.value = engine; o.textContent = ENGINE_LABELS[engine] || engine; $("engine").appendChild(o); }
+    if (browser.engine) $("engine").value = browser.engine;
+    $("browserbar").style.display = $("gotoform").style.display = e.desktop ? "none" : "";
+    showBrowser();
+  }
+  if (e.type === "browser") { browser = e; showBrowser(); if (e.state === "connected") note(`Browser connected: ${e.engine === "cdp" ? e.address : e.engine}`); }
+  if (e.type === "front_ready") pill("frontstate", "Voice replies: ready", "ok");
+  if (e.type === "front_response") { frontBubble = null; if (e.state === "created") timing("Reply started", e.ts); }
+  if (e.type === "front_text") {
+    const now = performance.now();
+    if (!frontBubble || now - frontTextAt > 6000) frontBubble = bubble("front", "Assistant", "");
+    frontBubble.body.textContent += e.text; frontTextAt = now;
+    $("captions").scrollTop = $("captions").scrollHeight;
+  }
+  if (e.type === "speech_started") inSpeech = true;
+  if (e.type === "speech_stopped") { inSpeech = false; if (userBubble) userBubble.className = "msg you"; }
+  if (e.type === "user_text") onUserText(e);
+  if (e.type === "ignored") { note("Heard, but not a request for the browser"); setPhase(""); }
+  if (e.type === "task") { $("task").textContent = e.text; timing("Task started", e.ts); setPhase("Working", e.route === "look" ? "Looking at the screen" : "Quick action"); }
+  if (e.type === "dictation") $("task").textContent = e.on ? "Dictation: every sentence is typed as spoken (say “结束听写” to leave)" : "—";
   if (e.type === "action") {
-    if (e.px) marks.push({ x: e.px[0], y: e.px[1], t: performance.now(), label: e.action.target || e.action.action });
-    log(`#${e.step} ${JSON.stringify(e.action)}  model ${e.model_ms.toFixed(0)}ms exec ${e.exec_ms.toFixed(0)}ms tokens ${e.prompt_tokens}`);
+    if (e.px) marks.push({ x: e.px[0], y: e.px[1], t: performance.now(), label: e.action.element || e.action.target || e.action.action });
+    timing("First action", e.ts);
+    setPhase("Working", `Step ${e.step}: ${describe(e.action)}`);
+    log(`#${e.step} ${describe(e.action)} · model ${e.model_ms.toFixed(0)} ms · run ${e.exec_ms.toFixed(0)} ms`);
     showMetrics(e.summary);
   }
   if (e.type === "confirm_request") {
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = (e.action.again ? "这一步已经做过一次，" : "") + (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
+    $("confirmText").textContent = (e.action.again ? "This step was already done once. " : "") + (e.desktop ? "Keep the target window in front and say “确认” or “取消”: " : "Needs your confirmation: ") + describe(e.action);
+    setPhase("Waiting for confirmation", "Say “confirm” / “确认”, or use the buttons");
   }
   if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
-  if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
-  if (e.type === "done") { $("task").textContent = "— (完成)"; log("done: " + e.answer); if (e.answer) caption(e.answer, "front"); }
-  if (e.type === "error") log(e.message, "err");
-  if (e.type === "front_ready") $("status").textContent = "前台模型就绪";
-};
+  if (e.type === "stopped") { $("task").textContent = `— (stopped: ${e.reason})`; showMetrics(e.summary); log(`stopped (${e.reason}) in ${e.gateway_ms} ms`); frontBubble = null; setPhase(""); }
+  if (e.type === "done") { $("task").textContent = "— (done)"; timing("Finished", e.ts); if (e.answer) bubble("result", "Result", e.answer); setPhase(""); }
+  if (e.type === "error") { log(e.message, "err"); note("Error: " + e.message); if (e.message.startsWith("front")) pill("frontstate", "Voice replies: unavailable", "bad"); setPhase(""); }
+}
 
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { retryMs = 1000; pill("status", "Connected", "ok"); };
+  ws.onclose = () => {
+    pill("status", "Disconnected, retrying", "bad"); pill("frontstate", "Voice replies: —", "");
+    browser = {}; showBrowser(); inSpeech = false; setPhase("");
+    setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 2, 8000);
+  };
+  ws.onmessage = onMessage;
+}
+
+async function startMic() {
+  micError = "";
+  if (!navigator.mediaDevices) { micError = "The microphone needs this page opened at http://127.0.0.1 or http://localhost"; return; }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  } catch (error) {
+    micError = error.name === "NotAllowedError" ? "Microphone permission was denied; allow it in the address bar and try again" : error.name === "NotFoundError" ? "No microphone was found" : `Microphone error: ${error.message}`;
+    return;
+  }
+  micCtx = new AudioContext({ sampleRate: 16000 });
+  micNode = micCtx.createScriptProcessor(2048, 1, 1);
+  micNode.onaudioprocess = (e) => {
+    const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
+    let energy = 0;
+    for (let i = 0; i < f.length; i++) { pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767; energy += f[i] * f[i]; }
+    levels.push(Math.sqrt(energy / f.length)); if (levels.length > METER_BARS) levels.shift();
+    if (ws.readyState === 1) { ws.send(pcm.buffer); lastChunkAt = performance.now(); }
+  };
+  micCtx.createMediaStreamSource(micStream).connect(micNode); micNode.connect(micCtx.destination);
+  micStream.getTracks()[0].onended = () => { stopMic(); micError = "The microphone was disconnected"; };
+  $("mic").textContent = "Stop listening"; $("mic").className = "on";
+}
+
+function stopMic() {
+  if (micNode) micNode.disconnect();
+  if (micStream) micStream.getTracks().forEach((track) => track.stop());
+  if (micCtx) micCtx.close();
+  if (micStream) send({ type: "mic_off" });
+  micCtx = micStream = micNode = null; levels = []; inSpeech = false;
+  $("mic").textContent = "Start listening"; $("mic").className = "";
+}
+
+connect();
+draw();
+$("screen").onload = () => {
+  const { naturalWidth: width, naturalHeight: height } = $("screen");
+  if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
+    overlay.canvas.width = width;
+    overlay.canvas.height = height;
+    $("stage").style.aspectRatio = width + " / " + height;
+    marks = [];
+  }
+};
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
-$("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: true })); $("confirm").style.display = "none"; };
-$("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: false })); $("confirm").style.display = "none"; };
-$("textform").onsubmit = (e) => { e.preventDefault(); ws.send(JSON.stringify({ type: "text", text: $("text").value })); $("text").value = ""; };
-
-$("mic").onclick = async () => {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  const ctx = new AudioContext({ sampleRate: 16000 });
-  const node = ctx.createScriptProcessor(2048, 1, 1);
-  node.onaudioprocess = (e) => {
-    const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-    if (ws.readyState === 1) ws.send(pcm.buffer);
-  };
-  ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
-  $("mic").disabled = true; $("mic").textContent = "🎤 正在听";
+$("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true }); $("confirm").style.display = "none"; };
+$("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
+$("textform").onsubmit = (e) => { e.preventDefault(); if ($("text").value.trim()) send({ type: "text", text: $("text").value }); $("text").value = ""; };
+$("gotoform").onsubmit = (e) => { e.preventDefault(); if ($("url").value.trim()) send({ type: "goto", url: $("url").value.trim() }); };
+$("engine").onchange = showBrowser;
+$("connect").onclick = () => {
+  const engine = $("engine").value;
+  send({ type: "browser", engine, address: engine === "cdp" ? $("attach").value.trim() || "http://127.0.0.1:9222" : $("url").value.trim() || pageUrl || "about:blank" });
 };
+$("clear").onclick = () => { send({ type: "reset" }); $("captions").innerHTML = ""; $("log").innerHTML = ""; $("timeline").innerHTML = ""; $("task").textContent = "—"; userBubble = frontBubble = turn = null; };
+$("mic").onclick = () => (micCtx ? stopMic() : startMic());
 </script>
 </html>

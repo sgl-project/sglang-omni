@@ -1,0 +1,439 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import unittest
+from array import array
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+from gateway import server
+from gateway.executor import VIEWPORT, Executor, Tabs
+from playwright.async_api import Error as PlaywrightError
+
+LOUD = array("h", [2000] * 2048).tobytes()
+QUIET = array("h", [0] * 2048).tobytes()
+
+
+class FakeFront:
+    def __init__(self, events: list[dict]) -> None:
+        self.events = events
+        self.send = AsyncMock()
+
+    async def __aenter__(self) -> FakeFront:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def __aiter__(self):
+        for event in self.events:
+            yield json.dumps(event)
+        await asyncio.Event().wait()
+
+
+class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.gateway = server.Gateway()
+        await self.gateway.http.aclose()
+        self.old_page = AsyncMock()
+        self.old_browser = AsyncMock()
+        self.gateway.tabs = Tabs([self.old_page])
+        self.gateway.browser = self.old_browser
+        self.gateway.browser_state = {
+            "type": "browser",
+            "engine": "chromium",
+            "state": "connected",
+        }
+        self.gateway.launchable = ["chromium"]
+        self.page = AsyncMock()
+        self.context = AsyncMock(pages=[self.page])
+        self.context.new_page.return_value = self.page
+        self.browser = AsyncMock(contexts=[self.context])
+        self.browser.new_context.return_value = self.context
+        self.engine = AsyncMock()
+        self.engine.launch.return_value = self.browser
+        self.engine.connect_over_cdp.return_value = self.browser
+        self.gateway.playwright = Mock(chromium=self.engine)
+        self.gateway.broadcast = AsyncMock()
+        self.transcript = "open the pricing page"
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/audio/transcriptions"):
+                return httpx.Response(200, json={"text": self.transcript})
+            command = "<function=press_key><parameter=key>Enter</parameter></function>"
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": command}}]}
+            )
+
+        self.gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        self.addAsyncCleanup(self.gateway.http.aclose)
+
+    def events(self, kind: str) -> list[dict]:
+        return [
+            call.args[0]
+            for call in self.gateway.broadcast.await_args_list
+            if call.args[0]["type"] == kind
+        ]
+
+    async def client(self, *messages: dict) -> AsyncMock:
+        socket = AsyncMock()
+        socket.receive.side_effect = [
+            *(
+                {"type": "websocket.receive", "text": json.dumps(message)}
+                for message in messages
+            ),
+            {"type": "websocket.disconnect"},
+        ]
+        with (
+            patch.object(server, "gateway", self.gateway),
+            patch.object(server, "FRONT_WS", ""),
+        ):
+            await server.client_socket(socket)
+        return socket
+
+    async def test_connecting_client_gets_session_and_browser_choices(self) -> None:
+        socket = await self.client()
+        session = json.loads(socket.send_text.await_args_list[0].args[0])
+        self.assertEqual(session["type"], "session")
+        self.assertEqual(session["browsers"], ["chromium", "cdp"])
+        self.assertEqual(session["browser"]["state"], "connected")
+        self.assertFalse(session["front"])
+        self.assertFalse(session["front_ready"])
+        self.assertTrue(self.gateway.fresh_client)
+
+    async def test_launching_a_browser_replaces_the_tabs(self) -> None:
+        await self.client(
+            {"type": "browser", "engine": "chromium", "address": "example.com"}
+        )
+        self.page.goto.assert_awaited_once_with("https://example.com")
+        self.browser.new_context.assert_awaited_once_with(viewport=VIEWPORT)
+        self.assertEqual(self.gateway.tabs.pages, [self.page])
+        self.old_browser.close.assert_awaited_once()
+        self.assertEqual(
+            [event["state"] for event in self.events("browser")],
+            ["connecting", "connected"],
+        )
+        self.assertEqual(self.gateway.browser_state["address"], "example.com")
+
+    async def test_attaching_keeps_the_pages_of_the_running_browser(self) -> None:
+        await self.gateway.open_browser("cdp", "http://127.0.0.1:9222")
+        self.engine.connect_over_cdp.assert_awaited_once_with("http://127.0.0.1:9222")
+        self.page.set_viewport_size.assert_awaited_once_with(VIEWPORT)
+        self.browser.new_context.assert_not_awaited()
+        self.assertEqual(self.gateway.tabs.pages, [self.page])
+
+    async def test_attaching_to_another_host_is_refused(self) -> None:
+        await self.gateway.open_browser("cdp", "http://10.0.0.5:9222")
+        self.engine.connect_over_cdp.assert_not_awaited()
+        self.assertIn("127.0.0.1", self.events("error")[0]["message"])
+        self.assertEqual(self.gateway.tabs.pages, [self.old_page])
+        self.assertEqual(self.events("browser")[-1]["state"], "connected")
+        self.old_browser.close.assert_not_awaited()
+
+    async def test_engine_that_is_not_installed_is_refused(self) -> None:
+        await self.gateway.open_browser("firefox", "about:blank")
+        self.assertIn(
+            "unsupported browser 'firefox'", self.events("error")[0]["message"]
+        )
+        self.assertIs(self.gateway.browser, self.old_browser)
+
+    async def test_failed_start_leaves_no_browser(self) -> None:
+        self.gateway.browser = None
+        self.engine.launch.side_effect = RuntimeError("no display")
+        with self.assertRaises(RuntimeError):
+            await self.gateway.open_browser("chromium", "about:blank")
+
+    async def test_failed_navigation_keeps_the_session(self) -> None:
+        self.old_page.goto.side_effect = RuntimeError("net::ERR_NAME_NOT_RESOLVED")
+        await self.client(
+            {"type": "goto", "url": "nowhere.invalid"},
+            {"type": "goto", "url": "about:blank"},
+        )
+        self.assertEqual(
+            [call.args[0] for call in self.old_page.goto.await_args_list],
+            ["https://nowhere.invalid", "about:blank"],
+        )
+        self.assertEqual(len(self.events("error")), 2)
+
+    async def test_tab_message_brings_that_tab_to_front(self) -> None:
+        second = AsyncMock()
+        self.gateway.tabs = Tabs([self.old_page, second])
+        await self.client({"type": "tab", "index": 1}, {"type": "tab", "index": 5})
+        self.assertEqual(self.gateway.tabs.index, 1)
+        second.bring_to_front.assert_awaited_once()
+
+    async def test_reset_stops_the_task_and_clears_the_memory(self) -> None:
+        self.gateway.memory.reset = Mock()
+        await self.client({"type": "reset"})
+        self.assertEqual(self.events("stopped")[0]["reason"], "reset")
+        self.assertGreaterEqual(self.gateway.memory.reset.call_count, 1)
+
+    async def test_typed_request_reports_time_since_it_arrived(self) -> None:
+        with patch.object(server, "gateway", self.gateway):
+            self.gateway.start_text("press enter", server.time.perf_counter())
+            await asyncio.wait_for(self.gateway.pending, timeout=5)
+        heard = self.events("user_text")[0]
+        self.assertFalse(heard["partial"])
+        self.assertIsNone(heard["utterance"])
+        self.assertGreaterEqual(heard["after_speech_ms"], 0)
+        self.assertGreaterEqual(
+            self.events("task")[0]["after_speech_ms"], heard["after_speech_ms"]
+        )
+
+    async def test_speech_is_captioned_while_it_continues(self) -> None:
+        with patch.object(server, "LIVE_CAPTION_S", 0.2):
+            for _ in range(3):
+                await self.gateway.on_mic(LOUD)
+            await asyncio.wait_for(self.gateway.captioning, timeout=5)
+        self.assertEqual(
+            self.events("user_text"),
+            [
+                {
+                    "type": "user_text",
+                    "text": self.transcript,
+                    "partial": True,
+                    "live": True,
+                    "utterance": 1,
+                }
+            ],
+        )
+        self.assertEqual(self.gateway.samples["asr_ms"], [])
+        self.assertIsNone(self.gateway.captioning)
+
+    async def test_caption_is_dropped_once_the_utterance_ended(self) -> None:
+        with patch.object(server, "LIVE_CAPTION_S", 0.2):
+            for _ in range(3):
+                await self.gateway.on_mic(LOUD)
+            caption = self.gateway.captioning
+            self.gateway.speech.clear()
+            await asyncio.wait_for(caption, timeout=5)
+        self.assertEqual(self.events("user_text"), [])
+
+    async def test_captions_can_be_turned_off(self) -> None:
+        with patch.object(server, "LIVE_CAPTION_S", 0):
+            for _ in range(12):
+                await self.gateway.on_mic(LOUD)
+        self.assertIsNone(self.gateway.captioning)
+
+    async def test_superseded_transcription_is_not_aborted(self) -> None:
+        release = asyncio.Event()
+        finished = []
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            await release.wait()
+            finished.append(request.url.path)
+            return httpx.Response(200, json={"text": "ignored"})
+
+        await self.gateway.http.aclose()
+        self.gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        waiting = asyncio.create_task(self.gateway.transcribe(LOUD))
+        await asyncio.sleep(0.05)
+        waiting.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiting
+        self.assertEqual(finished, [])
+        release.set()
+        await asyncio.sleep(0.05)
+        self.assertEqual(finished, ["/v1/audio/transcriptions"])
+        self.assertEqual(self.gateway.samples["asr_ms"], [])
+
+    async def test_two_microphones_never_reuse_an_audio_number(self) -> None:
+        sent = []
+
+        async def slow_send(raw: str) -> None:
+            await asyncio.sleep(0.01)
+            sent.append(json.loads(raw)["sglang"]["seq"])
+
+        self.gateway.front = Mock(send=slow_send)
+        await asyncio.gather(*(self.gateway.on_mic(QUIET) for _ in range(6)))
+        self.assertEqual(sorted(sent), [0, 1, 2, 3, 4, 5])
+
+    async def test_microphone_off_ends_the_utterance(self) -> None:
+        with patch.object(server, "LIVE_CAPTION_S", 0):
+            for _ in range(3):
+                await self.gateway.on_mic(LOUD)
+            await self.gateway.end_speech()
+            utterance = self.gateway.pending
+            await asyncio.wait_for(utterance, timeout=5)
+        self.assertEqual(self.gateway.speech, [])
+        self.assertEqual(len(self.events("speech_stopped")), 1)
+        heard = self.events("user_text")[0]
+        self.assertEqual(heard["text"], self.transcript)
+        self.assertFalse(heard["partial"])
+
+    async def test_microphone_off_without_speech_sends_nothing(self) -> None:
+        self.gateway.front = Mock(send=AsyncMock())
+        await self.gateway.end_speech()
+        self.gateway.front.send.assert_not_awaited()
+        self.assertEqual(self.events("speech_stopped"), [])
+
+    async def test_microphone_off_message_reaches_the_gateway(self) -> None:
+        self.gateway.end_speech = AsyncMock()
+        await self.client({"type": "mic_off"})
+        self.gateway.end_speech.assert_awaited_once()
+
+    async def test_unchanged_screen_is_sent_once(self) -> None:
+        self.old_page.screenshot.return_value = b"first"
+        self.old_page.title.return_value = "Form"
+        self.old_page.url = "file:///form.html"
+        self.gateway.clients.add(Mock())
+        self.gateway.fresh_client = True
+        loop = asyncio.create_task(self.gateway.frame_loop())
+        self.addAsyncCleanup(asyncio.gather, loop, return_exceptions=True)
+        self.addCleanup(loop.cancel)
+        await asyncio.sleep(0.7)
+        self.assertEqual(len(self.events("frame")), 1)
+        self.gateway.fresh_client = True
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.events("frame")), 2)
+        self.old_page.screenshot.return_value = b"second"
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.events("frame")), 3)
+        self.assertEqual(self.events("frame")[-1]["url"], "file:///form.html")
+
+    async def test_front_frames_follow_audio_time(self) -> None:
+        self.old_page.screenshot.return_value = b"\xff\xd8frame"
+        self.old_page.title.return_value = "Form"
+        self.old_page.url = "file:///form.html"
+        self.gateway.clients.add(Mock())
+        self.gateway.front = Mock(send=AsyncMock())
+        loop = asyncio.create_task(self.gateway.frame_loop())
+        self.addAsyncCleanup(asyncio.gather, loop, return_exceptions=True)
+        self.addCleanup(loop.cancel)
+
+        def stamps() -> list[float]:
+            sent = (
+                json.loads(c.args[0]) for c in self.gateway.front.send.await_args_list
+            )
+            return [
+                e["sglang"]["t_ms"]
+                for e in sent
+                if e["type"] == "sglang.input_image.append"
+            ]
+
+        await asyncio.sleep(0.9)
+        self.assertEqual(stamps(), [0.0])
+        self.gateway.mic_ms = 4000.0
+        await asyncio.sleep(0.3)
+        self.assertEqual(stamps(), [0.0, 4000.0])
+        self.gateway.mic_ms = 0.0
+        await asyncio.sleep(0.3)
+        self.assertEqual(stamps(), [0.0, 4000.0, 0.0])
+
+    async def test_front_session_carries_the_reference_voice(self) -> None:
+        reference = {"reference_audio": {"media_type": "audio/wav", "data": "UklGRg=="}}
+        front = FakeFront([{"type": "session.updated"}])
+        self.gateway.clients.add(Mock())
+        with (
+            patch.object(server.websockets, "connect", return_value=front),
+            patch.object(server, "FRONT_WS", "ws://front"),
+            patch.object(server, "FRONT_REFERENCE", reference),
+            patch.object(server, "FRONT_VOICE", "/voices/me_16k.wav"),
+        ):
+            loop = asyncio.create_task(self.gateway.front_loop())
+            self.addAsyncCleanup(asyncio.gather, loop, return_exceptions=True)
+            self.addCleanup(loop.cancel)
+            for _ in range(50):
+                if self.events("front_ready"):
+                    break
+                await asyncio.sleep(0.02)
+            session = self.gateway.session_event()
+        update = json.loads(front.send.await_args_list[0].args[0])
+        self.assertEqual(update["type"], "session.update")
+        self.assertEqual(
+            update["session"]["sglang"], {"max_slice_nums": 1, **reference}
+        )
+        self.assertEqual(session["front_voice"], "me_16k.wav")
+
+    async def test_screen_steps_use_the_vision_server(self) -> None:
+        with patch.object(server, "VISION_URL", "http://127.0.0.1:28913/v1"):
+            for vision, url in (
+                (True, "http://127.0.0.1:28913/v1"),
+                (False, server.EXECUTOR_URL),
+            ):
+                self.gateway.task = None
+                self.gateway.pending = asyncio.current_task()
+                await self.gateway.begin_task("read this page", None, vision=vision)
+                self.assertEqual(self.gateway.executor.base_url, url)
+
+    async def test_front_reply_boundaries_reach_the_client(self) -> None:
+        front = FakeFront(
+            [
+                {"type": "session.updated"},
+                {"type": "response.created"},
+                {"type": "response.output_audio_transcript.delta", "delta": "Sure"},
+                {"type": "response.output_audio.delta", "delta": "AAAA"},
+                {"type": "response.done"},
+            ]
+        )
+        self.gateway.clients.add(Mock())
+        with (
+            patch.object(server.websockets, "connect", return_value=front),
+            patch.object(server, "FRONT_WS", "ws://front"),
+        ):
+            loop = asyncio.create_task(self.gateway.front_loop())
+            self.addAsyncCleanup(asyncio.gather, loop, return_exceptions=True)
+            self.addCleanup(loop.cancel)
+            for _ in range(50):
+                if len(self.events("front_response")) == 2:
+                    break
+                await asyncio.sleep(0.02)
+        self.assertEqual(
+            [
+                event["type"]
+                for event in (
+                    call.args[0] for call in self.gateway.broadcast.await_args_list
+                )
+            ],
+            [
+                "front_ready",
+                "front_response",
+                "front_text",
+                "front_audio",
+                "front_response",
+            ],
+        )
+        self.assertEqual(
+            [event["state"] for event in self.events("front_response")],
+            ["created", "done"],
+        )
+
+    async def test_events_carry_a_send_time(self) -> None:
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        client = AsyncMock()
+        gateway.clients.add(client)
+        with patch.object(server, "DESKTOP", True):
+            await gateway.broadcast({"type": "speech_started"})
+        sent = json.loads(client.send_text.await_args.args[0])
+        self.assertEqual(sent["type"], "speech_started")
+        self.assertAlmostEqual(sent["ts"] / 1000, server.time.time(), delta=5)
+
+
+class SelectOptionTest(unittest.IsolatedAsyncioTestCase):
+    async def choose(self, option: str) -> AsyncMock:
+        select = AsyncMock()
+        select.evaluate.return_value = [
+            "Choose a track",
+            "Inference",
+            "Training",
+            "Agents",
+        ]
+        page = AsyncMock()
+        page.evaluate_handle.return_value = Mock(as_element=Mock(return_value=select))
+        executor = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+        await executor.execute(
+            {"action": "select", "x": 500, "y": 400, "option": option}
+        )
+        return select
+
+    async def test_option_named_with_its_field_is_chosen(self) -> None:
+        for option in ("agents", "Track Agents", "Track Agents."):
+            select = await self.choose(option)
+            select.select_option.assert_awaited_once_with(label="Agents")
+
+    async def test_unknown_or_ambiguous_option_is_refused(self) -> None:
+        for option in ("Agent", "Inference or Training"):
+            with self.assertRaisesRegex(PlaywrightError, "no option"):
+                await self.choose(option)

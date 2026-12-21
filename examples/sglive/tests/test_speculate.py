@@ -118,6 +118,14 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.page.keyboard.type.assert_awaited_once_with("hello")
         self.assert_no_leak()
 
+    async def test_speculative_run_uses_the_vision_server(self) -> None:
+        with patch.object(server, "VISION_URL", "http://127.0.0.1:28913/v1"):
+            self.utterance("把名字填成 Ada")
+            await asyncio.wait_for(self.model_called.wait(), timeout=2)
+            self.route_gate.set()
+            await self.finish()
+        self.assertEqual(self.calls[0][0].base_url, "http://127.0.0.1:28913/v1")
+
     async def test_no_action_before_look_on_final_utterance(self) -> None:
         final = self.utterance("把名字填成 Ada", final=False)
         await asyncio.wait_for(self.model_called.wait(), timeout=2)

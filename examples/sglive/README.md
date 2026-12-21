@@ -40,16 +40,30 @@ Environment:
 * `EXECUTOR_BASE_URL`, `EXECUTOR_MODEL`: the router and fast path (default Qwen3.8-27B on :28903).
 * Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `EXECUTOR_BASE_URL` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.
 * `VISION_MODEL`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
-  goes to `EXECUTOR_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
+  goes to `VISION_BASE_URL`, which defaults to `EXECUTOR_BASE_URL`. `VISION_MODEL` defaults to `EXECUTOR_MODEL`.
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 * Set `EXECUTOR_STYLE=tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
 * Set `EXECUTOR_PREFILL=1` to prefill screenshots while a click settles. In browser mode, in line style, with a non-Claude model, the executor sends each new frame with the next step's prompt and `max_tokens=1`, keeping at most two in flight. The next step that sends one of those frames reuses its KV cache.
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window (with the status bar of [Desktop setup](#desktop-setup)), `DUMP_DIR` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode).
+* `FRONT_VOICE`: a PCM16 WAV of the voice the front speaks in, at most 30 s and 1 MiB. It is sent as the session's
+  `reference_audio`, to the front server only. Unset keeps the model's own voice.
 * `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
 * Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
 * Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
+
+## Web client
+
+The page at `http://127.0.0.1:8900` shows only what the gateway reports.
+
+* **Browser**: the selector lists the Playwright engines installed next to the gateway, plus attaching to a Chrome or Edge that you started with `--remote-debugging-port=9222`. Attaching is limited to an address on 127.0.0.1 and operates that browser's real profile, so use a dedicated one. `Connect` replaces the operated browser, `Go` opens an address in it, and a click on a tab brings that tab to the front. The page title, address and the time since the screen last changed sit under the picture; an unchanged screen is not sent again.
+* **Listening**: `Start listening` asks for the microphone and `Stop listening` releases it without ending the session; what you said before stopping is still acted on. The meter is the level of the captured audio, and the line under it says whether audio is reaching the gateway. A denied permission or a missing device is reported there.
+* **Subtitles**: with `LIVE_CAPTION_S=1`, the speech so far is transcribed about once a second while you speak, for display. It is off by default, because it sends the recognizer one more request per second of speech. The transcript that is acted on replaces it in the same bubble. The front's reply text is appended to one bubble per reply as it is spoken.
+* **Timing**: each request lists the seconds from the end of speech to the transcript, the task, the first action, the first spoken audio and the result, from the gateway's own clock.
+* The page reconnects by itself when the gateway restarts. `Clear session` stops the task and empties the session memory.
+
+Client messages over `/ws`: `text`, `stop`, `mic_off`, `confirm`, `goto` (`url`), `browser` (`engine`, `address`), `tab` (`index`), `reset`, and binary 16 kHz PCM. The gateway opens with a `session` event (models, browser choices and state), reports `browser` state changes, and marks each front reply with `front_response`.
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with the same `CDP_PORT` as the gateway's, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
