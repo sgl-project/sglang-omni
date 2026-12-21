@@ -13,7 +13,7 @@ import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
-from gateway.macos_input import InputMonitor, click, keypress, scroll
+from gateway.macos_input import InputMonitor, click, drag, keypress, scroll
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {
@@ -248,7 +248,7 @@ class DesktopPage:
         return ax.focus(target.pid)
 
     def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
-        if action["action"] in ("click", "double_click"):
+        if action["action"] in ("click", "double_click", "drag"):
             element = ax.hit(*target.point(action["x"], action["y"]))
         elif action["action"] == "enter" or action.get("key", "").lower() in (
             "enter",
@@ -309,6 +309,13 @@ class DesktopPage:
                 if target.generation != self.monitor.generation:
                     raise PlaywrightError("User took control before click")
                 click(x, y, double)
+        elif kind == "drag":
+            start_x, start_y = target.point(action["x"], action["y"])
+            end_x, end_y = target.point(action["to_x"], action["to_y"])
+            if target.generation != self.monitor.generation:
+                raise PlaywrightError("User took control before drag")
+            else:
+                drag(start_x, start_y, end_x, end_y)
         elif kind == "scroll":
             scroll(action["dy"])
         else:

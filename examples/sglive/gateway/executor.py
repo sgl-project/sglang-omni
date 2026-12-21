@@ -58,6 +58,7 @@ BROWSER_LINES = """You control a web browser for a user who talks to you by voic
 {rules}
 goto URL
 click X Y NAME
+drag X1 Y1 X2 Y2 NAME
 type TEXT            replaces the content of the focused field; click the field first
 append TEXT          adds TEXT at the end of the focused field, keeping what is there
 enter
@@ -74,6 +75,7 @@ open NAME            open or switch to an application, for example open {editor}
 click #N             click control N of the Controls list; use it whenever the target is listed, it never misses
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
+drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
 type TEXT            types at the cursor of the focused window
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
@@ -121,7 +123,17 @@ SYSTEM_PROMPT = (
     .format(calls=CALLS_PER_STEP)
 )
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
-ENDS_STEP = ("goto", "tab", "enter", "scroll", "open_app", "wait", "done", "ignore")
+ENDS_STEP = (
+    "goto",
+    "tab",
+    "enter",
+    "scroll",
+    "drag",
+    "open_app",
+    "wait",
+    "done",
+    "ignore",
+)
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
@@ -146,6 +158,16 @@ DESKTOP_PROMPT = (
 XY = {
     "x": {"type": "integer", "description": "X coordinate as integer in [0, 1000]"},
     "y": {"type": "integer", "description": "Y coordinate as integer in [0, 1000]"},
+}
+DRAG_END_XY = {
+    "to_x": {
+        "type": "integer",
+        "description": "Destination X coordinate as integer in [0, 1000]",
+    },
+    "to_y": {
+        "type": "integer",
+        "description": "Destination Y coordinate as integer in [0, 1000]",
+    },
 }
 
 
@@ -174,6 +196,7 @@ def tool(
 
 TOOLS = [
     tool("click", "Click at (x, y) coordinates", XY),
+    tool("drag", "Drag from (x, y) to (to_x, to_y) coordinates", {**XY, **DRAG_END_XY}),
     tool(
         "type",
         "Type text into the focused field, replacing its content",
@@ -215,6 +238,11 @@ if DESKTOP:
     TOOLS = [
         tool("click", "Click at (x, y) coordinates", {**ELEMENT, **XY}),
         tool("double_click", "Double-click at (x, y) coordinates", {**ELEMENT, **XY}),
+        tool(
+            "drag",
+            "Drag from (x, y) to (to_x, to_y) coordinates",
+            {**ELEMENT, **XY, **DRAG_END_XY},
+        ),
         *[
             entry
             for entry in TOOLS
@@ -243,7 +271,7 @@ def parse_tool_call(content: str) -> dict:
     if len(numbers) == 2:
         # Qwen sometimes writes the point as one list in x.
         arguments["x"], arguments["y"] = numbers
-    for key in ("x", "y", "dy", "index"):
+    for key in ("x", "y", "to_x", "to_y", "dy", "index"):
         if key in arguments:
             arguments[key] = int(float(arguments[key]))
     return tool_action(name, arguments)
@@ -253,6 +281,7 @@ LINE_COMMANDS = (
     "goto",
     "click",
     "double",
+    "drag",
     "open",
     "type",
     "append",
@@ -264,6 +293,12 @@ LINE_COMMANDS = (
     "wait",
     "done",
     "ignore",
+)
+DRAG_CONTROL_LINE = re.compile(
+    r"^#(\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+.*)?$", re.IGNORECASE
+)
+DRAG_COORDINATES_LINE = re.compile(
+    r"^(-?\d+)\s+(-?\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+(.*))?$", re.IGNORECASE
 )
 
 
@@ -290,7 +325,15 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
 
 def is_command(line: str) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
-    return line.strip().strip("`").split(" ", 1)[0] in LINE_COMMANDS
+    cleaned = line.strip().strip("`").strip()
+    kind, _, rest = cleaned.partition(" ")
+    if kind == "drag":
+        arguments = rest.strip()
+        return bool(
+            DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
+        )
+    else:
+        return kind in LINE_COMMANDS
 
 
 # Words a model uses for a control's kind rather than its label, and tags that contain every label on a page.
@@ -385,6 +428,22 @@ def parse_action(line: str) -> dict:
             "x": int(x),
             "y": int(y),
             "element": "".join(name),
+        }
+    elif kind == "drag" and (control_match := DRAG_CONTROL_LINE.match(rest)):
+        return {
+            "action": "drag",
+            "id": int(control_match.group(1)),
+            "to_x": int(control_match.group(2)),
+            "to_y": int(control_match.group(3)),
+        }
+    elif kind == "drag" and (coordinates_match := DRAG_COORDINATES_LINE.match(rest)):
+        return {
+            "action": "drag",
+            "x": int(coordinates_match.group(1)),
+            "y": int(coordinates_match.group(2)),
+            "to_x": int(coordinates_match.group(3)),
+            "to_y": int(coordinates_match.group(4)),
+            "element": (coordinates_match.group(5) or "").strip(),
         }
     elif kind == "open":
         return {"action": "open_app", "name": rest}
@@ -789,11 +848,23 @@ class Executor:
             return {"action": "unreadable"}
 
     def from_pixels(self, action: dict) -> dict:
-        if self.model.startswith("claude-") and "x" in action:
-            action.update(
-                x=round(action["x"] * 1000 / self.image_size[0]),
-                y=round(action["y"] * 1000 / self.image_size[1]),
-            )
+        if self.model.startswith("claude-"):
+            if "x" in action:
+                action.update(
+                    x=round(action["x"] * 1000 / self.image_size[0]),
+                    y=round(action["y"] * 1000 / self.image_size[1]),
+                )
+            else:
+                pass
+            if "to_x" in action:
+                action.update(
+                    to_x=round(action["to_x"] * 1000 / self.image_size[0]),
+                    to_y=round(action["to_y"] * 1000 / self.image_size[1]),
+                )
+            else:
+                pass
+        else:
+            pass
         return action
 
     async def snap(self, action: dict) -> None:
@@ -843,7 +914,9 @@ class Executor:
         # on Windows the focused control's name is all there is to judge by.
         if DESKTOP and (MACOS or not activates):
             return named
-        elif action["action"] not in ("click", "double_click") and not activates:
+        elif (
+            action["action"] not in ("click", "double_click", "drag") and not activates
+        ):
             return named
         try:
             label, posts, disabled = await self.read_target(action, activates)
@@ -865,11 +938,28 @@ class Executor:
         if DESKTOP:
             return await self.page.focused_label(), False, False
         elif not activates:
-            return await self.page.evaluate(
-                "([x,y])=>{const e=document.elementFromPoint(x,y);"
-                f"const b=e&&e.closest('{BUTTONS}');"
-                "return [b?(b.innerText||b.value||b.getAttribute('aria-label')||''):'',false,!!b&&b.matches(':disabled')]}",
-                list(self.pixel(action)),
+            points = [list(self.pixel(action))]
+            if action["action"] == "drag":
+                points.append(
+                    [
+                        action["to_x"] / 1000 * self.image_size[0],
+                        action["to_y"] / 1000 * self.image_size[1],
+                    ]
+                )
+            else:
+                pass
+            targets = [
+                await self.page.evaluate(
+                    "([x,y])=>{const e=document.elementFromPoint(x,y);"
+                    f"const b=e&&e.closest('{BUTTONS}');"
+                    "return [b?(b.innerText||b.value||b.getAttribute('aria-label')||''):'',false,!!b&&b.matches(':disabled')]}",
+                    point,
+                )
+                for point in points
+            ]
+            return next(
+                (entry for entry in targets if RISKY.search(entry[0])),
+                next((entry for entry in targets if entry[0].strip()), targets[0]),
             )
         else:
             # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
@@ -891,8 +981,21 @@ class Executor:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        hit = self.page.hit(target, action) if MACOS else None
-        sensitive = await self.is_risky(action) or (hit and RISKY.search(hit[1]))
+        hit_actions = (
+            (action, {"action": "click", "x": action["to_x"], "y": action["to_y"]})
+            if action["action"] == "drag"
+            else (action,)
+        )
+        hits = (
+            tuple(self.page.hit(target, entry) for entry in hit_actions)
+            if MACOS
+            else ()
+        )
+        risky_hit = next(
+            (entry for entry in hits if entry and RISKY.search(entry[1])), None
+        )
+        hit = risky_hit or next((entry for entry in hits if entry), None)
+        sensitive = await self.is_risky(action) or risky_hit is not None
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if any(same_target(done, action) for done in self.irreversible):
@@ -903,7 +1006,11 @@ class Executor:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if MACOS and sensitive and self.page.hit(target, action) != hit:
+        if (
+            MACOS
+            and sensitive
+            and tuple(self.page.hit(target, entry) for entry in hit_actions) != hits
+        ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
             raise PlaywrightError("Foreground window changed; action cancelled")
@@ -937,6 +1044,24 @@ class Executor:
             await self.page.mouse.click(*self.pixel(action))
         elif kind == "double_click":
             await self.page.mouse.dblclick(*self.pixel(action))
+        elif kind == "drag":
+            start_x, start_y = self.pixel(action)
+            end_x = action["to_x"] / 1000 * self.image_size[0]
+            end_y = action["to_y"] / 1000 * self.image_size[1]
+            if DESKTOP:
+                await self.page.mouse.drag(start_x, start_y, end_x, end_y)
+            else:
+                step_x = 4 if end_x >= start_x else -4
+                step_y = 4 if end_y >= start_y else -4
+                await self.page.mouse.move(start_x, start_y)
+                await self.page.mouse.down()
+                try:
+                    await self.page.mouse.move(
+                        start_x + step_x, start_y + step_y, steps=2
+                    )
+                    await self.page.mouse.move(end_x, end_y, steps=16)
+                finally:
+                    await self.page.mouse.up()
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("Control+a")
@@ -1179,7 +1304,11 @@ class Executor:
                             return None
                         started = time.perf_counter()
                         try:
-                            clicked = action["action"] in ("click", "double_click")
+                            clicked = action["action"] in (
+                                "click",
+                                "double_click",
+                                "drag",
+                            )
                             if MACOS and action["action"] != "wait":
                                 await self.page.act(fence, action, entry)
                                 if clicked:
