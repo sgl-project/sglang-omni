@@ -225,6 +225,29 @@ def test_retina_and_secondary_screen_mapping() -> None:
         target.point(-1, 1000)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS window list")
+def test_chrome_suggestions_window_is_not_the_foreground() -> None:
+    # Bounds seen on a MacBook Air with Chrome's address bar suggestions open over the page window.
+    def window(number: int, pid: int, x: int, y: int, width: int, height: int) -> dict:
+        bounds = {"X": x, "Y": y, "Width": width, "Height": height}
+        return {
+            "kCGWindowNumber": number,
+            "kCGWindowOwnerPID": pid,
+            "kCGWindowLayer": 0,
+            "kCGWindowBounds": bounds,
+        }
+
+    page = (368.0, 33.0, 1330.0, 905.0)
+    windows = [
+        window(101314, 7, 467, 58, 646, 458),
+        window(100181, 7, 368, 33, 962, 872),
+        window(5, 8, 0, 0, 1470, 956),
+    ]
+    assert macos.front_window(windows, 7, page) == (100181, page)
+    assert macos.front_window(windows, 7, None) == (101314, (467, 58, 1113, 516))
+    assert macos.front_window(windows, 9, page) == (0, (0, 0, 0, 0))
+
+
 def test_hold_during_command_then_confirm_once(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
