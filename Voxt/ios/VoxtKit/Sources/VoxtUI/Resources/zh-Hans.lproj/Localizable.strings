@@ -165,6 +165,7 @@
 "Recognition: Qwen3-ASR 0.6B" = "识别：Qwen3-ASR 0.6B";
 "Cleanup: Qwen3-4B" = "润色：Qwen3-4B";
 "Step %d of 4: %@" = "第 %d 步，共 4 步：%@";
+"Step %d of 4: %@, while the download continues" = "第 %d 步，共 4 步：%@，下载仍在继续";
 "Checking the model files" = "校验模型";
 "Preparing recognition" = "准备识别";
 "Preparing the 4B cleanup" = "准备 4B 润色";

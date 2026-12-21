@@ -89,11 +89,15 @@ import Testing
     }
 
     /// Once a part is on the iPhone: checking the files, preparing recognition, then the 4B; dictation works before the
-    /// 4B; a failure names its stage and offers a retry.
+    /// 4B; a failure names its stage and offers a retry. A step taken while the rest still downloads says so (phone
+    /// run 12-20: "Step 2 of 4" at 25% downloaded read as if the download were over) and keeps the download's bar.
     @Test func thePartsOnTheIPhoneSayTheirStage() {
-        let asr: Set<String> = [ModelCatalog.firstPart], d = download(.downloading, done: 1, parts: asr)
-        #expect(make(d, R(asr: .installing(0.5), cleanup: .notInstalled), speech(.local))?.lines.last == L("Step %d of 4: %@", 1, L("Checking the model files")))
-        #expect(make(d, R(asr: .loading, cleanup: .notInstalled), speech(.local))?.lines.last == L("Step %d of 4: %@", 2, L("Preparing recognition")))
+        let asr: Set<String> = [ModelCatalog.firstPart], d = download(.downloading, done: total / 4, parts: asr)
+        #expect(make(d, R(asr: .installing(0.5), cleanup: .notInstalled), speech(.local))?.lines.last == L("Step %d of 4: %@, while the download continues", 1, L("Checking the model files")))
+        let recognition = make(d, R(asr: .loading, cleanup: .notInstalled), speech(.local))
+        #expect(recognition?.lines == [L("Downloading"), L("%@ of %@", LocalSetup.bytes(total / 4), LocalSetup.bytes(total)),
+                                       L("Step %d of 4: %@, while the download continues", 2, L("Preparing recognition"))])
+        #expect(recognition?.fraction == Double(total / 4) / Double(total), "the download's bar")
         let dictating = make(d, R(asr: .ready, cleanup: .notInstalled), speech(.local))
         #expect(dictating?.lines.last == L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
         #expect(dictating?.actions == [.pause])

@@ -123,7 +123,9 @@ struct LocalSetup: Equatable {
     /// `downloaded`: every part is downloaded, so a 4B still not installed waits for the strain to pass or is stalled.
     private static func models(_ r: LocalReadiness, cleanup: Bool, downloaded: Bool, into out: inout LocalSetup) {
         if let stage = SpeechSettings.stage(r), stage.step < 4 {
-            out.lines.append(L("Step %d of 4: %@", stage.step, stage.text))
+            // the download's share is already shown: it still runs beside the step, so the step says so
+            out.lines.append(out.fraction == nil ? L("Step %d of 4: %@", stage.step, stage.text)
+                                                 : L("Step %d of 4: %@, while the download continues", stage.step, stage.text))
             if out.fraction == nil { out.fraction = stage.fraction }
         }
         var failed = false
