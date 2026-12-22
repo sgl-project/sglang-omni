@@ -121,6 +121,7 @@ index-echo-s2st = [
 ]
 
 fun-cosyvoice3 = [
+    "onnx>=1.18.0",
     "conformer==0.3.2",
     "HyperPyYAML==1.2.3",
     "pyworld==0.3.4",

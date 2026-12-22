@@ -57,6 +57,7 @@ _BAD_REQUEST_MARKERS = (
     "Audar-TTS top_p must be in (0, 1]",
     "Audar-TTS repetition_penalty must be positive",
     "Audar-TTS reference audio must be 5-15 seconds",
+    "Fun-CosyVoice3 reference audio must be at least 45 ms",
     "exceeds the maximum allowed length",
     "sequence exceeds max_length",
     "multimodal_train_inputs",
