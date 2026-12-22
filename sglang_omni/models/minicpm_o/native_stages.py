@@ -670,6 +670,8 @@ def create_speech_scheduler(
         else:
             pass
         validate_npu_graph_environment("MiniCPM-o Speech Flow")
+        # note (ratish): device init runs the queued internal-format switch, so this write lands last.
+        torch.npu.init()
         # note (GitWJW): NPU graph capture rejects weights loaded in internal format.
         torch.npu.config.allow_internal_format = False
     else:

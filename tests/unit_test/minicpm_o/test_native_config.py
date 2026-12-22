@@ -854,7 +854,13 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
     )
     npu_config = SimpleNamespace(allow_internal_format=True)
     monkeypatch.setattr(
-        native_stages.torch, "npu", SimpleNamespace(config=npu_config), raising=False
+        native_stages.torch,
+        "npu",
+        SimpleNamespace(
+            config=npu_config,
+            init=lambda: setattr(npu_config, "allow_internal_format", True),
+        ),
+        raising=False,
     )
     reference_path = tmp_path / "reference.wav"
     reference_path.write_bytes(b"reference")
