@@ -462,7 +462,7 @@ public enum LocalInstall {
 
     /// A Core ML folder is complete when every compiled model in it has its spec, program and weights, and the files a
     /// package needs are there: ASR enc + a decoder + prompt.json, vocab.bin, mel_filters.f32; the 4B six decoder
-    /// chunks and embed.f16. A file part (the tokenizer) must not be empty. Checksums stay with the package tool.
+    /// chunks and embed.f16, or for Core AI its chunks, head.aimodel and embed.f16. A file part (the tokenizer) must not be empty. Checksums stay with the package tool.
     static func check(_ url: URL) -> String {
         let fm = FileManager.default
         var dir: ObjCBool = false
@@ -471,6 +471,12 @@ public enum LocalInstall {
         let names = (try? fm.contentsOfDirectory(atPath: url.path)) ?? []
         let models = names.filter { $0.hasSuffix(".mlmodelc") }
         let whole = models.allSatisfy { m in ["coremldata.bin", "model.mil", "weights"].allSatisfy { fm.fileExists(atPath: url.appendingPathComponent(m).appendingPathComponent($0).path) } }
+        if names.contains("head.aimodel") {
+            let packages = names.filter { $0.hasSuffix(".aimodel") }
+            return names.contains("embed.f16") && (try? CoreMLDecoder.spans(in: url, prefix: "chunk_", suffix: ".aimodel", inclusive: true)) != nil
+                && packages.allSatisfy { m in ["main.hash", "main.mlirb", "metadata.json"].allSatisfy { fm.fileExists(atPath: url.appendingPathComponent(m).appendingPathComponent($0).path) } }
+                ? "ready" : "incomplete"
+        }
         let decs = models.filter { $0.hasPrefix("dec_") }.count
         let needs = url.lastPathComponent.hasPrefix("qasr")
             ? ["enc.mlmodelc", "prompt.json", "vocab.bin", "mel_filters.f32"].allSatisfy(names.contains) && decs >= 1
