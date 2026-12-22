@@ -21,8 +21,11 @@ from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
-from sglang.srt.model_executor.forward_batch_info import PPProxyTensors
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_executor.pool_configurator import MemoryPoolConfig
+from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
+    DecodeCudaGraphRunner,
+)
 from sglang.srt.models.dspark import BaseDSparkMarkovHead
 from sglang.srt.runtime_context import get_exec, get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
@@ -65,6 +68,11 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.seed import SAMPLING_SEED_MASK, derive_sampling_seed
 from sglang_omni.sampling.speculative_noise import seeded_verify_noise
 from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
+
+if current_platform.is_cuda():
+    from sglang.srt.layers.attention.flashattention_backend import FlashAttentionBackend
+else:
+    pass
 
 
 def recent_token_window(output_ids: Sequence[int]) -> list[int]:
@@ -220,6 +228,42 @@ def build_step_sampling_state(
             and sampling_info.max_top_k <= TOP_K_BOUND
         ),
     )
+
+
+class StaticFA3VerifyGraphRunner(DecodeCudaGraphRunner):
+    """Refresh the fixed-width DSpark page table at the head of each model graph."""
+
+    def _run_in_graph_metadata_prep(  # noqa: leading-underscore  # SGLang capture hook
+        self, attn_backend: FlashAttentionBackend, forward_batch: ForwardBatch
+    ) -> None:
+        assert forward_batch.forward_mode.is_target_verify()
+        assert forward_batch.ragged_verify_layout is None
+        attn_backend._set_decode_page_metadata(  # noqa: leading-underscore  # FA3 page update
+            forward_batch.iteration_ids,
+            attn_backend.target_verify_metadata[forward_batch.batch_size],
+            forward_batch.req_pool_indices,
+            forward_batch.seq_lens,
+            attn_backend.speculative_num_draft_tokens,
+        )
+        super()._run_in_graph_metadata_prep(
+            attn_backend, forward_batch
+        )  # noqa: leading-underscore  # SGLang capture hook
+
+    def _init_replay_attn_metadata_from_view(  # noqa: leading-underscore  # SGLang replay hook
+        self,
+        forward_batch: ForwardBatch,
+        *,
+        raw_bs: int,
+        bs: int,
+        num_tokens: int,
+        glue_key: tuple[int, str, str] | None,
+        attention_variant: str | None,
+    ) -> None:
+        # A prefill or a different padded bucket can change the backend's active view.
+        self.attn_backend.forward_metadata = self.attn_backend.target_verify_metadata[
+            bs
+        ]
+        self.attn_backend.forward_metadata_spec_decode_expand = None
 
 
 class ExactVerifyExecutor(TargetVerifyExecutor):
@@ -427,6 +471,33 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
             sample_draft_block, dynamic=True
         )
         self.warm_up_compiled_sampling()
+
+    def init_attention_backends(self) -> None:
+        super().init_attention_backends()
+        if not current_platform.is_cuda():
+            return
+        else:
+            pass
+        for runner in (self.target_worker.model_runner, self.draft_model_runner):
+            backend = runner.attn_backend
+            if (
+                type(backend) is FlashAttentionBackend
+                and backend.fa_impl_ver == 3
+                and backend.topk == 1
+                and not backend.needs_cpu_seq_lens
+                and not backend.is_encoder_decoder
+                and not backend.use_sliding_window_kv_pool
+                and not backend.has_local_attention
+                and not backend.runner_ids.is_translating
+                and backend._draft_kv_ring
+                is None  # noqa: leading-underscore  # FA3 ring pages require separate handling
+                and runner.lora_manager is None
+            ):
+                runner._decode_cuda_graph_runner_cls = (
+                    lambda: StaticFA3VerifyGraphRunner
+                )  # noqa: leading-underscore  # SGLang runner factory
+            else:
+                pass
 
     def alloc_memory_pool(
         self,
