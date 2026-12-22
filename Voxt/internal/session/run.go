@@ -327,7 +327,7 @@ func (r *run) main() {
 				if r.ctx.Err() != nil || r.cancelled.Load() {
 					return
 				}
-				r.finish(Done, nil, r.expandSnippets(text, text), r.transcribeOpts())
+				r.finish(Done, nil, r.formatTranscribe(r.expandSnippets(text, text)), r.transcribeOpts())
 				return
 			}
 			r.transcribe(text)

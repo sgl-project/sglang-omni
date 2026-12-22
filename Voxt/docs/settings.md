@@ -290,6 +290,8 @@ And their own fields:
 | `features.transcribe.enhance` | bool | `true` | | Clean up with a language model |
 | `features.transcribe.cleanup` | bool | `true` | | Basic clean-up |
 | `features.transcribe.structure` | bool | `false` | | Structure |
+| `features.transcribe.punctuation` | string | `""` | `""` / `keep` (keep all punctuation), `noEnd` (omit trailing punctuation on each line, keeping colons, paired quotes/brackets, and `%`/`℃` after a digit) | Punctuation display |
+| `features.transcribe.spacing` | string | `""` | `""` / `off` (leave existing spaces unchanged), `remove` (no spaces around numbers and English), `add` (spaces around numbers and English) | Spaces around numbers and English |
 | `features.transcribe.cleanAfterStop` | bool | `false` | | When to clean up → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
 | `features.transcribe.cleanByTurn` | bool | `false` | | When to clean up → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |

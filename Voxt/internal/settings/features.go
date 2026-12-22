@@ -159,6 +159,12 @@ type Transcribe struct {
 	Structure bool `json:"structure,omitempty"`
 	// ShowCard shows the text in the answer card instead of typing it.
 	ShowCard bool `json:"showCard,omitempty"`
+	// Deterministic post-processing formatting rules (internal/textfmt),
+	// applied after transcription and clean-up independent of the LLM.
+	// Empty values use the safe defaults: keep punctuation, spacing off
+	// (leave existing spaces unchanged).
+	Punctuation string `json:"punctuation,omitempty"`
+	Spacing     string `json:"spacing,omitempty"`
 	// note (luojiaxuan): CleanAfterStop sends nothing to the language model while the user
 	// speaks: the whole clean-up runs after Stop. Off by default: the
 	// clean-up starts on what the speech model has written so far (the
@@ -174,6 +180,58 @@ type Transcribe struct {
 	// Stop, so that what was said last can correct them; 0: only the text
 	// left (DefaultRecleanSentences, no page).
 	RecleanSentences int `json:"recleanSentences"`
+}
+
+// The Transcribe page's "Formatting" choices (Transcribe.PunctuationMode
+// and Transcribe.SpacingMode).
+const (
+	PunctuationKeep  = "keep"  // keep all punctuation (default)
+	PunctuationNoEnd = "noEnd" // omit trailing punctuation on each line
+
+	SpacingOff    = "off"    // leave spaces unchanged (default)
+	SpacingRemove = "remove" // remove spaces between CJK and numbers/English words
+	SpacingAdd    = "add"    // insert spaces around numbers and English words
+)
+
+// PunctuationMode returns the normalised trailing-punctuation mode.
+// Empty or unknown values default to PunctuationKeep.
+func (t Transcribe) PunctuationMode() string {
+	if t.Punctuation == PunctuationNoEnd {
+		return PunctuationNoEnd
+	}
+	return PunctuationKeep
+}
+
+// SetPunctuationMode stores a PunctuationMode value; unknown values reset
+// to the default (omitted in JSON).
+func (t *Transcribe) SetPunctuationMode(mode string) {
+	if mode == PunctuationNoEnd {
+		t.Punctuation = PunctuationNoEnd
+		return
+	}
+	t.Punctuation = ""
+}
+
+// SpacingMode returns the normalised CJK/Latin/digit spacing mode.
+// Empty or unknown values default to SpacingOff.
+func (t Transcribe) SpacingMode() string {
+	switch t.Spacing {
+	case SpacingRemove, SpacingAdd:
+		return t.Spacing
+	default:
+		return SpacingOff
+	}
+}
+
+// SetSpacingMode stores a SpacingMode value; SpacingOff and unknown values
+// reset to the default (omitted in JSON).
+func (t *Transcribe) SetSpacingMode(mode string) {
+	switch mode {
+	case SpacingRemove, SpacingAdd:
+		t.Spacing = mode
+	default:
+		t.Spacing = ""
+	}
 }
 
 // The Transcribe page's "Clean up" choices (Transcribe.CleanWhen).

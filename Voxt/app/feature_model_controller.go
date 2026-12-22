@@ -178,6 +178,14 @@ func (a *app) setFeatureStructure(on bool) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Structure = on })
 }
 
+func (a *app) setFeaturePunctuation(mode string) {
+	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.SetPunctuationMode(mode) })
+}
+
+func (a *app) setFeatureSpacing(mode string) {
+	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.SetSpacingMode(mode) })
+}
+
 func (a *app) setFeatureCleanWhen(when string) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.SetCleanWhen(when) })
 }

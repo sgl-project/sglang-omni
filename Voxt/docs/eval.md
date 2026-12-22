@@ -660,3 +660,32 @@ These sessions are sensitive to load. While two other threads ran their models o
 Build the independent runtime with `scripts/build-speaker.sh`. Install the pinned speaker model through Meetings settings, then run on a Mac before release:
 `VOXTNEW_EVAL=1 VOXTNEW_SPEAKER_RUNTIME="$PWD/resources/darwin-arm64/speaker/voxtnew-speaker" VOXTNEW_EVAL_OUT="$PWD/build/eval" go test -count=1 -timeout 2m -run '^TestEvalMeetingLiveSpeakers$' -v ./app`.
 It streams three synthetic voices with different utterances through the real audio-only runtime and writes `meeting-live-speakers.md`, including per-turn confident-frame coverage. Speech recognition, UI, screen capture and OCR are excluded. The four-voice probe merged two similar female voices; this smoke check does not close that quality gap. Follow `manual-test.md` for real meetings and complete-App memory/responsiveness checks.
+
+## Deterministic formatting (`textfmt`)
+
+Transcribe's deterministic post-processing runs after clean-up (and on raw speech output when clean-up is off or fails), with safe no-op defaults (`keep` punctuation, `off` spacing). It leaves mid-line punctuation untouched and does not offer space-instead-of-punctuation replacement.
+
+### Synthetic golden set (`TestGoldenEval`)
+
+50 synthetic cases in `internal/textfmt/testdata/golden.json` (no user transcripts or personal data — short utterances and 150–400+ char monologues, mixed Chinese/English/digits, inconsistent spacing, `、`/`；`/`~`, hyphen/slash English terms, dates/times/units, trailing punctuation runs `。？！，…`/ASCII `?!`/`...`/`——`/`.`, line-end exceptions `《》`/`：`/`:`/`%`/`℃`/paired quotes/brackets, CRLF and `\u2028`, NBSP, mid-line `。`, URLs, emails, semver, file paths, `$100`, `¥19.9`, `C++`, and backticks), across all 6 mode combinations (`keep`/`noEnd` × `off`/`remove`/`add`):
+
+- **300 / 300** exact matches
+- **0** trailing punctuation leaks, **0** missing spaces, **0** unexpected spaces, **0** default `keep|off` drifts
+- **0** damaged protected tokens (URLs, emails, semver)
+- **300 / 300** idempotent (`Format(Format(s)) == Format(s)`)
+
+### Optional local replay harness (`TestReplayEval`)
+
+Run locally against any JSON array of `{"raw": "...", "result": "..."}` entries with `TEXTFMT_REPLAY_JSON=/path/to/local.json go test -v -run '^TestReplayEval$' ./internal/textfmt` (skipped in CI; run by hand when evaluating local recordings; logs aggregate counts and row indices only, never transcript text).
+
+### Microbenchmark (`BenchmarkFormat`)
+
+Apple M1 Pro (`darwin/arm64`), `go test -run '^$' -bench BenchmarkFormat -benchmem -count=3 ./internal/textfmt` (median of 3 runs):
+
+| input | `keep\|off` (default) | `noEnd\|off` | `noEnd\|remove` | `noEnd\|add` |
+|---|---:|---:|---:|---:|
+| short | 2.2 ns, 0 B, 0 allocs | 328.6 ns, 96 B, 2 allocs | 525.3 ns, 144 B, 3 allocs | 669.6 ns, 272 B, 4 allocs |
+| mixed (URL/email/semver/`%`/`$`/`C++`) | 2.2 ns, 0 B, 0 allocs | 971.3 ns, 640 B, 3 allocs | 1,661 ns, 1,136 B, 5 allocs | 2,060 ns, 1,248 B, 5 allocs |
+| long (20× repeated sentence) | 2.2 ns, 0 B, 0 allocs | 10,717 ns, 8,448 B, 3 allocs | 19,502 ns, 13,184 B, 5 allocs | 23,704 ns, 15,360 B, 5 allocs |
+
+End-to-end session wiring (with/without LLM clean-up, streaming ASR, dictionary aliases, degraded LLM fallback, retry, and untouched whole snippets) is covered by `TestTranscribeDeterministicFormatting`.

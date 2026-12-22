@@ -81,6 +81,7 @@ session llm
 session settings
 session snippet
 session store
+session textfmt
 session vad
 snippet lang
 store/sqlitestore core

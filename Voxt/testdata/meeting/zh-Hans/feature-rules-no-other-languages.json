@@ -138,6 +138,43 @@
         "enhance": true,
         "cleanup": true,
         "structure": false,
+        "punctuation": {
+          "value": "保留所有标点",
+          "options": [
+            {
+              "label": "保留所有标点",
+              "value": "keep",
+              "custom": false
+            },
+            {
+              "label": "句末不加标点",
+              "value": "noEnd",
+              "custom": false
+            }
+          ],
+          "disabled": false
+        },
+        "spacing": {
+          "value": "已关闭",
+          "options": [
+            {
+              "label": "已关闭",
+              "value": "off",
+              "custom": false
+            },
+            {
+              "label": "前后无空格",
+              "value": "remove",
+              "custom": false
+            },
+            {
+              "label": "前后加空格",
+              "value": "add",
+              "custom": false
+            }
+          ],
+          "disabled": false
+        },
         "when": {
           "value": "最快：每次停顿都整理全文",
           "options": [

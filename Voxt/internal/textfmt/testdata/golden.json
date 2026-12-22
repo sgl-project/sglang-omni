@@ -1,0 +1,652 @@
+[
+  {
+    "id": "mix-date-and-english",
+    "category": "daily-mixed",
+    "input": "明天是5月20日，顺便测试dark mode。",
+    "expected": {
+      "keep|off": "明天是5月20日，顺便测试dark mode。",
+      "keep|remove": "明天是5月20日，顺便测试dark mode。",
+      "keep|add": "明天是 5 月 20 日，顺便测试 dark mode。",
+      "noEnd|off": "明天是5月20日，顺便测试dark mode",
+      "noEnd|remove": "明天是5月20日，顺便测试dark mode",
+      "noEnd|add": "明天是 5 月 20 日，顺便测试 dark mode"
+    }
+  },
+  {
+    "id": "mix-inconsistent-spaces",
+    "category": "mixed-spacing",
+    "input": "在这个文档里看到一个 UI 的草图，还有 v2的版本。",
+    "expected": {
+      "keep|off": "在这个文档里看到一个 UI 的草图，还有 v2的版本。",
+      "keep|remove": "在这个文档里看到一个UI的草图，还有v2的版本。",
+      "keep|add": "在这个文档里看到一个 UI 的草图，还有 v2 的版本。",
+      "noEnd|off": "在这个文档里看到一个 UI 的草图，还有 v2的版本",
+      "noEnd|remove": "在这个文档里看到一个UI的草图，还有v2的版本",
+      "noEnd|add": "在这个文档里看到一个 UI 的草图，还有 v2 的版本"
+    }
+  },
+  {
+    "id": "mix-english-multiword-spaces-preserved",
+    "category": "anti-damage",
+    "input": "我想测试 dark mode 开关，顺便做一次 code review。",
+    "expected": {
+      "keep|off": "我想测试 dark mode 开关，顺便做一次 code review。",
+      "keep|remove": "我想测试dark mode开关，顺便做一次code review。",
+      "keep|add": "我想测试 dark mode 开关，顺便做一次 code review。",
+      "noEnd|off": "我想测试 dark mode 开关，顺便做一次 code review",
+      "noEnd|remove": "我想测试dark mode开关，顺便做一次code review",
+      "noEnd|add": "我想测试 dark mode 开关，顺便做一次 code review"
+    }
+  },
+  {
+    "id": "mix-multi-space-collapsed-on-remove",
+    "category": "daily-mixed",
+    "input": "看下   UI   的草图和  12  月。",
+    "expected": {
+      "keep|off": "看下   UI   的草图和  12  月。",
+      "keep|remove": "看下UI的草图和12月。",
+      "keep|add": "看下   UI   的草图和  12  月。",
+      "noEnd|off": "看下   UI   的草图和  12  月",
+      "noEnd|remove": "看下UI的草图和12月",
+      "noEnd|add": "看下   UI   的草图和  12  月"
+    }
+  },
+  {
+    "id": "punct-question-cn",
+    "category": "trailing-punct",
+    "input": "你今天有空做code review吗？",
+    "expected": {
+      "keep|off": "你今天有空做code review吗？",
+      "keep|remove": "你今天有空做code review吗？",
+      "keep|add": "你今天有空做 code review 吗？",
+      "noEnd|off": "你今天有空做code review吗",
+      "noEnd|remove": "你今天有空做code review吗",
+      "noEnd|add": "你今天有空做 code review 吗"
+    }
+  },
+  {
+    "id": "punct-exclaim-cn",
+    "category": "trailing-punct",
+    "input": "太棒了！",
+    "expected": {
+      "keep|off": "太棒了！",
+      "keep|remove": "太棒了！",
+      "keep|add": "太棒了！",
+      "noEnd|off": "太棒了",
+      "noEnd|remove": "太棒了",
+      "noEnd|add": "太棒了"
+    }
+  },
+  {
+    "id": "punct-short-word-keep-all",
+    "category": "trailing-punct",
+    "input": "好的。",
+    "expected": {
+      "keep|off": "好的。",
+      "keep|remove": "好的。",
+      "keep|add": "好的。",
+      "noEnd|off": "好的",
+      "noEnd|remove": "好的",
+      "noEnd|add": "好的"
+    }
+  },
+  {
+    "id": "punct-double-exclaim-and-mixed",
+    "category": "trailing-punct",
+    "input": "真的吗？！太棒了！！",
+    "expected": {
+      "keep|off": "真的吗？！太棒了！！",
+      "keep|remove": "真的吗？！太棒了！！",
+      "keep|add": "真的吗？！太棒了！！",
+      "noEnd|off": "真的吗？！太棒了",
+      "noEnd|remove": "真的吗？！太棒了",
+      "noEnd|add": "真的吗？！太棒了"
+    }
+  },
+  {
+    "id": "punct-ascii-q-and-exclaim",
+    "category": "trailing-punct",
+    "input": "Really?! Wait!",
+    "expected": {
+      "keep|off": "Really?! Wait!",
+      "keep|remove": "Really?! Wait!",
+      "keep|add": "Really?! Wait!",
+      "noEnd|off": "Really?! Wait",
+      "noEnd|remove": "Really?! Wait",
+      "noEnd|add": "Really?! Wait"
+    }
+  },
+  {
+    "id": "punct-ellipsis-cn",
+    "category": "trailing-punct",
+    "input": "让我想想……",
+    "expected": {
+      "keep|off": "让我想想……",
+      "keep|remove": "让我想想……",
+      "keep|add": "让我想想……",
+      "noEnd|off": "让我想想",
+      "noEnd|remove": "让我想想",
+      "noEnd|add": "让我想想"
+    }
+  },
+  {
+    "id": "punct-ellipsis-ascii",
+    "category": "trailing-punct",
+    "input": "让我想想...",
+    "expected": {
+      "keep|off": "让我想想...",
+      "keep|remove": "让我想想...",
+      "keep|add": "让我想想...",
+      "noEnd|off": "让我想想",
+      "noEnd|remove": "让我想想",
+      "noEnd|add": "让我想想"
+    }
+  },
+  {
+    "id": "punct-trailing-comma",
+    "category": "trailing-punct",
+    "input": "今天很开心，",
+    "expected": {
+      "keep|off": "今天很开心，",
+      "keep|remove": "今天很开心，",
+      "keep|add": "今天很开心，",
+      "noEnd|off": "今天很开心",
+      "noEnd|remove": "今天很开心",
+      "noEnd|add": "今天很开心"
+    }
+  },
+  {
+    "id": "punct-keep-book-title-marks",
+    "category": "trailing-punct",
+    "input": "推荐《三体》",
+    "expected": {
+      "keep|off": "推荐《三体》",
+      "keep|remove": "推荐《三体》",
+      "keep|add": "推荐《三体》",
+      "noEnd|off": "推荐《三体》",
+      "noEnd|remove": "推荐《三体》",
+      "noEnd|add": "推荐《三体》"
+    }
+  },
+  {
+    "id": "punct-keep-colons",
+    "category": "trailing-punct",
+    "input": "待办事项：\n12:",
+    "expected": {
+      "keep|off": "待办事项：\n12:",
+      "keep|remove": "待办事项：\n12:",
+      "keep|add": "待办事项：\n12:",
+      "noEnd|off": "待办事项：\n12:",
+      "noEnd|remove": "待办事项：\n12:",
+      "noEnd|add": "待办事项：\n12:"
+    }
+  },
+  {
+    "id": "punct-keep-percent-and-celsius-after-digit",
+    "category": "trailing-punct",
+    "input": "涨了50%。\n今天-5℃。",
+    "expected": {
+      "keep|off": "涨了50%。\n今天-5℃。",
+      "keep|remove": "涨了50%。\n今天-5℃。",
+      "keep|add": "涨了 50%。\n今天-5℃。",
+      "noEnd|off": "涨了50%\n今天-5℃",
+      "noEnd|remove": "涨了50%\n今天-5℃",
+      "noEnd|add": "涨了 50%\n今天-5℃"
+    }
+  },
+  {
+    "id": "punct-keep-paired-quotes-and-parens",
+    "category": "anti-damage",
+    "input": "他说“好的”。\n她问“真的吗？”\n你好（Voxt）",
+    "expected": {
+      "keep|off": "他说“好的”。\n她问“真的吗？”\n你好（Voxt）",
+      "keep|remove": "他说“好的”。\n她问“真的吗？”\n你好（Voxt）",
+      "keep|add": "他说“好的”。\n她问“真的吗？”\n你好（Voxt）",
+      "noEnd|off": "他说“好的”\n她问“真的吗？”\n你好（Voxt）",
+      "noEnd|remove": "他说“好的”\n她问“真的吗？”\n你好（Voxt）",
+      "noEnd|add": "他说“好的”\n她问“真的吗？”\n你好（Voxt）"
+    }
+  },
+  {
+    "id": "punct-multiline-crlf",
+    "category": "multiline",
+    "input": "第一段。\r\n第二段！\r\n第三段？",
+    "expected": {
+      "keep|off": "第一段。\r\n第二段！\r\n第三段？",
+      "keep|remove": "第一段。\r\n第二段！\r\n第三段？",
+      "keep|add": "第一段。\r\n第二段！\r\n第三段？",
+      "noEnd|off": "第一段\r\n第二段\r\n第三段",
+      "noEnd|remove": "第一段\r\n第二段\r\n第三段",
+      "noEnd|add": "第一段\r\n第二段\r\n第三段"
+    }
+  },
+  {
+    "id": "punct-pure-number-period",
+    "category": "trailing-punct",
+    "input": "100。",
+    "expected": {
+      "keep|off": "100。",
+      "keep|remove": "100。",
+      "keep|add": "100。",
+      "noEnd|off": "100",
+      "noEnd|remove": "100",
+      "noEnd|add": "100"
+    }
+  },
+  {
+    "id": "anti-damage-urls-versions-emails",
+    "category": "anti-damage",
+    "input": "版本2.2.0在https://example.com/search?q=1&p=2下载，联系user@example.com即可。",
+    "expected": {
+      "keep|off": "版本2.2.0在https://example.com/search?q=1&p=2下载，联系user@example.com即可。",
+      "keep|remove": "版本2.2.0在https://example.com/search?q=1&p=2下载，联系user@example.com即可。",
+      "keep|add": "版本 2.2.0 在 https://example.com/search?q=1&p=2 下载，联系 user@example.com 即可。",
+      "noEnd|off": "版本2.2.0在https://example.com/search?q=1&p=2下载，联系user@example.com即可",
+      "noEnd|remove": "版本2.2.0在https://example.com/search?q=1&p=2下载，联系user@example.com即可",
+      "noEnd|add": "版本 2.2.0 在 https://example.com/search?q=1&p=2 下载，联系 user@example.com 即可"
+    }
+  },
+  {
+    "id": "anti-damage-file-path",
+    "category": "anti-damage",
+    "input": "请打开/Users/demo/app.go检查第42行。",
+    "expected": {
+      "keep|off": "请打开/Users/demo/app.go检查第42行。",
+      "keep|remove": "请打开/Users/demo/app.go检查第42行。",
+      "keep|add": "请打开/Users/demo/app.go 检查第 42 行。",
+      "noEnd|off": "请打开/Users/demo/app.go检查第42行",
+      "noEnd|remove": "请打开/Users/demo/app.go检查第42行",
+      "noEnd|add": "请打开/Users/demo/app.go 检查第 42 行"
+    }
+  },
+  {
+    "id": "anti-damage-currency-percent-cpp-spaced",
+    "category": "anti-damage",
+    "input": "占比 50% 左右，花了 $100 元，用 C++ 写代码。",
+    "expected": {
+      "keep|off": "占比 50% 左右，花了 $100 元，用 C++ 写代码。",
+      "keep|remove": "占比50%左右，花了$100元，用C++写代码。",
+      "keep|add": "占比 50% 左右，花了 $100 元，用 C++ 写代码。",
+      "noEnd|off": "占比 50% 左右，花了 $100 元，用 C++ 写代码",
+      "noEnd|remove": "占比50%左右，花了$100元，用C++写代码",
+      "noEnd|add": "占比 50% 左右，花了 $100 元，用 C++ 写代码"
+    }
+  },
+  {
+    "id": "daily-currency-percent-cpp-nospace",
+    "category": "daily-mixed",
+    "input": "占比50%左右，花了$100元，用C++写代码。",
+    "expected": {
+      "keep|off": "占比50%左右，花了$100元，用C++写代码。",
+      "keep|remove": "占比50%左右，花了$100元，用C++写代码。",
+      "keep|add": "占比 50% 左右，花了 $100 元，用 C++ 写代码。",
+      "noEnd|off": "占比50%左右，花了$100元，用C++写代码",
+      "noEnd|remove": "占比50%左右，花了$100元，用C++写代码",
+      "noEnd|add": "占比 50% 左右，花了 $100 元，用 C++ 写代码"
+    }
+  },
+  {
+    "id": "anti-damage-ascii-parens-and-backticks",
+    "category": "anti-damage",
+    "input": "在(macOS)上用`Voxt`听写。",
+    "expected": {
+      "keep|off": "在(macOS)上用`Voxt`听写。",
+      "keep|remove": "在(macOS)上用`Voxt`听写。",
+      "keep|add": "在 (macOS) 上用 `Voxt` 听写。",
+      "noEnd|off": "在(macOS)上用`Voxt`听写",
+      "noEnd|remove": "在(macOS)上用`Voxt`听写",
+      "noEnd|add": "在 (macOS) 上用 `Voxt` 听写"
+    }
+  },
+  {
+    "id": "anti-damage-english-sentence-and-decimal",
+    "category": "anti-damage",
+    "input": "Let's ship version 2.2.0 today.",
+    "expected": {
+      "keep|off": "Let's ship version 2.2.0 today.",
+      "keep|remove": "Let's ship version 2.2.0 today.",
+      "keep|add": "Let's ship version 2.2.0 today.",
+      "noEnd|off": "Let's ship version 2.2.0 today",
+      "noEnd|remove": "Let's ship version 2.2.0 today",
+      "noEnd|add": "Let's ship version 2.2.0 today"
+    }
+  },
+  {
+    "id": "mixed-keep-chinese-period-after-english",
+    "category": "mixed-spacing",
+    "input": "我试了VoxtNew。还有Step 3。感觉不错。",
+    "expected": {
+      "keep|off": "我试了VoxtNew。还有Step 3。感觉不错。",
+      "keep|remove": "我试了VoxtNew。还有Step 3。感觉不错。",
+      "keep|add": "我试了 VoxtNew。还有 Step 3。感觉不错。",
+      "noEnd|off": "我试了VoxtNew。还有Step 3。感觉不错",
+      "noEnd|remove": "我试了VoxtNew。还有Step 3。感觉不错",
+      "noEnd|add": "我试了 VoxtNew。还有 Step 3。感觉不错"
+    }
+  },
+  {
+    "id": "anti-damage-trailing-whitespace-preserved",
+    "category": "trailing-punct",
+    "input": "你好。  ",
+    "expected": {
+      "keep|off": "你好。  ",
+      "keep|remove": "你好。  ",
+      "keep|add": "你好。  ",
+      "noEnd|off": "你好  ",
+      "noEnd|remove": "你好  ",
+      "noEnd|add": "你好  "
+    }
+  },
+  {
+    "id": "mixed-generic-long-sentence",
+    "category": "mixed-spacing",
+    "input": "把 README.md 和 demo 打包成 zip，转移到 Windows 电脑上。",
+    "expected": {
+      "keep|off": "把 README.md 和 demo 打包成 zip，转移到 Windows 电脑上。",
+      "keep|remove": "把README.md和demo打包成zip，转移到Windows电脑上。",
+      "keep|add": "把 README.md 和 demo 打包成 zip，转移到 Windows 电脑上。",
+      "noEnd|off": "把 README.md 和 demo 打包成 zip，转移到 Windows 电脑上",
+      "noEnd|remove": "把README.md和demo打包成zip，转移到Windows电脑上",
+      "noEnd|add": "把 README.md 和 demo 打包成 zip，转移到 Windows 电脑上"
+    }
+  },
+  {
+    "id": "off-preserves-mixed-spacing-and-nbsp",
+    "category": "spacing-off",
+    "input": "看下  UI草图，还有 v2 的版本。",
+    "expected": {
+      "keep|off": "看下  UI草图，还有 v2 的版本。",
+      "keep|remove": "看下UI草图，还有v2的版本。",
+      "keep|add": "看下  UI 草图，还有 v2 的版本。",
+      "noEnd|off": "看下  UI草图，还有 v2 的版本",
+      "noEnd|remove": "看下UI草图，还有v2的版本",
+      "noEnd|add": "看下  UI 草图，还有 v2 的版本"
+    }
+  },
+  {
+    "id": "noend-preserves-midline-period",
+    "category": "trailing-punct",
+    "input": "第一句说完。第二句继续。",
+    "expected": {
+      "keep|off": "第一句说完。第二句继续。",
+      "keep|remove": "第一句说完。第二句继续。",
+      "keep|add": "第一句说完。第二句继续。",
+      "noEnd|off": "第一句说完。第二句继续",
+      "noEnd|remove": "第一句说完。第二句继续",
+      "noEnd|add": "第一句说完。第二句继续"
+    }
+  },
+  {
+    "id": "off-preserves-email-and-digit-boundary",
+    "category": "spacing-off",
+    "input": "请发到 user@example.com，共3个文件。",
+    "expected": {
+      "keep|off": "请发到 user@example.com，共3个文件。",
+      "keep|remove": "请发到user@example.com，共3个文件。",
+      "keep|add": "请发到 user@example.com，共 3 个文件。",
+      "noEnd|off": "请发到 user@example.com，共3个文件",
+      "noEnd|remove": "请发到user@example.com，共3个文件",
+      "noEnd|add": "请发到 user@example.com，共 3 个文件"
+    }
+  },
+  {
+    "id": "synth-dunhao-mixed",
+    "category": "mixed-spacing",
+    "input": "准备了苹果、香蕉、Oat Milk和 2盒酸奶。",
+    "expected": {
+      "keep|off": "准备了苹果、香蕉、Oat Milk和 2盒酸奶。",
+      "keep|remove": "准备了苹果、香蕉、Oat Milk和2盒酸奶。",
+      "keep|add": "准备了苹果、香蕉、Oat Milk 和 2 盒酸奶。",
+      "noEnd|off": "准备了苹果、香蕉、Oat Milk和 2盒酸奶",
+      "noEnd|remove": "准备了苹果、香蕉、Oat Milk和2盒酸奶",
+      "noEnd|add": "准备了苹果、香蕉、Oat Milk 和 2 盒酸奶"
+    }
+  },
+  {
+    "id": "synth-semicolon-clauses",
+    "category": "daily-mixed",
+    "input": "上午整理笔记；下午测试Demo；晚上散步。",
+    "expected": {
+      "keep|off": "上午整理笔记；下午测试Demo；晚上散步。",
+      "keep|remove": "上午整理笔记；下午测试Demo；晚上散步。",
+      "keep|add": "上午整理笔记；下午测试 Demo；晚上散步。",
+      "noEnd|off": "上午整理笔记；下午测试Demo；晚上散步",
+      "noEnd|remove": "上午整理笔记；下午测试Demo；晚上散步",
+      "noEnd|add": "上午整理笔记；下午测试 Demo；晚上散步"
+    }
+  },
+  {
+    "id": "synth-tilde-range",
+    "category": "daily-mixed",
+    "input": "预计3~5天完成，效率提升 10~15% 左右。",
+    "expected": {
+      "keep|off": "预计3~5天完成，效率提升 10~15% 左右。",
+      "keep|remove": "预计3~5天完成，效率提升10~15%左右。",
+      "keep|add": "预计 3~5 天完成，效率提升 10~15% 左右。",
+      "noEnd|off": "预计3~5天完成，效率提升 10~15% 左右",
+      "noEnd|remove": "预计3~5天完成，效率提升10~15%左右",
+      "noEnd|add": "预计 3~5 天完成，效率提升 10~15% 左右"
+    }
+  },
+  {
+    "id": "synth-hyphen-slash-en",
+    "category": "mixed-spacing",
+    "input": "明天把CI/CD流程和 follow-up 清单改成read-only。",
+    "expected": {
+      "keep|off": "明天把CI/CD流程和 follow-up 清单改成read-only。",
+      "keep|remove": "明天把CI/CD流程和follow-up清单改成read-only。",
+      "keep|add": "明天把 CI/CD 流程和 follow-up 清单改成 read-only。",
+      "noEnd|off": "明天把CI/CD流程和 follow-up 清单改成read-only",
+      "noEnd|remove": "明天把CI/CD流程和follow-up清单改成read-only",
+      "noEnd|add": "明天把 CI/CD 流程和 follow-up 清单改成 read-only"
+    }
+  },
+  {
+    "id": "synth-time-date-units",
+    "category": "daily-mixed",
+    "input": "定在2026/12/21早上10:30开会，留出 2小时讨论3个议题。",
+    "expected": {
+      "keep|off": "定在2026/12/21早上10:30开会，留出 2小时讨论3个议题。",
+      "keep|remove": "定在2026/12/21早上10:30开会，留出2小时讨论3个议题。",
+      "keep|add": "定在 2026/12/21 早上 10:30 开会，留出 2 小时讨论 3 个议题。",
+      "noEnd|off": "定在2026/12/21早上10:30开会，留出 2小时讨论3个议题",
+      "noEnd|remove": "定在2026/12/21早上10:30开会，留出2小时讨论3个议题",
+      "noEnd|add": "定在 2026/12/21 早上 10:30 开会，留出 2 小时讨论 3 个议题"
+    }
+  },
+  {
+    "id": "synth-cn-trailing-ascii-dot",
+    "category": "trailing-punct",
+    "input": "这周先按这个方案推进.",
+    "expected": {
+      "keep|off": "这周先按这个方案推进.",
+      "keep|remove": "这周先按这个方案推进.",
+      "keep|add": "这周先按这个方案推进.",
+      "noEnd|off": "这周先按这个方案推进",
+      "noEnd|remove": "这周先按这个方案推进",
+      "noEnd|add": "这周先按这个方案推进"
+    }
+  },
+  {
+    "id": "synth-no-end-punct-input",
+    "category": "trailing-punct",
+    "input": "周末想去公园走走看看风景",
+    "expected": {
+      "keep|off": "周末想去公园走走看看风景",
+      "keep|remove": "周末想去公园走走看看风景",
+      "keep|add": "周末想去公园走走看看风景",
+      "noEnd|off": "周末想去公园走走看看风景",
+      "noEnd|remove": "周末想去公园走走看看风景",
+      "noEnd|add": "周末想去公园走走看看风景"
+    }
+  },
+  {
+    "id": "synth-pure-cjk-question",
+    "category": "trailing-punct",
+    "input": "下周二下午的读书会还要不要改到线上进行？",
+    "expected": {
+      "keep|off": "下周二下午的读书会还要不要改到线上进行？",
+      "keep|remove": "下周二下午的读书会还要不要改到线上进行？",
+      "keep|add": "下周二下午的读书会还要不要改到线上进行？",
+      "noEnd|off": "下周二下午的读书会还要不要改到线上进行",
+      "noEnd|remove": "下周二下午的读书会还要不要改到线上进行",
+      "noEnd|add": "下周二下午的读书会还要不要改到线上进行"
+    }
+  },
+  {
+    "id": "synth-quotes-with-question",
+    "category": "anti-damage",
+    "input": "这里把“简洁优先”当成默认原则可以吗？",
+    "expected": {
+      "keep|off": "这里把“简洁优先”当成默认原则可以吗？",
+      "keep|remove": "这里把“简洁优先”当成默认原则可以吗？",
+      "keep|add": "这里把“简洁优先”当成默认原则可以吗？",
+      "noEnd|off": "这里把“简洁优先”当成默认原则可以吗",
+      "noEnd|remove": "这里把“简洁优先”当成默认原则可以吗",
+      "noEnd|add": "这里把“简洁优先”当成默认原则可以吗"
+    }
+  },
+  {
+    "id": "synth-double-space-cjk-keep",
+    "category": "anti-damage",
+    "input": "这里  是两个汉字之间的双空格。",
+    "expected": {
+      "keep|off": "这里  是两个汉字之间的双空格。",
+      "keep|remove": "这里  是两个汉字之间的双空格。",
+      "keep|add": "这里  是两个汉字之间的双空格。",
+      "noEnd|off": "这里  是两个汉字之间的双空格",
+      "noEnd|remove": "这里  是两个汉字之间的双空格",
+      "noEnd|add": "这里  是两个汉字之间的双空格"
+    }
+  },
+  {
+    "id": "synth-list-multiline-colon",
+    "category": "multiline",
+    "input": "采购清单：\n1. 咖啡豆 2袋。\n2. 燕麦奶3盒！\n3. 滤纸1包？",
+    "expected": {
+      "keep|off": "采购清单：\n1. 咖啡豆 2袋。\n2. 燕麦奶3盒！\n3. 滤纸1包？",
+      "keep|remove": "采购清单：\n1. 咖啡豆2袋。\n2. 燕麦奶3盒！\n3. 滤纸1包？",
+      "keep|add": "采购清单：\n1. 咖啡豆 2 袋。\n2. 燕麦奶 3 盒！\n3. 滤纸 1 包？",
+      "noEnd|off": "采购清单：\n1. 咖啡豆 2袋\n2. 燕麦奶3盒\n3. 滤纸1包",
+      "noEnd|remove": "采购清单：\n1. 咖啡豆2袋\n2. 燕麦奶3盒\n3. 滤纸1包",
+      "noEnd|add": "采购清单：\n1. 咖啡豆 2 袋\n2. 燕麦奶 3 盒\n3. 滤纸 1 包"
+    }
+  },
+  {
+    "id": "synth-dash-end-punct",
+    "category": "trailing-punct",
+    "input": "这件事我再想想——",
+    "expected": {
+      "keep|off": "这件事我再想想——",
+      "keep|remove": "这件事我再想想——",
+      "keep|add": "这件事我再想想——",
+      "noEnd|off": "这件事我再想想",
+      "noEnd|remove": "这件事我再想想",
+      "noEnd|add": "这件事我再想想"
+    }
+  },
+  {
+    "id": "synth-brackets-cn-ascii",
+    "category": "anti-damage",
+    "input": "请看【Draft版】和（beta测试）。",
+    "expected": {
+      "keep|off": "请看【Draft版】和（beta测试）。",
+      "keep|remove": "请看【Draft版】和（beta测试）。",
+      "keep|add": "请看【Draft 版】和（beta 测试）。",
+      "noEnd|off": "请看【Draft版】和（beta测试）",
+      "noEnd|remove": "请看【Draft版】和（beta测试）",
+      "noEnd|add": "请看【Draft 版】和（beta 测试）"
+    }
+  },
+  {
+    "id": "synth-multi-line-u2028",
+    "category": "multiline",
+    "input": "第一行结束。  第二行继续！\n第三行？",
+    "expected": {
+      "keep|off": "第一行结束。  第二行继续！\n第三行？",
+      "keep|remove": "第一行结束。  第二行继续！\n第三行？",
+      "keep|add": "第一行结束。  第二行继续！\n第三行？",
+      "noEnd|off": "第一行结束  第二行继续\n第三行",
+      "noEnd|remove": "第一行结束  第二行继续\n第三行",
+      "noEnd|add": "第一行结束  第二行继续\n第三行"
+    }
+  },
+  {
+    "id": "synth-ascii-decimal-currency",
+    "category": "daily-mixed",
+    "input": "一杯拿铁¥19.9元，速度提升了 3.5倍。",
+    "expected": {
+      "keep|off": "一杯拿铁¥19.9元，速度提升了 3.5倍。",
+      "keep|remove": "一杯拿铁¥19.9元，速度提升了3.5倍。",
+      "keep|add": "一杯拿铁 ¥19.9 元，速度提升了 3.5 倍。",
+      "noEnd|off": "一杯拿铁¥19.9元，速度提升了 3.5倍",
+      "noEnd|remove": "一杯拿铁¥19.9元，速度提升了3.5倍",
+      "noEnd|add": "一杯拿铁 ¥19.9 元，速度提升了 3.5 倍"
+    }
+  },
+  {
+    "id": "synth-mixed-quote-period-boundary",
+    "category": "anti-damage",
+    "input": "在右上角打开“Settings”。",
+    "expected": {
+      "keep|off": "在右上角打开“Settings”。",
+      "keep|remove": "在右上角打开“Settings”。",
+      "keep|add": "在右上角打开“Settings”。",
+      "noEnd|off": "在右上角打开“Settings”",
+      "noEnd|remove": "在右上角打开“Settings”",
+      "noEnd|add": "在右上角打开“Settings”"
+    }
+  },
+  {
+    "id": "synth-pure-english-multi-sentence",
+    "category": "anti-damage",
+    "input": "Check the logs first. Then restart the local service.",
+    "expected": {
+      "keep|off": "Check the logs first. Then restart the local service.",
+      "keep|remove": "Check the logs first. Then restart the local service.",
+      "keep|add": "Check the logs first. Then restart the local service.",
+      "noEnd|off": "Check the logs first. Then restart the local service",
+      "noEnd|remove": "Check the logs first. Then restart the local service",
+      "noEnd|add": "Check the logs first. Then restart the local service"
+    }
+  },
+  {
+    "id": "synth-long-monologue-daily",
+    "category": "long-monologue",
+    "input": "今天早晨天气挺凉爽，我先下楼去菜市场买了番茄、鸡蛋、青菜和一小袋豆腐；回来顺便把阳台的绿萝浇了一遍水。中午打算简单煮一锅挂面，少放一点盐，再煎个荷包蛋就够了。下午没有安排太多琐事，想花两个小时把那本讲时间管理的旧书读完，把觉得实用的三句话摘抄到笔记本里。傍晚如果没下雨，就绕着河边步道慢走四十分钟，顺路去超市补两卷厨房纸巾。",
+    "expected": {
+      "keep|off": "今天早晨天气挺凉爽，我先下楼去菜市场买了番茄、鸡蛋、青菜和一小袋豆腐；回来顺便把阳台的绿萝浇了一遍水。中午打算简单煮一锅挂面，少放一点盐，再煎个荷包蛋就够了。下午没有安排太多琐事，想花两个小时把那本讲时间管理的旧书读完，把觉得实用的三句话摘抄到笔记本里。傍晚如果没下雨，就绕着河边步道慢走四十分钟，顺路去超市补两卷厨房纸巾。",
+      "keep|remove": "今天早晨天气挺凉爽，我先下楼去菜市场买了番茄、鸡蛋、青菜和一小袋豆腐；回来顺便把阳台的绿萝浇了一遍水。中午打算简单煮一锅挂面，少放一点盐，再煎个荷包蛋就够了。下午没有安排太多琐事，想花两个小时把那本讲时间管理的旧书读完，把觉得实用的三句话摘抄到笔记本里。傍晚如果没下雨，就绕着河边步道慢走四十分钟，顺路去超市补两卷厨房纸巾。",
+      "keep|add": "今天早晨天气挺凉爽，我先下楼去菜市场买了番茄、鸡蛋、青菜和一小袋豆腐；回来顺便把阳台的绿萝浇了一遍水。中午打算简单煮一锅挂面，少放一点盐，再煎个荷包蛋就够了。下午没有安排太多琐事，想花两个小时把那本讲时间管理的旧书读完，把觉得实用的三句话摘抄到笔记本里。傍晚如果没下雨，就绕着河边步道慢走四十分钟，顺路去超市补两卷厨房纸巾。",
+      "noEnd|off": "今天早晨天气挺凉爽，我先下楼去菜市场买了番茄、鸡蛋、青菜和一小袋豆腐；回来顺便把阳台的绿萝浇了一遍水。中午打算简单煮一锅挂面，少放一点盐，再煎个荷包蛋就够了。下午没有安排太多琐事，想花两个小时把那本讲时间管理的旧书读完，把觉得实用的三句话摘抄到笔记本里。傍晚如果没下雨，就绕着河边步道慢走四十分钟，顺路去超市补两卷厨房纸巾",
+      "noEnd|remove": "今天早晨天气挺凉爽，我先下楼去菜市场买了番茄、鸡蛋、青菜和一小袋豆腐；回来顺便把阳台的绿萝浇了一遍水。中午打算简单煮一锅挂面，少放一点盐，再煎个荷包蛋就够了。下午没有安排太多琐事，想花两个小时把那本讲时间管理的旧书读完，把觉得实用的三句话摘抄到笔记本里。傍晚如果没下雨，就绕着河边步道慢走四十分钟，顺路去超市补两卷厨房纸巾",
+      "noEnd|add": "今天早晨天气挺凉爽，我先下楼去菜市场买了番茄、鸡蛋、青菜和一小袋豆腐；回来顺便把阳台的绿萝浇了一遍水。中午打算简单煮一锅挂面，少放一点盐，再煎个荷包蛋就够了。下午没有安排太多琐事，想花两个小时把那本讲时间管理的旧书读完，把觉得实用的三句话摘抄到笔记本里。傍晚如果没下雨，就绕着河边步道慢走四十分钟，顺路去超市补两卷厨房纸巾"
+    }
+  },
+  {
+    "id": "synth-long-monologue-dev",
+    "category": "long-monologue",
+    "input": "关于v2.4.0的发布计划，我先同步一下目前的进度。核心的CI/CD流水线已经跑通，构建耗时下降了 30% 左右；还有两个小问题待确认。第一是文档里的README.md示例需要补上 macOS 下的步骤，第二是某个 read-only 配置在冷启动时偶尔出现警告日志。明天10:30的例会我们先花15分钟过一遍PR列表，再决定要不要把 follow-up 改动挪到下个迭代。大家如果有补充，可以直接在群里留言或者发邮件到 team@example.com。",
+    "expected": {
+      "keep|off": "关于v2.4.0的发布计划，我先同步一下目前的进度。核心的CI/CD流水线已经跑通，构建耗时下降了 30% 左右；还有两个小问题待确认。第一是文档里的README.md示例需要补上 macOS 下的步骤，第二是某个 read-only 配置在冷启动时偶尔出现警告日志。明天10:30的例会我们先花15分钟过一遍PR列表，再决定要不要把 follow-up 改动挪到下个迭代。大家如果有补充，可以直接在群里留言或者发邮件到 team@example.com。",
+      "keep|remove": "关于v2.4.0的发布计划，我先同步一下目前的进度。核心的CI/CD流水线已经跑通，构建耗时下降了30%左右；还有两个小问题待确认。第一是文档里的README.md示例需要补上macOS下的步骤，第二是某个read-only配置在冷启动时偶尔出现警告日志。明天10:30的例会我们先花15分钟过一遍PR列表，再决定要不要把follow-up改动挪到下个迭代。大家如果有补充，可以直接在群里留言或者发邮件到team@example.com。",
+      "keep|add": "关于 v2.4.0 的发布计划，我先同步一下目前的进度。核心的 CI/CD 流水线已经跑通，构建耗时下降了 30% 左右；还有两个小问题待确认。第一是文档里的 README.md 示例需要补上 macOS 下的步骤，第二是某个 read-only 配置在冷启动时偶尔出现警告日志。明天 10:30 的例会我们先花 15 分钟过一遍 PR 列表，再决定要不要把 follow-up 改动挪到下个迭代。大家如果有补充，可以直接在群里留言或者发邮件到 team@example.com。",
+      "noEnd|off": "关于v2.4.0的发布计划，我先同步一下目前的进度。核心的CI/CD流水线已经跑通，构建耗时下降了 30% 左右；还有两个小问题待确认。第一是文档里的README.md示例需要补上 macOS 下的步骤，第二是某个 read-only 配置在冷启动时偶尔出现警告日志。明天10:30的例会我们先花15分钟过一遍PR列表，再决定要不要把 follow-up 改动挪到下个迭代。大家如果有补充，可以直接在群里留言或者发邮件到 team@example.com",
+      "noEnd|remove": "关于v2.4.0的发布计划，我先同步一下目前的进度。核心的CI/CD流水线已经跑通，构建耗时下降了30%左右；还有两个小问题待确认。第一是文档里的README.md示例需要补上macOS下的步骤，第二是某个read-only配置在冷启动时偶尔出现警告日志。明天10:30的例会我们先花15分钟过一遍PR列表，再决定要不要把follow-up改动挪到下个迭代。大家如果有补充，可以直接在群里留言或者发邮件到team@example.com",
+      "noEnd|add": "关于 v2.4.0 的发布计划，我先同步一下目前的进度。核心的 CI/CD 流水线已经跑通，构建耗时下降了 30% 左右；还有两个小问题待确认。第一是文档里的 README.md 示例需要补上 macOS 下的步骤，第二是某个 read-only 配置在冷启动时偶尔出现警告日志。明天 10:30 的例会我们先花 15 分钟过一遍 PR 列表，再决定要不要把 follow-up 改动挪到下个迭代。大家如果有补充，可以直接在群里留言或者发邮件到 team@example.com"
+    }
+  },
+  {
+    "id": "synth-long-monologue-travel",
+    "category": "long-monologue",
+    "input": "整理一下这趟三天短途出行的随记，方便下次和朋友分享。第一天早上8:00从高铁站出发，坐了大约2小时到达目的地，出站时气温只有12℃，好在背包里提前塞了一件轻薄外套；中午在老街小馆点了招牌面、凉菜和两杯冰茶，一共花了¥86元。下午逛了博物馆、植物园和湖边栈道，拍了不少胶片照片，大概走了一万多步。第二天决定放慢节奏，只在咖啡馆坐着看看书、写写游记，顺便把离线地图和Check-in信息整理到备忘录里；傍晚去山顶观景台等日落，云层有点厚，不过远处的灯火亮起来以后气氛特别安静。第三天上午收拾行李，退房前核对了充电器、雨伞和身份证这 3样东西，然后顺路买了几盒糕点当伴手礼，准备下午16:30乘车返程。",
+    "expected": {
+      "keep|off": "整理一下这趟三天短途出行的随记，方便下次和朋友分享。第一天早上8:00从高铁站出发，坐了大约2小时到达目的地，出站时气温只有12℃，好在背包里提前塞了一件轻薄外套；中午在老街小馆点了招牌面、凉菜和两杯冰茶，一共花了¥86元。下午逛了博物馆、植物园和湖边栈道，拍了不少胶片照片，大概走了一万多步。第二天决定放慢节奏，只在咖啡馆坐着看看书、写写游记，顺便把离线地图和Check-in信息整理到备忘录里；傍晚去山顶观景台等日落，云层有点厚，不过远处的灯火亮起来以后气氛特别安静。第三天上午收拾行李，退房前核对了充电器、雨伞和身份证这 3样东西，然后顺路买了几盒糕点当伴手礼，准备下午16:30乘车返程。",
+      "keep|remove": "整理一下这趟三天短途出行的随记，方便下次和朋友分享。第一天早上8:00从高铁站出发，坐了大约2小时到达目的地，出站时气温只有12℃，好在背包里提前塞了一件轻薄外套；中午在老街小馆点了招牌面、凉菜和两杯冰茶，一共花了¥86元。下午逛了博物馆、植物园和湖边栈道，拍了不少胶片照片，大概走了一万多步。第二天决定放慢节奏，只在咖啡馆坐着看看书、写写游记，顺便把离线地图和Check-in信息整理到备忘录里；傍晚去山顶观景台等日落，云层有点厚，不过远处的灯火亮起来以后气氛特别安静。第三天上午收拾行李，退房前核对了充电器、雨伞和身份证这3样东西，然后顺路买了几盒糕点当伴手礼，准备下午16:30乘车返程。",
+      "keep|add": "整理一下这趟三天短途出行的随记，方便下次和朋友分享。第一天早上 8:00 从高铁站出发，坐了大约 2 小时到达目的地，出站时气温只有 12℃，好在背包里提前塞了一件轻薄外套；中午在老街小馆点了招牌面、凉菜和两杯冰茶，一共花了 ¥86 元。下午逛了博物馆、植物园和湖边栈道，拍了不少胶片照片，大概走了一万多步。第二天决定放慢节奏，只在咖啡馆坐着看看书、写写游记，顺便把离线地图和 Check-in 信息整理到备忘录里；傍晚去山顶观景台等日落，云层有点厚，不过远处的灯火亮起来以后气氛特别安静。第三天上午收拾行李，退房前核对了充电器、雨伞和身份证这 3 样东西，然后顺路买了几盒糕点当伴手礼，准备下午 16:30 乘车返程。",
+      "noEnd|off": "整理一下这趟三天短途出行的随记，方便下次和朋友分享。第一天早上8:00从高铁站出发，坐了大约2小时到达目的地，出站时气温只有12℃，好在背包里提前塞了一件轻薄外套；中午在老街小馆点了招牌面、凉菜和两杯冰茶，一共花了¥86元。下午逛了博物馆、植物园和湖边栈道，拍了不少胶片照片，大概走了一万多步。第二天决定放慢节奏，只在咖啡馆坐着看看书、写写游记，顺便把离线地图和Check-in信息整理到备忘录里；傍晚去山顶观景台等日落，云层有点厚，不过远处的灯火亮起来以后气氛特别安静。第三天上午收拾行李，退房前核对了充电器、雨伞和身份证这 3样东西，然后顺路买了几盒糕点当伴手礼，准备下午16:30乘车返程",
+      "noEnd|remove": "整理一下这趟三天短途出行的随记，方便下次和朋友分享。第一天早上8:00从高铁站出发，坐了大约2小时到达目的地，出站时气温只有12℃，好在背包里提前塞了一件轻薄外套；中午在老街小馆点了招牌面、凉菜和两杯冰茶，一共花了¥86元。下午逛了博物馆、植物园和湖边栈道，拍了不少胶片照片，大概走了一万多步。第二天决定放慢节奏，只在咖啡馆坐着看看书、写写游记，顺便把离线地图和Check-in信息整理到备忘录里；傍晚去山顶观景台等日落，云层有点厚，不过远处的灯火亮起来以后气氛特别安静。第三天上午收拾行李，退房前核对了充电器、雨伞和身份证这3样东西，然后顺路买了几盒糕点当伴手礼，准备下午16:30乘车返程",
+      "noEnd|add": "整理一下这趟三天短途出行的随记，方便下次和朋友分享。第一天早上 8:00 从高铁站出发，坐了大约 2 小时到达目的地，出站时气温只有 12℃，好在背包里提前塞了一件轻薄外套；中午在老街小馆点了招牌面、凉菜和两杯冰茶，一共花了 ¥86 元。下午逛了博物馆、植物园和湖边栈道，拍了不少胶片照片，大概走了一万多步。第二天决定放慢节奏，只在咖啡馆坐着看看书、写写游记，顺便把离线地图和 Check-in 信息整理到备忘录里；傍晚去山顶观景台等日落，云层有点厚，不过远处的灯火亮起来以后气氛特别安静。第三天上午收拾行李，退房前核对了充电器、雨伞和身份证这 3 样东西，然后顺路买了几盒糕点当伴手礼，准备下午 16:30 乘车返程"
+    }
+  }
+]

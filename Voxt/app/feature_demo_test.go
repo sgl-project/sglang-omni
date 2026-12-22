@@ -51,6 +51,8 @@ func TestFeatureDemoActionControls(t *testing.T) {
 		{name: "language model", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "Language model for Transcribe"}, {label: "Fixture language model", click: true}}, want: []string{`selectFeatureModel transcribe llm "fixture-language"`}},
 		{name: "enhance", fixture: "en/feature-normal", steps: historySteps("Clean up with a language model"), want: []string{"setFeatureEnhance false"}},
 		{name: "structure", fixture: "en/feature-normal", steps: historySteps("Structure"), want: []string{"setFeatureStructure true"}},
+		{name: "punctuation", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "Punctuation display"}, {label: "No end punctuation", click: true}}, want: []string{`setFeaturePunctuation "noEnd"`}},
+		{name: "spacing", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "Spaces around numbers and English"}, {label: "Add spaces", click: true}}, want: []string{`setFeatureSpacing "add"`}},
 		{name: "clean by sentence", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "When to clean up"}, {label: "Balanced: clean up finished sentences", click: true}}, want: []string{`setFeatureCleanWhen "turns"`}},
 		{name: "clean after stop, clean-up off", fixture: "en/feature-enhance-off", steps: []historyDemoStep{{label: "When to clean up"}, {label: "Fewest requests: clean up once you stop", click: true}}, want: []string{`setFeatureCleanWhen "stop"`}},
 		{name: "transcribe cleanup", fixture: "en/feature-normal", steps: historySteps("Basic clean-up"), want: []string{"setFeatureCleanup false"}},

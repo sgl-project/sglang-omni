@@ -95,6 +95,41 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 			}
 		})
 	cleanStrategyPicture(c, state.When) // clean_strategy_view.go
+	trFormatting(c, state, actions)
+}
+
+func trFormatting(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
+	t := c.Theme()
+	sectionTitle(c, i18n.T("Formatting"))
+	punctuation, spacing := state.Punctuation.Value, state.Spacing.Value
+	settingRow(c, "tr-punctuation", i18n.T("Punctuation display"),
+		i18n.T("Controls trailing punctuation at the end of each line without relying on a language model."), func() {
+			options := make([]string, len(state.Punctuation.Options))
+			for index, option := range state.Punctuation.Options {
+				options[index] = option.Label
+			}
+			if ui.Select(c.Key("tr-punctuation-sel"), &punctuation, options).Label(i18n.T("Punctuation display")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				for _, option := range state.Punctuation.Options {
+					if option.Label == punctuation {
+						actions.setFeaturePunctuation(option.Value)
+					}
+				}
+			}
+		})
+	settingRow(c, "tr-spacing", i18n.T("Spaces around numbers and English"),
+		i18n.T("Off leaves existing spaces unchanged; otherwise adds or removes spaces between Chinese characters and numbers or English words without relying on a language model."), func() {
+			options := make([]string, len(state.Spacing.Options))
+			for index, option := range state.Spacing.Options {
+				options[index] = option.Label
+			}
+			if ui.Select(c.Key("tr-spacing-sel"), &spacing, options).Label(i18n.T("Spaces around numbers and English")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				for _, option := range state.Spacing.Options {
+					if option.Label == spacing {
+						actions.setFeatureSpacing(option.Value)
+					}
+				}
+			}
+		})
 }
 
 func featureModelNoticeAction(actions featureActions, action string) {

@@ -27,7 +27,9 @@ type featureActions interface {
 	setFeatureEnhance(on bool)
 	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
-	setFeatureCleanWhen(when string) // a settings.Clean* value
+	setFeaturePunctuation(mode string) // a settings.Punctuation* value
+	setFeatureSpacing(mode string)     // a settings.Spacing* value
+	setFeatureCleanWhen(when string)   // a settings.Clean* value
 	selectFeatureTarget(code string)
 	setFeatureTranslateCleanup(on bool)
 	setFeatureRewriteCleanup(on bool)
