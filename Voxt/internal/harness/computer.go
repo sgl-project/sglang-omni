@@ -41,9 +41,13 @@ func ComputerHelper(ctx context.Context, bin string) (ComputerAccess, error) {
 	if err := os.WriteFile(patch, []byte("- insert:\n    - id: voxt-access-check\n      name: "+plugin+"\n"), 0600); err != nil {
 		return status, err
 	}
-	cmd := exec.CommandContext(ctx, bin, "--profile", "cua-mcp", "--patch", patch)
+	command, ok := desktopInvocation([]string{bin})
+	if !ok {
+		return status, ErrDesktopInvalid
+	}
+	cmd := exec.CommandContext(ctx, command[0], append(command[1:], "--profile", "cua-mcp", "--patch", patch)...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + dir, "DSH_HOME=" + filepath.Join(dir, "home"), "TMPDIR=" + dir, "DSH_CUA_CONSENT=elicit", "DSH_PERMISSION_MODE=workspace-write"}
+	cmd.Env = []string{"ELECTRON_RUN_AS_NODE=1", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + dir, "DSH_HOME=" + filepath.Join(dir, "home"), "TMPDIR=" + dir, "DSH_CUA_CONSENT=elicit", "DSH_PERMISSION_MODE=workspace-write"}
 	if err := cmd.Run(); err != nil {
 		return status, err
 	}

@@ -90,3 +90,22 @@ func verifyBundle(ctx context.Context, bundle, version string) error {
 	}
 	return nil
 }
+
+// desktopInvocation mirrors the pinned macOS launcher's final exec. Executing
+// the shell script inside the bundle can cause an App Management prompt even
+// for a status query. Keep the original CLI path for discovery and signature
+// checks. Never resolve a runtime from PATH or change a sandbox wrapper.
+func desktopInvocation(command []string) ([]string, bool) {
+	if len(command) != 1 {
+		return command, false
+	}
+	bundle, ok := strings.CutSuffix(command[0], desktopCLI)
+	if !ok || !filepath.IsAbs(bundle) {
+		return command, false
+	}
+	return []string{
+		bundle + "/Contents/MacOS/DeepSeek Harness",
+		"--expose-internals",
+		bundle + "/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js",
+	}, true
+}

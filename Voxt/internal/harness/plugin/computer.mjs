@@ -68,11 +68,11 @@ export function program({ app, action, element, value }, lastRead) {
     return begin + 'inspect(await (' + act.toString() + ')(target,' + controlPath.toString() + ',' + args.join(',') + '))';
 }
 
-export async function connect(ctx, cli) {
+export async function connect(ctx, command) {
     const load = (name) =>
         import(
             pathToFileURL(
-                resolve(dirname(cli), '../../../app.asar/dsh/node_modules/@deepseek-ai/dsh-' + name + '/lib/index.js'),
+                resolve(dirname(command[2]), '../../dsh-' + name + '/lib/index.js'),
             ).href
         );
     const { defineTool } = await load('tools');
@@ -138,7 +138,7 @@ export async function connect(ctx, cli) {
                     lastRead = undefined;
                     const code = program(args, previous);
                     if (!(await approve('voxt-action'))) throw Error('Computer action declined. Stop here.');
-                    client ??= start(cli);
+                    client ??= start(command);
                     try {
                         const result = await client.run(code, args.description, approve, exec.signal);
                         if (args.action === 'read') lastRead = { app: args.app, tree: result };
@@ -159,11 +159,11 @@ export async function connect(ctx, cli) {
     };
 }
 
-export function start(cli, timeout = 90000) {
+export function start([host, ...args], timeout = 90000) {
     const { HOME, PATH, TMPDIR, LANG, DSH_HOME } = process.env;
-    const child = spawn(cli, ['--profile', 'cua-mcp'], {
+    const child = spawn(host, [...args, '--profile', 'cua-mcp'], {
         stdio: ['pipe', 'pipe', 'ignore'],
-        env: { HOME, PATH, TMPDIR, LANG, DSH_HOME, DSH_CUA_CONSENT: 'elicit', DSH_PERMISSION_MODE: 'workspace-write' },
+        env: { HOME, PATH, TMPDIR, LANG, DSH_HOME, ELECTRON_RUN_AS_NODE: '1', DSH_CUA_CONSENT: 'elicit', DSH_PERMISSION_MODE: 'workspace-write' },
     });
     let pending,
         next = 0,

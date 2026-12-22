@@ -34,7 +34,7 @@ test('only fixed control actions; field contents stay literal', async () => {
 
 test('missing component, timeout and cancellation reject only the current call', async (t) => {
     const path = await stub(t, 'process.stdin.resume();');
-    const run = (cli, timeout, signal) => start(cli, timeout).run('test', 'Test', () => false, signal);
+    const run = (cli, timeout, signal) => start([cli], timeout).run('test', 'Test', () => false, signal);
     await assert.rejects(run(path + '.missing', 2000, new AbortController().signal), /unavailable/);
     await assert.rejects(run(path, 50, new AbortController().signal), /unavailable/);
     const controller = new AbortController();
@@ -48,7 +48,7 @@ test('forward only explicit app consent, never a persistent grant', async (t) =>
         t,
         `
     import {createInterface} from 'node:readline';
-    if (process.env.DSH_CUA_CONSENT !== 'elicit' || process.env.VOXT_TASK_KEY) process.exit(1);
+    if (process.env.ELECTRON_RUN_AS_NODE !== '1' || process.env.DSH_CUA_CONSENT !== 'elicit' || process.env.VOXT_TASK_KEY) process.exit(1);
     const send = data => console.log(JSON.stringify(data));
     let id;
     createInterface({input:process.stdin}).on('line', line => {
@@ -64,7 +64,7 @@ test('forward only explicit app consent, never a persistent grant', async (t) =>
       if (msg.id === 42 && msg.result) send({id,result:{content:[{type:'text',text:msg.result.content?.decision ?? msg.result.action}]}});
     });`,
     );
-    const client = start(path);
+    const client = start([path]);
     t.after(() => client.close());
     for (const allow of [false, true]) {
         const result = await client.run(
