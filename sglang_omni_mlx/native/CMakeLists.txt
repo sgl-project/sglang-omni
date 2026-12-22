@@ -75,6 +75,7 @@ add_library(common STATIC
   src/common/layers.cpp
   src/common/nemo_features.cpp
   src/common/npz.cpp
+  src/common/previewed_realtime.cpp
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
   src/common/reference_audio.cpp
