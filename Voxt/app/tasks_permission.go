@@ -93,12 +93,12 @@ func (v *taskAskViewState) describeTool(translator *i18n.Translator, step harnes
 		if bcc != "" {
 			v.Sentence = translator.T("%s · Bcc: %s", v.Sentence, bcc)
 		}
-		v.Where = translator.T("Check the recipients and message before sending.")
+		v.Where = ""
 		if args.Subject != "" {
 			v.Impact = translator.T("Subject: %s", plainText(strings.ReplaceAll(args.Subject, "\n", `\n`)))
 		}
 		if to == "" || !toOK || !ccOK || !bccOK {
-			v.Where = translator.T("Sending is immediate. Voxt could not verify the recipient list. Check the request details first.")
+			v.Where = translator.T("Voxt could not verify the recipient list. Check the request details first.")
 		}
 		v.Mail = &taskMailDraft{To: to, CC: cc, BCC: bcc, Subject: plainText(args.Subject), Body: plainText(args.Body)}
 		if strings.TrimSpace(args.Body) != "" {
@@ -365,7 +365,7 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 	} else if m := ask.Mail; m != nil {
 		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")
-		v.Warning = translator.T("Check the recipients and message before sending.")
+		v.Warning = ""
 		v.Impact = ""
 	}
 }

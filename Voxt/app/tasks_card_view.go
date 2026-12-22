@@ -385,23 +385,21 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 		} else {
 			ui.Text(c, ask.Sentence).FontWeight(600).Selectable()
 		}
-		ui.Row(c.Key("where")).Gap(6).AlignItems(ui.Center).Children(func() {
-			icon := icons.InfoCircle
-			if ask.File {
-				icon = icons.FolderOpen
-			}
-			ui.Icon(c, icon.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
-			ui.Text(c, ask.Where).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).Selectable()
-		})
+		if ask.Where != "" {
+			ui.Row(c.Key("where")).Gap(6).AlignItems(ui.Center).Children(func() {
+				icon := icons.InfoCircle
+				if ask.File {
+					icon = icons.FolderOpen
+				}
+				ui.Icon(c, icon.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
+				ui.Text(c, ask.Where).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).Selectable()
+			})
+		}
 		if ask.Impact != "" && ask.Mail == nil {
 			ui.Text(c.Key("impact"), ask.Impact).FontSize(12.5).TextColor(k.Text).Selectable()
 		}
 		if ask.Warning != "" {
-			ink := k.Danger
-			if ask.Mail != nil {
-				ink = k.Text2
-			}
-			ui.Text(c, ask.Warning).FontSize(12.5).TextColor(ink)
+			ui.Text(c, ask.Warning).FontSize(12.5).TextColor(k.Danger)
 		}
 		if ask.Mail == nil {
 			for i, field := range ask.Preview {

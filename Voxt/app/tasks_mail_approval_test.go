@@ -41,6 +41,9 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 				t.Fatal(r.tt.Texts())
 			}
 		}
+		if !r.has("Allowing sends immediately.") || r.has("Check the recipients and message before sending.") || r.has("Allowing sends the message immediately.") {
+			t.Fatalf("unexpected send reminders: %q", r.tt.Texts())
+		}
 		click(t, r.tt, "Don't allow")
 	}
 	if !slices.Equal(run.did, []string{"allow login", "allow resume", "refuse web", "refuse direct"}) {
