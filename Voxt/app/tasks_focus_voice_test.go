@@ -120,3 +120,20 @@ func TestTaskFocusedSpeechBeforeSend(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskVoiceResumeRequiresStableState(t *testing.T) {
+	const words = "继续当前任务"
+	a, _, runs := voiceTaskCardWithText(t, words, words)
+	item := a.tasks.items[0]
+	a.panelShowTask(item.id)
+	self := proto.App{BundleID: selfBundleID}
+	tap(a, hotkey.Task, self)
+	a.pump("recording while working", func() bool { return a.sess.State == session.Recording })
+	a.speak()
+	change(a.app, item, func(s *harness.Snapshot) { s.State = harness.Stopped })
+	tap(a, hotkey.Task, self)
+	a.pump("recognized after stopping", func() bool { return a.sess.State.Ended() && !a.tasks.sending })
+	if len((*runs)[0].said) != 1 || a.tasksUI.draft != words || a.tasks.to != item.id {
+		t.Fatalf("restarted a task that stopped during recording: sent=%v draft=%q", (*runs)[0].said, a.tasksUI.draft)
+	}
+}

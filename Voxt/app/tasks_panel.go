@@ -49,6 +49,7 @@ type taskPanel struct {
 	question   int             // the question the number keys answer
 	voiceTabs  []string
 	voiceTurn  time.Time
+	voiceState harness.State
 	micSession string // Speech from the card keeps the original insertion target.
 	win        taskPanelWindow
 }
@@ -436,6 +437,7 @@ func (a *app) recordTaskCard(hold string) {
 		a.panel.voiceTabs = nil
 		if item := a.voiceCommandTarget(); item != nil {
 			a.panel.voiceTurn = item.snap.Started
+			a.panel.voiceState = item.snap.State
 			a.captureTaskVoiceTabs()
 		}
 	}
@@ -456,6 +458,11 @@ func (a *app) taskVoiceCommand(s session.Snapshot) bool {
 	}
 	item := a.voiceCommandTarget()
 	if item == nil || !item.snap.Started.Equal(p.voiceTurn) {
+		return false
+	}
+	// A turn can fail or stop during transcription without changing Started.
+	// A command recorded before that outcome cannot authorize a retry.
+	if item.snap.State != p.voiceState && taskVoiceAction(s.Raw) != "" {
 		return false
 	}
 	return a.taskVoiceSwitch(item.id, s.Raw) || a.controlTaskByVoice(s.Raw, item.id)
