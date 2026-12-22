@@ -3445,6 +3445,11 @@ class OmniScheduler(Generic[RequestDataT]):
             return None
         else:
             pass
+        waiting = self.waiting_queue
+        if not waiting or len(waiting) >= self.prefill_coalesce_requests:
+            return None
+        else:
+            pass
         # note (ratish): admission drops finished rows before this check, so the step that emptied the batch still counts as decode: its requests return within a round trip and join the prefill.
         decode_just_ran = self.last_batch is not None and self.batch_is_decode(
             self.last_batch
@@ -3466,20 +3471,14 @@ class OmniScheduler(Generic[RequestDataT]):
             if not build_work_pending and not (
                 self.prefill_coalesce_after_builds_during_decode
                 and not decode_is_idle
-                and self.waiting_requests_allow_after_build_drain_hold(
-                    self.waiting_queue
-                )
+                and self.waiting_requests_allow_after_build_drain_hold(waiting)
             ):
                 return None
             else:
                 pass
         else:
             pass
-        waiting = self.waiting_queue
-        if not waiting or len(waiting) >= self.prefill_coalesce_requests:
-            return None
-        else:
-            return waiting
+        return waiting
 
     def prefill_coalesce_holds(self, waiting: list[Req], now_s: float) -> bool:
         enqueue_times_s = [
