@@ -231,12 +231,9 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                 kwargs["chunk_npu_graph_max_streams"] = (
                     self.speech.chunk_npu_graph_max_streams
                 )
-                if self.speech.chunk_npu_graph_vector_cores is not None:
-                    kwargs["chunk_npu_graph_vector_cores"] = (
-                        self.speech.chunk_npu_graph_vector_cores
-                    )
-                else:
-                    pass
+                kwargs["chunk_npu_graph_vector_cores"] = (
+                    self.speech.chunk_npu_graph_vector_cores
+                )
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:

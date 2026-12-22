@@ -56,6 +56,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexWindow,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms.device_graph import validate_npu_stream_limit_support
 from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.preprocessing.audio import AudioMediaIO
 from sglang_omni.preprocessing.cache_key import hash_bytes
@@ -672,6 +673,10 @@ def create_speech_scheduler(
         else:
             pass
         validate_npu_graph_environment("MiniCPM-o Speech Flow")
+        if chunk_npu_graph_vector_cores is not None:
+            validate_npu_stream_limit_support()
+        else:
+            pass
         # note (GitWJW): NPU graph capture rejects weights loaded in internal format.
         torch.npu.config.allow_internal_format = False
     else:

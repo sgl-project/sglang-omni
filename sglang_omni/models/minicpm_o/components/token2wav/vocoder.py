@@ -5,11 +5,8 @@
 
 from __future__ import annotations
 
-import logging
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -42,15 +39,16 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
-from sglang_omni.platforms.device_graph import freeze_gc_for_capture
+from sglang_omni.platforms.device_graph import (
+    freeze_gc_for_capture,
+    npu_graph_capture_stream,
+)
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeHook,
     ReferenceEncodeKey,
 )
 from sglang_omni.utils.audio import load_with_torchaudio
-
-logger = logging.getLogger(__name__)
 
 # note (Junnan Li): stepaudio2 Token2wav keeps the prompt plus this many frames so positions stay in range.
 FLOW_CACHE_TAIL_FRAMES = 100
@@ -244,40 +242,6 @@ class SpeakerReferenceEncoder(
         return features
 
 
-@contextmanager
-def flow_capture_stream(
-    device: torch.device, vector_cores: int | None
-) -> Iterator[torch.Stream | None]:
-    """Apply an optional tiling limit only while recording the Flow graphs."""
-    if device.type != "npu" or vector_cores is None:
-        yield None
-        return
-    else:
-        pass
-    stream = torch.npu.Stream(device=device)
-    available_vector_cores = torch.npu.get_stream_limit(stream)["vector_core_num"]
-    if not 1 <= vector_cores <= available_vector_cores:
-        raise ValueError(
-            f"Speech Flow vector core limit must be in [1, {available_vector_cores}]"
-        )
-    else:
-        pass
-    # note (GitWJW): A device-wide limit also changes HiFT STFT tiling and can break its warm-up.
-    try:
-        torch.npu.set_stream_limit(stream, vector_num=vector_cores)
-        actual = torch.npu.get_stream_limit(stream)
-        if actual["vector_core_num"] != vector_cores:
-            raise RuntimeError(
-                f"Speech Flow vector core limit did not take effect: {actual}"
-            )
-        else:
-            pass
-        logger.info(f"Ascend Flow capture stream limits: {actual}")
-        yield stream
-    finally:
-        torch.npu.reset_stream_limit(stream)
-
-
 class Token2Wav(torch.nn.Module):
     def __init__(
         self,
@@ -450,13 +414,14 @@ class Token2Wav(torch.nn.Module):
         """
         flow_cache, _ = caches
         if self.device.type in {"cuda", "npu"}:
+            # note (GitWJW): A device-wide limit also changes HiFT STFT tiling and can break its warm-up.
             with (
                 torch.amp.autocast(
                     self.device.type,
                     dtype=self.dtype,
                     enabled=self.dtype != torch.float32,
                 ),
-                flow_capture_stream(
+                npu_graph_capture_stream(
                     self.device, chunk_npu_graph_vector_cores
                 ) as stream,
             ):
