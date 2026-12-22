@@ -62,7 +62,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 20, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -70,7 +70,7 @@
     <script src="../../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5084 at commit 22daa43d5ade. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5084 at commit 98388e85d433. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -359,6 +359,10 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../companies/zyphra.html">Zyphra</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../zonos2.html">Zonos2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../zonos3.html">Zonos3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../amphionlive.html">AmphionLive-1.0</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -656,6 +660,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#deployment-performance">Deployment Performance</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tensor-parallelism">Tensor Parallelism</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#single-32-gb-gpu-rtx-5090">Single 32 GB GPU: RTX 5090</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#high-concurrency">High Concurrency</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#non-streaming-requests">Non-Streaming Requests</a></li>
 </ul>
@@ -705,6 +710,35 @@
 </pre></div>
 </div>
 <p>Each GPU then holds 18.5 GB of engine weights, and 9.7 GB with <code class="docutils literal notranslate"><span class="pre">--tts_engine.tp_size</span> <span class="pre">4</span> <span class="pre">--tts_engine.gpu</span> <span class="pre">&quot;[0,</span> <span class="pre">1,</span> <span class="pre">2,</span> <span class="pre">3]&quot;</span></code>. The vocoder’s default share of 0.10 is sized for an H200: on a 32 GB GPU it cannot hold one non-streaming decode of <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> frames, so the command raises it to 0.2. The fused codebook tower layers stay off under tensor parallelism. <a class="reference internal" href="benchmarks.html#tensor-parallel-layouts"><span class="std std-ref">Benchmarks</span></a> compares these layouts with one H200.</p>
+</section>
+<section id="single-32-gb-gpu-rtx-5090">
+<h3>Single 32 GB GPU: RTX 5090<a class="headerlink" href="#single-32-gb-gpu-rtx-5090" title="Link to this heading">#</a></h3>
+<p>A single RTX 5090 (SM120, 32 GB) fits the int4 checkpoint with the default
+overlap streaming decode. The shipped config sizes the three stages to leave
+the preprocessing reserve and the vocoder their memory, while keeping the
+engine’s default 8-request cap:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>fishaudio/drama-3-int4<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/drama3_tts_rtx5090.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The config gives the engine 0.70 of the GPU and the vocoder 0.16, caps requests
+at 8, and reserves 3 GiB for preprocessing. Because 3 GiB covers references up
+to roughly 30 seconds, it also sets
+<code class="docutils literal notranslate"><span class="pre">preprocessing.factory.max_reference_audio_seconds:</span> <span class="pre">30</span></code> so a longer reference
+is rejected with HTTP 400 before it can run out of memory in the encoder.
+It keeps only the streaming window CUDA graphs.</p>
+<p>The engine’s weights take about 20.6 GiB and leave a 25,872-token KV cache and
+8 mamba slots. With stateful decode off, the vocoder shares the engine’s
+process; the whole pipeline peaks at about 29.4 GiB of the card’s 31.84 GiB,
+and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 1536 fits. 2048 does not: the vocoder share leaves room for
+about 1,581 padded frames per decode.</p>
+<p><code class="docutils literal notranslate"><span class="pre">stateful_decode</span></code> is intentionally not enabled here. On the full 1,088-prompt
+Seed-TTS set it is parity or slightly slower at c1/c8, costs about 1.7 GiB more,
+and needs a separate vocoder process. Its only clear win is the c16 first-audio
+p99 (0.29 s versus 4.83 s), which is not the shipped c8 profile; a separate c16
+profile would use 16 requests, vocoder 0.15, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 1000.</p>
 </section>
 <section id="high-concurrency">
 <h3>High Concurrency<a class="headerlink" href="#high-concurrency" title="Link to this heading">#</a></h3>
@@ -826,7 +860,8 @@ Drama 3 tower fused layers: off, untested GPU sm_86
 </section>
 <section id="incremental-streaming-codec">
 <h2>Incremental streaming codec<a class="headerlink" href="#incremental-streaming-codec" title="Link to this heading">#</a></h2>
-<p>The incremental codec is opt-in: set <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.stateful_decode</span> <span class="pre">true</span></code> to reuse per-request convolution and attention history. While it is on, it replaces the vocoder’s default batched incremental stream decoding (<code class="docutils literal notranslate"><span class="pre">--vocoder.factory.stream_decode</span> <span class="pre">incremental</span></code>). GEMM upsampling, folded codebooks, Snake/history fusion and compiled attention follow this setting unless individually overridden. Slot capacity follows <code class="docutils literal notranslate"><span class="pre">tts_engine.engine.max_running_requests</span></code> when set, otherwise <code class="docutils literal notranslate"><span class="pre">tts_engine.factory.max_running_requests</span></code>; it does not add an HTTP admission limit. Streams that cannot acquire a slot use window decoding for their entire lifetime. Fixed routing, single replicas, a dedicated TP1 vocoder process and zero crossfade are required. Enabling the feature adds state memory and compilation/capture startup cost. It targets sustained concurrent workloads, especially shared-GPU deployments; benefits with a dedicated vocoder GPU are workload-dependent.</p>
+<p>The incremental codec is opt-in: set <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.stateful_decode</span> <span class="pre">true</span></code> to reuse per-request convolution and attention history. While it is on, it replaces the vocoder’s default batched incremental stream decoding (<code class="docutils literal notranslate"><span class="pre">--vocoder.factory.stream_decode</span> <span class="pre">incremental</span></code>). GEMM upsampling, folded codebooks, Snake/history fusion and compiled attention follow this setting unless individually overridden. Slot capacity follows <code class="docutils literal notranslate"><span class="pre">tts_engine.engine.max_running_requests</span></code> when set, otherwise <code class="docutils literal notranslate"><span class="pre">tts_engine.factory.max_running_requests</span></code>; it does not add an HTTP admission limit. Streams that cannot acquire a slot use window decoding for their entire lifetime. Fixed routing, single replicas, a dedicated TP1 vocoder process and zero crossfade are required. Enabling the feature adds state memory and compilation/capture startup cost. It targets sustained concurrent workloads, especially shared-GPU deployments; benefits with a dedicated vocoder GPU are workload-dependent.
+On SM120 the default <code class="docutils literal notranslate"><span class="pre">stream_decode</span> <span class="pre">incremental</span></code> path needs FA3, which is gated to compute capability 8.x and 9.x, so an RTX 5090 uses overlap decoding; the shipped RTX 5090 profile uses that path. See <a class="reference internal" href="#single-32-gb-gpu-rtx-5090"><span class="std std-ref">Single 32 GB GPU: RTX 5090</span></a> for the validated int4 config.</p>
 </section>
 </section>
 
@@ -861,6 +896,7 @@ Drama 3 tower fused layers: off, untested GPU sm_86
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#deployment-performance">Deployment Performance</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tensor-parallelism">Tensor Parallelism</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#single-32-gb-gpu-rtx-5090">Single 32 GB GPU: RTX 5090</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#high-concurrency">High Concurrency</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#non-streaming-requests">Non-Streaming Requests</a></li>
 </ul>
@@ -903,7 +939,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 20, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>
