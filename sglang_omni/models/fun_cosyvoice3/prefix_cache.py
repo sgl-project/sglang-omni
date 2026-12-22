@@ -11,6 +11,7 @@ over the frames past them, attending to the cached prefix.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Protocol
@@ -188,7 +189,8 @@ class PrefixStepLayout:
 
 class PrefixRowAttention:
     """Queries are each row's new frames in chunk segments; keys are the row's
-    cached prefix plus its new frames, all addressed through pool pages. The
+    cached prefix plus its new frames, all addressed through pool pages. A segment
+    reads up to its own end, in a final row up to the row's end. The
     convs read one packed sequence: unused slots' contexts, then per CFG half
     each row's context and new frames, then the half's padding frames."""
 
@@ -201,6 +203,7 @@ class PrefixRowAttention:
         padding_block: int,
         chunk_size: int,
         device: torch.device,
+        is_final: Sequence[bool] = (),
     ) -> None:
         assert chunk_size <= BLOCK_FRAMES, "a padding segment reads one block"
         row_count = len(rows) // 2
@@ -208,6 +211,8 @@ class PrefixRowAttention:
         padding_frames = layout.half_frames - sum(new_frames[:row_count])
         assert padding_frames >= 0 and row_count <= row_slots
         prefix_frames = [row.committed_frames for row in rows]
+        # note (XXXXRT): the graph capture and causal steps leave is_final empty.
+        final_rows = {index for index, final in enumerate(is_final) if final}
         padding_row = 2 * row_count
         query_lengths: list[int] = []
         query_prefixes: list[int] = []
@@ -252,6 +257,8 @@ class PrefixRowAttention:
                 segment_rows.append(block_row)
                 if block_row == padding_row:
                     segment_ends.append(segment_end - segment_start)
+                elif block_row in final_rows:
+                    segment_ends.append(start_frame + length)
                 else:
                     segment_ends.append(segment_end)
                 offsets.append(offsets[-1] + segment_end - segment_start)
@@ -595,6 +602,7 @@ def solve_flow_euler_prefix(
     caches: list[tuple[PrefixCacheRow, PrefixCacheRow]],
     *,
     cfg_rate: float,
+    is_final: Sequence[bool] = (),
 ) -> torch.Tensor:
     """Euler steps over the new frames of each row with classifier free
     guidance; the conditional rows and their unconditional twins each keep
@@ -624,6 +632,7 @@ def solve_flow_euler_prefix(
         padding_block=pool.padding_block,
         chunk_size=chunk_size,
         device=device,
+        is_final=[*is_final, *is_final],
     )
     angles, scale = estimator.dit.rotary_embed.forward_from_seq_len(max(end_frames))
     assert not isinstance(scale, torch.Tensor), "the DiT's RoPE has no xpos scale"

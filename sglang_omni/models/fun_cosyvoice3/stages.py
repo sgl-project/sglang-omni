@@ -1010,15 +1010,26 @@ class FunCosyVoice3Flow:
         self,
         inputs: Sequence[FlowBatchInput],
         caches: Sequence[tuple[PrefixCacheRow, PrefixCacheRow]],
+        is_final: Sequence[bool],
     ) -> list[torch.Tensor]:
-        """Causal hops over the frames each row adds past its cached prefix;
-        the returned mels are zero over the prefix."""
+        """Each row past its cached prefix: a causal hop, or a last chunk whose new
+        frames attend both ways; the returned mels are zero over the prefix."""
         assert self.packed_estimator is not None and self.prefix_pool is not None
         packed = pack_flow_inputs(self.flow, inputs)
-        conditioning = prepare_flow_conditioning(self, packed, finalize=False)
+        conditioning = prepare_flow_conditioning(self, packed, finalize=any(is_final))
         token_condition = conditioning.token_condition
         device = token_condition.device
-        total_frames = list(conditioning.mel_lengths)
+        # note (XXXXRT): past its lookahead a hop reads the same tokens with or without the finals' zero padding.
+        lookaheads = [
+            0 if final else int(self.flow.pre_lookahead_len) for final in is_final
+        ]
+        token_lengths = tuple(
+            max(length - lookahead, 0)
+            for length, lookahead in zip(
+                packed.combined_token_lengths, lookaheads, strict=True
+            )
+        )
+        total_frames = [length * self.flow.token_mel_ratio for length in token_lengths]
         prefix_frames = [pair[0].committed_frames for pair in caches]
         new_frames = [
             total - start
@@ -1056,6 +1067,7 @@ class FunCosyVoice3Flow:
                 mel_conditioning=mel_conditioning,
                 new_frames=new_frames,
                 caches=list(caches),
+                is_final=is_final,
             )
         if generated is None:
             generated = solve_flow_euler_prefix(
@@ -1069,6 +1081,7 @@ class FunCosyVoice3Flow:
                 new_frames,
                 list(caches),
                 cfg_rate=self.flow.decoder.inference_cfg_rate,
+                is_final=is_final,
             )
         else:
             pass
@@ -1077,16 +1090,16 @@ class FunCosyVoice3Flow:
         )
         padded.view(-1, generated.shape[2])[new_frame_index] = generated[0]
         generated = padded.transpose(1, 2)
-        lookahead = self.flow.pre_lookahead_len
         return split_generated_mels(
             self.flow,
             packed,
             generated,
-            token_lengths=tuple(
-                max(length - lookahead, 0) for length in packed.combined_token_lengths
-            ),
+            token_lengths=token_lengths,
             target_token_lengths=tuple(
-                max(length - lookahead, 0) for length in packed.target_token_lengths
+                max(length - lookahead, 0)
+                for length, lookahead in zip(
+                    packed.target_token_lengths, lookaheads, strict=True
+                )
             ),
         )
 
@@ -2111,14 +2124,16 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         self,
         items: Sequence[FlowBatchInput],
         caches: Sequence[tuple[PrefixCacheRow, PrefixCacheRow]],
+        is_final: Sequence[bool],
     ) -> list[torch.Tensor]:
-        """hop_batch over the frames past each row's cached prefix."""
+        """hop_batch, for final rows leftover_batch, over the frames past each row's
+        cached prefix."""
         with torch.autocast(
             device_type=current_platform.device_type,
             dtype=self.autocast_dtype,
             enabled=self.autocast_dtype is not None,
         ):
-            return self.flow.inference_causal_prefix(items, caches)
+            return self.flow.inference_causal_prefix(items, caches, is_final)
 
     def prefix_cache_rows(
         self, total_frames: int
@@ -2153,8 +2168,9 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
 
     def leftover_batch(self, items: Sequence[FlowBatchInput]) -> list[torch.Tensor]:
         """Non-streaming Flow over each row's whole token history for the
-        stream's last chunk, the rows packed along the sequence; the scheduler
-        keeps the frames past token_offset and runs HiFT over the step.
+        stream's last chunk when it has no room in the prefix pool, the rows packed
+        along the sequence; the scheduler keeps the frames past token_offset and runs
+        HiFT over the step.
 
         # note (guozhihao-224): the last chunk keeps DiT bidirectional;
         # streaming=True did not move SeedTTS EN stream TTFC/QPS and dropped
