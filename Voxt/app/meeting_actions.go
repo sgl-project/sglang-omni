@@ -26,6 +26,7 @@ type meetingsActions interface {
 	askMeetingFollowUp(id, question string)
 	openMeetingLanguageModels()
 	openMeetingSpeechModels()
+	openMeetingDictionary()
 	copyMeetingTranscript(id string)
 	copyMeetingSummary(id string)
 	saveMeetingExport(id string, format meetingExportFormat)
@@ -42,6 +43,7 @@ type meetingOverlayActions interface {
 	meetingSetModeID(id string)
 	meetingSetTargetID(languageCode string)
 	copyLiveMeetingTranscript()
+	openMeetingDictionary()
 	toggleMeetingMenu(menu meetingMenu)
 	// hoverMeetingCaptions: the pointer entered or left the caption band
 	// (meetingOverlayLocalUI.captionHover).
@@ -76,7 +78,8 @@ func (o meetingOverlayAfterFrame) meetingSetTargetID(code string) {
 func (o meetingOverlayAfterFrame) copyLiveMeetingTranscript() {
 	o.a.post(o.a.copyLiveMeetingTranscript)
 }
-func (o meetingOverlayAfterFrame) hoverMeetingCaptions() { o.a.post(o.a.hoverMeetingCaptions) }
+func (o meetingOverlayAfterFrame) openMeetingDictionary() { o.a.post(o.a.openMeetingDictionary) }
+func (o meetingOverlayAfterFrame) hoverMeetingCaptions()  { o.a.post(o.a.hoverMeetingCaptions) }
 func (o meetingOverlayAfterFrame) toggleMeetingMenu(menu meetingMenu) {
 	o.a.post(func() { o.a.toggleMeetingMenu(menu) })
 }

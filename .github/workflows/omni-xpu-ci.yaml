@@ -94,6 +94,7 @@ jobs:
               - 'sglang_omni/**'
               - 'tests/unit_test/xpu/**'
               - 'tests/unit_test/miburi/**'
+              - 'tests/unit_test/personaplex/test_depformer.py'
               - 'tests/unit_test/fixtures/miburi.py'
               - 'tests/unit_test/models/test_ellsa2_xpu.py'
               - 'tests/unit_test/benchmarks/test_ellsa2_parity.py'
@@ -106,12 +107,14 @@ jobs:
               - 'tests/unit_test/firered_tts3/**'
               - 'tests/unit_test/fishaudio_drama3/**'
               - 'tests/unit_test/qwen3_asr/**'
+              - 'tests/unit_test/arkasr/**'
               - 'tests/unit_test/whisper_asr/**'
               - 'tests/unit_test/cohere_asr_v2/**'
               - 'tests/unit_test/flashhead/test_flashhead_model.py'
               - 'tests/unit_test/liveact/test_liveact_fp8_kernels.py'
               - 'tests/unit_test/liveact/test_liveact_node.py'
               - 'tests/unit_test/magenta_rt3/**'
+              - 'tests/unit_test/irodori_tts/**'
               - 'pyproject_xpu.toml'
               - 'scripts/xpu/**'
               - 'docker/xpu.Dockerfile'
@@ -344,13 +347,16 @@ jobs:
             pip install --no-cache-dir pytest pytest-asyncio
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/xpu/test_device_layer.py \
+              tests/unit_test/xpu/test_index_translate_frontend.py \
               tests/unit_test/xpu/test_fishaudio_s2_pro.py \
               tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_registers_the_default_entry_points \
               tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_requires_the_default_silero_vad \
               tests/unit_test/xpu/test_index_echo_s2tt.py \
               tests/unit_test/xpu/test_moss_tts_local.py \
               tests/unit_test/xpu/test_moss_tts.py \
+              tests/unit_test/xpu/test_sophon_realtime.py \
               tests/unit_test/miburi/test_miburi_gesture_xpu.py \
+              tests/unit_test/personaplex/test_depformer.py \
               tests/unit_test/models/test_ellsa2_xpu.py \
               tests/unit_test/benchmarks/test_ellsa2_parity.py \
               tests/unit_test/firered_tts3/test_flow_graph.py \
@@ -368,6 +374,7 @@ jobs:
               tests/unit_test/flashhead/test_flashhead_model.py \
               tests/unit_test/liveact/test_liveact_fp8_kernels.py \
               tests/unit_test/liveact/test_liveact_node.py::test_a_chunks_frames_reach_the_jpeg_encoder_on_a_device_it_can_encode_on \
+              tests/unit_test/irodori_tts/test_xpu.py \
               tests/unit_test/magenta_rt3/test_engine_rows.py -v -x
 
       - name: Run model tests

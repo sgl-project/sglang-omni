@@ -44,12 +44,14 @@ type meetingsView struct {
 	hasMore    bool
 	detail     *meetingDetail
 	detailView *meetingDetailViewState
+	followUps  map[string]*strings.Builder
 	typing     summaryTyping
 	// The detail's other inputs that change outside its own events, to rebuild it when they do.
 	detailMTD    bool
 	detailActive bool
 	// detailFinishing: meetingFinishingSince of the open meeting
 	detailFinishing time.Time
+	detailPercent   int // meetingFinishingPercent of the open meeting
 	locale          string
 	translator      *i18n.Translator
 	listItems       []meetingItemViewState
@@ -143,7 +145,8 @@ func (a *app) prepareMeetingsPage() {
 		canUseLLM := len(a.installed(local.LLM)) > 0
 		if a.mv.detailView == nil || a.mv.detailView.CanUseLLM != canUseLLM || a.mv.locale != i18n.Locale() ||
 			a.mv.detailMTD != a.meetingMTDInstalled() || a.mv.detailActive != a.meetingActive() ||
-			!a.mv.detailFinishing.Equal(a.meetingFinishingSince(a.mv.detail.id)) {
+			!a.mv.detailFinishing.Equal(a.meetingFinishingSince(a.mv.detail.id)) ||
+			a.mv.detailPercent != a.meetingFinishingPercent(a.mv.detail.id) {
 			a.rebuildMeetingDetail()
 		}
 		if a.mvUI.detail == nil {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -13,7 +14,14 @@ import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
-from gateway.macos_input import InputMonitor, click, keypress, scroll
+from gateway.macos_input import (
+    InputMonitor,
+    click,
+    drag,
+    keypress,
+    scroll,
+    type_characters,
+)
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {
@@ -26,6 +34,24 @@ APP_IDS = {
     "chrome": "com.google.Chrome",
 }
 IMAGE_WIDTH = 1280
+# The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
+SETTLE_S = 0.4
+KEY_SETTLE_S = 0.12
+# Keys that can open or close something; any other single key (a game's number or arrow) settles fast.
+SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
+# Note (Jiaxin Deng): Chromium shows text set through accessibility in its address bar but does not take it as
+# input, so Return opens nothing; a paste goes through its own editing path.
+# How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
+PASTE_GRACE_S = 0.5
+# Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
+ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
+PASTE_ONLY_PREFIXES = (
+    "com.google.Chrome",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "company.thebrowser.Browser",
+    "org.chromium.Chromium",
+)
 
 
 @dataclass(frozen=True)
@@ -67,6 +93,26 @@ def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) 
         )
 
     return max(displays, key=area)
+
+
+def front_window(
+    windows: list[dict], pid: int, focused: ax.Rectangle | None
+) -> tuple[int, ax.Rectangle]:
+    """The app's window at its focused window's bounds, else its frontmost normal window."""
+    # Note (Suning Zhao): Chrome's address bar suggestions are a window of their own above the page, so the
+    # frontmost window changed with every typed URL and the next step was skipped as a window change.
+    candidates = []
+    for item in windows:
+        if item["kCGWindowOwnerPID"] == pid and item["kCGWindowLayer"] == 0:
+            rect = item["kCGWindowBounds"]
+            x, y = rect["X"], rect["Y"]
+            candidates.append(
+                (item["kCGWindowNumber"], (x, y, x + rect["Width"], y + rect["Height"]))
+            )
+    return next(
+        (candidate for candidate in candidates if candidate[1] == focused),
+        candidates[0] if candidates else (0, (0, 0, 0, 0)),
+    )
 
 
 def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -> bytes:
@@ -121,6 +167,12 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
         return bytes(output)
 
 
+def pastes_only(pid: int) -> bool:
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = (app.bundleIdentifier() if app else None) or ""
+    return bundle.startswith(PASTE_ONLY_PREFIXES)
+
+
 def front_app() -> AppKit.NSRunningApplication:
     # NSWorkspace caches the front app until the main CFRunLoop processes activation changes.
     Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0, False)
@@ -134,8 +186,11 @@ async def open_app(name: str) -> None:
     workspace = AppKit.NSWorkspace.sharedWorkspace()
     bundle = APP_IDS.get(name.casefold())
     url = workspace.URLForApplicationWithBundleIdentifier_(bundle) if bundle else None
-    if not url and name and "/" not in name:
-        path = workspace.fullPathForApplication_(name)
+    # Note (Jiaxin Deng): game bundles such as SlayTheSpire2.app drop the spaces of the name the user says.
+    for candidate in dict.fromkeys((name, name.replace(" ", ""))):
+        if url or not candidate or "/" in candidate:
+            break
+        path = workspace.fullPathForApplication_(candidate)
         if path:
             url = AppKit.NSURL.fileURLWithPath_(path)
     if not url or url.pathExtension() != "app":
@@ -177,17 +232,16 @@ class DesktopPage:
         generation = self.monitor.generation
         app = front_app()
         pid = app.processIdentifier()
-        window_id, bounds = 0, (0, 0, 0, 0)
-        for item in Q.CGWindowListCopyWindowInfo(
-            Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
-            Q.kCGNullWindowID,
-        ):
-            if item["kCGWindowOwnerPID"] == pid and item["kCGWindowLayer"] == 0:
-                window_id = item["kCGWindowNumber"]
-                rect = item["kCGWindowBounds"]
-                x, y = rect["X"], rect["Y"]
-                bounds = x, y, x + rect["Width"], y + rect["Height"]
-                break
+        focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+        window_id, bounds = front_window(
+            Q.CGWindowListCopyWindowInfo(
+                Q.kCGWindowListOptionOnScreenOnly
+                | Q.kCGWindowListExcludeDesktopElements,
+                Q.kCGNullWindowID,
+            ),
+            pid,
+            ax.bounds(focused) if focused else None,
+        )
         error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
         if error or not ids:
             raise PlaywrightError("No active display")
@@ -197,7 +251,16 @@ class DesktopPage:
             x, y = rect.origin
             displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
         selected = display_for_window(bounds, displays)
-        return Target(pid, window_id, bounds, selected, displays[selected], generation)
+        left, top, right, bottom = displays[selected]
+        x1, y1, x2, y2 = bounds
+        display_id = selected
+        if window_id and not (x1 < right and left < x2 and y1 < bottom and top < y2):
+            # Note (Shuo Huang): a new window on the second display slides in for ~400 ms, and a window keeps its bounds
+            # after its display is unplugged; display 0 marks it so nothing captures or clicks the first display instead.
+            display_id = 0
+        return Target(
+            pid, window_id, bounds, display_id, displays[selected], generation
+        )
 
     async def title(self) -> str:
         app = front_app()
@@ -225,11 +288,20 @@ class DesktopPage:
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
 
+    def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
+        return ax.in_place(control, *target.point(action["x"], action["y"]))
+
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         return ax.focus(target.pid)
 
     def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
-        if action["action"] in ("click", "double_click"):
+        if action["action"] in ("click", "double_click", "drag"):
+            # Note (Jiaxin Deng): a point off the grid fails in act, where the model sees the error and corrects it.
+            ends = (
+                action[name] for name in ("x", "y", "to_x", "to_y") if name in action
+            )
+            if not all(0 <= end <= 1000 for end in ends):
+                return None
             element = ax.hit(*target.point(action["x"], action["y"]))
         elif action["action"] == "enter" or action.get("key", "").lower() in (
             "enter",
@@ -250,6 +322,8 @@ class DesktopPage:
             or not Q.CGPreflightScreenCaptureAccess()
         ):
             raise PlaywrightError("Lost desktop control permission or input monitoring")
+        if not target.display_id:
+            raise PlaywrightError("The front window is on no display; action cancelled")
         if self.foreground() != target:
             raise PlaywrightError(
                 "Foreground window or display changed; action cancelled"
@@ -260,16 +334,58 @@ class DesktopPage:
         ax.check_input(element)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if ax.insert(element, text):
+        if not pastes_only(target.pid) and ax.insert(element, text):
             return
         before = ax.selection(element)
+        if before is None and ARITHMETIC.fullmatch(text):
+            # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
+            self.check(target)
+            type_characters(text)
+            return
         with ax.Paste(text):
             self.check(target)
             ax.check_input(element)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError("Text focus changed before paste")
             keypress("Command+v")
-            await ax.wait_for_paste(element, before)
+            try:
+                await ax.wait_for_paste(element, before)
+            except asyncio.CancelledError:
+                # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
+                # once would have it paste the user's own clipboard into the page.
+                await asyncio.sleep(PASTE_GRACE_S)
+                raise
+
+    async def press_listed(
+        self, target: Target, action: dict, control: ax.Control, double: bool
+    ) -> bool:
+        """Press a listed control, reading its place once more when it moved since the screenshot."""
+        try:
+            return ax.press_control(
+                control, *target.point(action["x"], action["y"]), double
+            )
+        except ax.ControlMoved:
+            found = await asyncio.to_thread(ax.controls, target.pid, target.display)
+            # Note (Jiaxin Deng): only the same element counts. Another one of that role and name can be the Delete of the
+            # next row, or a button of a page the model has not seen.
+            same = [
+                item
+                for item in found
+                if (item["element"], item["role"], item["name"])
+                == (control["element"], control["role"], control["name"])
+            ]
+            if not same:
+                raise
+        self.check(target)
+        left, top, right, bottom = same[0]["rect"]
+        width, height = target.size
+        action.update(
+            x=round((left + right) / 2 / width * 1000),
+            y=round((top + bottom) / 2 / height * 1000),
+        )
+        return ax.press_control(
+            same[0], *target.point(action["x"], action["y"]), double
+        )
 
     async def act(
         self, target: Target, action: dict, control: ax.Control | None = None
@@ -278,19 +394,40 @@ class DesktopPage:
         kind = action["action"]
         if kind == "open_app":
             await open_app(action["name"])
+            await asyncio.sleep(SETTLE_S)
         elif kind in ("type", "type_text"):
             await self.type_text(target, action["text"])
+            await asyncio.sleep(KEY_SETTLE_S)
         elif kind in ("key", "press_key", "enter"):
             ax.check_input(ax.focus(target.pid))
-            keypress("Enter" if kind == "enter" else action["key"])
+            key = "Enter" if kind == "enter" else action["key"]
+            keypress(key)
+            name = key.strip().lower()
+            fast = "+" not in name and name not in SLOW_KEYS
+            await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
         elif kind in ("click", "double_click"):
-            x, y = target.point(action["x"], action["y"])
             double = kind == "double_click"
-            if control is None or not ax.press_control(control, x, y, double):
-                if target.generation != self.monitor.generation:
-                    raise PlaywrightError("User took control before click")
-                click(x, y, double)
+            if control is None or not await self.press_listed(
+                target, action, control, double
+            ):
+
+                def still_ours() -> None:
+                    if target.generation != self.monitor.generation:
+                        raise PlaywrightError("User took control before click")
+                    self.check(target)
+
+                still_ours()
+                await click(*target.point(action["x"], action["y"]), double, still_ours)
+        elif kind == "drag":
+            start_x, start_y = target.point(action["x"], action["y"])
+            end_x, end_y = target.point(action["to_x"], action["to_y"])
+            if target.generation != self.monitor.generation:
+                raise PlaywrightError("User took control before drag")
+            else:
+                drag(start_x, start_y, end_x, end_y)
+            await asyncio.sleep(SETTLE_S)
         elif kind == "scroll":
             scroll(action["dy"])
+            await asyncio.sleep(SETTLE_S)
         else:
             raise PlaywrightError(f"Unsupported macOS action {kind!r}")
