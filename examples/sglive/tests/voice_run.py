@@ -2,10 +2,12 @@
 
 Usage: voice_run.py WS_URL WAV_DIR SCENARIO   with SCENARIO one of form_confirm, form_interrupt_stop, wiki, wiki_interrupt
 
+With FRONT_WS set as for the gateway, the first utterance waits for the full-duplex front to be ready.
 With CDP_PORT set to the gateway's, these scenarios end with RESULT PASS or FAIL, judged from the gateway's own page.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -91,7 +93,15 @@ async def main(url: str, wavs: str, scenario: str) -> None:
 
     async with websockets.connect(url, max_size=None) as ws:
         sender = asyncio.create_task(mic(ws))
-        await asyncio.sleep(2)
+        if os.environ.get("FRONT_WS"):
+            # Note (Jiaxin Deng): speech sent before the front's session is open is lost. A front left open by an earlier
+            # run sends no event, so the wait is bounded.
+            with contextlib.suppress(asyncio.TimeoutError):
+                async with asyncio.timeout(10):
+                    while json.loads(await ws.recv())["type"] != "front_ready":
+                        pass
+        else:
+            await asyncio.sleep(2)
         say(
             "wiki"
             if scenario.startswith("wiki")
@@ -124,7 +134,7 @@ async def main(url: str, wavs: str, scenario: str) -> None:
                 continue
             if kind == "speech_started":
                 speaking = True
-            elif kind in ("task", "ignored", "stopped"):
+            elif kind in ("speech_stopped", "task", "ignored", "stopped"):
                 speaking = False
             elif kind == "action" and speaking:
                 during_speech += 1
@@ -150,6 +160,8 @@ async def main(url: str, wavs: str, scenario: str) -> None:
                 elif (
                     phase == "changed"
                     and scenario == "form_interrupt_stop"
+                    and not change_pending
+                    and not event.get("failed")
                     and event["action"].get("action") == "select"
                 ):
                     phase = "stopping"
