@@ -293,6 +293,43 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
     assert snapped(html, action) == "input mom"
 
 
+def test_a_copied_name_placeholder_does_not_move_the_click() -> None:
+    # The model copies NAME from the prompt's action forms; as a label it moved this click onto the field called Full name.
+    html = '<input id="full" aria-label="Full name"><br><input id="mom" aria-label="Email">'
+    action = {**executor.parse_action("click 0 0 NAME"), "dx": 0, "dy": 0}
+    assert snapped(html, action) == "input mom"
+
+
+@pytest.mark.parametrize(
+    "line,element",
+    [
+        ("click 5 6 NAME", ""),
+        ("double 5 6 NAME Email", "Email"),
+        ("drag 5 6 7 8 NAME Card", "Card"),
+        ("click 300, 324 NAME Email", "Email"),
+        ("click 5 6 Full name", "Full name"),
+        ("click 5 6 Name", "Name"),
+        ("click 5 6 NAMES", "NAMES"),
+    ],
+)
+def test_only_the_copied_placeholder_is_dropped(line: str, element: str) -> None:
+    assert executor.parse_action(line)["element"] == element
+
+
+@pytest.mark.parametrize("field", ["input", "textarea"])
+def test_type_replaces_and_append_adds_at_the_end(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("#field").input_value() == "newest"
+
+    # The click leaves the caret in front of the old text.
+    html = f'<{field} id="field" style="position:fixed;left:0;top:0;width:400px;height:40px"></{field}>'
+    html += "<script>field.value='old'</script>"
+    lines = "click 1 20\ntype new\nclick 1 20\nappend est\n"
+    run_script(monkeypatch, [lines, "done"], check, html)
+
+
 def test_role_words_name_a_kind() -> None:
     assert executor.name_kind("Pro Plan radio button") == executor.KINDS["radio"]
     assert executor.name_kind("Call mom checkbox") == executor.KINDS["checkbox"]
