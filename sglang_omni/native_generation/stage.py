@@ -545,13 +545,11 @@ class NativeGenerationScheduler(SimpleScheduler):
 
         These are the requests, shapes and residency probe that native's own
         server sends before it reports ready, sent through the scheduler client
-        every request of this stage uses. Native fails open without explicit
-        warmup resolutions, the only case this runs in, so a failed warmup is
-        logged and startup continues, while a worker exit fails the start. The
-        warmup image goes to a directory inside directory (the temporary
-        directory by default) removed afterwards, because native writes it to
-        a new temporary directory it never removes when input_save_path is
-        None.
+        every request of this stage uses. A failed warmup is logged and startup
+        continues, while a worker exit fails the start. The warmup image goes to
+        a directory inside directory (the temporary directory by default)
+        removed afterwards, because native writes it to a new temporary
+        directory it never removes when input_save_path is None.
         """
         from sglang.multimodal_gen.runtime.scheduler_client import sync_scheduler_client
         from sglang.multimodal_gen.runtime.server_warmup import run_sync_client_warmup
