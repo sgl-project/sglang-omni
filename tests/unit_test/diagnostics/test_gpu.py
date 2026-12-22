@@ -1242,7 +1242,7 @@ def test_check_gpu_json_output(monkeypatch) -> None:
     assert "Dependency initialization log" in result.stderr
 
 
-def test_cli_import_routes_dependency_output_to_stderr() -> None:
+def test_loading_a_subcommand_routes_dependency_output_to_stderr() -> None:
     script = """
 import builtins
 
@@ -1254,7 +1254,9 @@ def noisy_import(name, globals=None, locals=None, fromlist=(), level=0):
     return original_import(name, globals, locals, fromlist, level)
 
 builtins.__import__ = noisy_import
-import sglang_omni.cli
+from sglang_omni.cli import load_subcommand
+
+load_subcommand("check-gpu")
 """
     result = subprocess.run(
         [sys.executable, "-c", script],
