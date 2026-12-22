@@ -696,8 +696,17 @@ def test_a_row_scrolled_out_of_sight_does_not_stand_in_for_the_button_seen(
     "rows,redraw",
     [(REUSED, ""), (CART, ""), (REUSED, "document.body.innerHTML += ''")],
 )
+@pytest.mark.parametrize(
+    "gone,reply",
+    [
+        (1, "click 50 190"),
+        # Nothing moves up into the place of the last row, but the name in the reply draws the click to the row above.
+        (2, "click 50 265 Archive"),
+        (2, "click 50 265 +"),
+    ],
+)
 def test_a_button_whose_row_is_gone_is_not_mistaken_for_the_next(
-    monkeypatch: pytest.MonkeyPatch, rows: str, redraw: str
+    monkeypatch: pytest.MonkeyPatch, rows: str, redraw: str, gone: int, reply: str
 ) -> None:
     original = Executor.step_text
 
@@ -705,7 +714,7 @@ def test_a_button_whose_row_is_gone_is_not_mistaken_for_the_next(
         text = await original(self, task, history)
         if not history:
             # The model answers a screenshot taken before the row went away.
-            await self.page.evaluate(f"() => {{ rows[1].remove(); {redraw} }}")
+            await self.page.evaluate(f"() => {{ rows[{gone}].remove(); {redraw} }}")
         return text
 
     async def check(page, runner, answer, texts) -> None:
@@ -713,7 +722,7 @@ def test_a_button_whose_row_is_gone_is_not_mistaken_for_the_next(
         assert "SKIPPED" in texts[1]
 
     monkeypatch.setattr(Executor, "step_text", step_text)
-    run_script(monkeypatch, ["click 50 190\n", "done"], check, rows)
+    run_script(monkeypatch, [reply + "\n", "done"], check, rows)
 
 
 def test_reading_the_focus_does_not_wait_for_a_site_that_never_answers(

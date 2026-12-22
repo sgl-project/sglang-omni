@@ -520,7 +520,7 @@ IN_PLACE_JS = (
     "const same=c.isConnected&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
     "const now=same.length||!c.isConnected?same:[c];"
     "if(!now.length)return !layout.some(([e,r,t])=>!on(r,...aim)&&"
-    "(e.isConnected||drawn.has(t))&&on(rect(e.isConnected?e:drawn.get(t)),...aim));"
+    "(e.isConnected||drawn.has(t))&&[aim,land].some(p=>on(rect(e.isConnected?e:drawn.get(t)),...p)));"
     "return now.some(e=>{const r=rect(e);return (on(r,...aim)||on(r,...land))&&(!opened||open(e,r))})})}"
 )
 FOCUSED_FIELD_JS = (
