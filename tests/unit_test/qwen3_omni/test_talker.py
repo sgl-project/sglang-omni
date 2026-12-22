@@ -1300,7 +1300,6 @@ def running_talker_batch(scheduler: QwenTalkerScheduler) -> ScheduleBatch:
         token_to_kv_pool_allocator=scheduler.token_to_kv_pool_allocator,
         tree_cache=scheduler.tree_cache,
         model_config=scheduler.model_config,
-        enable_overlap=False,
         spec_algorithm=SpeculativeAlgorithm.NONE,
     )
     pool_indices = [request.kv.req_pool_idx for request in requests]

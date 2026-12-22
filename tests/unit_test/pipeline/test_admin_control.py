@@ -15,7 +15,6 @@ from unittest import mock
 
 import pytest
 import torch
-from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.scheduler_components.deferred_responses import (
     DeferredResponses,
 )
@@ -537,7 +536,6 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
     scheduler.pp_size = 1
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.deferred_responses = DeferredResponses(
-        disaggregation_mode=DisaggregationMode.NULL,
         output_streamer=mock.Mock(),
         request_retirer=mock.Mock(),
         send_abort=mock.Mock(),

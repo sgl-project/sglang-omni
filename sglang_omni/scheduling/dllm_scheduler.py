@@ -643,7 +643,6 @@ class DllmScheduler:
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
             model_config=self.model_config,
-            enable_overlap=False,
             spec_algorithm=SpeculativeAlgorithm.NONE,
             dllm_config=self.dllm_config,
         )

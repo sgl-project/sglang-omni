@@ -190,7 +190,6 @@ class QwenTalkerScheduler(OmniScheduler[SGLangARRequestData]):
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
             model_config=self.model_config,
-            enable_overlap=self.enable_overlap,
             spec_algorithm=self.spec_algorithm,
         )
         host_indices = torch.tensor(row_indices, dtype=torch.int64)

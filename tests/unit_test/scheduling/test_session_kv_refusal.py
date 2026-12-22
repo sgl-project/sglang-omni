@@ -194,7 +194,6 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             tree_cache=tree_cache,
             offload_tags=set(),
             model_config=session_scheduler.model_config,
-            enable_overlap=False,
             spec_algorithm=SpeculativeAlgorithm.NONE,
             get_require_mlp_sync=lambda: False,
         )

@@ -6108,6 +6108,7 @@ def test_first_prefill_result_counts_its_tokens_and_busy_time(monkeypatch) -> No
 
     assert scheduler.total_prefill_uncached_tokens == 5
     assert scheduler.total_prefill_busy_us > 0
+    assert scheduler.total_prefill_steps == 1
 
 
 def test_request_build_pending_limit_does_not_cap_unconfigured_backlog(
@@ -6588,7 +6589,6 @@ def spec_prefill_scheduler(
     scheduler.output_streamer = Mock()
     scheduler.batch_result_processor = SchedulerBatchResultProcessor(
         is_generation=True,
-        disaggregation_mode=DisaggregationMode.NULL,
         model_config=SimpleNamespace(
             think_end_ids=None, self_opened_think_start_ids=None
         ),
@@ -6663,7 +6663,6 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             extend_lens=[1] * len(requests),
             prefix_lens=[0] * len(requests) if index == 0 else [index],
-            enable_overlap=True,
             device="cpu",
             chunked_req=request if index < chunk_count - 1 else None,
         )
@@ -6873,7 +6872,6 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
         req_pool_indices=torch.tensor([3]),
         input_ids=torch.tensor([5]),
-        enable_overlap=True,
         device="cpu",
     )
     draft_result = SimpleNamespace(
