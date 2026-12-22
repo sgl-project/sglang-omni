@@ -3,8 +3,7 @@
 #   cd Voxt/ios/App && VOXT_LOCAL=1 xcodegen --spec project.local.yml
 #   VOXT_LOCAL=1 xcodebuild -project Voxt.xcodeproj -scheme Voxt -destination generic/platform=iOS build
 #
-# VOXT_LOCAL=1 must be set for xcodebuild too (Package.swift reads it). llama.xcframework has no simulator slice, so
-# this project builds for devices only. The keyboard extension does not link VoxtLocal.
+# VOXT_LOCAL=1 must be set for xcodebuild too (Package.swift reads it). The keyboard extension does not link VoxtLocal.
 include:
   - project.yml
 options:

@@ -502,7 +502,7 @@ extension LocalEnginesTests {
     /// Little memory, on real models: the recognition and the 4B are never in memory together. The 4B is tried once and
     /// leaves; a take's clean-up brings it in; the end of the take brings the recognition back, and the next recording is
     /// heard whole. A 4B that ended the app in a take counts until a take ends. One that fails to load in a take leaves
-    /// the recognised text and the recognition working.
+    /// the recognised text and the recognition working. When the storage is full, it loads again only after 2 GB are freed.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
     func withLittleMemoryTheModelsTakeTurns() async throws {
         let fm = FileManager.default, staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
@@ -556,11 +556,47 @@ extension LocalEnginesTests {
         #expect(try await models.run { stream.live.samples.count } == 80000)
         #expect(try await inMemory() == [true, false])
 
-        try fm.removeItem(at: four)  // its next load fails
+        LocalEngines.freeStorage = { 300 << 20 }
+        defer { LocalEngines.freeStorage = { nil } }
+        let away = folder.appendingPathComponent("away")
+        try fm.moveItem(at: four, to: away)  // its next load fails
         #expect(try await loaded.cleanup?.answer(request).text.isEmpty == true)
         loaded.ended?()
         #expect(try await inMemory() == [true, false] && !models.cleans)
         #expect(LocalInstall.unfinishedLoads(folder) == 0)
+
+        try fm.moveItem(at: away, to: four)
+        func nextRecording() async throws -> LocalReadiness.Model {
+            _ = try await LocalEngines.shared(speech).value
+            return LocalEngines.readiness.cleanup
+        }
+        for free in [300 << 20, 1536 << 20] as [Int64] {
+            LocalEngines.freeStorage = { free }
+            let state = try await nextRecording()
+            #expect(PackageProblem(state.reason ?? "") == .noSpace, "\(free >> 20) MB free: \(state)")
+        }
+        LocalEngines.freeStorage = { (300 << 20) + (2 << 30) }
+        #expect(try await nextRecording() == .loading)
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.cleanup == .ready)
+
+        // the recognition fails to come back on a full phone: the rest of the take does not try again, nor do the next
+        // recordings until 2 GB are freed
+        #expect(try await LocalEngines.shared(speech).value.cleanup?.answer(request).finishReason != nil)
+        #expect(try await inMemory() == [false, true])
+        LocalEngines.freeStorage = { 300 << 20 }
+        let ears = folder.appendingPathComponent(LocalInstall.asr)
+        try fm.moveItem(at: ears, to: away)
+        await #expect(throws: LocalEngineError.self) { try await models.run { _ = try models.recognizer() } }
+        try fm.moveItem(at: away, to: ears)
+        await #expect(throws: LocalEngineError.self) { try await models.run { _ = try models.recognizer() } }
+        LocalEngines.freeStorage = { 1536 << 20 }
+        await #expect(throws: LocalEngineError.self) { try await LocalEngines.shared(speech).value }
+        #expect(PackageProblem(LocalEngines.readiness.asr.reason ?? "") == .noSpace, "\(LocalEngines.readiness.asr)")
+        LocalEngines.freeStorage = { (300 << 20) + (2 << 30) }
+        let back = (try await LocalEngines.shared(speech).value.speech as! LocalSpeechEngine).models
+        #expect(LocalEngines.readiness.asr == .ready && back !== models)
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
     }
 
     /// Device 12-21: a compile that runs out of storage still leaves ~1.3 GB of system data outside the app, and retries
