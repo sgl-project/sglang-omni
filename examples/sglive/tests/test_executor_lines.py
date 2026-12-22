@@ -22,7 +22,11 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run_script(
-    monkeypatch: pytest.MonkeyPatch, replies: list[str], check, content: str = PAGE
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[str],
+    check,
+    content: str = PAGE,
+    events: list[dict] | None = None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
@@ -42,10 +46,10 @@ def run_script(
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=executor.VIEWPORT)
             await page.set_content(content)
-            events: list[dict] = []
 
             async def emit(event: dict) -> None:
-                events.append(event)
+                if events is not None:
+                    events.append(event)
 
             runner = Executor("", "local", Tabs([page]), emit, lambda action: True)
             runner.may_act.set()
@@ -83,7 +87,11 @@ def test_select_off_a_dropdown_is_a_failed_step(
         assert answer == "gave up"
         assert "no dropdown" in texts[1]
 
-    run_script(monkeypatch, ["select 990 990 Large\n", "done gave up"], check)
+    events: list[dict] = []
+    replies = ["select 990 990 Large\n", "click 990 990 empty space\n", "done gave up"]
+    run_script(monkeypatch, replies, check, events=events)
+    failed = [event["failed"] for event in events if event["type"] == "action"]
+    assert failed[:2] == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -455,3 +463,18 @@ def test_an_indented_text_without_effect_still_counts_as_stuck(
 
     replies = ["type def f():\n    return 1"] * 8
     run_script(monkeypatch, replies, check, "<body>Nothing to type into</body>")
+
+
+@pytest.mark.parametrize("after, marked", [("done", True), ("enter\n", False)])
+def test_click_mark_stays_until_the_next_action(
+    monkeypatch: pytest.MonkeyPatch, after: str, marked: bool
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_MARK", True)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "pricing"
+        assert (
+            await page.evaluate("!!document.getElementById('__sglive_mark')") is marked
+        )
+
+    run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)

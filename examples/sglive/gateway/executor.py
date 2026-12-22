@@ -43,6 +43,13 @@ MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
 DUMP_COUNTER = itertools.count(1)
+# Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
+CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
+# Note (Jiaxin Deng): static on purpose; an animated mark changes the frame during settle, so frame prefill would miss.
+MARK_JS = """([x,y])=>{document.getElementById('__sglive_mark')?.remove();if(x===null)return;
+const m=document.createElement('div');m.id='__sglive_mark';
+m.style.cssText=`position:fixed;left:${x-14}px;top:${y-14}px;width:28px;height:28px;border:3px solid #ff3b30;
+border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:2147483647`;document.documentElement.appendChild(m)}"""
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -1266,16 +1273,29 @@ class Executor:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
             await self.page.keyboard.insert_text(text)
 
+    async def mark(self, point: tuple[float, float] | None) -> None:
+        try:
+            await self.page.evaluate(MARK_JS, list(point) if point else [None, None])
+        except PlaywrightError:
+            # The click may have started a navigation; the new page has no mark to clear or place.
+            pass
+
     async def execute(self, action: dict) -> None:
         kind = action["action"]
+        if CLICK_MARK:
+            await self.mark(None)
         if kind == "goto":
             await self.page.goto(
                 action["url"], wait_until="domcontentloaded", timeout=15000
             )
         elif kind == "click":
             await self.page.mouse.click(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
         elif kind == "double_click":
             await self.page.mouse.dblclick(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
         elif kind == "drag":
             start_x, start_y = self.pixel(action)
             end_x = action["to_x"] / 1000 * self.image_size[0]
@@ -1730,6 +1750,7 @@ class Executor:
                                 "type": "action",
                                 "t": time.time(),
                                 "px": self.pixel(action) if "x" in action else None,
+                                "failed": "FAILED" in history[-1],
                                 **metric.__dict__,
                             }
                         )

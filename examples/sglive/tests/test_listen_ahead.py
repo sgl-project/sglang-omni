@@ -709,6 +709,22 @@ def test_condition_in_the_rest_of_the_sentence_asks_the_verifier(
     run(check, lambda text: state["line"])
 
 
+@pytest.mark.parametrize(
+    "text,revises",
+    [
+        ("open the piano page", False),
+        ("search for Casino", False),
+        ("点一下特别推荐", False),
+        ("click Send, no, Help", True),
+        ("点右边no", True),
+        ("I cannot see it", True),
+        ("点发送，别点", True),
+    ],
+)
+def test_a_revision_is_a_whole_word(text: str, revises: bool) -> None:
+    assert bool(listen_ahead.REVISION.search(text)) is revises
+
+
 def test_draft_is_dropped_when_its_row_moved() -> None:
     state: dict = {}
 
