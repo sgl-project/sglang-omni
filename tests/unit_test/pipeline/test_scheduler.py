@@ -2957,7 +2957,7 @@ def test_speculative_reserve_rejection_names_the_reserve(monkeypatch) -> None:
     scheduler.max_req_len = 100
     scheduler.model_config = SimpleNamespace(context_len=200)
     scheduler.token_to_kv_pool_allocator = Mock()
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
 
     def request(max_new_tokens: int) -> SimpleNamespace:
         return SimpleNamespace(
@@ -3013,7 +3013,7 @@ def test_kv_capacity_rejection_names_the_setting_that_sets_the_limit(
     monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: "thinker")
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace() if has_draft else None
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     scheduler.model_config = SimpleNamespace(context_len=context_len)
     scheduler.max_total_num_tokens = pool_tokens
     scheduler.max_req_len = min(context_len, pool_tokens) - 1
@@ -3081,7 +3081,7 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
         assert "kv_capacity=3404" in kv_error
 
     scheduler.draft_worker = SimpleNamespace()
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     speculative_error = scheduler.request_kv_capacity_error(
         request(3405, streaming=True), session_capacity_checked=True
     )
@@ -3562,7 +3562,7 @@ def test_plain_fallback_admission_preserves_sampling_contract(
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.max_req_len = 100
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     monkeypatch.setattr(
         omni_scheduler_module, "is_dflash_sampling_verify_available", lambda: True
     )
@@ -3622,7 +3622,7 @@ def test_spec_admission_takes_presence_penalty_over_from_sglang(
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.max_req_len = 100
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = draft_algorithm
     scheduler.model_runner = SimpleNamespace(
@@ -3679,7 +3679,7 @@ def test_plain_fallback_accepts_requests_without_room_for_draft_reserve(
     monkeypatch.setattr(
         scheduler, "speculative_request_error", lambda request, request_data: None
     )
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     monkeypatch.setattr(
         "sglang.srt.runtime_context.get_schedule",
         lambda: SimpleNamespace(mem_fraction_static=0.76, max_total_tokens=None),

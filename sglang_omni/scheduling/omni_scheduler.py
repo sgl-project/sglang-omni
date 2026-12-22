@@ -76,7 +76,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 )
 from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.managers.utils import allocate_distinct_stream, make_abort_req
-from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
+from sglang.srt.mem_cache.allocation_sizing import get_decode_ahead
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
@@ -1279,7 +1279,7 @@ class OmniScheduler(Generic[RequestDataT]):
             self.session_bridge = ARSessionBridge(
                 self,
                 self.session_adapter,
-                speculative_reserve_tokens=get_decode_reserve(),
+                speculative_reserve_tokens=get_decode_ahead(),
                 draft_kv=self.session_draft_kv,
             )
         self.load_snapshot_writer = None
@@ -2507,7 +2507,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             elif self.draft_worker is not None and not self.enable_plain_fallback:
                 # note (jiaxuan030331): request_kv_capacity_error() adds this reserve to a drafted request, and on a small KV pool max_req_len sits below the context.
-                speculative_reserve_tokens = get_decode_reserve()
+                speculative_reserve_tokens = get_decode_ahead()
             else:
                 speculative_reserve_tokens = 0
             error_msg = self.prepare_request_limits(
@@ -2810,7 +2810,7 @@ class OmniScheduler(Generic[RequestDataT]):
             0
             if self.draft_worker is None
             or (self.enable_plain_fallback and decode_path == "plain")
-            else get_decode_reserve()
+            else get_decode_ahead()
         )
         # note (ratish): the last sampled token is never forwarded, so it takes no row slot.
         required_tokens = input_len + max_new_tokens - 1 + speculative_reserve_tokens
@@ -2913,7 +2913,7 @@ class OmniScheduler(Generic[RequestDataT]):
             if (
                 required_tokens
                 <= self.max_req_len
-                < required_tokens + get_decode_reserve()
+                < required_tokens + get_decode_ahead()
             ):
                 fallback_reason = "speculative_kv_reserve"
             else:
