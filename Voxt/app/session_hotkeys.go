@@ -190,6 +190,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if d.Hold {
 			hold = e.Binding
 		}
+		if (d.Feature == hotkey.Task || d.Feature == hotkey.Transcribe) && isSelf(target) && a.focusedTaskSpeech() {
+			a.recordTaskCard(hold)
+			return
+		}
 		// In the Rewrite card holding an answer, the dictation shortcuts
 		// speak the next instruction too, as the Rewrite shortcut does:
 		// they used to dictate into its input, which then waited for Enter.

@@ -1,4 +1,7 @@
 {
+  "Check the current task before switching.": "请先确认当前任务，再切换。",
+  "Multiple tasks match. Say the task number.": "有多个同名任务，请说任务序号。",
+  "No matching task tab.": "未找到匹配的任务标签。",
   "Open this page in Safari?": "用 Safari 打开这个网页？",
   "Voxt will ask Safari to open the page in the background. Safari may use your signed-in accounts. This only opens the page.": "Voxt 会请求 Safari 在后台打开网页，可能使用你已登录的账号。本次只打开网页。",
   "Open in Safari": "用 Safari 打开",

@@ -1,0 +1,63 @@
+package main
+
+import (
+	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+)
+
+// Only an explicit command for the focused task consumes speech. Bare "stop"
+// may refer to recording, and the runtime cannot suspend a process in place.
+// Anything ambiguous stays in the normal draft for review.
+func (a *app) controlTaskByVoice(text, to string) bool {
+	p := &a.panel
+	if to == "" || p.current != to || a.tasks.to != to || !p.draft || !p.keyed ||
+		!a.taskInFront() || !a.panelVisible() || a.quitting || a.tasks.sending ||
+		a.tasksUI.draft != "" || a.tasks.selection != (taskSelection{}) {
+		return false
+	}
+	item := a.task(to)
+	if item == nil || item.sending || item.inserting || item.waitingDraft != nil || item.currentMail() != nil {
+		return false
+	}
+	s := item.snap
+	if len(s.Asks) != 0 {
+		return false
+	}
+	// A request may have arrived before the panel received the next snapshot.
+	if item.run != nil {
+		now := item.run.Snapshot()
+		if now.ID != s.ID || now.State != s.State || !now.Started.Equal(s.Started) || len(now.Asks) != 0 {
+			return false
+		}
+		s = now
+	}
+	resume := false
+	switch strings.TrimRight(strings.ToLower(strings.TrimSpace(text)), "。！.!") {
+	case "停止当前任务", "取消当前任务", "停止这个任务", "取消这个任务",
+		"stop this task", "cancel this task", "stop the current task", "cancel the current task":
+		if s.State != harness.Working || item.run == nil {
+			return false
+		}
+	case "继续当前任务", "继续这个任务", "恢复当前任务", "恢复这个任务",
+		"resume this task", "continue this task", "resume the current task", "continue the current task":
+		if s.State != harness.Stopped && s.State != harness.Failed && !(s.State == taskInterrupted && s.ID != "") {
+			return false
+		}
+		if !a.prefs.Features.TaskTold || taskNeedsReview(s) || taskNeedsReview(item.snap) || a.taskModelProblem(item) != nil {
+			return false
+		}
+		resume = true
+	default:
+		return false
+	}
+	a.collapseTaskDraft()
+	p.draft = false
+	if resume {
+		a.continueTask(to)
+	} else {
+		a.stopTask(to)
+	}
+	a.syncTaskPanel()
+	return true
+}

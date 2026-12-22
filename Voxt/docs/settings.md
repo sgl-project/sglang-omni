@@ -460,6 +460,10 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 
 ### Task drafts and handoff
 
+- When a selected task card has keyboard focus, use the task or dictation shortcut to add another instruction, even while the task is working. Each recording ends separately. Review the draft and press Return to send. Dictation in another app stays in that app.
+- With an empty task input and no selection or attachments, use the card microphone or a shortcut on the focused card. Say “next task”, “switch to task 2”, “show tasks”, “stop this task” or “resume this task”. These commands act locally on the recognized words. Numbering follows the open task tabs. If the order changes during recognition, choose again.
+- Stopping ends the current turn and can interrupt running commands. Resuming starts a new turn in the conversation. Check the outcome of uncertain writes and submissions before giving new instructions. A voice command cannot approve a pending action.
+
 - Select text in another app and use the task shortcut to give instructions. Review the selection in the draft or remove it before sending.
 - Drag up to four files together onto the task input. Voxt reads TXT, Markdown, CSV, PDF, PNG and JPEG locally. Only the file names and extracted text accompany your instructions when you send. macOS Vision reads text in images and up to eight scanned pages per PDF. Check OCR results before relying on them. Limits are 32 MB per file, 1 MB for plain text and 32,000 characters total. Remove the group to replace it.
 - On a completed result, **Add to Notes…** opens the macOS Notes sheet. Choose where to save or cancel. To change an email, edit its draft and open it in your mail app to review and send. Edits stay in memory, including if the next turn fails. They do not update a pending browser approval.

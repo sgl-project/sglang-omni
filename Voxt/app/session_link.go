@@ -417,7 +417,9 @@ func (a *app) sessionEnded(s session.Snapshot) {
 				}
 			}
 		}
-		a.taskSpoken(s.Result, s.Selection, s.Target, s.TaskField, a.tasks.heardFor) // tasks_controller.go: the user checks it first
+		if !a.taskVoiceCommand(s) {
+			a.taskSpoken(s.Result, s.Selection, s.Target, s.TaskField, a.tasks.heardFor)
+		}
 	}
 	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {
 		text, more, action := sessionProblemText(p)

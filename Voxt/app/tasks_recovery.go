@@ -12,15 +12,9 @@ import (
 // submission failed. Require new instructions rather than replaying a turn.
 func taskNeedsReview(s harness.Snapshot) bool {
 	for _, step := range s.Steps {
-		switch step.Tool {
-		case "read", "read_image", "glob", "grep", "web_search", "job_list", "job_output", "edit", "write", "apply_patch", "present":
-			continue
-		case "voxt_browser", "voxt_computer":
-			if stepArgs(step).Action == "read" {
-				continue
-			}
+		if step.NeedsReview() {
+			return true
 		}
-		return true
 	}
 	return false
 }

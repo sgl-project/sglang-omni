@@ -47,7 +47,9 @@ type taskPanel struct {
 	ids        []string
 	opened     map[string]bool // presence prevents reopening, true permits one reminder
 	question   int             // the question the number keys answer
-	micSession string          // A click in the card keeps the original insertion target.
+	voiceTabs  []string
+	voiceTurn  time.Time
+	micSession string // Speech from the card keeps the original insertion target.
 	win        taskPanelWindow
 }
 
@@ -391,6 +393,23 @@ func (a *app) taskVoiceOnCard() bool {
 		!a.tasksWatched() && (a.taskInFront() || !a.box.open && !a.answer.open)
 }
 
+// Dictation belongs to a task only while its chosen card owns the keyboard.
+// A hover, an automatic approval card or a different editor must not capture it.
+func (a *app) focusedTaskSpeech() bool {
+	p := &a.panel
+	if !p.keyed || !a.taskInFront() || !a.panelVisible() || a.tasks.sending || a.renaming || a.answer.inserting || a.sess.State.Live() {
+		return false
+	}
+	item := a.task(p.current)
+	if item == nil || item.inserting || item.sending || len(item.snap.Asks) > 0 || item.snap.State == harness.Asking || item.snap.State == harness.Stopping {
+		return false
+	}
+	if edit := item.currentMail(); edit != nil && edit.editing {
+		return false
+	}
+	return a.taskListening() == item.id && (a.tasks.to == item.id || a.tasks.to == "" && a.tasksUI.draft == "" && a.tasks.selection.files == nil)
+}
+
 func (a *app) taskMicrophone() {
 	if a.taskVoiceOnCard() {
 		a.stopSession()
@@ -399,6 +418,10 @@ func (a *app) taskMicrophone() {
 	if !a.panelVisible() || a.tasks.sending || a.sess.State.Live() {
 		return
 	}
+	a.recordTaskCard("")
+}
+
+func (a *app) recordTaskCard(hold string) {
 	if !a.panel.draft {
 		a.talkToTask(a.panel.current)
 	}
@@ -407,10 +430,49 @@ func (a *app) taskMicrophone() {
 	}
 	// No target: clicking the microphone shouldn't read another app's selection.
 	a.tasks.heardFor = a.tasks.to
-	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
+	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true, HoldBinding: hold}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
 		a.panel.micSession = id
+		a.panel.voiceTabs = nil
+		if item := a.voiceCommandTarget(); item != nil {
+			a.panel.voiceTurn = item.snap.Started
+			a.captureTaskVoiceTabs()
+		}
 	}
 }
 
 func (a *app) panelRecording() bool { return a.hotkeyPhase() != hotkey.Idle }
+
+// Local commands use only the transcript captured by the task card. A
+// cleanup model's rewrite must never trigger a task action.
+func (a *app) taskVoiceCommand(s session.Snapshot) bool {
+	p := &a.panel
+	if s.ID == "" || s.ID != p.micSession || len(p.voiceTabs) == 0 {
+		return false
+	}
+	defer func() { p.voiceTabs = nil }()
+	if s.Selection != "" || s.Raw == "" || s.Problem != nil {
+		return false
+	}
+	item := a.voiceCommandTarget()
+	if item == nil || !item.snap.Started.Equal(p.voiceTurn) {
+		return false
+	}
+	return a.taskVoiceSwitch(item.id, s.Raw) || a.controlTaskByVoice(s.Raw, item.id)
+}
+
+// Check both at capture and on recognition. An open draft is content, not a command.
+func (a *app) voiceCommandTarget() *taskItem {
+	p := &a.panel
+	if !p.keyed || !p.draft || !a.taskInFront() || p.current != a.tasks.heardFor || a.tasks.to != p.current {
+		return nil
+	}
+	if a.tasks.sending || a.tasksUI.draft != "" || a.tasks.selection != (taskSelection{}) {
+		return nil
+	}
+	item := a.task(p.current)
+	if item == nil || item.sending || item.inserting || len(item.snap.Asks) > 0 || item.currentMail() != nil {
+		return nil
+	}
+	return item
+}

@@ -520,7 +520,7 @@ func (s *Session) atRest() {
 		s.fail(err)
 		return
 	}
-	if s.idle && !s.nudged {
+	if s.idle && !s.nudged && !s.Snapshot().uncertainChange() {
 		s.nudged = true
 		s.prompt(goOn)
 		return

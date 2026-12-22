@@ -55,6 +55,11 @@ func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field
 		return true
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
+	// A newly selected tab can own the keyboard before it has any draft.
+	if a.taskInFront() && a.panel.current != "" && a.panel.current != to && !a.tasks.sending {
+		a.parkTaskSpeech(&item.waitingDraft, text, selection, target, field)
+		return true
+	}
 	// During a send, keep adding to the parked draft instead of opening a second copy.
 	canFollowSend := draft == a.tasks.sendingDraft && item.waitingDraft == nil
 	if a.tasks.to == "" && (draft == "" && a.tasks.selection.files == nil || canFollowSend && draft != "") {

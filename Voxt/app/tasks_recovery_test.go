@@ -170,6 +170,9 @@ func TestTaskRecoveryWhileHistoryIsCleared(t *testing.T) {
 
 func TestTaskRecoveryRequiresReviewAfterSubmission(t *testing.T) {
 	for _, step := range []harness.Step{
+		{Tool: "write"},
+		{Tool: "edit", Done: true, Failed: true},
+		{Tool: "apply_patch", Denied: true},
 		{Tool: "send_email", Done: true},
 		{Tool: "send_mail", Failed: true},
 		{Tool: "voxt_browser", Input: `{"action":"click","label":"Send"}`, Failed: true},

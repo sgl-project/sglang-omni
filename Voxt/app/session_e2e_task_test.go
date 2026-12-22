@@ -113,7 +113,12 @@ func TestTaskInsertAfterSwitch(t *testing.T) {
 
 func newVoiceTaskCard(t *testing.T) (*sessionApp, *ui.Tester, *[]*fakeTask) {
 	t.Helper()
-	_, keys, _ := fileSetup(t, "more detail", &fakeChat{text: "More detail."})
+	return voiceTaskCardWithText(t, "more detail", "More detail.")
+}
+
+func voiceTaskCardWithText(t *testing.T, raw, result string) (*sessionApp, *ui.Tester, *[]*fakeTask) {
+	t.Helper()
+	_, keys, _ := fileSetup(t, raw, &fakeChat{text: result})
 	a := newSessionApp(t, helpertest.Opt("selection", "unrelated text"), func(s *settings.Settings) {
 		s.Audio.Sounds = false
 		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
