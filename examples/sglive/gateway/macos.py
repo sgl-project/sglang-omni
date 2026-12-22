@@ -216,7 +216,16 @@ class DesktopPage:
             x, y = rect.origin
             displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
         selected = display_for_window(bounds, displays)
-        return Target(pid, window_id, bounds, selected, displays[selected], generation)
+        left, top, right, bottom = displays[selected]
+        x1, y1, x2, y2 = bounds
+        display_id = selected
+        if window_id and not (x1 < right and left < x2 and y1 < bottom and top < y2):
+            # Note (Shuo Huang): a new window on the second display slides in for ~400 ms, and a window keeps its bounds
+            # after its display is unplugged; display 0 marks it so nothing captures or clicks the first display instead.
+            display_id = 0
+        return Target(
+            pid, window_id, bounds, display_id, displays[selected], generation
+        )
 
     async def title(self) -> str:
         app = front_app()
@@ -269,6 +278,8 @@ class DesktopPage:
             or not Q.CGPreflightScreenCaptureAccess()
         ):
             raise PlaywrightError("Lost desktop control permission or input monitoring")
+        if not target.display_id:
+            raise PlaywrightError("The front window is on no display; action cancelled")
         if self.foreground() != target:
             raise PlaywrightError(
                 "Foreground window or display changed; action cancelled"

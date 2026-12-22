@@ -1322,6 +1322,16 @@ class Executor:
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
                 fence = self.page.foreground() if DESKTOP else None
+                for _ in range(10):
+                    if not MACOS or fence.display_id:
+                        break
+                    # display 0: the window is still sliding onto a display
+                    await asyncio.sleep(0.1)
+                    fence = self.page.foreground()
+                if MACOS and not fence.display_id:
+                    raise PlaywrightError(
+                        "The front window is on no display; action cancelled"
+                    )
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
                     self.image_size = fence.image_size
