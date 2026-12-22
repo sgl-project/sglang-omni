@@ -131,37 +131,18 @@ The score is in the range of the policy's reference runs, 0.50 to 0.55. A reques
 median, longer than a tick, so about every other tick is skipped; the frames of skipped ticks still reach the policy
 in the next window.
 
-### A call that rings for half a second
+### Side by side with the turn-based executor
 
-`examples/sglive/bench/tick_vs_turn.py` plays `testpage/call.html` twice per seed at the same moment: once with the
-tick policy and once with the turn-based screenshot executor running Qwen3-VL-32B-Instruct (its FP8 release). The
-turn-based side gets the settings that favor it most: the cheapest screenshot, a new look right away instead of a wait,
-and the request again whenever it stops. The call rings at a moment between 2.5 s and 5.5 s that the seed draws, and
-counts only if it is answered while its card is on screen. Each model is served by SGLang on one H200, with 10 seeds
-for each window:
+`examples/sglive/bench/tick_vs_turn.py` plays a test page twice per seed at the same moment, once with the tick policy
+and once with the turn-based screenshot executor, scores both by the page and records them. `--video` puts a pair side
+by side in `OUT/side_by_side.mp4`:
 
 ```bash
 cd examples/sglive
 python bench/tick_vs_turn.py --tick-url http://127.0.0.1:28904/v1 --turn-url http://127.0.0.1:30001/v1 \
-    --turn-model Qwen/Qwen3-VL-32B-Instruct-FP8 --page call --show 0.5 0.8 1.2 2 --budget 10 \
+    --turn-model Qwen/Qwen3.8-27B --page call --show 0.5 0.8 1.2 2 --budget 10 \
     --out results/tick_vs_turn --video
 ```
-
-| Call on screen | Tick policy | Turn-based executor |
-| --- | --- | --- |
-| 0.5 s | 9 / 10 | 5 / 10 |
-| 0.8 s | 10 / 10 | 3 / 10 |
-| 1.2 s | 10 / 10 | 10 / 10 |
-| 2 s | 10 / 10 | 10 / 10 |
-
-Both sides make their first click about 0.25 s after the call appears; the turn-based executor replies in 0.16 s at the
-median. They differ in what happens when that click misses. The card slides in, and a screenshot taken partway through
-the slide puts the card higher than it ends up, so a click aimed from it lands above the Answer button. That happened
-in all 12 runs the turn-based executor missed. It then waits for the page to settle, takes a new screenshot and
-replies, so its second click comes about 0.9 s after the call appears, after a 0.5 s or 0.8 s call has ended. The tick
-policy looks again on the next tick: in the 3 runs where its first click missed, the second, 0.2 to 0.3 s later,
-answered the call. Its one miss pressed Back as the call came in. `--video` puts the first run the tick policy
-answered and the turn-based executor missed side by side in `OUT/side_by_side.mp4`.
 
 ## Measured results
 
