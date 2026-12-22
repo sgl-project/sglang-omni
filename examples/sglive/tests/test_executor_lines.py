@@ -499,6 +499,28 @@ def test_the_command_after_a_text_of_several_lines_still_runs(
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
 
 
+def test_enter_settles_before_the_next_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Submitting a search could show the old input to the model again."""
+    settle = AsyncMock()
+    screenshot = Executor.screenshot
+    frames: list[tuple[int, int]] = []
+
+    async def capture(self: Executor) -> bytes:
+        frames.append((await self.page.evaluate("window.enters"), settle.await_count))
+        return await screenshot(self)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert frames == [(0, 0), (1, 1)]
+        assert settle.await_args.args[-1] is None
+
+    monkeypatch.setattr(Executor, "settle", settle)
+    monkeypatch.setattr(Executor, "screenshot", capture)
+    reply = "click 500 625 Name\ntype Ada\nenter\n"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
 def test_a_text_of_several_lines_does_not_press_enter_in_a_one_line_field(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
