@@ -13,6 +13,7 @@ from sglang_omni.models.fun_cosyvoice3.stages import (
     FlowBatchInput,
     FunCosyVoice3Flow,
     pack_flow_inputs,
+    prepare_flow_conditioning,
 )
 
 
@@ -414,3 +415,32 @@ def test_flow_causal_batch_mixed_prompt_matches_serial() -> None:
     assert batched[1].shape == serial[1].shape
     for actual, expected in zip(batched, serial, strict=True):
         torch.testing.assert_close(actual, expected)
+
+
+def test_batched_lookahead_uses_each_rows_context_and_masks_the_tail() -> None:
+    flow = FakeFlow()
+    batch_sizes = []
+
+    def lookahead(inputs: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+        batch_sizes.append(inputs.shape[0])
+        combined = torch.cat((inputs, context), dim=1)
+        return inputs + combined[:, 3:] + 1
+
+    flow.pre_lookahead_layer = lookahead
+    items = [
+        make_input([1, 2, 3, 4]),
+        make_input([2, 3, 4, 5, 6, 7], prompt_token=[8, 9], prompt_value=1.0),
+        make_input([3, 4, 5, 6, 7, 8], prompt_token=[9], prompt_value=2.0),
+    ]
+    packed = pack_flow_inputs(flow, items)
+    batch = prepare_flow_conditioning(flow, packed, finalize=False)
+    assert batch_sizes == [3]
+    for index, item in enumerate(items):
+        single = prepare_flow_conditioning(
+            flow, pack_flow_inputs(flow, [item]), finalize=False
+        )
+        frames = single.mel_lengths[0]
+        for name in ("token_condition", "prompt_mel"):
+            actual = getattr(batch, name)[index]
+            torch.testing.assert_close(actual[:, :frames], getattr(single, name)[0])
+            assert not torch.count_nonzero(actual[:, frames:])
