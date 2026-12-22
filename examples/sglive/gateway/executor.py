@@ -61,7 +61,7 @@ BROWSER_LINES = """You control a web browser for a user who talks to you by voic
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first
+type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
 append TEXT          adds TEXT at the end of the focused field, keeping what is there
 enter
 select X Y OPTION    for a dropdown; never click its options
@@ -78,7 +78,7 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window
+type TEXT            types at the cursor of the focused window. TEXT may take several lines
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
@@ -872,12 +872,26 @@ class Executor:
             return
         text = await self.step_text(task, history)
         pending, yielded, done = "", 0, None
+        # A type or append line and the lines of its text after it, until the next command.
+        held: list[str] = []
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += delta
-                    while done is None and "\n" in pending and yielded < MAX_LINES:
+                    while (
+                        done is None
+                        and "\n" in pending
+                        and (held or yielded < MAX_LINES)
+                    ):
                         line, _, pending = pending.partition("\n")
+                        if held and not is_command(line):
+                            held.append(line.rstrip())
+                            continue
+                        elif held:
+                            yield self.read_text(held)
+                            held = []
+                            if yielded == MAX_LINES:
+                                return
                         if (
                             is_command(line)
                             and line.strip().strip("`").split(" ", 1)[0] == "done"
@@ -885,15 +899,23 @@ class Executor:
                             # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
                             # paragraph); acting on the first line alone cut such answers short.
                             done = line
+                        elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
+                            yielded += 1
+                            held = [line]
                         elif is_command(line):
                             yielded += 1
                             yield self.read_action(line), line.strip()
-                    if yielded == MAX_LINES:
+                    if yielded == MAX_LINES and not held:
                         return
         except (httpx.HTTPError, anthropic.APIError):
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
+        if held:
+            if not is_command(pending):
+                held.append(pending)
+                pending = ""
+            yield self.read_text(held)
         if done is not None:
             answer = (
                 (parse_action(done)["answer"] + "\n" + pending)
@@ -986,6 +1008,13 @@ class Executor:
                     self.usage = data.get("usage") or self.usage
                     for choice in data.get("choices", []):
                         yield choice["delta"].get("content") or ""
+
+    def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        while len(lines) > 1 and not lines[-1].strip(" `"):
+            lines.pop()
+        action = self.read_action(lines[0])
+        action["text"] = "\n".join([action["text"], *lines[1:]])
+        return action, "\n".join(lines).strip()
 
     def read_action(self, line: str) -> dict:
         try:
@@ -1182,6 +1211,13 @@ class Executor:
             action["y"] / 1000 * self.image_size[1],
         )
 
+    async def enter_text(self, text: str) -> None:
+        if DESKTOP or "\n" not in text.strip():
+            await self.page.keyboard.type(text)
+        else:
+            # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
+            await self.page.keyboard.insert_text(text)
+
     async def execute(self, action: dict) -> None:
         kind = action["action"]
         if kind == "goto":
@@ -1213,10 +1249,10 @@ class Executor:
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("Control+a")
-            await self.page.keyboard.type(action["text"])
+            await self.enter_text(action["text"])
         elif kind == "append":
             await self.page.keyboard.press("Control+End")
-            await self.page.keyboard.type(action["text"])
+            await self.enter_text(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select":

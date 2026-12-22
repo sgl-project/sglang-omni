@@ -365,3 +365,54 @@ def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
 ) -> None:
     with pytest.raises(ValueError):
         executor.parse_action(line)
+
+
+FIELDS = """<body style="margin:0"><textarea style="position:absolute;left:0;top:0;width:1280px;height:200px"></textarea>
+<div contenteditable style="position:absolute;left:0;top:200px;width:1280px;height:200px"></div>
+<input style="position:absolute;left:0;top:400px;width:1280px;height:200px">
+<script>window.enters = 0; onkeydown = e => { if (e.key === "Enter") window.enters++; }</script></body>"""
+READ_FIELDS = (
+    "[document.querySelector('textarea').value,"
+    "document.querySelector('[contenteditable]').innerText.replace(/\\n+/g,'\\n').trim(),"
+    "document.querySelector('input').value,window.enters]"
+)
+
+
+@pytest.mark.parametrize("y,field", [(125, 0), (375, 1)])
+@pytest.mark.parametrize("fence", ["", "```\n"])
+def test_a_text_of_several_lines_is_typed_whole(
+    monkeypatch: pytest.MonkeyPatch, y: int, field: int, fence: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert values[field].replace("\n\n", "\n") == "Dear Ada,\nSee you.\nBob"
+        # In a chat box a pressed Enter would send the message, and nobody would have been asked.
+        assert values[3] == 0
+
+    reply = f"{fence}click 500 {y} Body\ntype Dear Ada,\n\nSee you.\nBob\n{fence}"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+def test_the_command_after_a_text_of_several_lines_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "one\ntwo\nthree\nfour"
+        assert values[2] == "Bob"
+
+    reply = "click 500 125 Body\ntype one\ntwo\nappend \nthree\nfour\nclick 500 625 Name\ntype Bob"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+def test_a_text_of_several_lines_does_not_press_enter_in_a_one_line_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert values[2].split() == ["Ada", "Bob"]
+        assert values[3] == 0
+
+    run_script(
+        monkeypatch, ["click 500 625 Name\ntype Ada\nBob\n", "done"], check, FIELDS
+    )
