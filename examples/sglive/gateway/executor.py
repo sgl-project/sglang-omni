@@ -654,6 +654,16 @@ def same_target(a: dict, b: dict) -> bool:
         )
 
 
+def same_action(a: dict, b: dict) -> bool:
+    """Whether two planned actions are the same input: equal text, option, key or distance, at the same point."""
+    names = ("x", "y", "element")
+    if {k: v for k, v in a.items() if k not in names} != {
+        k: v for k, v in b.items() if k not in names
+    }:
+        return False
+    return all(abs(a.get(axis, 0) - b.get(axis, 0)) <= 5 for axis in ("x", "y"))
+
+
 @dataclass
 class Tabs:
     """The tabs of the isolated browser and which one is in front; shared by the gateway and every executor."""
@@ -719,6 +729,8 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
+    drafted: asyncio.Future[dict | None] | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -1489,6 +1501,32 @@ class Executor:
                             else call
                         )
                         calls.append(call)
+                        if step == 0 and len(calls) == 1 and self.drafted:
+                            done = await self.drafted
+                            if done is not None:
+                                # Note (Jiaxin Deng): this frame may already show the draft's action, and would then
+                                # call it "NO EFFECT" in the next step.
+                                previous_shot = None
+                                if action["action"] == "click":
+                                    await self.snap(action)
+                                clicked = done["action"] == "click"
+                                clicked_at = self.pixel(done) if clicked else None
+                                if same_action(action, done):
+                                    history.append(line)
+                                    results.append(f"{line}   ok")
+                                    if action["action"] in ENDS_STEP:
+                                        break
+                                    started = time.perf_counter()
+                                    continue
+                                # Note (Jiaxin Deng): this step was planned without the draft's action, so nothing
+                                # of it runs and the next one looks at the screen the draft left.
+                                history.append(
+                                    " ".join(str(value) for value in done.values())
+                                )
+                                results.append(
+                                    f"{line}   SKIPPED: {history[-1]} was done first, look again"
+                                )
+                                break
                         entry = None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
