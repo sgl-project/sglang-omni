@@ -93,9 +93,10 @@ function closeMic() {
   mic.disabled = ws.readyState !== WebSocket.OPEN;
   mic.textContent = "🎤 开始对话";
 }
-ws.onclose = () => {
+// In desktop mode the gateway takes one page at a time and closes the others with code 4001.
+ws.onclose = (e) => {
   closeMic();
-  $("status").textContent = "连接已关闭";
+  $("status").textContent = e.code === 4001 ? "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉" : "连接已关闭";
 };
 ws.onopen = () => { mic.disabled = false; $("status").textContent = "已连接"; };
 ws.onmessage = (message) => {
@@ -141,13 +142,24 @@ mic.onclick = async () => {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
     if (ws.readyState !== WebSocket.OPEN) return closeMic();
     micCtx = new AudioContext({ sampleRate: 16000 });
-    const node = micCtx.createScriptProcessor(2048, 1, 1);
-    node.onaudioprocess = (e) => {
-      const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-      for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-      if (ws.readyState === WebSocket.OPEN) ws.send(pcm.buffer);
-    };
-    micCtx.createMediaStreamSource(micStream).connect(node); node.connect(micCtx.destination);
+    // The audio thread collects the samples: a ScriptProcessor ran on the page's thread and dropped audio whenever the
+    // computer was busy, which lost whole words.
+    const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      process(inputs) {
+        const f = inputs[0][0];
+        if (f) for (let i = 0; i < f.length; i++) {
+          this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
+          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+        }
+        return true;
+      }
+    });`;
+    await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "text/javascript" })));
+    if (ws.readyState !== WebSocket.OPEN) return closeMic();
+    const node = new AudioWorkletNode(micCtx, "mic");
+    node.port.onmessage = (e) => { if (ws.readyState === WebSocket.OPEN) ws.send(e.data); };
+    micCtx.createMediaStreamSource(micStream).connect(node);
     mic.textContent = "🎤 正在听";
   } catch {
     closeMic();
