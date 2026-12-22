@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The chat service for Inkling-2-Mini, from a venv of its own.
 #
-# SGLang 1.0.0, the release sglang-omni pins, has no Inkling-2-Mini model code,
-# so the chat service runs from an SGLang commit that adds it. That commit lives
-# in a venv apart from the one sglang-omni runs in, so no other model runs on it.
+# The chat service runs from the SGLang commit that adds Inkling-2-Mini. That
+# commit lives in a venv apart from the one sglang-omni runs in, so no other
+# model runs on it.
 #
 # Usage:
 #   examples/streaming_cascade/inkling_chat_service.sh install
