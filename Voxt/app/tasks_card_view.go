@@ -363,7 +363,7 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 
 // taskPermissionBlock is a request for a permission: what it would do,
 // where, and the command or what it writes a click away (open at once
-// when it has a warning).
+// for unrestricted commands and writes).
 func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI) {
 	k := tok(c.Theme())
 	line := k.Accent
@@ -373,14 +373,20 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 	ui.Column(c.Key("ask-"+ask.ID)).Padding(12).Gap(8).Radius(10).Border(1, line.Alpha(0.7)).Background(line.Alpha(0.06)).Children(func() {
 		ui.Text(c, ask.Sentence).FontWeight(600).Selectable()
 		ui.Row(c.Key("where")).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
+			icon := icons.FolderOpen
+			if ask.ToolDetails {
+				icon = icons.InfoCircle
+			}
+			ui.Icon(c, icon.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
 			ui.Text(c, ask.Where).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).Selectable()
 		})
 		show := i18n.T("Show the command")
-		if ask.Writes != "" {
+		if ask.ToolDetails {
+			show = i18n.T("Show request details")
+		} else if ask.Writes != "" {
 			show = i18n.T("Show what it writes")
 		}
-		if ask.Warning != "" || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
+		if (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
 			what := ui.Text(c.Key("what"), ask.Writes+ask.Command).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).MaxLines(12).Ellipsis("…").Selectable()
 			if ask.Writes == "" {
 				what.Font("monospace").FontSize(11.5)
