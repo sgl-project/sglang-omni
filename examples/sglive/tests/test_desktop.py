@@ -183,6 +183,19 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
     asyncio.run(run())
 
 
+def test_open_app_does_not_depend_on_the_window_in_front(desktop: Desktop) -> None:
+    async def run() -> None:
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), AsyncMock())
+        runner.may_act.set()
+        desktop.window += 1
+        desktop.editable += 1
+        assert await runner.allowed({"action": "open_app", "name": "Notes"}, 1, 2)
+        with pytest.raises(PlaywrightError, match="window changed"):
+            await runner.allowed({"action": "key", "key": "Enter"}, 1, 2)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "peer,host,origin,allowed",
     [
@@ -695,7 +708,7 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = monitor
     page.hidden_process_id = None
-    monkeypatch.setattr(page, "check", lambda current_target: None)
+    monkeypatch.setattr(page, "check", lambda current_target, window: None)
     target = macos.Target(7, 9, (0, 0, 1000, 800), 1, (0, 0, 1000, 800), 3)
 
     asyncio.run(

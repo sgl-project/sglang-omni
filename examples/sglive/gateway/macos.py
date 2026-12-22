@@ -262,14 +262,14 @@ class DesktopPage:
             return None
         return element, ax.label(element)
 
-    def check(self, target: Target) -> None:
+    def check(self, target: Target, window: bool = True) -> None:
         if (
             not Q.CGEventTapIsEnabled(self.monitor.tap)
             or not AX.AXIsProcessTrusted()
             or not Q.CGPreflightScreenCaptureAccess()
         ):
             raise PlaywrightError("Lost desktop control permission or input monitoring")
-        if self.foreground() != target:
+        if window and self.foreground() != target:
             raise PlaywrightError(
                 "Foreground window or display changed; action cancelled"
             )
@@ -293,8 +293,9 @@ class DesktopPage:
     async def act(
         self, target: Target, action: dict, control: ax.Control | None = None
     ) -> None:
-        self.check(target)
         kind = action["action"]
+        # Opening an app goes through the workspace, so the window in front does not matter.
+        self.check(target, window=kind != "open_app")
         if kind == "open_app":
             await open_app(action["name"])
         elif kind in ("type", "type_text"):

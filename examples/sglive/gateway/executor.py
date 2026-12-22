@@ -41,7 +41,8 @@ VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
-DUMP_COUNTER = itertools.count(1)
+# Milliseconds since the epoch, so names from separate runs do not collide.
+DUMP_COUNTER = itertools.count(time.time_ns() // 1_000_000)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -70,7 +71,8 @@ tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+Do only what the user asked, then done. In a game make the move asked for, or one move when none was named, then done;
+keep playing only when the user explicitly asks you to keep playing or to finish something."""
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -82,15 +84,20 @@ type TEXT            types at the cursor of the focused window
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
-wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
+wait                 only while the screen is busy (the opponent's turn, a page loading); after a click you look again anyway
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
-Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
-Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
-write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
-until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
-Card games that show a number key above each card in hand (Slay the Spire) are the exception to looking after each card:
-plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
+When a click seems to change nothing, what it opened can lie outside the visible part: scroll there before clicking
+it again. Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
+Work one step at a time: do what the user just asked, then done. Previous actions are what you already did for this
+request: once they cover it (asked for two cards, two were played), write done. When the screen does not offer exactly
+what was asked (a sort with no high-to-low choice), write done saying what is missing rather than picking something
+else; never search on and on. Asked to open a game, opening it is the whole request.
+Asked for a move (play a card, attack, go to the next level), make that move, then done. Never play on your own: only
+when the user explicitly says to keep playing or to finish something (a fight, a level, the game) do you go on, and then
+write done only once the screenshot shows it over; on the opponent's turn, wait.
+In card games that show a number key above each card in hand (Slay the Spire), play the cards asked for in one reply;
+when asked to play the turn, plan the whole turn. Play cards by number, highest number first, so the lower numbers stay where they
 are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
 can afford, key e ends the turn; then wait."""
 IGNORED = "ignored"
@@ -99,6 +106,7 @@ IGNORED = "ignored"
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
+REASONING_TOKENS = int(os.environ.get("REASONING_TOKENS", "2000"))
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -106,6 +114,8 @@ KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
+# One target clicked this often in a request is a loop, not progress (four rows with an "Add" button stay under it).
+MAX_SAME_CLICKS = 6
 # Prefill screenshots taken while a step settles, so the next step whose screenshot is one of them only decodes.
 PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
 PREFILL_PERIOD_S = 0.125
@@ -146,8 +156,9 @@ TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
     + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
-    "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
-    "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
+    "finished, with what to tell the user (the full text when asked to read something). A request "
+    "such as playing a game, is done one move at a time: finish after the move asked for, and keep playing only when "
+    "the user explicitly asks you to. Call ignore when the user's words are not a request for "
     "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
 )
 DESKTOP_PROMPT = (
@@ -159,8 +170,9 @@ DESKTOP_PROMPT = (
         else "To open an application press the Win key, type its name and press Enter. "
     )
     + "Typing goes to the focused window. Call answer "
-    "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
-    "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
+    "when the request is finished, with one short sentence for the user. A request such as playing "
+    "a game, is done one move at a time: finish after the move asked for, and keep playing only when the user "
+    "explicitly asks you to. Call ignore when the user's words are not a request for the computer: a "
     "remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
 )
 XY = {
@@ -179,9 +191,9 @@ DRAG_END_XY = {
 }
 
 
-def executor_headers() -> dict[str, str]:
+def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
-    key = os.environ.get("EXECUTOR_API_KEY", "").strip()
+    key = os.environ.get(key_variable, "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
@@ -321,6 +333,7 @@ class FramePrefill:
 
     base_url: str
     client: httpx.AsyncClient
+    key_variable: str = "EXECUTOR_API_KEY"
     inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
     warmed: collections.deque = field(
         default_factory=lambda: collections.deque(maxlen=4)
@@ -343,7 +356,7 @@ class FramePrefill:
                 "POST",
                 f"{self.base_url}/chat/completions",
                 json={**body, "max_tokens": 1},
-                headers=executor_headers(),
+                headers=executor_headers(self.key_variable),
             ) as reply:
                 reply.raise_for_status()
                 async for _ in reply.aiter_lines():
@@ -422,6 +435,12 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     return ImageStat.Stat(difference).mean[0] < limit
 
 
+SAME_SPOT_NOTE = (
+    "   ok, but the same spot as the click before: if that changed nothing, the target is not there; aim at the center "
+    "of its label"
+)
+
+
 def no_effect(
     sample: ScreenSample, previous: ScreenSample | None, history: list[str]
 ) -> str:
@@ -430,7 +449,7 @@ def no_effect(
         previous is not None
         and previous.data
         and history
-        and "   " not in history[-1]
+        and "   " not in history[-1].removesuffix(SAME_SPOT_NOTE)
         and looks_same(sample, previous)
     ):
         return ""
@@ -677,6 +696,43 @@ class StepMetric:
     prefilled: bool | None = None
 
 
+def same_screen(a: bytes, b: bytes) -> bool:
+    """The very screen seen before: under 30 pixels differ clearly. A changed digit already exceeds that, and an
+    animated game never gets under it, so only a true return to an earlier state matches.
+    """
+    first, second = (Image.open(io.BytesIO(shot)).convert("L") for shot in (a, b))
+    if first.size != second.size:
+        return False
+    changed = ImageChops.difference(first, second).point(lambda v: 255 if v > 48 else 0)
+    return changed.histogram()[255] < 30
+
+
+def click_key(action: dict) -> str:
+    """A click's target: its name, or its spot on a 20-step grid when it has none."""
+    return (
+        action.get("element") or f"{round(action['x'] / 20)},{round(action['y'] / 20)}"
+    )
+
+
+def same_spot(action: dict, last: dict | None) -> bool:
+    """A coordinate click within 1.5% of the previous one, which an animated screen hides from the change check."""
+    return bool(
+        last
+        and action["action"] in ("click", "double_click")
+        and "x" in action
+        and abs(action["x"] - last["x"]) <= 15
+        and abs(action["y"] - last["y"]) <= 15
+    )
+
+
+def clicked_kind(action: dict) -> bool:
+    return action["action"] in ("click", "double_click")
+
+
+# The allowed() refusals that a new look can resolve.
+MOVED = re.compile(r"(?:Foreground window|Keyboard focus) changed")
+
+
 @dataclass
 class Executor:
     base_url: str
@@ -701,10 +757,22 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    key_variable: str = "EXECUTOR_API_KEY"
+    # A reasoning model's effort level; its thinking comes out of the same max_tokens budget.
+    reasoning: str | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
             self.claude = anthropic.AsyncAnthropic()
+
+    def request(self, body: dict) -> dict:
+        if self.reasoning:
+            body.pop("chat_template_kwargs", None)
+            body.update(
+                reasoning_effort=self.reasoning,
+                max_tokens=body["max_tokens"] + REASONING_TOKENS,
+            )
+        return body
 
     @property
     def page(self) -> Page:
@@ -782,8 +850,8 @@ class Executor:
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=body,
-            headers=executor_headers(),
+            json=self.request(body),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -853,6 +921,9 @@ class Executor:
                 yield action, call
             return
         text = await self.step_text(task, history)
+        if DUMP_DIR:
+            with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
+                log.write(f"---- request\n{text}\n----\n")
         pending, yielded, done = "", 0, None
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
@@ -901,9 +972,8 @@ class Executor:
 
     async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        return line_body(
-            self.model, data_url(shot), await self.step_text(task, history)
-        )
+        text = await self.step_text(task, history)
+        return self.request(line_body(self.model, data_url(shot), text))
 
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
@@ -958,8 +1028,8 @@ class Executor:
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=line_body(self.model, image, text),
-            headers=executor_headers(),
+            json=self.request(line_body(self.model, image, text)),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -1142,6 +1212,9 @@ class Executor:
             and tuple(self.page.hit(target, entry) for entry in hit_actions) != hits
         ):
             raise PlaywrightError("The confirmation target changed")
+        # Opening an app on macOS goes through the workspace, not the window or field in front; on Windows it is typed.
+        if MACOS and action["action"] == "open_app":
+            return True
         if DESKTOP and self.page.foreground() != target:
             raise PlaywrightError("Foreground window changed; action cancelled")
         if (
@@ -1157,6 +1230,14 @@ class Executor:
         if sensitive and not action.get("disabled"):
             self.irreversible.append(action)
         return True
+
+    async def finish(self, answer: str | None) -> str | None:
+        """Ends the task, once speech that started meanwhile is routed; a stop ends it without a report."""
+        await self.may_act.wait()
+        if self.stopped.is_set():
+            return None
+        await self.emit({"type": "done", "answer": answer or ""})
+        return answer
 
     def pixel(self, action: dict) -> tuple[float, float]:
         return (
@@ -1256,7 +1337,7 @@ class Executor:
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
         if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
-            self.prefill = FramePrefill(self.base_url, client)
+            self.prefill = FramePrefill(self.base_url, client, self.key_variable)
         try:
             yield
         finally:
@@ -1318,6 +1399,11 @@ class Executor:
             client_context = httpx.AsyncClient(timeout=60)
         async with client_context as client, self.prefilling(client):
             clicked = False
+            last_click: dict | None = None
+            # The screen each first click of a step was made from, to catch a click that only leads back to it.
+            clicked_from: list[tuple[str, bytes]] = []
+            pressed: collections.Counter[str] = collections.Counter()
+            cycles = 0
             for step in range(MAX_STEPS):
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
@@ -1457,8 +1543,28 @@ class Executor:
                         ):
                             return IGNORED
                         if action["action"] == "done" and results:
+                            # Note (Jiaxin Deng): asked for the rightmost card, looking again before accepting this done
+                            # made the model play the new rightmost card each time; a done after actions that went through
+                            # and visibly changed the screen is accepted.
+                            await asyncio.sleep(SETTLE_S)
+                            after = (
+                                await self.page.screenshot(target=fence)
+                                if MACOS
+                                else await self.screenshot()
+                            )
+                            changed = not looks_same(ScreenSample(after), sample)
+                        if (
+                            action["action"] == "done"
+                            and results
+                            and not (
+                                changed
+                                and all(result.endswith("   ok") for result in results)
+                            )
+                        ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
-                            # again first; without this history line the model restarted the request.
+                            # again first when one of them did not go through; without this history line the model restarted
+                            # the request. When all went through, looking again only invited a repeat: asked for the
+                            # rightmost card, it played the new rightmost card on every look.
                             history.append(
                                 "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
                             )
@@ -1468,10 +1574,7 @@ class Executor:
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
                             action["answer"] = guessed
                         if action["action"] in ("done", "ignore"):
-                            await self.emit(
-                                {"type": "done", "answer": action.get("answer", "")}
-                            )
-                            return action.get("answer")
+                            return await self.finish(action.get("answer"))
                         if DESKTOP and self.page.foreground() != fence:
                             history.append(
                                 f"{line}   SKIPPED: the active window changed, look again"
@@ -1486,8 +1589,63 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
-                        if not await self.allowed(action, fence, focus):
-                            return None
+                        # The guards come before allowed(), so the user is never asked to confirm a click they refuse.
+                        if (
+                            STYLE == "line"
+                            and clicked_kind(action)
+                            and not action.get("element")
+                            and action["x"] < 20
+                            and action["y"] < 20
+                        ):
+                            # Note (Jiaxin Deng): asked for one ticket, the model wrote "click 1 1" for the button "1", which
+                            # clicked the screen's top left corner. A click without a name there is that misreading.
+                            history.append(
+                                f"{line}   FAILED: that is the corner of the screen. To click a button labelled 1, write its "
+                                "position and name: click X Y 1"
+                            )
+                            results.append(history[-1])
+                            break
+                        if clicked_kind(action) and not results:
+                            key = click_key(action)
+                            if any(
+                                earlier == key and same_screen(shot, before)
+                                for earlier, before in clicked_from
+                            ):
+                                cycles += 1
+                                if cycles >= 2:
+                                    # It went round once more after being told; ending here beats running to the cap.
+                                    answer = f"Stopped: clicking '{key}' kept leading back to the same screen."
+                                    return await self.finish(answer)
+                                # Note (Jiaxin Deng): the model clicked a collapsible "Sort by" header open and shut a dozen
+                                # times, and clicked Back and Forward in turn; each click came from a screen it had already
+                                # clicked the same thing on.
+                                history.append(
+                                    f"{line}   REFUSED: '{key}' was already clicked on this very screen, and that led back "
+                                    "here: it opens and shuts something or does nothing. Scroll to what it opened, use "
+                                    "another control, or write done saying what is missing"
+                                )
+                                results.append(history[-1])
+                                break
+                        if (
+                            clicked_kind(action)
+                            and pressed[click_key(action)] >= MAX_SAME_CLICKS
+                        ):
+                            # A bound for a loop the screen comparison misses, for example one with a clock in view.
+                            answer = f"Stopped: '{click_key(action)}' was clicked {MAX_SAME_CLICKS} times without finishing."
+                            return await self.finish(answer)
+                        try:
+                            if not await self.allowed(action, fence, focus):
+                                return None
+                        except PlaywrightError as exc:
+                            # Note (Jiaxin Deng): the window or focus moved while the model was thinking, for example an app
+                            # still opening; that calls for a new look, not the end of the task. Other refusals still end it.
+                            if not MOVED.search(str(exc)):
+                                raise
+                            history.append(
+                                f"{line}   SKIPPED: {str(exc).splitlines()[0][:200]}, look again"
+                            )
+                            results.append(history[-1])
+                            break
                         started = time.perf_counter()
                         clicked_at = None
                         try:
@@ -1509,7 +1667,17 @@ class Executor:
                                 line += SENT_NOTE
                             if clicked and not DESKTOP:
                                 clicked_at = self.pixel(action)
-                            history.append(line)
+                            history.append(
+                                line + SAME_SPOT_NOTE
+                                if same_spot(action, last_click)
+                                and not line.endswith(SENT_NOTE)
+                                else line
+                            )
+                            if clicked_kind(action):
+                                if len(results) == 0:
+                                    clicked_from.append((click_key(action), shot))
+                                pressed[click_key(action)] += 1
+                                last_click = action
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:
                             if self.irreversible and self.irreversible[-1] is action:
