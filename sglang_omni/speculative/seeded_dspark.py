@@ -337,7 +337,7 @@ class SeededDSparkWorker(DSparkWorkerV2):
                 anchors[:, 0].detach(),
                 head.markov_w1.weight,
                 head.markov_w2.weight,
-                temperatures[:batch_size],
+                temperatures,
                 noise.view_as(logits),
             )
 
