@@ -45,7 +45,7 @@ type taskPanel struct {
 	// ids are the tasks of the panel, the oldest first: those spoken to
 	// since Voxt started, until the user is done with them.
 	ids        []string
-	opened     map[string]bool // requests that opened their card once
+	opened     map[string]bool // presence prevents reopening, true permits one reminder
 	question   int             // the question the number keys answer
 	micSession string          // A click in the card keeps the original insertion target.
 	win        taskPanelWindow
@@ -186,6 +186,13 @@ func (a *app) panelFold() {
 		return
 	}
 	p := &a.panel
+	// Folding an unanswered request acknowledges the notice, not the action.
+	if item := a.task(p.current); p.open && item != nil && len(item.snap.Asks) > 0 {
+		key := item.id + "/" + item.snap.Asks[0].ID
+		if p.opened[key] {
+			p.opened[key] = false
+		}
+	}
 	if p.fromList {
 		if p.draft && a.tasks.to != "" {
 			a.collapseTaskDraft()
@@ -255,7 +262,8 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
 	}
 	if len(snap.Asks) > 0 {
-		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
+		key := item.id + "/" + snap.Asks[0].ID
+		if _, seen := p.opened[key]; !seen {
 			p.opened[key] = true
 			if !p.draft && (a.tasksUI.draft == "" && a.tasks.selection.files == nil) && (!p.open || p.current == item.id) {
 				p.current, p.open, p.question, p.keyed = item.id, true, 0, false
@@ -274,16 +282,22 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 // panelRemind reminds the user once of a request nobody answered for a
 // while: the capsule says so all along, but it is easy to miss.
 func (a *app) panelRemind(item *taskItem, ask string) {
-	open := func() bool {
-		return slices.ContainsFunc(item.snap.Asks, func(other harness.Ask) bool { return other.ID == ask })
+	p := &a.panel
+	key := item.id + "/" + ask
+	if a.quitting || !p.opened[key] || a.task(item.id) != item || item.snap.State != harness.Asking ||
+		len(item.snap.Asks) == 0 || item.snap.Asks[0].ID != ask {
+		return
 	}
-	switch {
-	case !open() || a.quitting:
-	case a.panelRecording(): // a notice would take the recording's place
+	if a.panelRecording() {
 		a.later(time.Second, func() { a.panelRemind(item, ask) })
-	default:
-		a.showNotice(sessionNotice{text: i18n.T("A task still needs you."), warn: true})
+		return
 	}
+	p.opened[key] = false
+	// Do not interrupt someone already answering, or replace an active notice.
+	if (p.open && p.current == item.id && p.keyed) || a.notice != nil {
+		return
+	}
+	a.showNotice(sessionNotice{text: i18n.T("A task still needs you."), warn: true})
 }
 
 // Focus a request on the selected task without switching conversations.
