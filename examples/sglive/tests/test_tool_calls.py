@@ -472,7 +472,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         ):
             result = await agent.run("Edit the field")
         self.assertEqual(result, "finished")
-        page.keyboard.type.assert_awaited_once_with("a\nb")
+        page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
