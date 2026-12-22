@@ -399,6 +399,8 @@ class Gateway:
                     self.ask_confirm,
                     http=self.http,
                 )
+                # Read first: if the front window cannot be read, no run has been started that nothing would end.
+                planned_on = self.tabs.page.foreground() if DESKTOP else None
                 run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
                 route = await route_request(
@@ -421,6 +423,12 @@ class Gateway:
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
+                # A step planned on a window that is no longer in front would be cancelled; plan again instead.
+                if run and DESKTOP and self.tabs.page.foreground() != planned_on:
+                    executor.stopped.set()
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+                    executor = run = None
                 await self.begin_task(
                     text, since, vision=look, executor=executor if look else None
                 )
