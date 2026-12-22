@@ -727,8 +727,7 @@ class RealtimeTranscriptionSession:
             pass
         samples = np.frombuffer(pcm, dtype="<i2")
         return bool(
-            samples.size == 0
-            or np.max(np.abs(samples.astype(np.int32))) < _SILENT_PCM16_PEAK
+            samples.min() > -_SILENT_PCM16_PEAK and samples.max() < _SILENT_PCM16_PEAK
         )
 
     async def decode_and_emit(
