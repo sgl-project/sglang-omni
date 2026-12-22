@@ -3,10 +3,8 @@
 
 import base64
 import json
-import select
 import threading
 import time
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
 
@@ -39,31 +37,12 @@ def tentative_tts_events():
 
 @pytest.fixture(params=["streaming"])
 def backends(request, backend_requests, tentative_tts_events):
-    with loopback_backends(
-        request.param, backend_requests, tentative_tts_events=tentative_tts_events
-    ) as services:
-        yield services
-
-
-@contextmanager
-def loopback_backends(
-    scenario,
-    backend_requests,
-    *,
-    first_chat_closed=None,
-    tentative_tts_events=None,
-):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
     speech service has sent audio, so a cascade that waits for the whole reply fails.
     """
-    if tentative_tts_events is None:
-        tentative_tts_events = TentativeTtsEvents(
-            *(threading.Event() for _ in range(3))
-        )
-    else:
-        pass
+    scenario = request.param
     audio_sent = threading.Event()
     received_audio, received_words, received_messages = [], [], []
 
@@ -146,7 +125,10 @@ def loopback_backends(
                 self.send("audio/pcm", pcm[:3], **rate)
                 self.wfile.write(pcm[3:])
                 self.wfile.flush()
-                audio_sent.set()
+                if scenario != "speech_tool" or request["input"] == "world":
+                    audio_sent.set()
+                else:
+                    pass
             elif self.path == "/align" and scenario == "failed_align":
                 self.send_response(500)
                 self.end_headers()
@@ -180,17 +162,6 @@ def loopback_backends(
                 return
             else:
                 received_messages.append(request["messages"])
-            if first_chat_closed is not None and len(received_messages) == 1:
-                self.event({"delta": {"content": "Hello. More "}})
-                # Hold the SSE response open without finish_reason or [DONE].
-                try:
-                    while not select.select([self.connection], [], [], 0.25)[0]:
-                        self.event({"delta": {"content": " more"}})
-                    assert self.connection.recv(1) == b""
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-                first_chat_closed.set()
-                return
             if scenario.startswith("speech_tool"):
                 self.call_speech_tool(request["messages"])
                 return
@@ -220,7 +191,7 @@ def loopback_backends(
             self.wfile.write(b"data: [DONE]\n\n")
 
         def call_speech_tool(self, messages: list[dict]) -> None:
-            """Withhold display details until the speech service has produced PCM."""
+            """Withhold screen details until this turn has spoken its unpunctuated tail."""
             audio_sent.clear()
             self.event({"delta": {"reasoning_content": "Private thought."}})
             self.event({"delta": {"content": "Not spoken."}})
@@ -235,28 +206,26 @@ def loopback_backends(
                 },
                 {
                     "index": 0,
-                    "function": {"arguments": 'lo world."'},
+                    "function": {
+                        "arguments": (
+                            'lo world."'
+                            if scenario == "speech_tool_failed_speech"
+                            else 'lo world"'
+                        )
+                    },
                 },
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
             if scenario == "speech_tool":
                 assert audio_sent.wait(3), "TTS waited for the display-only argument"
+            elif scenario == "speech_tool_late_screen":
+                assert tentative_tts_events.first_release.wait(
+                    10
+                ), "turn.done waited for the screen argument"
             else:
                 pass
-            self.event(
-                {
-                    "delta": {
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "function": {
-                                    "arguments": ', "screen": "Full details."}'
-                                },
-                            }
-                        ]
-                    }
-                }
-            )
+            screen = {"arguments": ', "screen": "Full details."}'}
+            self.event({"delta": {"tool_calls": [{"index": 0, "function": screen}]}})
             self.event({"delta": {}, "finish_reason": "tool_calls"})
             self.wfile.write(b"data: [DONE]\n\n")
 

@@ -41,10 +41,8 @@ from sglang_omni.models.streaming_cascade.speaker_transcription import (
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
     OpenAISpeechSynthesizerConfig,
-    probe_speech_service,
 )
 from sglang_omni.proto.streams import (
-    HISTORY_PREFIX,
     IMAGE_FRAME,
     MESSAGES,
     PCM16,
@@ -52,7 +50,6 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
-    REPLY_WORD_TIMING,
     RUNNING_TEXT,
     SESSION_CONTROL,
     TEXT_DELTA,
@@ -206,18 +203,17 @@ COMPONENTS.register(
     DialogConfig,
     Dialog,
     consumes=frozenset({TRANSCRIPT_FORMAT, TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
-    produces=frozenset({MESSAGES, HISTORY_PREFIX, TOOL_CALL, SESSION_CONTROL}),
+    produces=frozenset({MESSAGES, TOOL_CALL, SESSION_CONTROL}),
     opens_turns=True,
     optional=frozenset({TOOL_CALL}),
 )
 COMPONENTS.register(
     OpenAIChatGeneratorConfig,
     OpenAIChatGenerator,
-    consumes=frozenset({MESSAGES, HISTORY_PREFIX}),
+    consumes=frozenset({MESSAGES}),
     produces=frozenset({TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
     ends_turns=True,
     probe=probe_chat_service,
-    optional=frozenset({HISTORY_PREFIX}),
 )
 COMPONENTS.register(
     OpenAISpeechSynthesizerConfig,
@@ -227,7 +223,7 @@ COMPONENTS.register(
     sample_rate_hz=SPEECH_SAMPLE_RATE_HZ,
     ends_turns=True,
     optional=frozenset({TEXT_DELTA, TOOL_CALL}),
-    probe=probe_speech_service,
+    probe=probe_openai_service,
 )
 COMPONENTS.register(
     AlignmentConfig,
@@ -235,7 +231,5 @@ COMPONENTS.register(
     consumes=frozenset({TEXT_DELTA, PCM_F32, SESSION_CONTROL}),
     produces=frozenset({SESSION_CONTROL}),
     probe=probe_alignment_worker,
-    reads_events=frozenset(
-        {REPLY_PROGRESS, REPLY_DELIVERED, REPLY_SENTENCE, REPLY_WORD_TIMING, TRUNCATE}
-    ),
+    reads_events=frozenset({REPLY_PROGRESS, REPLY_DELIVERED, REPLY_SENTENCE, TRUNCATE}),
 )

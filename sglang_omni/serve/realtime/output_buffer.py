@@ -21,7 +21,6 @@ from sglang_omni.serve.realtime.output import (
     ResponseScreen,
     ResponseStarted,
     ResponseStatus,
-    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
@@ -86,6 +85,7 @@ class OutputBuffer:
         self.output_ready = asyncio.Event()
         self.next_chunk_index = 0
         self.responses: dict[str, ResponseState] = {}
+        self.completed_response: tuple[str, ResponseState] | None = None
 
     def append_unbounded(self, envelope: Envelope, size_bytes: int) -> None:
         self.queued_envelopes.append((envelope, size_bytes))
@@ -175,12 +175,11 @@ class OutputBuffer:
 
     def enqueue(self, envelope: Envelope) -> None:
         size_bytes = envelope_size_bytes(envelope)
-        if self.queued_bytes + size_bytes <= self.limits.max_output_bytes:
-            self.append_unbounded(envelope, size_bytes)
-        elif not isinstance(envelope.event, ResponseTrace):
+        if self.queued_bytes + size_bytes > self.limits.max_output_bytes:
             raise OutputBudgetError()
         else:
             pass
+        self.append_unbounded(envelope, size_bytes)
 
     def dequeue(self) -> Envelope | None:
         if self.priority_envelopes:
@@ -246,10 +245,23 @@ class OutputBuffer:
         response_state = (
             self.responses.get(response_id) if response_id is not None else None
         )
+        # note (Ying Zhou): Alignment and screen generation can finish after the client receives response.done.
+        if (
+            self.completed_response is not None
+            and response_id == self.completed_response[0]
+            and (
+                isinstance(event, ResponseScreen)
+                or (isinstance(event, ResponseProgress) and event.aligned)
+            )
+        ):
+            response_state = self.completed_response[1]
+            is_late_report = True
+        else:
+            is_late_report = False
         if (
             response_state is not None
             and response_state.is_presentation_interrupted
-            and (isinstance(event, (AudioDelta, ResponseProgress)))
+            and isinstance(event, (AudioDelta, ResponseProgress, ResponseScreen))
         ):
             return
         else:
@@ -281,10 +293,9 @@ class OutputBuffer:
                 FunctionCallFinished,
             ),
         ):
-            response_state = self.responses.get(event.response_id)
             if response_state is None:
                 raise RuntimeError("response output precedes creation")
-            elif response_state.is_terminal:
+            elif response_state.is_terminal and not is_late_report:
                 return
             elif isinstance(event, FunctionCallFinished):
                 # note (cuzmi): A call is an output item of its own, beside the reply's message.
@@ -310,7 +321,9 @@ class OutputBuffer:
                 raise RuntimeError("producer emitted invalid PCM16")
             elif isinstance(event, ResponseFinished):
                 response_state.is_terminal = True
-                if event.status == "cancelled":
+                if event.status == "completed":
+                    self.completed_response = (event.response_id, response_state)
+                elif event.status == "cancelled":
                     self.purge_response_audio(event.response_id)
                     if self.held_response_id == event.response_id:
                         self.held_response_id = None
@@ -336,6 +349,7 @@ class OutputBuffer:
         if response_id in self.responses:
             raise RuntimeError("duplicate response creation")
         else:
+            self.completed_response = None
             self.responses[response_id] = ResponseState(output_modalities=modalities)
 
     def finish_responses(self, status: ResponseStatus, reason: str) -> None:

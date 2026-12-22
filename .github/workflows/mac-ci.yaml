@@ -66,7 +66,7 @@ jobs:
   preflight:
     name: mac-ci-gate
     needs: [secbot-gate]
-    if: always() && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -179,7 +179,12 @@ jobs:
   native-runtime:
     name: native runtime (build + protocol)
     needs: [preflight]
-    if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_native_runtime == 'true'
+    if: >-
+      (success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_mac == 'true' &&
+      needs.preflight.outputs.run_native_runtime == 'true'
     # A fresh 15-core VM per job: a cold MLX build takes about 2.5 min there and about 15 min on macos-26.
     runs-on: [mlx-pr]
     timeout-minutes: 30
@@ -254,9 +259,12 @@ jobs:
         run: |
           ccache --zero-stats > /dev/null
           sglang_omni_mlx/native/scripts/build_runtime.sh "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/runtime-build"
-          "$RUNNER_TEMP/runtime-build/venv/bin/cmake" --build "$RUNNER_TEMP/runtime-build/cmake" --target stub_server audio_chunk_test dflash_draft_test reference_cache_test ming3_mtp_probe arkasr_probe tokenizer_preference_test moss_model_test moss_realtime_test
+          "$RUNNER_TEMP/runtime-build/venv/bin/cmake" --build "$RUNNER_TEMP/runtime-build/cmake" --target stub_server audio_chunk_test gpt_sovits_text_test gpt_sovits_generator_test dflash_draft_test cosyvoice3_dspark_test reference_cache_test ming3_mtp_probe arkasr_probe tokenizer_preference_test moss_model_test moss_realtime_test
           "$RUNNER_TEMP/runtime-build/cmake/audio_chunk_test"
+          "$RUNNER_TEMP/runtime-build/cmake/gpt_sovits_text_test" "$RUNNER_TEMP/runtime-build/cmake/gpt_sovits_text_data"
+          "$RUNNER_TEMP/runtime-build/cmake/gpt_sovits_generator_test"
           "$RUNNER_TEMP/runtime-build/cmake/dflash_draft_test"
+          "$RUNNER_TEMP/runtime-build/cmake/cosyvoice3_dspark_test"
           "$RUNNER_TEMP/runtime-build/cmake/reference_cache_test"
           "$RUNNER_TEMP/runtime-build/cmake/tokenizer_preference_test"
           "$RUNNER_TEMP/runtime-build/cmake/moss_model_test"
@@ -280,7 +288,12 @@ jobs:
   voxtnew-swift:
     name: Voxt helper tests
     needs: [preflight]
-    if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_voxt_helper == 'true'
+    if: >-
+      (success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_mac == 'true' &&
+      needs.preflight.outputs.run_voxt_helper == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     permissions:

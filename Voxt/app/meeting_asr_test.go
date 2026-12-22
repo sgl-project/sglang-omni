@@ -133,7 +133,7 @@ func TestMeetingTrackASRUsesDictionary(t *testing.T) {
 		dict, asrHint bool
 		want          []string
 	}{
-		{"on", true, true, []string{"Voxt", "Typeless"}},
+		{"on", true, true, []string{"Voxt", "Typeless", "SGLang"}},
 		{"dictionary off", false, true, nil},
 		{"hints off", true, false, nil},
 	} {
@@ -146,6 +146,7 @@ func TestMeetingTrackASRUsesDictionary(t *testing.T) {
 			{ID: "1", Term: "Typeless", Enabled: true, UpdatedAt: now},
 			{ID: "2", Term: "Voxt", Enabled: true, UpdatedAt: now.Add(time.Second)},
 			{ID: "3", Term: "Disabled", Enabled: false, UpdatedAt: now},
+			{ID: "4", Term: "SGLang", Aliases: []string{"S G lang"}, Enabled: true, UpdatedAt: now.Add(-time.Second)},
 		} {
 			if err := a.lib.store.Dictionary().Put(context.Background(), tm); err != nil {
 				t.Fatal(err)
@@ -154,6 +155,17 @@ func TestMeetingTrackASRUsesDictionary(t *testing.T) {
 		ta, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// The aliases go by the dictionary's switch alone, as in dictation.
+		heard, want := "we use S G lang", "we use S G lang"
+		if tc.dict {
+			want = "we use SGLang"
+		}
+		if ta.Spoken != nil {
+			heard = ta.Spoken(heard)
+		}
+		if heard != want {
+			t.Errorf("%s: a line reads %q, want %q", tc.name, heard, want)
 		}
 		if !slices.Equal(ta.Hints, tc.want) || !slices.Equal(ta.StreamReq.Hints, tc.want) {
 			t.Errorf("%s: file Hints %q, stream Hints %q; want %q", tc.name, ta.Hints, ta.StreamReq.Hints, tc.want)

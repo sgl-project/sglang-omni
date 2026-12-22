@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -22,6 +23,7 @@ type remoteDialogViewState struct {
 	Name              string                     `json:"name"`
 	Subtitle          string                     `json:"subtitle"`
 	What              string                     `json:"what"`
+	TaskKey           bool                       `json:"task_key,omitempty"`
 	HasKeyURL         bool                       `json:"has_key_url,omitempty"`
 	ShowAppID         bool                       `json:"show_app_id,omitempty"`
 	ChatGPT           *remoteChatGPTViewState    `json:"chatgpt,omitempty"`
@@ -194,6 +196,19 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 			state.Key.Warning = translator.N(inner, "The key has %d space or line break in it, removed when you test or save.", "The key has %d spaces or line breaks in it, removed when you test or save.", inner)
 		case d.key == "" && input.KeySpaced:
 			state.Key.Warning = translator.T("The saved key has a space or line break in it, so the service refuses it. Paste the key again.")
+		}
+		if d.taskKeyOnly {
+			state.TaskKey = true
+			state.Subtitle = translator.T("Tasks · %s", harness.TaskModel)
+			state.What = translator.T("Save your DeepSeek key to return to your draft.")
+			if d.endpoint != "" {
+				state.What = translator.T("DeepSeek in Language models shares this key. Check its custom address before replacing the key.")
+			} else if d.exists {
+				state.What = translator.T("Replacing this key also updates DeepSeek in Language models. Your draft stays unsent.")
+			}
+			state.CanTest, state.ShowRemove = false, false
+			state.ModelOptions = nil
+			return state
 		}
 		endpointInfo := translator.T("The API root, ending in /v1. Leave it empty for the service's own. HTTP sends the API key and text without encryption.")
 		switch {

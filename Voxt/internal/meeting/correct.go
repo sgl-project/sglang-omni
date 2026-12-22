@@ -124,6 +124,15 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	return firstErr
 }
 
+// CorrectAndSummarize corrects a stored meeting's transcript, then
+// summarizes it, also when the correction failed: the summary then reads
+// the lines as recognised, as it does after a meeting ends
+// (correctAndSummarize). It returns the first error.
+func (m *Manager) CorrectAndSummarize(ctx context.Context, id string) error {
+	err := m.CorrectTranscript(ctx, id)
+	return cmp.Or(err, m.GenerateMeetingSummary(ctx, id))
+}
+
 type correctLine struct {
 	I    int    `json:"i"`
 	Text string `json:"text"`

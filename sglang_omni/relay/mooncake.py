@@ -5,7 +5,7 @@ import logging
 import socket
 import uuid
 from collections.abc import Mapping
-from typing import Callable, Dict
+from typing import Callable
 
 import torch
 
@@ -103,7 +103,7 @@ class MooncakeConnection:
         else:
             pass
         self.session_id = f"{hostname}:{self.engine.get_rpc_port()}"
-        self.memory_handles: Dict[int, int] = {}
+        self.memory_handles: dict[int, int] = {}
         logger.info(
             f"[{engine_id}] Mooncake connection initialized: protocol={protocol}, session_id={self.session_id}"
         )
@@ -361,7 +361,7 @@ class MooncakeRelay(Relay):
     - Completion notification mechanism for safe buffer reuse
     """
 
-    notification_registry: Dict[str, asyncio.Event] = {}
+    notification_registry: dict[str, asyncio.Event] = {}
     registry_lock = asyncio.Lock()
 
     def __init__(
@@ -370,7 +370,7 @@ class MooncakeRelay(Relay):
         slot_size_mb: int = 64,
         credits: int = 2,
         device: str = "cuda",
-        hostname: str = None,
+        hostname: str | None = None,
         protocol: str = "tcp",
         device_name: str = "",
         **kwargs,

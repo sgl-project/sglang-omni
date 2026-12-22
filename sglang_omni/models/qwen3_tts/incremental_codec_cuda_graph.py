@@ -9,10 +9,12 @@ import os
 import threading
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 import torch
+from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
 
 from sglang_omni.models.qwen3_tts.codec_state_arena import Qwen3TTSCodecStateArena
 from sglang_omni.models.qwen3_tts.incremental_codec import (
@@ -209,8 +211,8 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         self.graphs_lock = threading.Lock()
         self.graph_pool.runners.append(self)
 
-    def capture(self) -> None:
-        """Capture every configured hot shape before serving readiness."""
+    def capture(self, *, gc_frozen: bool = False) -> None:
+        """Capture all shapes, reusing the scheduler's GC freeze when present."""
         if not self.configured or self.capture_complete:
             return
         else:
@@ -225,8 +227,12 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         pool: DeviceGraphPool | None = None
         capture_stream: torch.Stream | None = None
         try:
-            with device_guard(self.device):
-                gc.collect()
+            collection_guard = (
+                nullcontext()
+                if gc_frozen
+                else freeze_gc(enable_cudagraph_gc=not current_platform.is_cuda())
+            )
+            with device_guard(self.device), collection_guard:
                 before = self.memory_snapshot()
                 self.memory_stats["before"] = before
                 self.require_headroom(before["free_bytes"])
@@ -349,12 +355,14 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 pass
             capture_stream.wait_stream(current_stream)
             try:
+                # note (swsqy): CUDA warmup already synchronized the stream and released unused allocator blocks.
                 with (
                     torch.inference_mode(),
                     self.graph_backend.capture(
                         pool=pool,
                         stream=capture_stream,
                         thread_local_errors=True,
+                        reclaim_memory=not current_platform.is_cuda(),
                     ) as graph,
                 ):
                     resources.keepalives.append(graph)
@@ -410,6 +418,11 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 )
         capture_stream.synchronize()
         del resources.keepalives[1:]
+        if current_platform.is_cuda():
+            # note (swsqy): cached warmup blocks would compete with the private graph pool for free VRAM.
+            self.device_module.empty_cache()
+        else:
+            pass
 
     def decode_captured(
         self,

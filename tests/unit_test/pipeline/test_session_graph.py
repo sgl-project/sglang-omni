@@ -68,7 +68,6 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     REPLY_RETIRED,
-    REPLY_TRACE,
     RESUME_OUTPUT,
     SESSION_CONTROL,
     SPEECH_ID,
@@ -700,23 +699,6 @@ async def test_an_interrupted_node_publishes_only_the_end_of_the_interrupted_tur
         ({"type": "turn.interrupted"}, 1),
         ({"text": "next"}, 2),
     ]
-
-
-@pytest.mark.asyncio
-async def test_reply_trace_bypasses_the_pacer_without_becoming_a_data_edge() -> None:
-    trace = reply_output("session", {"type": REPLY_TRACE, "stage": "tts.emit"}, 1)
-    runner = NodeOutputsRunner([trace])
-    graph = report_runtime(runner)
-    pacer = DeliveryPacer(250, asyncio.Event())
-    graph.pacers["tts"] = pacer
-    pending = replace(
-        trace, modality=AUDIO, format=PCM16, duration_ms=500, payload=bytes(16000)
-    )
-    pacer.offer(pending, 16000)
-    await runner.route_graph_outputs(graph, "tts")
-    assert graph.outputs.get_nowait()[0].payload == trace.payload
-    assert not graph.inboxes["aligner"].queued
-    assert [output for output, _ in pacer.items] == [pending]
 
 
 def bounded_reader_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:

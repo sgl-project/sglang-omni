@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -16,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
@@ -111,6 +113,26 @@ func (a *app) meetingAutomaticASR(installed []local.Model) []local.Model {
 	return append(others, mtd...)
 }
 
+// meetingTerms is the dictionary a meeting's tracks get: nil when it is
+// off or will not read.
+func (a *app) meetingTerms(ctx context.Context) []store.Term {
+	if !a.prefs.Dictionary.Enabled {
+		return nil
+	}
+	terms, _ := a.lib.store.Dictionary().List(ctx, "")
+	return terms
+}
+
+// meetingSpoken replaces the dictionary's aliases by their terms in a
+// meeting's lines, as dictation does in its transcript (session's
+// spoken): it holds without a language model. nil without terms.
+func meetingSpoken(terms []store.Term) func(string) string {
+	if len(terms) == 0 {
+		return nil
+	}
+	return func(text string) string { return dict.Replace(text, terms) }
+}
+
 // meetingLang is the language a meeting is spoken in: its own setting,
 // else the main language's hint (#3387).
 func (a *app) meetingLang() string {
@@ -119,7 +141,10 @@ func (a *app) meetingLang() string {
 
 func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.TrackASR, error) {
 	if e := a.meetingANE(); e != nil && ctx.Value(speechModelPass{}) == nil {
-		return a.meetingANEASR(e), nil
+		ta := a.meetingANEASR(e)
+		// The model takes no terms: the aliases are all the dictionary does here.
+		ta.Spoken = meetingSpoken(a.meetingTerms(ctx))
+		return ta, nil
 	}
 	id := strings.TrimSpace(a.prefs.Features.Meeting.ASR)
 	if id == "" {
@@ -141,17 +166,13 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 	l := a.meetingLang()
 	// The dictionary terms and speech context dictation sends (#3988); a
 	// dictionary that will not read leaves the meeting without terms.
-	var hints []string
-	if a.prefs.Dictionary.Enabled {
-		if terms, err := a.lib.store.Dictionary().List(ctx, ""); err == nil {
-			hints = session.SpeechHints(a.prefs, terms)
-		}
-	}
+	terms := a.meetingTerms(ctx)
+	hints := session.SpeechHints(a.prefs, terms)
 	// What dictation's speechContext gives an on-device model: no service template.
 	prompt := strings.TrimSpace(a.prefs.Dictionary.SpeechContext)
 	// The pieces dictation cuts a long recording into, with the same rows.
 	pieces := session.PieceTuning(a.prefs.Tuning.ASR)
-	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}
+	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}
 	if pc, ok := p.(asr.PieceCutter); ok {
 		if policy, ok := pc.Pieces(pieces); ok {
 			ta.Pieces = policy

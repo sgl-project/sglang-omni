@@ -50,7 +50,6 @@ from sglang_omni.proto.streams import (
     NODE_CONTROLS,
     REPLY_DELIVERED,
     REPLY_RETIRED,
-    REPLY_TRACE,
     REPORT_CONTROLS,
     RESUME_OUTPUT,
     SESSION_CONTROL,
@@ -1128,20 +1127,6 @@ class SessionGraphRunner(CoordinatorSessions):
                 is_interrupted_reply(chunk, turn)
                 for turn in graph.interrupted_turns.get(name, ())
             ):
-                continue
-            else:
-                pass
-            if control_type(chunk) == REPLY_TRACE:
-                # Note (xiaodongye): Diagnostics can still arrive when the audio pacer or a graph reader is holding media.
-                if not graph.outputs.full():
-                    try:
-                        size = self.reserve_graph_output(graph, name, output)
-                    except SessionOutputBudgetError:
-                        continue
-                    else:
-                        await self.publish_graph_output(graph, name, output, size)
-                else:
-                    pass
                 continue
             else:
                 pass

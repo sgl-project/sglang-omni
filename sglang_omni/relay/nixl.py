@@ -6,7 +6,7 @@ import logging
 import time
 import uuid
 from collections.abc import Mapping
-from typing import Callable, Dict
+from typing import Callable
 
 import numpy as np
 import torch
@@ -35,7 +35,7 @@ class Connection:
         config = nixl_agent_config(num_threads=num_threads)
         pin_aiter_hip_runtime()
         self.nixl = NixlAgent(str(uuid.uuid4()), config)
-        self.remote_agents: Dict[str, str] = {}
+        self.remote_agents: dict[str, str] = {}
 
     def get_agent_metadata(self) -> bytes:
         return self.nixl.get_agent_metadata()

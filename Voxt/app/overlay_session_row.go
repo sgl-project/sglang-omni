@@ -8,6 +8,7 @@ package main
 // after "+".
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,6 +22,9 @@ import (
 // its place in the row.
 type sessionChipViewState struct {
 	ID       int    `json:"id"`
+	Task     bool   `json:"task,omitempty"`
+	TaskID   string `json:"task_id,omitempty"`
+	Tone     string `json:"tone,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Full     string `json:"full,omitempty"` // the whole title, when Title is cut
 	Current  bool   `json:"current,omitempty"`
@@ -37,10 +41,20 @@ func sessionCardSessionsHeight(card *sessionCardViewState) int {
 	return 0
 }
 
+type sessionRowActions interface {
+	switchSession(id int)
+	switchTaskSession(id string)
+	newSession()
+	deleteSession(id int)
+	askClearSessions()
+	renameSession(id int)
+	nameSession(id int, name string)
+}
+
 // sessionRow draws the session row with the card's rule after it, top
 // under what is over it. It says whether it drew: with no chips the
 // caller draws the rule alone.
-func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, actions sessionOverlayActions, local *answerCardUI) bool {
+func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, actions sessionRowActions, local *answerCardUI) bool {
 	if len(chips) == 0 {
 		return false
 	}
@@ -49,8 +63,13 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 		// them, not over them.
 		ui.ScrollHorizontal(context.Key("ov-sessions")).Height(sessionChipH + sessionBarH).AlignItems(ui.Start).Shrink(1).MinWidth(0).Label(i18n.T("Sessions")).Children(func() {
 			ui.Row(context).Height(sessionChipH).Gap(4).AlignItems(ui.Center).Children(func() {
+				onTask := slices.ContainsFunc(chips, func(ch sessionChipViewState) bool { return ch.Task && ch.Current })
 				for index, chip := range chips {
-					sessionChip(context.Key(chip.ID), index+1, chip, actions, local)
+					if chip.Task {
+						sessionChip(context.Key("task-"+chip.TaskID), index+1, chip, actions, local, onTask)
+					} else {
+						sessionChip(context.Key(chip.ID), index+1, chip, actions, local, onTask)
+					}
 				}
 				if sessionChipButton(context.Key("ov-session-new"), i18n.T("New session"), icons.Add) {
 					actions.newSession()
@@ -58,7 +77,8 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 			})
 		})
 		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule(context))
-		if len(chips) > 1 && sessionChipButton(context.Key("ov-sessions-clear"), i18n.T("Clear all sessions…"), icons.TrashBinMinimalistic) {
+		// Normal sessions come first. Task chips are not cleared with them.
+		if len(chips) > 1 && !chips[1].Task && sessionChipButton(context.Key("ov-sessions-clear"), i18n.T("Clear all sessions…"), icons.TrashBinMinimalistic) {
 			actions.askClearSessions()
 		}
 	})
@@ -66,7 +86,7 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 }
 
 // sessionChip draws one session.
-func sessionChip(context *ui.Context, number int, chip sessionChipViewState, actions sessionOverlayActions, local *answerCardUI) {
+func sessionChip(context *ui.Context, number int, chip sessionChipViewState, actions sessionRowActions, local *answerCardUI, onTask bool) {
 	title := chip.Title
 	if title == "" {
 		title = i18n.T("New session")
@@ -88,12 +108,15 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		tip = i18n.T("Session %d, the current one. Double-click to rename.", number)
 		background, line, text = ovInk(context, 0.2), ovInk(context, 0.28), ovInk(context, 0.94)
 	}
+	if chip.Task {
+		tip = title
+	}
 	if chip.Full != "" {
 		tip = chip.Full
 	}
 	// Only the current chip has the delete button: the others stay
 	// narrow, and no chip changes its width under the pointer.
-	removable := chip.Current
+	removable := chip.Current && !chip.Task
 	row := ui.Row(context).Height(sessionChipH).Radius(sessionChipH/2).Background(background).Border(1, line).AlignItems(ui.Center).Shrink(0)
 	if chip.Current && local.sessionShown != chip.ID {
 		// Once, when the session becomes the current one: in every
@@ -108,10 +131,21 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		}
 		button := ui.ButtonBase(context.Key("go")).Height(sessionChipH).Padding(0, right, 0, 7).Center().Label(i18n.T("Session %d", number)).Tooltip(tip).Checked(chip.Current)
 		button.Children(func() {
-			cardLabel(context, strconv.Itoa(number)+" "+title, text).SingleLine()
+			if chip.Tone != "" {
+				ui.Row(context).Gap(4).AlignItems(ui.Center).Children(func() {
+					toneMark(context, tok(context.Theme()), chip.Tone, 11)
+					cardLabel(context, strconv.Itoa(number)+" "+title, text).SingleLine()
+				})
+			} else {
+				cardLabel(context, strconv.Itoa(number)+" "+title, text).SingleLine()
+			}
 		})
 		switch {
-		case button.DoubleClicked():
+		case chip.Task:
+			if button.Clicked() && !chip.Current {
+				actions.switchTaskSession(chip.TaskID)
+			}
+		case button.DoubleClicked() && !onTask:
 			actions.renameSession(chip.ID)
 		case button.Clicked() && !chip.Current:
 			actions.switchSession(chip.ID)
