@@ -361,7 +361,7 @@ func TestTasksPageAsksFirst(t *testing.T) {
 	if a.navBadge(tasksPath) != "1" || !has(tt, "Needs your OK") {
 		t.Errorf("badge %q, %q", a.navBadge(tasksPath), tt.Texts())
 	}
-	if !has(tt, command) || has(tt, "danger-full-access") || !has(tt, "Runs once with no limits") {
+	if !has(tt, "entire command") || !has(tt, command) || has(tt, "danger-full-access") || !has(tt, "Runs once with no limits") {
 		t.Errorf("the request is not shown whole, or in JSON: %q", tt.Texts())
 	}
 	click(t, tt, "Don't allow")

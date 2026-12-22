@@ -663,5 +663,19 @@
   "fn: matches Auralink and many Voxt 1.x setups. Watch for clashes with the Globe key and input sources.": "fn：与 Auralink 和很多 Voxt 1.x 的设置一致。注意可能与地球键或输入法冲突。",
   "Live translation (each line with its translation)": "实时翻译（每句附上译文）",
   "Subtitles (captions with their translation)": "字幕（字幕条，原文和译文）",
-  "Subtitles show each phrase edited and translated by the meeting language model, each at most about this long.": "字幕模式下，会议语言模型会逐句润色并翻译后显示，每句大约不超过该时长。"
+  "Subtitles show each phrase edited and translated by the meeting language model, each at most about this long.": "字幕模式下，会议语言模型会逐句润色并翻译后显示，每句大约不超过该时长。",
+  "Control Mac apps and browsers": "操作 Mac 上的 App 和浏览器",
+  "Use a separate background Chrome browser or control a running Mac app. Each action needs confirmation. Page or app contents may be sent to the task model. The task browser does not reuse your personal tabs.": "使用独立的后台 Chrome 浏览器，或操作已打开的 Mac App。每一步都要确认。网页或 App 内容可能发给任务模型。任务浏览器不会接管你的个人标签页。",
+  "Open Accessibility": "打开辅助功能设置",
+  "Could not verify DSH Computer Use. Check the DeepSeek Harness installation.": "无法验证 DSH Computer Use，请检查 DeepSeek Harness 是否安装完整。",
+  "DSH Computer Use has Accessibility and Screen Recording access.": "DSH Computer Use 已获辅助功能和屏幕录制权限。",
+  "Computer permissions": "电脑操作权限",
+  "Check and set up": "检查并设置",
+  "Check both permissions and open the first missing one. Turn on DSH Computer Use, then check again here. If missing, drag the selected app from Finder. Background Chrome needs neither permission.": "检查两项权限，自动打开缺少的第一项。开启 DSH Computer Use 后，回到这里点“重新检查”。列表里找不到时，从访达拖入选中的 App。仅后台浏览网页可跳过。",
+  "%s · Allowed": "%s · 已允许",
+  "%s · Not allowed": "%s · 未允许",
+  "Lets DSH Computer Use read controls, enter text and click in Mac apps. Its switch is separate from DeepSeek Harness.": "允许 DSH Computer Use 读取、填写和点击 Mac App 中的控件。它和 DeepSeek Harness 的开关各自独立。",
+  "Optional for DSH screenshots. Allows access to screen contents and system audio. Website and mail sign-ins are separate.": "需要 DSH 截图时再开启，允许访问屏幕内容与系统音频。网站和邮箱仍需本人登录。",
+  "Open Screen Recording": "打开录屏设置",
+  "Screen Recording": "屏幕录制"
 }

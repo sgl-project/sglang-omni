@@ -51,7 +51,14 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
-export function apply(ctx, { socket: path }) {
+export function apply(ctx, { socket: path, computer }) {
+  if (computer) ctx.inject(['tools'], async scope => {
+    try {
+      await (await import('./computer.mjs')).connect(scope, computer);
+    } catch {
+      console.error('Optional computer tool unavailable');
+    }
+  });
   const cwd = process.cwd();
   let failed = false;
   let versions = false;

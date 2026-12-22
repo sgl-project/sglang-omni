@@ -87,6 +87,14 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	}
 	named := detail != "" && !strings.HasPrefix(detail, "{") // not the whole input for want of a main argument
 	switch {
+	case step.Tool == "voxt_browser":
+		return translator.T("Uses the task browser")
+	case step.Tool == "voxt_computer":
+		return translator.T("Interacts with a Mac app")
+	case step.ListsPlugins():
+		return translator.T("Checks the plugin list")
+	case step.Tool == "plugin_manager":
+		return translator.T("Uses the plugin manager")
 	case step.Tool == "subagent" || step.Tool == "subagent_fork":
 		if named {
 			return translator.T("Starts a helper: %s", detail)

@@ -21,16 +21,20 @@ type taskAskViewState struct {
 	Questions []taskQuestionViewState `json:"questions"`
 	Answered  int                     `json:"answered"`
 	// Or a permission: Sentence is what it would do, Where the folder,
-	// Writes the first lines of what a write puts in its file or Command
+	// Preview the proposed changes or message, Command
 	// the command itself, Reason why (Harness's words), and Warning what
 	// allowing it risks, when that is more than one file.
-	Sentence string `json:"sentence"`
-	Where    string `json:"where"`
-	Writes   string `json:"writes"`
-	Command  string `json:"command"`
-	Reason   string `json:"reason"`
-	Warning  string `json:"warning"`
-	Checking bool   `json:"checking,omitempty"`
+	Confirm     string             `json:"confirm,omitempty"`
+	Impact      string             `json:"impact,omitempty"`
+	Sentence    string             `json:"sentence"`
+	Where       string             `json:"where"`
+	Preview     []taskPreviewField `json:"preview,omitempty"`
+	Command     string             `json:"command"`
+	Reason      string             `json:"reason"`
+	Warning     string             `json:"warning"`
+	File        bool               `json:"file,omitempty"`
+	ToolDetails bool               `json:"toolDetails,omitempty"`
+	Checking    bool               `json:"checking,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -45,19 +49,43 @@ type taskOptionViewState struct {
 	Chosen bool   `json:"chosen"`
 }
 
-// taskWritesLines is how many lines of what a write puts in its file show.
-const taskWritesLines = 8
+type taskPreviewField struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+	Short string `json:"short,omitempty"`
+}
 
 // taskStepArgs are the arguments of a step that its words come from.
 type taskStepArgs struct {
-	Command       string `json:"command"`
-	Description   string `json:"description"`
-	Justification string `json:"justification"`
-	Path          string `json:"path"`
-	FilePath      string `json:"file_path"`
-	Permissions   string `json:"sandbox_permissions"`
-	Content       string `json:"content"`
-	NewString     string `json:"new_string"`
+	CC  json.RawMessage `json:"cc"`
+	BCC json.RawMessage `json:"bcc"`
+
+	Enabled *bool           `json:"enabled"`
+	To      json.RawMessage `json:"to"`
+	URL     string          `json:"url"`
+	Query   string          `json:"query"`
+
+	ApprovedBuilds json.RawMessage `json:"approvedBuilds"`
+	RuntimeVersion string          `json:"runtimeVersion"`
+	App            string          `json:"app"`
+	Label          string          `json:"label"`
+	Element        string          `json:"element"`
+	Value          string          `json:"value"`
+	Pattern        string          `json:"pattern"`
+	Subject        string          `json:"subject"`
+	Action         string          `json:"action"`
+	Target         string          `json:"target"`
+	Command        string          `json:"command"`
+	Description    string          `json:"description"`
+	Justification  string          `json:"justification"`
+	Path           string          `json:"path"`
+	FilePath       string          `json:"file_path"`
+	Permissions    string          `json:"sandbox_permissions"`
+	Body           string          `json:"body"`
+	OldString      string          `json:"old_string"`
+	ReplaceAll     bool            `json:"replace_all"`
+	Content        *string         `json:"content"`
+	NewString      *string         `json:"new_string"`
 }
 
 func stepArgs(step harness.Step) taskStepArgs {
@@ -89,61 +117,62 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	}
 	step, args := ask.Step, stepArgs(ask.Step)
 	file := step.Tool == "write" || step.Tool == "edit"
-	view.Sentence = plainText(oneLine(args.Description))
-	if view.Sentence == "" {
-		view.Sentence = plainText(taskAskWords(translator, step, in.Dir, in.Home))
-	}
 	view.Reason = plainText(oneLine(args.Justification))
-	view.Where = translator.T("It needs to change something outside the task folder.")
-	if args.FilePath != "" && file {
+	switch {
+	case step.Tool == "voxt_browser":
+		view.describeBrowser(translator, step, args)
+	case step.Tool == "voxt_computer":
+		view.describeComputer(translator, ask, args)
+	case file && args.FilePath != "":
 		// The file by its name in the title, its folder in the line under it.
 		path := args.FilePath
 		if !filepath.IsAbs(path) && in.Dir != "" {
 			path = filepath.Join(in.Dir, path)
 		}
 		folder := filepath.Dir(path)
-		view.Sentence = plainText(taskAskWords(translator, harness.Step{Tool: step.Tool, Detail: filepath.Base(args.FilePath)}, "", ""))
+		name := plainText(filepath.Base(args.FilePath))
+		if step.Tool == "write" {
+			view.Sentence = translator.T("It wants to write %s", name)
+		} else {
+			view.Sentence = translator.T("It wants to edit %s", name)
+		}
 		view.Where = translator.T("Outside the task folder: %s", plainText(homeShort(folder, in.Home)))
-		if folder == in.Home {
+		if rel, err := filepath.Rel(in.Dir, path); in.Dir != "" && err == nil && filepath.IsLocal(rel) {
+			view.Where = translator.T("Folder: %s", plainText(homeShort(folder, in.Home)))
+		} else if folder == in.Home {
 			view.Where = translator.T("Outside the task folder, in your home folder") // "~" alone says nothing to most
 		}
-		lines := strings.Split(strings.TrimRight(args.Content+args.NewString, "\n"), "\n")
-		if len(lines) > taskWritesLines {
-			lines = append(lines[:taskWritesLines], "…")
+		view.describeFile(translator, step, args)
+	case step.Tool == "bash" && strings.TrimSpace(args.Command) != "":
+		view.Sentence = commandPurpose(translator, strings.Trim(args.Command, " "))
+		if d := oneLine(args.Description); d != "" {
+			view.Impact = translator.T("The task says its goal is “%s”.", requestLabel(d))
 		}
-		view.Writes = plainText(strings.Join(lines, "\n"))
-	} else if view.Command = plainText(strings.TrimSpace(args.Command)); view.Command == "" {
-		view.Command = plainText(step.Input)
+		view.Where = translator.T("Allow once runs the entire command, including all chained steps.")
+		if args.Permissions != "danger-full-access" {
+			view.Where += "\n" + requestLabel(strings.TrimSpace(args.Command))
+		}
+		view.Command = plainText(strings.TrimSpace(args.Command))
+	default:
+		view.describeTool(translator, step, args)
 	}
 	switch {
 	case args.Permissions != "danger-full-access":
 	case !file || args.FilePath == "":
 		// Allowing a request allows that one call of that one tool: a
 		// command or a patch then has no limits; a write is one file.
-		view.Warning = translator.T("Runs once with no limits. It can change or delete anything your account can.")
+		warning := translator.T("Runs once with no limits. It can change or delete anything your account can.")
+		if view.Warning != "" {
+			warning = view.Warning + "\n" + warning
+		}
+		view.Warning = warning
 	case in.PathChecks[ask.ID] == nil || !in.PathChecks[ask.ID].ready:
 		view.Checking = true
 		view.Warning = translator.T("Checking the file location…")
 	case in.PathChecks[ask.ID].runs:
-		view.Warning = translator.T("This file runs by itself later, and can then do anything your account can.")
+		view.Warning = translator.T("This file may run automatically or control other programs. Changes could affect your account.")
 	}
 	return view
-}
-
-// taskAskWords says what a step that waits for the permission would do:
-// nothing of it has happened yet, as a step's own words would have it.
-func taskAskWords(translator *i18n.Translator, step harness.Step, dir, home string) string {
-	switch step.Tool {
-	case "bash":
-		return translator.T("It wants to run a command")
-	case "write":
-		return translator.T("It wants to write %s", step.Detail)
-	case "edit":
-		return translator.T("It wants to edit %s", step.Detail)
-	case "apply_patch":
-		return translator.T("It wants to edit files")
-	}
-	return taskStepText(translator, step, dir, home)
 }
 
 // taskRunsPlaces are where a file is run or trusted without the user

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -54,6 +58,10 @@ func (a *app) closeIdleTaskRuns() {
 func (a *app) tasksSettingsModel() settingsTasksViewState {
 	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
 	state.Busy = a.tasksBusy()
+	if state.Computer {
+		setup := a.computerSetup
+		state.Setup = &setup
+	}
 	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL
 	state.Models = a.taskModelOptions(false)
@@ -106,4 +114,60 @@ func (a *app) setTaskKeys(keys string) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Task = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
 	})
+}
+func (s taskComputerSetup) nextPane() string {
+	if s.Checking || !s.Checked {
+		return ""
+	}
+	if !s.Access {
+		return privacyAccessibility
+	}
+	if !s.Screen {
+		return privacyScreenCapture
+	}
+	return ""
+}
+
+func (a *app) showTaskComputerHelper() {
+	if a.computerSetup.Checking || !a.prefs.Features.TaskComputer {
+		return
+	}
+	a.computerSetup = taskComputerSetup{Checking: true}
+	a.async(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		bin, err := a.harnessBinary()
+		var status harness.ComputerAccess
+		if err == nil {
+			status, err = harness.ComputerHelper(ctx, bin)
+		}
+		a.post(func() {
+			if !a.computerSetup.Checking {
+				return
+			}
+			a.computerSetup = taskComputerSetup{Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
+			if err != nil {
+				a.toast(i18n.T("Could not verify DSH Computer Use. Check the DeepSeek Harness installation."))
+				return
+			}
+			pane := a.computerSetup.nextPane()
+			if pane == "" {
+				a.toast(i18n.T("DSH Computer Use has Accessibility and Screen Recording access."))
+				return
+			}
+			if a.win != nil && a.settingsOpen {
+				mygo.Shell.ShowItemInFolder(status.Path)
+				go mygo.Shell.OpenExternal(pane)
+			}
+		})
+	})
+}
+
+func (a *app) setTaskComputer(on bool) {
+	if a.tasksBusy() || a.prefs.Features.TaskComputer == on {
+		return
+	}
+	a.computerSetup = taskComputerSetup{}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskComputer = on })
+	a.closeIdleTaskRuns()
 }

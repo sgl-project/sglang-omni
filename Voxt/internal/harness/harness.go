@@ -46,7 +46,8 @@ type Config struct {
 	// Approve: dsh writes in Dir only and asks for the rest (Ask.Step).
 	// Without it dsh may do whatever the user's account can, and asks for
 	// nothing.
-	Approve bool
+	Approve  bool
+	Computer bool // Offer the optional macOS accessibility tool.
 	// BaseURL and Model select a Chat Completions endpoint together.
 	// Leave both empty for the built-in DeepSeek route.
 	BaseURL, Model string
@@ -82,6 +83,7 @@ const (
 	ReasonBalance Reason = "balance" // the account has no balance left
 	ReasonNetwork Reason = "network" // DeepSeek was not reached
 	ReasonBackup  Reason = "backup"  // the task folder could not be backed up
+	ReasonPath    Reason = "path"    // refused an ambiguous file target
 	ReasonVersion Reason = "version" // refused an edit because the original could not be saved
 	ReasonStop    Reason = "stop"    // some processes may still be running
 	ReasonBusy    Reason = "busy"    // DeepSeek cannot answer now
@@ -147,14 +149,15 @@ type Todo struct {
 
 // Step is one use of a tool.
 type Step struct {
-	ID      string
-	Tool    string // dsh's name for it, such as "bash"
-	Detail  string // its main argument on one line, shortened: a label only
-	Input   string // all of its arguments, as JSON
-	Done    bool
-	Failed  bool
-	Denied  bool `json:",omitempty"` // the user refused this call, even before its result arrives
-	Started time.Time
+	sessionID string // the originating session, including a helper
+	ID        string
+	Tool      string // dsh's name for it, such as "bash"
+	Detail    string // its main argument on one line, shortened: a label only
+	Input     string // all of its arguments, as JSON
+	Done      bool
+	Failed    bool
+	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
+	Started   time.Time
 }
 
 // Ask is what dsh waits for, however long it takes: the user's permission
@@ -164,8 +167,9 @@ type Ask struct {
 	ID string
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
-	Step      Step
-	Questions []Question
+	ComputerConsent string `json:",omitempty"`
+	Step            Step
+	Questions       []Question
 }
 
 // Question is one thing dsh asks.

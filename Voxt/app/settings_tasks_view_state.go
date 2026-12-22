@@ -7,7 +7,15 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+type taskComputerSetup struct {
+	Checking bool `json:"checking,omitempty"`
+	Checked  bool `json:"checked,omitempty"`
+	Access   bool `json:"access,omitempty"`
+	Screen   bool `json:"screen,omitempty"`
+}
+
 type settingsTasksViewState struct {
+	Setup      *taskComputerSetup          `json:"setup,omitempty"`
 	Address    string                      `json:"address,omitempty"`
 	Model      string                      `json:"model,omitempty"`
 	Models     []settingsLanguageViewState `json:"models,omitempty"`
@@ -17,6 +25,7 @@ type settingsTasksViewState struct {
 	Problems   []string                    `json:"problems"` // of the shortcut
 	Folder     string                      `json:"folder"`
 	Ask        bool                        `json:"ask"`
+	Computer   bool                        `json:"computer,omitempty"`
 	Backup     bool                        `json:"backup,omitempty"`
 }
 
@@ -24,7 +33,7 @@ func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Feature
 	options := notesKeyOptionsFor(translator, f.Task.Keys)
 	state := settingsTasksViewState{
 		Keys: notesChordLabelFor(translator, f.Task.Keys), KeyOptions: options[:len(options)-1], // without Custom…
-		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Ask: f.TaskAsk, Backup: f.TaskBackup,
+		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Computer: f.TaskComputer, Ask: f.TaskAsk, Backup: f.TaskBackup,
 	}
 	if f.Task.Keys == "" {
 		state.Keys = translator.T("Off")

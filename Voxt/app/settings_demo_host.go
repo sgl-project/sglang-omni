@@ -179,7 +179,9 @@ func (host *meetingDemoHost) setTaskBackup(on bool)   { host.record("setTaskBack
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)
 }
-func (host *meetingDemoHost) setTaskAsk(on bool) { host.record("setTaskAsk %t", on) }
+func (host *meetingDemoHost) showTaskComputerHelper() { host.record("showTaskComputerHelper") }
+func (host *meetingDemoHost) setTaskComputer(on bool) { host.record("setTaskComputer %t", on) }
+func (host *meetingDemoHost) setTaskAsk(on bool)      { host.record("setTaskAsk %t", on) }
 
 func (host *meetingDemoHost) setTasksOn(on bool)    { host.record("setTasksOn %t", on) }
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }

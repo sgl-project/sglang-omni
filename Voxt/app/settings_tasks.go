@@ -72,4 +72,47 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 			actions.setTaskAsk(local.taskAsk)
 		}
 	})
+
+	computer := i18n.T("Control Mac apps and browsers")
+	settingRowNote(c, "tasks-computer", computer, i18n.T("Use a separate background Chrome browser or control a running Mac app. Each action needs confirmation. Page or app contents may be sent to the task model. The task browser does not reuse your personal tabs."), func() {
+		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
+			actions.setTaskComputer(state.Computer)
+		}
+	})
+	if state.Computer {
+		taskPermissionRows(c, state.Setup, actions)
+	}
+}
+
+func taskPermissionRows(c *ui.Context, setup *taskComputerSetup, actions settingsTasksActions) {
+	if setup == nil {
+		setup = &taskComputerSetup{}
+	}
+	label := i18n.T("Check and set up")
+	if setup.Checking {
+		label = i18n.T("Checking…")
+	} else if setup.Checked {
+		label = i18n.T("Check again")
+	}
+	settingRowNote(c, "tasks-computer-helper", i18n.T("Computer permissions"), i18n.T("Check both permissions and open the first missing one. Turn on DSH Computer Use, then check again here. If missing, drag the selected app from Finder. Background Chrome needs neither permission."), func() {
+		if ghostButton(c.Key("show-computer-helper"), label).Disabled(setup.Checking).Clicked() && !setup.Checking {
+			actions.showTaskComputerHelper()
+		}
+	})
+	row := func(key, title, note, button, pane string, allowed bool) {
+		if setup.Checked {
+			if allowed {
+				title = i18n.T("%s · Allowed", title)
+			} else {
+				title = i18n.T("%s · Not allowed", title)
+			}
+		}
+		settingRowNote(c, key, title, note, func() {
+			if ghostButton(c.Key("open"), button).Clicked() {
+				actions.openPrivacy(c.Services(), pane)
+			}
+		})
+	}
+	row("tasks-computer-access", i18n.T("Accessibility"), i18n.T("Lets DSH Computer Use read controls, enter text and click in Mac apps. Its switch is separate from DeepSeek Harness."), i18n.T("Open Accessibility"), privacyAccessibility, setup.Access)
+	row("tasks-computer-screen", i18n.T("Screen Recording"), i18n.T("Optional for DSH screenshots. Allows access to screen contents and system audio. Website and mail sign-ins are separate."), i18n.T("Open Screen Recording"), privacyScreenCapture, setup.Screen)
 }

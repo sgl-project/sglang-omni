@@ -117,6 +117,8 @@ func (item *taskItem) title() string {
 }
 
 type tasksState struct {
+	computerSetup taskComputerSetup
+
 	tasks   tasksModel
 	tasksUI tasksLocalUI
 	panel   taskPanel // tasks_panel.go

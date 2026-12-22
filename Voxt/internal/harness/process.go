@@ -26,6 +26,12 @@ import (
 //go:embed plugin/index.mjs
 var plugin []byte
 
+//go:embed plugin/computer.mjs
+var computerPlugin []byte
+
+//go:embed plugin/browser.mjs
+var browserPlugin []byte
+
 const (
 	startWait = 2 * time.Minute // each step of the start, which a busy computer makes slow: over 30 seconds at a load of 50
 	closeWait = 3 * time.Second // each step of the end
@@ -193,6 +199,14 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	code := filepath.Join(dir, "index.mjs")
 	patch = filepath.Join(dir, "patch.yml")
 	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + "}\n"
+	if cfg.Computer && len(cfg.Command) == 1 && strings.HasSuffix(cfg.Command[0], desktopCLI) {
+		// A missing optional module must not prevent ordinary tasks from starting.
+		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, "browser.mjs"), browserPlugin, 0600) // Computer control remains usable without Chrome.
+			cli, _ := json.Marshal(cfg.Command[0])
+			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + "}\n"
+		}
+	}
 	if cfg.BaseURL != "" {
 		// The SDK profile already mounts llm-pi-ai. Add only this process's
 		// route. JSON quoting keeps the address and model inert in YAML.

@@ -66,6 +66,8 @@ type Session struct {
 type asked struct {
 	p       *process
 	rpc     []byte
+	params  []byte
+	step    *Step  // pending permission, including a queued click
 	request string // dsh's name for a question, "" for a permission
 }
 
