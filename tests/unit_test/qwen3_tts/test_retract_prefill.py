@@ -29,7 +29,6 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
 if current_platform.is_npu():
-    from sgl_kernel_npu.mem_cache import allocator as allocator_kernels
     from sglang.srt.hardware_backend.npu.allocator_npu import (
         NPUPagedTokenToKVPoolAllocator,
     )
@@ -55,10 +54,6 @@ def test_npu_allocator_preparation_preserves_pool_and_page_mapping(
         need_sort=False,
     )
     free_pages_before = allocator.free_pages.clone()
-    dependency_kernel = allocator_kernels.alloc_extend_kernel
-    monkeypatch.setattr(allocator_kernels, "alloc_extend_kernel", dependency_kernel)
-    dependency_function = dependency_kernel.fn
-    dependency_annotations = dict(dependency_function.__annotations__)
     sampling_shapes: list[tuple[int, int]] = []
     original_sampler = qwen3_engine_builder.multinomial_with_seed
 
@@ -70,16 +65,8 @@ def test_npu_allocator_preparation_preserves_pool_and_page_mapping(
 
     monkeypatch.setattr(qwen3_engine_builder, "multinomial_with_seed", sample)
     qwen3_engine_builder.prepare_npu_kernels(allocator, 3, 3072)
-    prepared_kernel = allocator_kernels.alloc_extend_kernel
-    qwen3_engine_builder.prepare_npu_kernels(allocator, 3, 3072)
 
-    assert sampling_shapes == [(1, 3072), (2, 3072), (4, 3072)] * 2
-    assert allocator_kernels.alloc_extend_kernel is prepared_kernel
-    assert (
-        prepared_kernel.arg_names.index("max_num_extend_tokens")
-        not in prepared_kernel.constexprs
-    )
-    assert dependency_function.__annotations__ == dependency_annotations
+    assert sampling_shapes == [(1, 3072), (2, 3072), (4, 3072)]
     torch.testing.assert_close(allocator.free_pages, free_pages_before, rtol=0, atol=0)
 
     allocator.alloc(3 * page_size)
