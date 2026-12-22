@@ -86,6 +86,31 @@ def test_select_off_a_dropdown_is_a_failed_step(
     run_script(monkeypatch, ["select 990 990 Large\n", "done gave up"], check)
 
 
+@pytest.mark.parametrize(
+    "option,selected",
+    [("large.", "Large"), ("Large。", "Large"), ("Inc.", "Inc."), ("Inc", "Inc")],
+)
+def test_select_ignores_a_full_stop_unless_the_option_has_it(
+    monkeypatch: pytest.MonkeyPatch, option: str, selected: str
+) -> None:
+    # Speech transcripts end in a full stop, and the model copies it into the option.
+    page_html = (
+        '<select style="position:absolute;left:100px;top:100px;width:200px">'
+        "<option>Small<option>Inc.<option>Inc<option>Large</select>"
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            await page.evaluate(
+                "document.querySelector('select').selectedOptions[0].label"
+            )
+            == selected
+        )
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
+    run_script(monkeypatch, [line, "done"], check, page_html)
+
+
 def test_click_beside_a_named_link_snaps_onto_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
