@@ -39,6 +39,8 @@ func FamilyName(family string) string {
 		return "Qwen3-ASR"
 	case "whisper":
 		return "Whisper"
+	case "xasr":
+		return "X-ASR"
 	}
 	return family
 }
@@ -58,7 +60,7 @@ func ModelLanguagesFor(translator *i18n.Translator, id string) string {
 		return translator.T("14 languages, including Chinese, English, Japanese and Korean")
 	case models.ASRNemotron:
 		return translator.T("28 languages, including Chinese, English, Japanese and Korean")
-	case models.ASRMoss:
+	case models.ASRMoss, models.ASRXASR:
 		return translator.T("Chinese and English")
 	case models.LLMBalanced, models.LLMFast:
 		return translator.T("Over 200 languages, best in Chinese and English")

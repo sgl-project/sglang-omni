@@ -109,7 +109,7 @@ func Runs(id string) bool {
 		return true
 	}
 	switch s.Kind {
-	case kindQwen3ASR, kindSileroVAD, kindParakeet, kindSenseVoice, kindCohere, kindNemotron, kindMoss:
+	case kindQwen3ASR, kindSileroVAD, kindXASR, kindParakeet, kindSenseVoice, kindCohere, kindNemotron, kindMoss:
 		return true
 	case kindWhisper:
 		// Note (Jiaxin Deng): on CUDA, Whisper Large v3 and Small decode wrong

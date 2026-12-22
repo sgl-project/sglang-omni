@@ -261,4 +261,19 @@ https://huggingface.co/FluidInference/nemotron-3-diarization-coreml at commit
 25a90f97f254428d4b30374b76af9c74fdee8327. The model and conversion are
 licensed under the OpenMDW License Agreement, version 1.1
 (LICENSES/speaker/OpenMDW-1.1.txt; https://openmdw.ai/license/1-1/).
+
+The pure-CPU speech runtime (cpu-asr/)
+  bin/cpu_asr_server is built from Voxt/cpu-asr (Apache License 2.0) by
+  scripts/build-cpu-asr.sh or scripts/build-cpu-asr.ps1. It links against
+  precompiled binaries of:
+  - sherpa-onnx v2.0.4 (https://github.com/k2-fsa/sherpa-onnx), Copyright
+    Xiaomi Corporation, Apache License 2.0 (LICENSES/Apache-2.0.txt)
+  - ONNX Runtime (https://github.com/microsoft/onnxruntime), Copyright
+    Microsoft Corporation, MIT License
+  - Silero VAD v5 (silero_vad_v5.onnx, https://github.com/snakers4/silero-vad),
+    MIT License
+  Optional pure-CPU model weights: X-ASR Zipformer (int8), derived from
+  https://github.com/Gilgamesh-J/X-ASR (Apache License 2.0) and fused offline
+  with Voxt/cpu-asr/tools/fuse_xasr_encoder.py.
+
 The weights are downloaded separately, not included in the app bundle.

@@ -315,6 +315,29 @@
                 ]
               }
             ]
+          },
+          {
+            "key": "model-asr.xasr",
+            "rows": [
+              {
+                "id": "asr.xasr",
+                "kind": "asr",
+                "name": "X-ASR Zipformer (int8)",
+                "default": false,
+                "installed": false,
+                "size_text": "173.6 MB download",
+                "status_text": "Not downloaded",
+                "languages": "Chinese and English",
+                "actions": [
+                  {
+                    "kind": "download",
+                    "model_id": "asr.xasr",
+                    "label": "Download",
+                    "accessibility_label": "Download X-ASR Zipformer (int8)"
+                  }
+                ]
+              }
+            ]
           }
         ],
         "llm": null,

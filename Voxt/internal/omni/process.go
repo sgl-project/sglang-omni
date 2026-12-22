@@ -64,13 +64,13 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 		"--model-directory", shortPath(dir), "--startup-timeout-s", ftoa(cfg.StartTimeout.Seconds())}
 	bin := cfg.Binary
 	if spec.Binary != "" {
-		// A runtime without Silero's copy (built before it, or sglang's
-		// own build) runs it on qwen3_asr_server; the other kinds need
-		// their own server.
+		// A runtime without Silero's copy (built before it, sglang's own
+		// build, or a pure-CPU cpu_asr_server build) runs it on the base
+		// server; the other kinds need their own server.
 		switch b := serverPath(filepath.Dir(cfg.Binary), spec.Binary); {
 		case exists(b):
 			bin = b
-		case !servedByQwen(spec.Kind):
+		case !servedByQwen(spec.Kind) && !servedByCPU(filepath.Base(cfg.Binary), spec.Kind):
 			return nil, nil, fmt.Errorf("the speech runtime has no %s (it was built without this model's server)", spec.Binary)
 		}
 	}

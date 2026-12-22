@@ -62,5 +62,18 @@ for server in "${servers[@]}"; do
     exit 1
   fi
 done
+if [[ -f "$RT/bin/cpu_asr_server.exe" ]]; then
+  cp -f "$RT/bin/cpu_asr_server.exe" "$OUT/bin/cpu_asr_server.exe"
+  if [[ -f "$RT/bin/silero_vad_v5.onnx" ]]; then
+    cp -f "$RT/bin/silero_vad_v5.onnx" "$OUT/bin/silero_vad_v5.onnx"
+  fi
+else
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ROOT/scripts/build-cpu-asr.ps1")" -OutDir "$(cygpath -w "$OUT")" -SkipTests
+fi
+probe="$("$OUT/bin/cpu_asr_server.exe" --model-kind qwen3_asr --model-directory NUL --cache-limit-mb -2 2>&1 || true)"
+if [[ "$probe" != *"--cache-limit-mb must"* ]]; then
+  echo "the staged cpu_asr_server does not start: $probe" >&2
+  exit 1
+fi
 du -sh "$OUT" | sed "s|^|staged |"
 echo "VOXTNEW_OMNI_RUNTIME=$OUT"
