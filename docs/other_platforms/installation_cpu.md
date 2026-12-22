@@ -60,7 +60,7 @@ Install the matching CPU SGLang build:
 ```bash
 git clone https://github.com/sgl-project/sglang ../sglang
 cd ../sglang
-git checkout v1.0.0
+git checkout v1.0.1
 
 cd python
 cp pyproject_cpu.toml pyproject.toml
