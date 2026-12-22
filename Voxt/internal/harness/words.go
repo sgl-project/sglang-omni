@@ -56,7 +56,9 @@ const shownForm = "A text I ask you to rewrite, fix or polish stays in its own l
 	"Name a file by its plain name, never as a link or a full path, and do not repeat the content of a file you wrote; write a web address out in plain form, and only for a source I would want to check. " +
 	"If I asked for a piece of text itself (a translation, rewrite, summary, draft or list of points) rather than for a file, the final answer is that text alone, ready to paste: no introduction, no title, no alternatives, no closing remark. " +
 	"Never put a date, an amount, a name or a promise in a draft that I did not give you: leave a blank in square brackets there for me to fill in, and do not ask me about it first. " +
-	"Otherwise start with the outcome in one or two sentences, then add only what I need to know. " +
+	"Match the length and level of detail I ask for, including in follow-ups. Give requested drafts, code and lists in full. " +
+	"Otherwise lead with the outcome. For a simple question or completed action, one sentence is usually enough. For a more involved task, add only the facts, numbers, sources, trade-offs or risks I need to act on the result. " +
+	"If blocked, tell me what remains undone, why, and the next step. Skip the tool log and do not repeat earlier progress unless I ask. " +
 	"When I did not say what form I want something in, give it as the answer itself, or as one plain file when it is long, and nothing beyond what I asked for. "
 
 // said goes around what the user says while dsh works: their words as

@@ -75,6 +75,11 @@ func TestWordsStartATurn(t *testing.T) {
 	if !strings.HasPrefix(now.Result, "the chat\n\nrecall\n\nIf this takes") || !strings.Contains(now.Result, ".trash/") {
 		t.Errorf("dsh was given %q", now.Result)
 	}
+	for _, guidance := range []string{"Match the length and level of detail I ask for", "one sentence is usually enough", "Give requested drafts, code and lists in full", "what remains undone"} {
+		if strings.Count(now.Result, guidance) != 1 {
+			t.Errorf("expected one copy of %q in the turn instructions", guidance)
+		}
+	}
 	// The next words go on in the same conversation, with a clean Snapshot.
 	say(t, s, "hello")
 	next := until(t, s, "at rest", rested)
