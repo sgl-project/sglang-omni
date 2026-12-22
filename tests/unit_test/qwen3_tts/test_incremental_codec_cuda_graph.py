@@ -2,6 +2,7 @@
 
 import gc
 import threading
+import weakref
 from asyncio import CancelledError
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -384,61 +385,120 @@ def make_capture_runner(
     return runner
 
 
-@pytest.mark.parametrize(
-    ("cuda", "low_memory"), [(True, False), (True, True), (False, False)]
-)
-def test_incremental_codec_capture_preserves_gc_and_headroom(
-    monkeypatch: pytest.MonkeyPatch, cuda: bool, low_memory: bool
-) -> None:
-    """Collect before the first memory check and restore GC even on a headroom failure."""
-    captures: list[tuple[bool, bool]] = []
+def make_device_capture_runner(
+    monkeypatch: pytest.MonkeyPatch, captures: list[tuple[bool, bool]], *, cuda: bool
+) -> Qwen3TTSIncrementalCodecCudaGraphRunner:
+    """Exercise the accelerator stream path without allocating device memory."""
     runner = make_capture_runner(monkeypatch, captures, batch_sizes=(1, 2))
     runner.device = torch.device("meta")
     monkeypatch.setattr(torch, "get_device_module", lambda device: runner.device_module)
-    events = Mock()
-    runner.device_module.Stream = Mock(
-        return_value=Mock(synchronize=events.synchronize)
-    )
-    runner.device_module.empty_cache = events.empty_cache
-    events.capture.side_effect = runner.graph_backend.capture
-    runner.graph_backend.capture = events.capture
     monkeypatch.setattr(
         incremental_codec_cuda_graph,
         "current_platform",
         SimpleNamespace(is_cuda=lambda: cuda),
     )
-    events.collect.side_effect = gc.collect
-    monkeypatch.setattr(gc, "collect", events.collect)
-    events.mem_get_info.side_effect = (
-        [(4 << 30, 8 << 30), (2 << 30, 8 << 30)]
-        if low_memory
-        else runner.device_module.mem_get_info
-    )
-    runner.device_module.mem_get_info = events.mem_get_info
+    return runner
 
-    was_enabled = gc.isenabled()
-    runner.capture()
+
+def assert_capture_stream_handoff(
+    runner: Qwen3TTSIncrementalCodecCudaGraphRunner,
+) -> None:
     caller_stream = runner.device_module.current_stream.return_value
     capture_stream = runner.device_module.Stream.return_value
     capture_stream.wait_stream.assert_called_once_with(caller_stream)
     caller_stream.wait_stream.assert_called_once_with(capture_stream)
+
+
+def test_incremental_codec_warmup_releases_states_between_sync_and_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keeping warmup states through the allocator flush leaves their blocks unavailable to capture."""
+    runner = make_device_capture_runner(monkeypatch, [], cuda=True)
+    runner.WARMUP_ITERATIONS = 2
+    states: list[weakref.ReferenceType[torch.Tensor]] = []
+    live_counts: list[int] = []
+
+    def gather(index: torch.Tensor) -> torch.Tensor:
+        state = index.clone()
+        states.append(weakref.ref(state))
+        return state
+
+    def record_live_states() -> None:
+        live_counts.append(sum(state() is not None for state in states))
+
+    runner.arena.gather_by_index = gather
+    runner.decoder.decode = lambda codes, state, compiled: codes
+    runner.device_module.Stream.return_value.synchronize = record_live_states
+    runner.device_module.empty_cache = record_live_states
+    runner.capture()
+
+    assert runner.enabled
+    assert live_counts[:2] == [2, 0]
+
+
+@pytest.mark.parametrize("cuda", [True, False])
+def test_incremental_codec_capture_flushes_before_each_headroom_check(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool
+) -> None:
+    captures: list[tuple[bool, bool]] = []
+    runner = make_device_capture_runner(monkeypatch, captures, cuda=cuda)
+    events = Mock()
+    runner.device_module.Stream.return_value.synchronize = events.synchronize
+    runner.device_module.empty_cache = events.empty_cache
+    events.capture.side_effect = runner.graph_backend.capture
+    runner.graph_backend.capture = events.capture
+    events.collect.side_effect = gc.collect
+    monkeypatch.setattr(gc, "collect", events.collect)
+    events.mem_get_info.side_effect = runner.device_module.mem_get_info
+    runner.device_module.mem_get_info = events.mem_get_info
+
+    was_enabled = gc.isenabled()
+    runner.capture()
+
     assert gc.isenabled() == was_enabled
+    expected = (False, False) if cuda else (was_enabled, True)
+    assert captures == [expected, expected]
+    assert set(runner.available_batch_sizes(8)) == {1, 2}
+    assert_capture_stream_handoff(runner)
+
     operations = [event[0] for event in events.mock_calls]
     entry = ["collect", "mem_get_info"] if was_enabled or not cuda else ["mem_get_info"]
     assert operations[: len(entry)] == entry
-    expected = (False, False) if cuda else (was_enabled, True)
-    if low_memory:
-        assert captures == [expected]
-        assert not runner.enabled
-        assert "headroom" in runner.disable_reason
-        assert not runner.graphs
+    expected_collections = (2 if was_enabled else 0) if cuda else 1
+    assert events.collect.call_count == expected_collections
+    warmup = ["synchronize", "empty_cache"] if cuda else ["synchronize"]
+    after_capture = ["synchronize", "empty_cache", "mem_get_info"]
+    for index in (i for i, name in enumerate(operations) if name == "capture"):
+        assert operations[index - len(warmup) : index] == warmup
+        assert operations[index + 1 : index + 1 + len(after_capture)] == after_capture
+
+
+@pytest.mark.parametrize("fail_before_capture", [True, False])
+def test_incremental_codec_headroom_failure_restores_gc_and_publishes_no_graphs(
+    monkeypatch: pytest.MonkeyPatch, fail_before_capture: bool
+) -> None:
+    captures: list[tuple[bool, bool]] = []
+    runner = make_device_capture_runner(monkeypatch, captures, cuda=True)
+    low_memory = (2 << 30, 8 << 30)
+    runner.device_module.mem_get_info = Mock(
+        side_effect=(
+            [low_memory] if fail_before_capture else [(4 << 30, 8 << 30), low_memory]
+        )
+    )
+    was_enabled = gc.isenabled()
+    runner.capture()
+
+    assert gc.isenabled() == was_enabled
+    assert not runner.enabled
+    assert "headroom" in runner.disable_reason
+    assert not runner.graphs
+    if fail_before_capture:
+        runner.device_module.Stream.assert_not_called()
+        assert runner.graph_pool.handle is None
+        assert not captures
     else:
-        assert captures == [expected, expected]
-        warmup = ["synchronize", "empty_cache"] if cuda else ["synchronize"]
-        per_shape = [*warmup, "capture", "synchronize", "empty_cache", "mem_get_info"]
-        cleanup = ["collect"] if cuda and was_enabled else []
-        assert operations == [*entry, *per_shape, *per_shape, "mem_get_info", *cleanup]
-        assert set(runner.available_batch_sizes(8)) == {1, 2}
+        assert captures == [(False, False)]
+        assert_capture_stream_handoff(runner)
 
 
 def test_incremental_codec_capture_failure_stops_every_runner_on_its_pool(
@@ -480,30 +540,17 @@ def test_incremental_codec_capture_failure_stops_every_runner_on_its_pool(
 def test_incremental_codec_capture_rollback_retains_unsynchronized_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = Qwen3TTSIncrementalCodecCudaGraphRunner(
-        SimpleNamespace(),
-        device=torch.device("cpu"),
-        dtype=torch.float32,
-        num_quantizers=2,
-        mode="warm",
-        fresh_frames=(8,),
-        enabled=False,
-        arena=FakeArena(),
-        graph_pool=IncrementalCodecGraphPool(stream_priority=0),
-    )
+    runner = make_runner()
     key = IncrementalCodecGraphKey(8, 1)
     temporary = {key: SimpleNamespace()}
-    pool = object()
-    capture_stream = object()
+    pool = (1, 2)
+    capture_stream = Mock()
+    runner.graph_pool.handle = pool
+    runner.graph_pool.capture_stream = capture_stream
 
     stub_device_runtime(monkeypatch, runner, synchronize=fail_synchronize)
 
-    runner.rollback_capture(
-        temporary,
-        pool=pool,
-        capture_stream=capture_stream,
-        reason="injected failure",
-    )
+    runner.rollback_capture(temporary, reason="injected failure")
 
     assert temporary
     assert runner.stats()["retained_capture_resource_sets"] == 1
@@ -516,43 +563,28 @@ def test_incremental_codec_capture_rollback_retains_unsynchronized_resources(
 def test_incremental_codec_capture_rollback_resets_temporary_graphs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = Qwen3TTSIncrementalCodecCudaGraphRunner(
-        SimpleNamespace(),
-        device=torch.device("cpu"),
-        dtype=torch.float32,
-        num_quantizers=2,
-        mode="warm",
-        fresh_frames=(8,),
-        enabled=False,
-        arena=FakeArena(),
-        graph_pool=IncrementalCodecGraphPool(stream_priority=0),
-    )
+    runner = make_runner()
     graph = FakeGraph()
     key = IncrementalCodecGraphKey(8, 1)
     temporary = {key: SimpleNamespace(graph=graph)}
 
     stub_device_runtime(monkeypatch, runner)
 
-    runner.rollback_capture(
-        temporary,
-        pool=object(),
-        capture_stream=object(),
-        reason="injected failure",
-    )
+    runner.rollback_capture(temporary, reason="injected failure")
 
     assert graph.resets == 1
     assert temporary == {}
 
 
 @pytest.mark.parametrize("cancel_last", [False, True])
-def test_incremental_codec_warmup_shares_one_gc_freeze(
+def test_incremental_codec_warmup_shares_one_gc_guard(
     monkeypatch: pytest.MonkeyPatch, cancel_last: bool
 ) -> None:
-    """Warmup freezes once across runners, restores GC on cancellation and skips completed captures."""
+    """Warmup shares one GC guard across runners, restores GC on cancellation and skips completed captures."""
     captures: list[tuple[bool, bool]] = []
     runners = [make_capture_runner(monkeypatch, captures) for _ in range(5)]
-    freeze = Mock(wraps=streaming_vocoder.freeze_gc_for_capture)
-    monkeypatch.setattr(streaming_vocoder, "freeze_gc_for_capture", freeze)
+    guard = Mock(wraps=streaming_vocoder.freeze_gc_for_capture)
+    monkeypatch.setattr(streaming_vocoder, "freeze_gc_for_capture", guard)
     collect = Mock(wraps=gc.collect)
     monkeypatch.setattr(gc, "collect", collect)
     platform = SimpleNamespace(is_cuda=lambda: True)
@@ -586,7 +618,7 @@ def test_incremental_codec_warmup_shares_one_gc_freeze(
         assert gc.isenabled() == was_enabled
         scheduler.warmup_now()
     assert gc.isenabled() == was_enabled
-    freeze.assert_called_once_with()
+    guard.assert_called_once_with()
     assert collect.call_count == (2 if was_enabled else 0)
     assert captures == [(False, False)] * len(runners)
 
@@ -685,7 +717,6 @@ def test_incremental_codec_warmup_traces_a_compiled_shape_on_its_own_tensors() -
 
     static_codes = torch.zeros(1, 2, 4, dtype=torch.long, device=device)
     static_index = torch.full((1,), Arena.scratch_slot, dtype=torch.long, device=device)
-    key = IncrementalCodecGraphKey(fresh_frames=4, batch_bucket=1)
 
     def warmup(codec_runner: Qwen3TTSIncrementalCodecCudaGraphRunner) -> None:
         with batch_capture(codec_runner.graph_backend, device=device) as capture_batch:
@@ -695,7 +726,11 @@ def test_incremental_codec_warmup_traces_a_compiled_shape_on_its_own_tensors() -
                 keepalives=[static_codes],
             )
             codec_runner.warmup_capture_shape(
-                key, static_codes, None, static_index, resources, capture_batch
+                static_codes,
+                None,
+                static_index,
+                resources,
+                compiled=4 in codec_runner.compile_fresh_frames,
             )
             assert resources.keepalives == [static_codes]
 

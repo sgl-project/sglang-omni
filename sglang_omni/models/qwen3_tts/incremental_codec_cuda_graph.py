@@ -271,12 +271,7 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 )
         except Exception as exc:
             reason = f"capture_failed: {type(exc).__name__}: {exc}"
-            self.rollback_capture(
-                temporary,
-                pool=self.graph_pool.handle,
-                capture_stream=self.graph_pool.capture_stream,
-                reason=reason,
-            )
+            self.rollback_capture(temporary, reason=reason)
             logger.warning(
                 f"Qwen3-TTS incremental Codec graph capture on the {self.mode} runner disabled every runner on its stream: {reason}",
                 exc_info=True,
@@ -341,28 +336,31 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
             if self.mode == "tail"
             else None
         )
-        resources = CaptureResourceSet(
-            pool=capture_batch.pool,
-            stream=capture_batch.stream,
-            keepalives=[static_codes],
-        )
-        graph: ReplayableGraph | None = None
         # note (ratish): the compiled decode guards on this index's inference flag, so the
         # warmups use it too; another index would recompile inside capture.
         static_index = self.scratch_index(key.batch_bucket)
+        compiled = key.fresh_frames in self.compile_fresh_frames
+        resources = CaptureResourceSet(
+            pool=capture_batch.pool,
+            stream=capture_batch.stream,
+            keepalives=[static_codes, static_index],
+        )
+        if static_valid_frames is not None:
+            resources.keepalives.append(static_valid_frames)
+        else:
+            pass
+        graph: ReplayableGraph | None = None
         try:
             self.warmup_capture_shape(
-                key,
                 static_codes,
                 static_valid_frames,
                 static_index,
                 resources,
-                capture_batch,
+                compiled=compiled,
             )
-            compiled = key.fresh_frames in self.compile_fresh_frames
-            resources.keepalives.append(static_index)
-            if static_valid_frames is not None:
-                resources.keepalives.append(static_valid_frames)
+            if not capture_batch.reclaim_memory:
+                # note (swsqy): the allocator can release warmup blocks only after the synchronized states go out of scope.
+                self.device_module.empty_cache()
             else:
                 pass
             with torch.inference_mode(), capture_batch.capture() as graph:
@@ -391,15 +389,15 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
 
     def warmup_capture_shape(
         self,
-        key: IncrementalCodecGraphKey,
         static_codes: torch.Tensor,
         static_valid_frames: torch.Tensor | None,
         static_index: torch.Tensor,
         resources: CaptureResourceSet,
-        capture_batch: DeviceGraphBatchCapture,
+        *,
+        compiled: bool,
     ) -> None:
         """Run eager decodes on the batch stream before capturing this shape."""
-        compiled = key.fresh_frames in self.compile_fresh_frames
+        static_count = len(resources.keepalives)
         with torch.inference_mode():
             if compiled:
                 trace_state = self.arena.gather_by_index(static_index)
@@ -413,13 +411,9 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 self.decode_captured(
                     static_codes, static_valid_frames, warmup_state, compiled=compiled
                 )
-        if capture_batch.reclaim_memory:
-            assert capture_batch.stream is not None
-            capture_batch.stream.synchronize()
-        else:
-            # note (swsqy): cached warmup blocks would compete with the private graph pool for free VRAM.
-            capture_batch.flush_allocator()
-        del resources.keepalives[1:]
+        assert resources.stream is not None
+        resources.stream.synchronize()
+        del resources.keepalives[static_count:]
 
     def decode_captured(
         self,
@@ -465,8 +459,6 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         self,
         temporary: dict[IncrementalCodecGraphKey, CapturedIncrementalCodecGraph],
         *,
-        pool: DeviceGraphPool | None,
-        capture_stream: torch.Stream | None,
         reason: str,
     ) -> None:
         if self.tear_down_pool(temporary, reason=reason, context="capture rollback"):
@@ -474,7 +466,9 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         else:
             self.retained_capture_resources.append(
                 CaptureResourceSet(
-                    pool=pool, stream=capture_stream, keepalives=[temporary]
+                    pool=self.graph_pool.handle,
+                    stream=self.graph_pool.capture_stream,
+                    keepalives=[temporary],
                 )
             )
 
