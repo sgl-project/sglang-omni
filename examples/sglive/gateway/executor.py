@@ -112,6 +112,7 @@ IGNORED = "ignored"
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
+REASONING_TOKENS = int(os.environ.get("REASONING_TOKENS", "2000"))
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -192,9 +193,9 @@ DRAG_END_XY = {
 }
 
 
-def executor_headers() -> dict[str, str]:
+def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
-    key = os.environ.get("EXECUTOR_API_KEY", "").strip()
+    key = os.environ.get(key_variable, "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
@@ -334,6 +335,7 @@ class FramePrefill:
 
     base_url: str
     client: httpx.AsyncClient
+    key_variable: str = "EXECUTOR_API_KEY"
     inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
     warmed: collections.deque = field(
         default_factory=lambda: collections.deque(maxlen=4)
@@ -356,7 +358,7 @@ class FramePrefill:
                 "POST",
                 f"{self.base_url}/chat/completions",
                 json={**body, "max_tokens": 1},
-                headers=executor_headers(),
+                headers=executor_headers(self.key_variable),
             ) as reply:
                 reply.raise_for_status()
                 async for _ in reply.aiter_lines():
@@ -941,10 +943,24 @@ class Executor:
     load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
+    key_variable: str = "EXECUTOR_API_KEY"
+    # A reasoning model's effort level; its thinking comes out of the same max_tokens budget.
+    reasoning: str | None = None
+    # The thinking behind the current step's tool calls.
+    thinking: str = ""
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
             self.claude = anthropic.AsyncAnthropic()
+
+    def request(self, body: dict) -> dict:
+        if self.reasoning:
+            body.pop("chat_template_kwargs", None)
+            body.update(
+                reasoning_effort=self.reasoning,
+                max_tokens=body["max_tokens"] + REASONING_TOKENS,
+            )
+        return body
 
     @property
     def page(self) -> Page:
@@ -1058,13 +1074,13 @@ class Executor:
             "stream": True,
             "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
-        content, yielded = "", 0
+        content, yielded, self.thinking = "", 0, ""
         pending: dict[int, ToolCall] = {}
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=body,
-            headers=executor_headers(),
+            json=self.request(body),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -1081,6 +1097,7 @@ class Executor:
                 else:
                     choice = choices[0]
                     delta = choice.get("delta") or {}
+                    self.thinking += delta.get("reasoning_content") or ""
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
@@ -1207,9 +1224,8 @@ class Executor:
 
     async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        return line_body(
-            self.model, data_url(shot), await self.step_text(task, history)
-        )
+        text = await self.step_text(task, history)
+        return self.request(line_body(self.model, data_url(shot), text))
 
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
@@ -1264,8 +1280,8 @@ class Executor:
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=line_body(self.model, image, text),
-            headers=executor_headers(),
+            json=self.request(line_body(self.model, image, text)),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -1767,7 +1783,7 @@ class Executor:
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
         if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
-            self.prefill = FramePrefill(self.base_url, client)
+            self.prefill = FramePrefill(self.base_url, client, self.key_variable)
         try:
             yield
         finally:
@@ -2325,9 +2341,15 @@ class Executor:
                     return None
                 if isinstance(calls[0], dict):
                     executed = calls[: len(results)]
-                    self.messages.append(
-                        {"role": "assistant", "content": None, "tool_calls": executed}
-                    )
+                    reply = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": executed,
+                    }
+                    if self.reasoning:
+                        # Note (Jiaxin Deng): DeepSeek's API answers 400 when the thinking behind a tool call is not sent back.
+                        reply["reasoning_content"] = self.thinking
+                    self.messages.append(reply)
                     self.messages.extend(
                         {"role": "tool", "tool_call_id": call["id"], "content": result}
                         for call, result in zip(executed, results)

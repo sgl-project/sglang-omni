@@ -65,8 +65,10 @@ const getElement = (id) => {
 
 const listeners = new Map();
 const sent = [];
+const sentPcm = [];
 let activeWs = null;
 const contexts = [];
+const workletNodes = [];
 let firstBuffer;
 
 class FakeWebSocket {
@@ -80,12 +82,13 @@ class FakeWebSocket {
     activeWs = this;
   }
   send(data) {
-    sent.push(JSON.parse(data));
+    if (typeof data === "string") sent.push(JSON.parse(data));
+    else sentPcm.push(data);
   }
-  close() {
+  close(code = 1000) {
     this.readyState = 3;
     this.oncloseCount++;
-    if (this.onclose) this.onclose();
+    if (this.onclose) this.onclose({ code });
   }
 }
 
@@ -97,13 +100,11 @@ class FakeAudioContext {
     this.starts = [];
     this.disconnected = 0;
     this.destination = {};
+    this.audioWorklet = { async addModule() {} };
     contexts.push(this);
   }
   close() {
     this.closed += 1;
-  }
-  createScriptProcessor() {
-    return { connect() {}, disconnect: () => this.disconnected++, onaudioprocess: null };
   }
   createMediaStreamSource() {
     return { connect() {}, disconnect: () => this.disconnected++ };
@@ -128,6 +129,16 @@ class FakeAudioContext {
   }
 }
 
+class FakeAudioWorkletNode {
+  constructor(context) {
+    this.context = context;
+    this.port = { onmessage: null, close() {} };
+    workletNodes.push(this);
+  }
+  connect() {}
+  disconnect() { this.context.disconnected++; }
+}
+
 const sandbox = {
   document: {
     getElementById: getElement,
@@ -136,6 +147,9 @@ const sandbox = {
   location: { host: "localhost:8000" },
   WebSocket: FakeWebSocket,
   AudioContext: FakeAudioContext,
+  AudioWorkletNode: FakeAudioWorkletNode,
+  Blob,
+  URL: { createObjectURL() { return "blob:test"; }, revokeObjectURL() {} },
   addEventListener(type, fn) {
     if (!listeners.has(type)) listeners.set(type, []);
     listeners.get(type).push(fn);
@@ -455,6 +469,70 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 """
 
 
+LATE_WORKLET_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+let finishModule, reachedModule;
+const modulePending = new Promise(resolve => { reachedModule = resolve; });
+sandbox.AudioContext = class extends FakeAudioContext {
+  constructor(options) {
+    super(options);
+    this.audioWorklet = { addModule: () => {
+      reachedModule();
+      return new Promise(resolve => { finishModule = resolve; });
+    } };
+  }
+};
+async function run() {
+  activeWs.onopen();
+  emit({ type: "session_state", connected: true, native_controls: true });
+  const opening = emit({ type: "mic_control", active: true });
+  await modulePending;
+  if ("__ENDING__" === "mute") await emit({ type: "mic_control", active: false });
+  else activeWs.close();
+  finishModule();
+  await opening;
+  assert.equal(track.stopped, 1);
+  assert.equal(contexts[0].closed, 1);
+  assert.equal(workletNodes.length, 0);
+  assert.equal(sentPcm.length, 0);
+  assert.equal(getElement("mic").dataset.listening, "false");
+  assert.equal(sent.some(event => event.type === "mic_state" && event.active), false);
+  console.log(JSON.stringify({ passed: true }));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+DUPLICATE_PAGE_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+async function run() {
+  activeWs.onopen();
+  await getElement("mic").onclick();
+  assert.equal(workletNodes.length, 1);
+  const worklet = workletNodes[0];
+  const deliverAudio = worklet.port.onmessage;
+  deliverAudio({ data: new Int16Array(2048).buffer });
+  assert.equal(sentPcm.length, 1);
+  activeWs.close(4001);
+  assert.equal(track.stopped, 1);
+  assert.equal(contexts[0].closed, 1);
+  assert.equal(contexts[0].disconnected, 2);
+  assert.equal(worklet.port.onmessage, null);
+  assert.equal(getElement("mic").disabled, true);
+  assert.match(getElement("status").textContent, /另一个 SGLive 页面正在使用/);
+  deliverAudio({ data: new Int16Array(2048).buffer });
+  assert.equal(sentPcm.length, 1);
+  console.log(JSON.stringify({ passed: true }));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
@@ -553,6 +631,23 @@ console.log(JSON.stringify({passed: true}));
     def test_native_fallback_keeps_browser_controls_and_microphone(self) -> None:
         self.assertEqual(
             self.run_client_harness(NATIVE_FALLBACK_SCENARIO_JS), {"passed": True}
+        )
+
+    def test_late_worklet_setup_cannot_restart_muted_or_closed_capture(self) -> None:
+        """Finishing asynchronous worklet loading must not resurrect a cancelled mic."""
+        for ending in ("mute", "close"):
+            with self.subTest(ending=ending):
+                self.assertEqual(
+                    self.run_client_harness(
+                        LATE_WORKLET_SCENARIO_JS.replace("__ENDING__", ending)
+                    ),
+                    {"passed": True},
+                )
+
+    def test_duplicate_page_close_releases_capture_and_explains_the_close(self) -> None:
+        """A duplicate page must stop audio and retain the specific close reason."""
+        self.assertEqual(
+            self.run_client_harness(DUPLICATE_PAGE_SCENARIO_JS), {"passed": True}
         )
 
 

@@ -309,7 +309,7 @@ function releaseMic(message = "") {
   const active = mic;
   mic = null;
   if (active) {
-    if (active.node) active.node.onaudioprocess = null;
+    if (active.node) active.node.port.onmessage = null;
     active.stream.getTracks().forEach(track => track.stop());
     if (active.source) active.source.disconnect();
     if (active.node) active.node.disconnect();
@@ -335,7 +335,10 @@ function disconnect() {
   }
   refreshControls();
 }
-ws.onclose = disconnect;
+ws.onclose = (event) => {
+  disconnect();
+  if (event.code === 4001) $("status").textContent = "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉";
+};
 ws.onerror = () => {
   $("status").textContent = "连接出错";
   $("status").dataset.state = "offline";
@@ -521,14 +524,31 @@ async function setMicActive(active) {
       if (!connected() || request !== micRequest) return;
       if (context.state !== "running") throw new Error("activation-required");
     }
-    const node = context.createScriptProcessor(2048, 1, 1);
+    // Collect fixed PCM frames on the audio thread so a busy page cannot drop spoken words.
+    const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      process(inputs) {
+        const f = inputs[0][0];
+        if (f) for (let i = 0; i < f.length; i++) {
+          this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
+          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+        }
+        return true;
+      }
+    });`;
+    const workletUrl = URL.createObjectURL(new Blob([worklet], { type: "text/javascript" }));
+    try {
+      await context.audioWorklet.addModule(workletUrl);
+    } finally {
+      URL.revokeObjectURL(workletUrl);
+    }
+    if (!connected() || request !== micRequest) return;
+    const node = new AudioWorkletNode(context, "mic");
     mic.node = node;
     const source = context.createMediaStreamSource(stream);
     mic.source = source;
-    node.onaudioprocess = (e) => {
-      const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-      for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-      if (connected() && mic && mic.node === node && !micOpening) ws.send(pcm.buffer);
+    node.port.onmessage = (e) => {
+      if (connected() && mic && mic.node === node && !micOpening) ws.send(e.data);
     };
     source.connect(node); node.connect(context.destination);
     for (const track of stream.getTracks()) {

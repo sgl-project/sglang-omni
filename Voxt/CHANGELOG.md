@@ -21,6 +21,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
 ### Fixed
+- **Dictionary terms with a remote MOSS-Transcribe-Diarize**: a hosted or self-hosted MOSS-Transcribe-Diarize service got none of the dictionary's terms. Voxt now sends the 20 most recently changed terms of at most 30 characters as hotwords, and a self-hosted server whose model is named `…/MOSS-Transcribe-Diarize` no longer has its instruction replaced by the recognition prompt.
 - A meeting no longer loses its whole speaker transcript when one short part of the recording still ran past the speech model's limit after being halved. That part keeps what the model wrote for it, and the rest of the meeting is transcribed as usual.
 - A long meeting is no longer left without its speaker transcript when one two-minute part runs past the speech model's token limit ("speaker diarization reached the token limit"): that part is transcribed in halves.
 - A meeting whose summary did not fit a small-context language model now gets its summary in smaller parts, and correcting a transcript from the meeting page still writes the summary when part of the correction fails.
@@ -40,6 +41,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Meetings on macOS 15** (#4939, #5275) record system audio. Before, every start showed “Could not record system audio. Try again, or record the microphone only.”, even with System Audio Recording allowed.
 - **Settings line up**: number fields and menus in Experimental and Audio start at the same place whatever the unit after them, and the buttons in Storage and About have one width. Reset, Erase, Save and Report no longer end in “…”, and the rows of What takes up space are evenly spaced.
 - **A pause in a long dictation no longer writes your Speech context into the text** (#5224): with a Speech context or a dictionary set, a long recording on a local Qwen3-ASR model could get that context written into the transcript wherever you paused, mid-way or before stopping; without one it could get words like "Okay." there. Voxt now leaves the stretches without speech out of recognition. Silero VAD decides what has no speech. With **Skip silence** off (Settings → Audio), dictation still recognises these stretches; meetings leave them out either way.
+- **Ending a meeting just after pausing it** (#5474): pressing End while the pause was still stopping the recording failed with “meeting: not found” and left the meeting paused. The meeting now ends.
 
 ### 中文
 
@@ -72,6 +74,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **macOS 15 上的会议**（#4939、#5275）可以录制系统音频了。此前即使已经授权，每次开始会议都会提示「没能录制系统音频。请重试，或只录制麦克风。」
 - **设置页面对齐了**：“实验功能”和“音频”里的数字框、下拉框不管后面的单位多长，都从同一位置开始；“存储”和“诊断与关于”里的按钮一样宽。“重置”“清除”“保存”“反馈”按钮去掉了后面的“…”，“空间占用”各行的间距也一致了。
 - **长口述里的停顿不再把识别上下文写进文字**（#5224）：填了识别上下文或词典时，用本地的 Qwen3-ASR 识别长录音，会在你停顿的地方（中途或停止之前）把这段上下文写进转录稿；没填时可能多出“Okay.”之类的词。现在没有语音的那几段不再送去识别。有没有语音由 Silero VAD 判断。关掉“跳过静音”（设置 → 音频）后，口述照旧识别这几段，会议仍会跳过。
+- **暂停后马上结束会议**（#5474）：暂停还在停止录音时点“结束”，会提示“meeting: not found”，会议停在暂停状态。现在会议会正常结束。
 
 ## [2.2.0] - 2026-12-09
 

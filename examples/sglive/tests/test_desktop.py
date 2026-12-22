@@ -668,7 +668,9 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             client.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
             gateway.desktop_connected = True
             await server.client_socket(client)
-            client.close.assert_awaited_once_with(code=1008)
+            # A second page is told apart from a failure, so it can say another page is in use.
+            client.close.assert_awaited_once_with(code=server.DUPLICATE_PAGE)
+            client.accept.reset_mock()
             gateway.desktop_connected = False
             gateway.dictating = True
             await server.client_socket(client)

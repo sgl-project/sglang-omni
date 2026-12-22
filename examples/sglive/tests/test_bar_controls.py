@@ -180,6 +180,9 @@ def test_muting_discards_partial_voice_without_canceling_active_task(
         pending = asyncio.create_task(final.wait())
         active = asyncio.create_task(asyncio.Event().wait())
         gateway.speech = [b"partial"]
+        gateway.carried = b"previous utterance"
+        gateway.pending_audio = b"still transcribing"
+        gateway.carried_bytes = len(gateway.carried)
         gateway.preroll.append(b"earlier")
         gateway.pending = pending
         gateway.utterance_final = final
@@ -192,6 +195,8 @@ def test_muting_discards_partial_voice_without_canceling_active_task(
             assert (
                 gateway.pending is None and not gateway.speech and not gateway.preroll
             )
+            assert gateway.carried == gateway.pending_audio == b""
+            assert gateway.carried_bytes == 0
             assert gateway.executor.may_act.is_set()
             assert {"type": "speech_stopped"} in [
                 call.args[0] for call in gateway.broadcast.await_args_list

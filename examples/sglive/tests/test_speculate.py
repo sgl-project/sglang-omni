@@ -2,16 +2,20 @@
 
 import asyncio
 import io
+import json
+import os
 import time
 import unittest
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from gateway import executor, server
 from gateway.executor import Executor, Tabs
 from PIL import Image
 
 LOOK = {"action": "look"}
+DELTAS = Executor.deltas
 
 
 def jpeg() -> bytes:
@@ -214,6 +218,37 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls[0][2])
         self.page.keyboard.type.assert_awaited_once_with("hello")
         self.assert_no_leak()
+
+    async def test_speculative_run_uses_the_vision_endpoint(self) -> None:
+        requests = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            effort = json.loads(request.content).get("reasoning_effort")
+            bearer = request.headers.get("authorization")
+            requests.append((str(request.url), bearer, effort, self.route_returned))
+            self.model_called.set()
+            chunk = {"choices": [{"index": 0, "delta": {"content": "done ok"}}]}
+            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
+
+        transport = httpx.MockTransport(respond)
+        async with httpx.AsyncClient(transport=transport) as self.gateway.http:
+            with (
+                patch.dict(
+                    os.environ,
+                    EXECUTOR_API_KEY="executor-key",
+                    VISION_API_KEY="vision-key",
+                ),
+                patch.object(server, "VISION_URL", "https://vision.example.org/v1"),
+                patch.object(server, "VISION_REASONING", "low"),
+                patch.object(server, "VISION_MODEL", "test"),
+                patch.object(Executor, "deltas", DELTAS),
+            ):
+                self.utterance("把名字填成 Ada")
+                await asyncio.wait_for(self.model_called.wait(), timeout=2)
+                self.route_gate.set()
+                await self.finish()
+        url = "https://vision.example.org/v1/chat/completions"
+        self.assertEqual(requests, [(url, "Bearer vision-key", "low", False)])
 
     async def test_no_action_before_look_on_final_utterance(self) -> None:
         final = self.utterance("把名字填成 Ada", final=False)
