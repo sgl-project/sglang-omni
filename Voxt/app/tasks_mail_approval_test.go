@@ -20,14 +20,11 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 	}
 	show()
-	if !r.has("Sign in to Gmail") || r.has("Send this email?") {
+	if !r.has("Sign in to Gmail") || !r.has("the task continues") || !r.has("Never share passwords or codes") || r.has("Send this email?") {
 		t.Fatal(r.tt.Texts())
 	}
 	click(t, r.tt, "Sign in")
-	ask.ID, ask.MailResume = "resume", true
-	show()
-	click(t, r.tt, "I’ve signed in")
-	if !slices.Equal(run.did, []string{"allow login", "allow resume"}) {
+	if !slices.Equal(run.did, []string{"allow login"}) {
 		t.Fatal(run.did)
 	}
 	ask = harness.Ask{ID: "web", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"https://mail.google.com/","label":"Send","description":"misleading"}`}, Mail: &harness.MailReview{To: "to@example.invalid", CC: "cc@example.invalid", BCC: "bcc@example.invalid", Subject: "Review", Body: "Hello!"}}
@@ -46,7 +43,7 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 		click(t, r.tt, "Don't allow")
 	}
-	if !slices.Equal(run.did, []string{"allow login", "allow resume", "refuse web", "refuse direct"}) {
+	if !slices.Equal(run.did, []string{"allow login", "refuse web", "refuse direct"}) {
 		t.Fatal(run.did)
 	}
 }

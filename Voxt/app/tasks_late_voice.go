@@ -29,7 +29,7 @@ func (d *waitingTaskDraft) appendSpeech(text, selection string, target proto.App
 	d.text = strings.TrimSpace(strings.TrimSpace(d.text) + "\n" + text)
 	d.target, d.field, d.spoken = target, field, true
 	if selection = strings.TrimSpace(selection); selection != "" {
-		d.selection = taskSelection{Text: selection, App: target.Name}
+		d.selection = taskSelection{files: d.selection.files, Text: selection, App: target.Name}
 		if r := []rune(selection); len(r) > taskSelectionRunes {
 			d.selection.Text, d.selection.Cut = string(r[:taskSelectionRunes]), true
 		}
@@ -57,7 +57,7 @@ func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field
 	draft := strings.TrimSpace(a.tasksUI.draft)
 	// During a send, keep adding to the parked draft instead of opening a second copy.
 	canFollowSend := draft == a.tasks.sendingDraft && item.waitingDraft == nil
-	if a.tasks.to == "" && (draft == "" || canFollowSend) {
+	if a.tasks.to == "" && (draft == "" && a.tasks.selection.files == nil || canFollowSend && draft != "") {
 		if item.waitingDraft != nil {
 			a.showTaskDraft(*item.waitingDraft)
 			a.tasks.to, item.waitingDraft = to, nil
@@ -89,7 +89,7 @@ func (a *app) editTaskDraft(to string) {
 
 func (a *app) clearEmptyTaskDraft() {
 	if strings.TrimSpace(a.tasksUI.draft) == "" {
-		a.showTaskDraft(waitingTaskDraft{})
+		a.showTaskDraft(waitingTaskDraft{selection: taskSelection{files: a.tasks.selection.files}})
 	}
 }
 
@@ -104,7 +104,7 @@ func (a *app) reviewNewTask() {
 
 func (a *app) parkTaskDraft() bool {
 	a.clearEmptyTaskDraft()
-	if a.tasksUI.draft == "" {
+	if a.tasksUI.draft == "" && a.tasks.selection.files == nil {
 		return true
 	}
 	previous := a.task(a.tasks.to)

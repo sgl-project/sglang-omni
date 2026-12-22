@@ -265,3 +265,7 @@ Model preference imported into a local MLX session	M	TestSettingsTransferLocalSp
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
 Tasks: video links and thumbnails	L	TestTaskVideoCard	real YouTube and Bilibili responses depend on network access
 Tasks: local video changes	L	TestTaskLocalVideoChanged	Quick Look needs a supported volume and video on macOS
+Tasks: share a completed answer to Apple Notes	L	TestTaskShareNote	Saving in the system Notes sheet is checked by hand
+Tasks: drop files alongside selected text	L	TestTaskDropFilesWithSelection	Finder drag and drop on both native windows
+Tasks: review a possible submission before retrying	L	TestTaskRecoveryRequiresReviewAfterSubmission	none
+Tasks: recover local email edits after failure	L	TestTaskMailRecoveryAfterFailedFollowUp	none

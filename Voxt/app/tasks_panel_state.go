@@ -165,7 +165,7 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 		in.Shortcut = uitext.HotkeyTextFor(translator, keys)
 	}
 	editor := in.Drafting && in.Draft.To == in.Current
-	direct := !in.Drafting && in.Current != "" && a.tasksUI.draft == ""
+	direct := !in.Drafting && in.Current != "" && (a.tasksUI.draft == "" && a.tasks.selection.files == nil)
 	if editor || direct {
 		live := a.taskVoiceOnCard()
 		voice := a.cardVoice(live && a.sess.State == session.Recording)

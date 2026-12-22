@@ -295,6 +295,9 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		say(task.Reports)
 		button("insert", i18n.T("Insert"), "r", task.CanInsert, func() { actions.insertTaskAnswer(task.ID) }, ui.KeyR, ui.KeyEnter)
 		button("copy", copyLabel, "c", task.Give != "", func() { actions.copyTaskAnswer(task.ID) }, ui.KeyC)
+		button("notes", i18n.T("Add to Notes…"), "", task.canShareNote(), func() {
+			actions.shareTaskNote(task.ID, task.copyText())
+		})
 		strong = ui.Button
 		say(!task.Reports)
 	})

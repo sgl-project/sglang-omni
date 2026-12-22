@@ -37,8 +37,8 @@ function fixture(start, approve) {
     };
 }
 
-test('login requires an explicit window and a separate return decision', async () => {
-    for (const deny of ['voxt-mail-login', 'voxt-mail-resume', 'none']) {
+test('login requires an explicit window and resumes without a second decision', async () => {
+    for (const deny of ['voxt-mail-login', 'none']) {
         const log = [];
         const url = 'https://mail.google.com/';
         const f = fixture(
@@ -48,6 +48,7 @@ test('login requires an explicit window and a separate return decision', async (
                     run: async (args) => (args.action === 'read' ? { login: url } : 'Opened'),
                     close: () => log.push('closed'),
                     resume: async (origin) => origin + '/mail/u/0/#inbox',
+                    minimize: async () => log.push('minimized'),
                 };
             },
             (reason) => {
@@ -60,6 +61,8 @@ test('login requires an explicit window and a separate return decision', async (
         if (deny === 'none') assert.match(await reading, /No message has been sent/);
         else await assert.rejects(reading, /declined/);
         f.close();
+        assert.equal(log.includes('voxt-mail-resume'), false);
+        assert.equal(log.includes('minimized'), deny === 'none');
         assert.equal(log.includes('visible'), deny !== 'voxt-mail-login');
         assert.equal(log.filter((x) => x === 'closed').length, deny === 'voxt-mail-login' ? 1 : 2);
     }

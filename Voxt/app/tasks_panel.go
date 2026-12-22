@@ -80,7 +80,7 @@ func (a *app) panelSaid(item *taskItem) {
 	p := &a.panel
 	p.include(item.id)
 	// A second utterance can arrive while the first send is pending.
-	keepDraft := p.draft && (strings.TrimSpace(a.tasksUI.draft) != "" || a.taskVoiceOnCard())
+	keepDraft := p.draft && ((strings.TrimSpace(a.tasksUI.draft) != "" || a.tasks.selection.files != nil) || a.taskVoiceOnCard())
 	if !keepDraft && (p.draft || p.current == item.id) {
 		p.draft, p.current = false, item.id
 		if p.open && p.selected {
@@ -199,7 +199,7 @@ func (a *app) panelFold() {
 	if p.draft {
 		p.draft = false
 		a.clearEmptyTaskDraft()
-		if a.tasksUI.draft == "" {
+		if a.tasksUI.draft == "" && a.tasks.selection.files == nil {
 			a.tasks.to = ""
 		} else {
 			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true, hold: 2 * time.Second})
@@ -257,7 +257,7 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
 			p.opened[key] = true
-			if !p.draft && a.tasksUI.draft == "" && (!p.open || p.current == item.id) {
+			if !p.draft && (a.tasksUI.draft == "" && a.tasks.selection.files == nil) && (!p.open || p.current == item.id) {
 				p.current, p.open, p.question, p.keyed = item.id, true, 0, false
 			}
 			ask := snap.Asks[0].ID
@@ -289,7 +289,7 @@ func (a *app) panelRemind(item *taskItem, ask string) {
 // Focus a request on the selected task without switching conversations.
 func (a *app) panelTaskKey() bool {
 	p := &a.panel
-	if a.tasksWatched() || p.draft || a.tasks.sending || strings.TrimSpace(a.tasksUI.draft) != "" {
+	if a.tasksWatched() || p.draft || a.tasks.sending || (strings.TrimSpace(a.tasksUI.draft) != "" || a.tasks.selection.files != nil) {
 		return false
 	}
 	next := a.task(p.current)

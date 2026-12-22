@@ -92,7 +92,7 @@ func taskNotStarted(err error) *taskFixViewState {
 // sendTask sends the draft: to the task it is for, or as a new one.
 func (a *app) sendTask() {
 	words := strings.TrimSpace(a.tasksUI.draft)
-	if a.taskVoiceOnCard() || a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
+	if a.tasks.selection.files.blocked() || a.taskVoiceOnCard() || a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
 	item := a.task(a.tasks.to)
@@ -294,6 +294,16 @@ func (a *app) continueTask(id string) {
 	if item == nil || a.tasks.sending || item.snap.State.Busy() {
 		return
 	}
+	if item.snap.State != harness.Failed && item.snap.State != harness.Stopped && item.snap.State != taskInterrupted {
+		return
+	}
+	if taskNeedsReview(item.snap) || item.currentMail() != nil {
+		if !a.panelVisible() {
+			a.panelShowTask(id)
+		}
+		a.talkToTask(id)
+		return
+	}
 	words, context := i18n.T("Go on from where you stopped."), ""
 	if item.snap.State == taskInterrupted {
 		if item.snap.ID == "" {
@@ -383,7 +393,7 @@ func (a *app) draftSent(words string) {
 		a.tasksUI.draft = ""
 		a.tasks.to, a.tasks.target, a.tasks.field = "", proto.App{}, ""
 		a.tasks.spoken = false
-		a.dropTaskSelection()
+		a.tasks.selection = taskSelection{}
 	} else if rest, ok := strings.CutPrefix(draft, words+"\n"); ok {
 		a.tasksUI.draft = strings.TrimSpace(rest)
 	}
@@ -392,6 +402,10 @@ func (a *app) draftSent(words string) {
 // taskContext is what a task is told of the user's screen: the text
 // selected in the app they spoke in. "" without a selection.
 func taskContext(selection taskSelection) string {
+	if files := selection.files; files != nil {
+		selection.files = nil
+		return strings.TrimSpace(taskContext(selection) + "\n\n" + files.text)
+	}
 	if selection.Text == "" {
 		return ""
 	}

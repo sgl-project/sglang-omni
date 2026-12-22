@@ -457,3 +457,11 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 | `family.prompted` | array of strings | Shortcut conflicts already shown |
 | `family.keysSince` | object, string → `{"keys": string, "since": RFC 3339 string}` | When each shared shortcut got its keys |
 | `audio.soundPreset` | string | An old sound choice, turned into `startSound` and `stopSound` at start |
+
+### Task drafts and handoff
+
+- Select text in another app and use the task shortcut to give instructions. Review the selection in the draft or remove it before sending.
+- Drag up to four files together onto the task input. Voxt reads TXT, Markdown, CSV, PDF, PNG and JPEG locally. Only the file names and extracted text accompany your instructions when you send. macOS Vision reads text in images and up to eight scanned pages per PDF. Check OCR results before relying on them. Limits are 32 MB per file, 1 MB for plain text and 32,000 characters total. Remove the group to replace it.
+- On a completed result, **Add to Notes…** opens the macOS Notes sheet. Choose where to save or cancel. To change an email, edit its draft and open it in your mail app to review and send. Edits stay in memory, including if the next turn fails. They do not update a pending browser approval.
+- When asked to sign in to Gmail or Outlook, approve the separate Chrome window and finish sign-in and verification there. Never paste codes or passwords into Tasks. Return to the inbox within five minutes. Once Voxt recognizes the inbox, the window minimizes and the task continues. Reading or sending requires separate approval. Other sign-in pages may require manual completion outside Tasks.
+- After restoring connectivity or access, resume from the task card. If an action may have already submitted something, check its result first and give new instructions instead of repeating it.

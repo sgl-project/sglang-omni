@@ -239,7 +239,7 @@ func TestTasksPageStops(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	item := send(t, a, tt, "number the files")
 	run := (*runs)[0]
-	change(a, item, func(s *harness.Snapshot) { s.Steps = []harness.Step{{ID: "1", Tool: "bash", Detail: "ls"}} })
+	change(a, item, func(s *harness.Snapshot) { s.Steps = []harness.Step{{ID: "1", Tool: "glob", Detail: "*"}} })
 	click(t, tt, "Stop")
 	if !slices.Contains(run.did, "stop") {
 		t.Fatalf("not stopped: %q", run.did)

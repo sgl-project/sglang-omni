@@ -355,13 +355,9 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 	if ask.MailProvider != "" {
 		v.MailLogin = true
 		v.Sentence = translator.T("Sign in to %s", ask.MailProvider)
-		v.Where = translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
+		v.Where = translator.T("Sign in and complete verification in the separate Chrome window. Never share passwords or codes in chat. Once your inbox is ready, the window minimizes and the task continues. Reading and sending still require approval.")
 		v.Impact = ""
 		v.Confirm = translator.T("Sign in")
-		if ask.MailResume {
-			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
-			v.Confirm = translator.T("I’ve signed in")
-		}
 	} else if m := ask.Mail; m != nil {
 		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")

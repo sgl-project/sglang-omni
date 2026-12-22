@@ -21,7 +21,7 @@ func (a *Ask) browserReason(reason string) bool {
 		return false
 	}
 	switch reason {
-	case "voxt-mail-login", "voxt-mail-resume":
+	case "voxt-mail-login":
 		u, err := url.Parse(op.URL)
 		if err != nil || op.Action != "read" || u.Scheme != "https" || u.User != nil {
 			return false
@@ -34,7 +34,6 @@ func (a *Ask) browserReason(reason string) bool {
 		default:
 			return false
 		}
-		a.MailResume = reason == "voxt-mail-resume"
 		return true
 	}
 	const prefix = "voxt-mail-send:"

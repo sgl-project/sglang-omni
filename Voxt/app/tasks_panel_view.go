@@ -261,6 +261,12 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		field = ui.TextArea(c.Key("draft"), &local.draft).Lines(2, 8)
 	}
 	field.Label(i18n.T("Task")).Placeholder(placeholder).Disabled(draft.Sending)
+	if paths := field.DroppedFiles(); len(paths) > 0 {
+		actions.attachTaskFiles(draft.To, paths)
+	}
+	if field.FileDragOver() {
+		field.Background(k.AccentSoft)
+	}
 	field.OnChange(func() { actions.editTaskDraft(draft.To) })
 	field.OnTextKey(func(key ui.TextKey) bool {
 		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
@@ -286,6 +292,18 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		if field.Focused() {
 			local.draftSel = nil // it took: the user's own moves from now on
 		}
+	}
+	if draft.Attachment != "" {
+		ui.Row(c.Key("attachments")).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {
+			color := k.Text2
+			if draft.FileError {
+				color = k.Warning
+			}
+			ui.Text(c, draft.Attachment).FontSize(12).TextColor(color).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(draft.Attachment)
+			if iconButton(c.Key("remove-files"), icons.Close, i18n.T("Remove files")).Disabled(draft.Sending).Clicked() {
+				actions.removeTaskFiles()
+			}
+		})
 	}
 	if draft.Selection != "" {
 		ui.Row(c.Key("selection")).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {

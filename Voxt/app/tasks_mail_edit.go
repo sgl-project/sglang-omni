@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
@@ -17,19 +18,47 @@ type taskMailEdit struct {
 	turn       time.Time
 	draft      taskMailDraft
 	editing    bool
+	recovered  bool
 }
 
 func (item *taskItem) currentMail() *taskMailEdit {
 	e := item.mailEdit
-	if e != nil && e.id == item.id && e.source == item.snap.Result && item.snap.Started.Equal(e.turn) && taskGives(item.snap) {
+	if e != nil && e.id == item.id && e.source == item.snap.Result && item.snap.Started.Equal(e.turn) && (taskGives(item.snap) && !e.recovered || e.recovered && recoverableMailState(item.snap.State)) {
 		return e
 	}
 	return nil
 }
 
+func recoverableMailState(s harness.State) bool {
+	return s == harness.Failed || s == harness.Stopped || s == taskInterrupted
+}
+
+// Hold only a local edit while a follow-up runs. Anchor it to the failed
+// turn before displaying it, so delayed callbacks from the old card cannot
+// mutate it. A new successful result always supersedes the previous draft.
+func (item *taskItem) keepMailEdit() {
+	e := item.mailEdit
+	if e == nil || item.currentMail() != nil {
+		return
+	}
+	if item.snap.State.Busy() {
+		return
+	}
+	if e.id == item.id && recoverableMailState(item.snap.State) {
+		next := *e
+		next.turn, next.source, next.recovered = item.snap.Started, item.snap.Result, true
+		item.mailEdit = &next
+		return
+	}
+	item.mailEdit = nil
+}
+
 func (item *taskItem) currentAnswer() taskAnswerViewState {
 	a := taskAnswerWithVideo(item.snap)
-	if e := item.currentMail(); e != nil && a.Result != nil && a.Result.Mail != nil {
+	if e := item.currentMail(); e != nil && e.recovered {
+		d := e.draft
+		a.Result = &taskResult{Kind: "mail", Mail: &d}
+	} else if e != nil && a.Result != nil && a.Result.Mail != nil {
 		d := e.draft
 		a.Result.Mail = &d
 	}
@@ -38,12 +67,18 @@ func (item *taskItem) currentAnswer() taskAnswerViewState {
 
 func (a *app) updateTaskMail(e taskMailEdit, compose bool) {
 	item := a.task(e.id)
-	if item == nil || !item.atRest() || item.inserting || !taskGives(item.snap) || e.source != item.snap.Result || !e.turn.Equal(item.snap.Started) {
+	if item == nil || !item.atRest() || item.inserting || e.source != item.snap.Result || !e.turn.Equal(item.snap.Started) {
 		return
 	}
-	answer := taskAnswer(item.snap.Result)
-	if answer.Result == nil || answer.Result.Mail == nil {
-		return
+	if e.recovered {
+		if current := item.currentMail(); current == nil || !current.recovered {
+			return
+		}
+	} else {
+		answer := taskAnswer(item.snap.Result)
+		if !taskGives(item.snap) || answer.Result == nil || answer.Result.Mail == nil {
+			return
+		}
 	}
 	if compose {
 		current := item.currentAnswer()

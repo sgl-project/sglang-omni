@@ -133,6 +133,7 @@ type tasksState struct {
 // need not be where its last words were spoken. Cut: it was longer than
 // taskSelectionRunes, and Text is its beginning.
 type taskSelection struct {
+	files     *taskFiles
 	Text, App string
 	Cut       bool
 }
@@ -185,10 +186,10 @@ func (a *app) taskListening() string {
 	if a.panel.draft && a.panelVisible() && !a.tasks.sending {
 		return a.tasks.to
 	}
-	if item := a.task(a.panel.current); item != nil && a.panelVisible() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
+	if item := a.task(a.panel.current); item != nil && a.panelVisible() && (a.panel.open || !a.tasks.sending && (a.tasksUI.draft == "" && a.tasks.selection.files == nil)) {
 		return item.id
 	}
-	if !a.tasks.sending && strings.TrimSpace(a.tasksUI.draft) != "" || a.tasksWatched() && a.task(a.tasks.to) != nil {
+	if !a.tasks.sending && (strings.TrimSpace(a.tasksUI.draft) != "" || a.tasks.selection.files != nil) || a.tasksWatched() && a.task(a.tasks.to) != nil {
 		return a.tasks.to
 	}
 	if a.tasks.sendingTo != "" {
@@ -214,8 +215,8 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 	if draft != "" && draft == a.tasks.sendingDraft {
 		// These words start the next draft, with their own selection and task.
 		a.tasks.to = to
-		a.dropTaskSelection()
-	} else if draft == "" {
+		a.tasks.selection = taskSelection{}
+	} else if draft == "" && a.tasks.selection.files == nil {
 		a.dropTaskSelection() // of words the user took out
 		if a.tasks.to == "" {
 			a.tasks.to = to
@@ -269,7 +270,7 @@ func (a *app) tasksDir() string {
 // must be there.
 func (a *app) ownTasksDir() string { return filepath.Join(a.homeDir, "Voxt Tasks") }
 
-func (a *app) dropTaskSelection() { a.tasks.selection = taskSelection{} }
+func (a *app) dropTaskSelection() { a.tasks.selection = taskSelection{files: a.tasks.selection.files} }
 
 // insertTaskAnswer puts what a task's answer gives where the user was
 // when they spoke to it: that app comes back first, as for an answer

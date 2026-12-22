@@ -178,6 +178,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	// too: its own button only leads there.
 	task.CanContinue = s.State == harness.Stopped || s.State == taskInterrupted && s.ID != "" ||
 		task.Problem != nil && task.Problem.Action != taskFixContinue
+	taskReviewRecovery(translator, &task, in)
 	for _, ask := range s.Asks {
 		task.Asks = append(task.Asks, buildTaskAsk(translator, ask, in))
 	}

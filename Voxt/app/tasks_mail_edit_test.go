@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/url"
 	"testing"
 	"time"
@@ -54,5 +56,44 @@ func TestTaskMailInlineEdit(t *testing.T) {
 	a.updateTaskMail(e, false)
 	if item.currentMail() != nil || item.currentAnswer().pasteText() != "First draft" {
 		t.Fatal("old edit leaked")
+	}
+}
+
+func TestTaskMailRecoveryAfterFailedFollowUp(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	start := time.Now()
+	item := &taskItem{id: "draft", snap: harness.Snapshot{Started: start, State: harness.Waiting, Result: "To: A\nSubject: Day\n\nOriginal"}}
+	a.tasks.items = append(a.tasks.items, item)
+	e := taskMailEdit{id: item.id, source: item.snap.Result, turn: start, draft: taskMailDraft{To: "Ann", Subject: "Day", Body: "Local only"}}
+	a.updateTaskMail(e, false)
+	turn := start.Add(time.Minute)
+	item.record(harness.Snapshot{State: harness.Working, Started: turn, Words: []string{"check it"}})
+	if item.currentMail() != nil {
+		t.Fatal("exposed earlier draft during follow-up")
+	}
+	failure := harness.Snapshot{State: harness.Failed, Reason: harness.ReasonNetwork, Started: turn, Words: []string{"check it"}}
+	item.record(failure)
+	got := item.currentMail()
+	if got == nil || got.draft != e.draft || item.currentAnswer().copyText() != e.draft.Body {
+		t.Fatal("lost local edits")
+	}
+	view := buildTaskViewState(i18n.CurrentTranslator(), a.taskInput(item, time.Now()))
+	if view.Result == nil || view.Result.Mail == nil || *view.Result.Mail != e.draft || view.CanInsert || view.CanContinue || view.Problem.Button != "Review before retrying" {
+		t.Fatal("missing recovered card")
+	}
+	next := *got
+	next.draft.Body = "Revised locally"
+	a.updateTaskMail(next, false)
+	a.updateTaskMail(e, false)
+	if item.currentAnswer().pasteText() != next.draft.Body {
+		t.Fatal("stale edit callback")
+	}
+	saved, err := json.Marshal(item.saved(time.Now()))
+	if err != nil || bytes.Contains(saved, []byte(e.draft.Body)) || bytes.Contains(saved, []byte(next.draft.Body)) {
+		t.Fatal("persisted local edits")
+	}
+	item.record(harness.Snapshot{Started: turn.Add(time.Minute), State: harness.Waiting, Result: "Done"})
+	if item.currentMail() != nil || item.mailEdit != nil {
+		t.Fatal("draft leaked into a successful turn")
 	}
 }

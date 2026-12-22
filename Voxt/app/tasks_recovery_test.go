@@ -167,3 +167,34 @@ func TestTaskRecoveryWhileHistoryIsCleared(t *testing.T) {
 		t.Fatal("an outstanding read brought back cleared history")
 	}
 }
+
+func TestTaskRecoveryRequiresReviewAfterSubmission(t *testing.T) {
+	for _, step := range []harness.Step{
+		{Tool: "send_email", Done: true},
+		{Tool: "send_mail", Failed: true},
+		{Tool: "voxt_browser", Input: `{"action":"click","label":"Send"}`, Failed: true},
+		{Tool: "voxt_computer", Input: `{"action":"invoke"}`},
+		{Tool: "voxt_browser"},
+		{Tool: "bash", Input: `{"command":"post-report"}`},
+		{Tool: "third_party_submit", Done: true},
+	} {
+		for _, state := range []harness.State{harness.Stopped, harness.Failed, taskInterrupted} {
+			s := harness.Snapshot{State: state, ID: "session", Reason: harness.ReasonNetwork, Steps: []harness.Step{step}}
+			view := cardOf(s)
+			if view.CanContinue || view.Note == "" || state == harness.Failed && (view.Problem == nil || view.Problem.Button != "Review before retrying") {
+				t.Fatalf("unsafe retry for %s %s", step.Tool, state)
+			}
+		}
+	}
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "send the report")
+	change(a, item, func(s *harness.Snapshot) {
+		s.Steps = []harness.Step{{Tool: "send_email", Failed: true}}
+		s.State, s.Reason, s.Ended = harness.Failed, harness.ReasonNetwork, time.Now()
+	})
+	a.fixTask(item.id, taskFixContinue)
+	a.continueTask(item.id)
+	if len(*runs) != 1 || len((*runs)[0].said) != 1 || a.tasks.to != item.id || a.tasksUI.draft != "" {
+		t.Fatal("retry replayed a submission or prefilled the original instruction")
+	}
+}

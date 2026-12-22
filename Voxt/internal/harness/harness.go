@@ -169,7 +169,6 @@ type Ask struct {
 	// shortened.
 	Mail            *MailReview `json:"-"`
 	MailProvider    string      `json:"-"`
-	MailResume      bool        `json:"-"`
 	ComputerConsent string      `json:",omitempty"`
 	Step            Step
 	Questions       []Question
