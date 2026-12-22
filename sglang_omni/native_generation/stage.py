@@ -95,6 +95,8 @@ NATIVE_MAX_OUTPUTS_PER_PROMPT = 10
 
 # Largest saved output a stage with inline_media returns as bytes.
 INLINE_MEDIA_LIMIT_BYTES = 8 * 1024 * 1024
+# note (ratish): an image is stored uncompressed by default, and a large one then passes the inline limit.
+INLINE_OUTPUT_COMPRESSION = 50
 # Request metadata key of the order a stage with inline_media serves its
 # queued requests in: a number or a list of numbers, smallest first, such as
 # a deadline and an admission index. Requests without one, and equal ones,
@@ -780,6 +782,14 @@ class NativeGenerationScheduler(SimpleScheduler):
             )
             self.native_requests[payload.request_id] = request
         params["output_path"] = str(request.directory)
+        if (
+            self.inline_media
+            and params.get("output_compression") is None
+            and params.get("output_quality", "default") == "default"
+        ):
+            params["output_compression"] = INLINE_OUTPUT_COMPRESSION
+        else:
+            pass
         kwargs = {"sampling_params_kwargs": params}
         armed = None
         if self.cancellation_mode == "plugin":
