@@ -3616,6 +3616,10 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         _Upstream.process_batch_result(self, batch, result)
+        if self.session_bridge is not None:
+            self.session_bridge.edit_committed_units()
+        else:
+            pass
         # note (Richard Wang): cache prompt before blocking tail inserts
         for req in batch.reqs:
             if req.output_ids and getattr(
@@ -4015,6 +4019,11 @@ class OmniScheduler(Generic[RequestDataT]):
             self.emit_request_error(req.rid, error)
             self.emit_model_path_end_once(req.rid, status="error")
             self.abort(req.rid, defer_running_cleanup=False)
+        if self.session_bridge is not None:
+            # note (ratish): the aborts release, and so commit, the finished units the failed step left unreleased.
+            self.session_bridge.edit_committed_units()
+        else:
+            pass
 
     def emit_prefill_start_for_batch(self, batch: ScheduleBatch) -> None:
         """Emit once when a request's first executable batch is selected."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from array import array
+from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -358,6 +359,7 @@ class ARSessionBridge:
         self.draft_kv = draft_kv
         self.sessions: dict[str, BridgeSession] = {}
         self.units_by_request_id: dict[str, SessionUnit] = {}
+        self.uncommitted_units: deque[SessionUnit] = deque()
         self.cancelling_request_id: str | None = None
 
     def drain(self) -> None:
@@ -1077,59 +1079,13 @@ class ARSessionBridge:
     ) -> None:
         unit = self.units_by_request_id.pop(request_id, None)
         if unit is not None:
-            recorder = get_recorder()
-            if recorder.is_active():
-                record = self.bridge_scheduler.tree_cache.session_records().get(
-                    unit.session_identity.id
-                )
-                allocator = self.bridge_scheduler.token_to_kv_pool_allocator
-                available_kv_positions = int(allocator.available_size())
-                kv_pool_capacity_positions = int(allocator.size)
-                session_logical_length = (
-                    0 if record is None else int(record.kv_allocated_len)
-                )
-                session_swa_evicted_length = (
-                    0
-                    if record is None
-                    else int(record.get_evicted_seqlen(window_sub_pool_of(allocator)))
-                )
-                recorder.emit(
-                    request_id=request_id,
-                    stage=None,
-                    event_name="session_kv_snapshot",
-                    metadata={
-                        "session_id": unit.session_identity.id,
-                        "session_open_index": unit.session_identity.open_index,
-                        "input_seq": unit.chunk.seq,
-                        "cache_type": type(self.bridge_scheduler.tree_cache).__name__,
-                        "kv_allocator_type": type(
-                            self.bridge_scheduler.token_to_kv_pool_allocator
-                        ).__name__,
-                        "session_logical_length": session_logical_length,
-                        "session_swa_evicted_length": session_swa_evicted_length,
-                        "session_window_kv_positions": (
-                            session_logical_length - session_swa_evicted_length
-                        ),
-                        "kv_pool_capacity_positions": kv_pool_capacity_positions,
-                        "kv_pool_allocated_positions": (
-                            kv_pool_capacity_positions - available_kv_positions
-                        ),
-                        "available_kv_positions": available_kv_positions,
-                        "evictable_kv_positions": int(
-                            self.bridge_scheduler.tree_cache.evictable_size()
-                        ),
-                    },
-                )
+            if unit.session_request is None:
+                self.emit_kv_snapshot(unit)
             else:
-                pass
+                # note (ratish): the release that commits this turn runs after its output is sent, so edits of the committed session wait for it.
+                self.uncommitted_units.append(unit)
             session = self.sessions[unit.session_identity.id]
-            if unit.is_draft and unit.session_request is not None:
-                # note (bianyutong): Native completion committed the draft to the session history; the rewind takes it back out.
-                self.rewind_streaming_session(
-                    unit.session_identity.id, unit.native_offset
-                )
-                self.trim_draft_kv(unit)
-            elif not unit.is_draft:
+            if not unit.is_draft:
                 session.embedding_spans.extend(unit.embedding_spans)
             else:
                 pass
@@ -1137,20 +1093,6 @@ class ARSessionBridge:
             waiting_request_id = self.take_waiting_request_id(unit)
             if waiting_request_id is not None:
                 self.bridge_scheduler.dirty_deferred_request_ids.add(waiting_request_id)
-            else:
-                pass
-            request = unit.session_request
-            if self.draft_kv is not None and request is not None and request.output_ids:
-                record = self.bridge_scheduler.tree_cache.session_records().get(
-                    unit.session_identity.id
-                )
-                if record is not None:
-                    # note (ruiling): A verify can cache the final output token; plain decode recomputes it next turn, after any history cut, so both must retain the same prefix.
-                    record.truncate_committed(
-                        len(request.origin_input_ids) + len(request.output_ids) - 1
-                    )
-                else:
-                    pass
             else:
                 pass
             if (
@@ -1170,6 +1112,81 @@ class ARSessionBridge:
                 )
             else:
                 pass
+        else:
+            pass
+
+    def edit_committed_units(self) -> None:
+        """Take drafts and uncached final tokens back out of the sessions whose turns the last release committed."""
+        while self.uncommitted_units:
+            unit = self.uncommitted_units.popleft()
+            self.emit_kv_snapshot(unit)
+            if unit.is_draft:
+                # note (bianyutong): Native completion committed the draft to the session history; the rewind takes it back out.
+                self.rewind_streaming_session(
+                    unit.session_identity.id, unit.native_offset
+                )
+                self.trim_draft_kv(unit)
+            else:
+                pass
+            request = unit.session_request
+            if self.draft_kv is not None and request is not None and request.output_ids:
+                record = self.bridge_scheduler.tree_cache.session_records().get(
+                    unit.session_identity.id
+                )
+                if record is not None:
+                    # note (ruiling): A verify can cache the final output token; plain decode recomputes it next turn, after any history cut, so both must retain the same prefix.
+                    record.truncate_committed(
+                        len(request.origin_input_ids) + len(request.output_ids) - 1
+                    )
+                else:
+                    pass
+            else:
+                pass
+
+    def emit_kv_snapshot(self, unit: SessionUnit) -> None:
+        recorder = get_recorder()
+        if recorder.is_active():
+            record = self.bridge_scheduler.tree_cache.session_records().get(
+                unit.session_identity.id
+            )
+            allocator = self.bridge_scheduler.token_to_kv_pool_allocator
+            available_kv_positions = int(allocator.available_size())
+            kv_pool_capacity_positions = int(allocator.size)
+            session_logical_length = (
+                0 if record is None else int(record.kv_allocated_len)
+            )
+            session_swa_evicted_length = (
+                0
+                if record is None
+                else int(record.get_evicted_seqlen(window_sub_pool_of(allocator)))
+            )
+            recorder.emit(
+                request_id=unit.request_id,
+                stage=None,
+                event_name="session_kv_snapshot",
+                metadata={
+                    "session_id": unit.session_identity.id,
+                    "session_open_index": unit.session_identity.open_index,
+                    "input_seq": unit.chunk.seq,
+                    "cache_type": type(self.bridge_scheduler.tree_cache).__name__,
+                    "kv_allocator_type": type(
+                        self.bridge_scheduler.token_to_kv_pool_allocator
+                    ).__name__,
+                    "session_logical_length": session_logical_length,
+                    "session_swa_evicted_length": session_swa_evicted_length,
+                    "session_window_kv_positions": (
+                        session_logical_length - session_swa_evicted_length
+                    ),
+                    "kv_pool_capacity_positions": kv_pool_capacity_positions,
+                    "kv_pool_allocated_positions": (
+                        kv_pool_capacity_positions - available_kv_positions
+                    ),
+                    "available_kv_positions": available_kv_positions,
+                    "evictable_kv_positions": int(
+                        self.bridge_scheduler.tree_cache.evictable_size()
+                    ),
+                },
+            )
         else:
             pass
 
