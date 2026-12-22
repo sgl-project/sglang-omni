@@ -110,3 +110,44 @@ func (a *app) panelShowTask(id string) {
 	a.tasksUI.focusDraft = draft
 	a.overlaySync()
 }
+
+// Closing a tab only removes its panel entry. The Tasks page owns history.
+func (a *app) closeTaskTab(id string) {
+	a.post(func() {
+		p := &a.panel
+		if !p.open || a.tasks.sending || a.sess.State.Live() || a.taskVoiceOnCard() {
+			return
+		}
+		if id == "" {
+			if p.current == "" && p.draft {
+				a.panelFold()
+			}
+			return
+		}
+		i := slices.Index(p.ids, id)
+		item := a.task(id)
+		if i < 0 || item == nil || !item.atRest() {
+			return
+		}
+		if p.current == id {
+			if len(p.ids) > 1 {
+				next := i + 1
+				if next == len(p.ids) {
+					next = i - 1
+				}
+				a.panelShowTask(p.ids[next])
+				if p.current == id {
+					return
+				}
+			} else {
+				if !a.parkTaskDraft() {
+					return
+				}
+				a.showTaskDraft(waitingTaskDraft{})
+				a.tasks.to = ""
+				p.keyed, p.hover = false, false
+			}
+		}
+		a.panelDrop(id)
+	})
+}

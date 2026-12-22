@@ -8,6 +8,7 @@
   "The model is not responding. Trying again…": "模型没有响应，正在重试…",
   "Check the selected model’s API key and account balance.": "请检查所选模型的 API Key 和账户余额。",
   "Could not reach the selected model. Check the service and try again.": "无法连接所选模型，请检查服务后重试。",
+  "Close task tab": "关闭任务标签页",
   "New task": "新建任务",
   "Review new task": "查看新任务草稿",
   "The task was deleted. Its unsent draft was cleared.": "任务已删除，未发送的草稿已清空。",

@@ -21,6 +21,7 @@ type taskPanelActions interface {
 	sessionRowActions
 	tasksActions // the page's: both show the same cards
 	toggleTaskPanelAfterFrame()
+	closeTaskTab(id string)
 	newPanelTask()
 	dragTaskPanel(dx, dy float32)
 	endTaskPanelDrag() bool
@@ -179,6 +180,13 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	task := state.Card
 	// On a request for a permission Esc is its "Don't allow".
 	asks := task != nil && !state.Drafting && len(task.Asks) > 0 && len(task.Asks[0].Questions) == 0
+	if state.Focused && !recording && !state.Draft.Sending && c.Shortcut(ui.Cmd, ui.KeyW) {
+		if task == nil {
+			actions.closeTaskTab("")
+		} else if !task.Running {
+			actions.closeTaskTab(task.ID)
+		}
+	}
 	if state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
 		actions.toggleTaskPanelAfterFrame()
 	}
@@ -419,7 +427,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			// or a task alongside a new draft.
 			multiple := len(state.Sessions) > 1 || len(state.Sessions) == 0 && len(state.Tabs) > 0
 			number := 0
-			tab := func(id int, title, tip, label string, current bool, tone string) bool {
+			tab := func(id int, title, tip, label string, current bool, tone, taskID string) bool {
 				number++
 				if multiple {
 					title = strconv.Itoa(number) + " " + title
@@ -443,6 +451,15 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 						ui.Box(c).Absolute().Left(5).Right(5).Bottom(0).Height(2).Radius(1).Background(k.Accent)
 					}
 				})
+				if taskID != "" && tone != toneWork && tone != toneNeed && !locked && !state.Draft.Sending {
+					closeButton := ui.ButtonBase(c.Key("close-tab-"+taskID)).Size(20, 20).Radius(10).Center().Label(i18n.T("Close task tab")).Tooltip(i18n.T("Close task tab"))
+					if button.Hovered() || closeButton.Hovered() || closeButton.Pressed() {
+						closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(ovText2(c)) })
+					}
+					if closeButton.Clicked() {
+						actions.closeTaskTab(taskID)
+					}
+				}
 				return handle(button) && !current
 			}
 			for i, chip := range state.Sessions {
@@ -454,7 +471,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 				if tip == "" {
 					tip = title
 				}
-				if tab(chip.ID, title, tip, i18n.T("Session %d", i+1), chip.Current, chip.Tone) {
+				if tab(chip.ID, title, tip, i18n.T("Session %d", i+1), chip.Current, chip.Tone, chip.TaskID) {
 					if chip.Task {
 						actions.switchTaskSession(chip.TaskID)
 					} else {
@@ -464,7 +481,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			}
 			if len(state.Sessions) == 0 {
 				for i, t := range state.Tabs {
-					if tab(i+1, t.Text, t.Text, t.Text, t.Current, t.Tone) {
+					if tab(i+1, t.Text, t.Text, t.Text, t.Current, t.Tone, t.ID) {
 						actions.panelShowTask(t.ID)
 					}
 				}
@@ -476,7 +493,11 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 							title = i18n.T("Task")
 						}
 					}
-					tab(-1, title, title, title, true, "")
+					id := ""
+					if state.Card != nil && !state.Card.Running {
+						id = state.Card.ID
+					}
+					tab(-1, title, title, title, true, "", id)
 				}
 			}
 		})
