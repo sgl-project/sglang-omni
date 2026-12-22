@@ -974,7 +974,7 @@ def test_result_adapter_preserves_reference_conditioning_for_vocoder(
     )
     data = CosyVoice3SGLangRequestData(
         input_ids=torch.zeros(7, dtype=torch.long),
-        output_codes=[torch.tensor([50]), torch.tensor([51])],
+        output_codes=[50, 51],
         stage_payload=payload,
         engine_start_s=10.0,
         finish_reason="length",
@@ -1018,7 +1018,7 @@ def test_result_adapter_filters_silent_runs_without_mutating_ar_history() -> Non
         data=state.to_dict(),
     )
     generated_token_ids = [1, 2, 28, 29, 55, 248, 99, 494, 2241, 2242, 2322, 2323, 1]
-    output_codes = [torch.tensor([token_id]) for token_id in generated_token_ids]
+    output_codes = list(generated_token_ids)
     output_ids = list(generated_token_ids)
     data = CosyVoice3SGLangRequestData(
         output_codes=output_codes,
@@ -1044,7 +1044,7 @@ def test_result_adapter_filters_silent_runs_without_mutating_ar_history() -> Non
     ]
     assert restored.completion_tokens == len(generated_token_ids)
     assert data.output_ids == generated_token_ids
-    assert [int(code.item()) for code in data.output_codes] == generated_token_ids
+    assert data.output_codes == generated_token_ids
 
 
 def test_filter_silent_runs_preserves_shape_dtype_and_resets_on_speech() -> None:
