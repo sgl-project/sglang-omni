@@ -68,6 +68,26 @@ KNOWN_GAPS = {
         "AppleOmniPlatform.get_device",
         "local_rank",
     ): "every caller passes the device index by position",
+    (
+        "OmniScheduler.flush_cache",
+        "pp_all_idle",
+    ): "only SGLang's pipeline parallel loop passes it",
+    (
+        "PDKVLifecycle.is_fully_idle",
+        "ignore_idle_batches",
+    ): "only the elastic expert parallel tick passes it",
+    (
+        "OmniDecodeScheduler.is_fully_idle",
+        "ignore_idle_batches",
+    ): "only the elastic expert parallel tick passes it",
+    (
+        "SeededDraftProposer.propose",
+        "before_forward",
+    ): "SGLang's DSpark worker does not pass it",
+    (
+        "TalkerDraftProposer.propose",
+        "before_forward",
+    ): "the talker passes its own hook to the draft forward",
 }
 
 
