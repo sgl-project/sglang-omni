@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strconv"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
@@ -74,11 +72,6 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 							text(item.Extra, 13, k.Text2)
 						}
 					})
-				case "search":
-					ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-						text(strconv.Itoa(i+1), 14, k.Text2).Width(14).Shrink(0)
-						text(item.Title, 15, color).FontWeight(600).Grow(1)
-					})
 				}
 				if item.Extra != "" && result.Kind == "number" {
 					text(item.Extra, 14, color)
@@ -86,8 +79,6 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 				var inset float32
 				if result.Kind == "check" {
 					inset = 23
-				} else if result.Kind == "search" {
-					inset = 22
 				} else if result.Kind == "event" {
 					inset = 13
 				}

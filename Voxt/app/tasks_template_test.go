@@ -49,15 +49,14 @@ func TestTaskResultSource(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	var copied string
 	a.copyText = func(s string) error { copied = s; return nil }
-	const first = "https://example.org/a?x=1&y=2"
-	const second = "https://example.org/b"
-	answer := taskAnswer("🔎 First\n" + first + "\n🔎 Second\n" + second)
+	const source = "https://example.org/a?x=1&y=2"
+	answer := taskAnswer("📍 Library · 1 km\n" + source)
 	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &answer, tok(c.Theme()).Text, nil) }, 360, 310)
 	frames(tt)
-	click(t, tt, first)
-	openMenu(t, tt, second)
+	click(t, tt, source)
+	openMenu(t, tt, source)
 	choose(t, tt, "Copy")
-	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != first || copied != second {
+	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != source || copied != source {
 		t.Fatalf("opened %q copied %q", urls, copied)
 	}
 }
@@ -93,5 +92,20 @@ func TestTaskSourcePreview(t *testing.T) {
 	choose(t, tt, "Copy")
 	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != url || copied != url {
 		t.Fatalf("opened %q copied %q", urls, copied)
+	}
+}
+
+func TestTaskLinkListsStayPlain(t *testing.T) {
+	for _, count := range []int{2, 5, 10} {
+		for _, prefix := range []string{"", "🔎 Result\n", "📍 Library · 1 km\n"} {
+			lines := make([]string, count)
+			for i := range lines {
+				lines[i] = prefix + "https://example.org/" + itoa(i+1)
+			}
+			text := strings.Join(lines, "\n")
+			if answer := taskAnswer(text); answer.Result != nil || answer.Give != text {
+				t.Fatalf("%d links with %q should stay intact without a template: %+v", count, prefix, answer)
+			}
+		}
 	}
 }

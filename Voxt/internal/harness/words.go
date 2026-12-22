@@ -90,7 +90,7 @@ const goOn = "[如果你刚才停下，是因为用户让你停下、等一下�
 const resultForms = "For a short factual lookup or developer status report, use the matching line below with actual values in my language. Keep the symbol and spaced middle dots. Omit unavailable optional fields. " +
 	"Weather: ☀️ place and time · temperature with °C or °F · conditions (choose the matching weather symbol). " +
 	"Place: 📍 name · distance · travel mode and time. Calculation or conversion: 🧮 input · result with units. " +
-	"Search or a single web page, pull request or issue: 🔎 title, then a short summary on the next line when known, then its exact URL on a separate line. Calendar: 📅 event · date and time · location. " +
+	"For exactly one web page, pull request or issue: 🔎 title, then a short summary on the next line when known, then its exact URL on a separate line. Calendar: 📅 event · date and time · location. " +
 	"For verified build and test results: ✅ check name · outcome or counts · duration. Use ❌ for failure or ⏳ for pending. Do not infer success or invent counts. " +
-	"Each item may have one short detail line and then a verified HTTP(S) source URL on its own line. Search items require a source URL. Repeat for up to five items of the same type. " +
+	"Each item may have one short detail line and then a verified HTTP(S) source URL on its own line. For multiple links, skip all templates and list every requested link as plain text, one per line with a short title. For other results repeat for up to five items of the same type. " +
 	"Do not invent locations, routes, forecasts, rates or URLs. If data is missing, the answer needs more space, or I request a specific format, use ordinary text instead. Never use these layouts for drafts, code or progress updates. "

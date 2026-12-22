@@ -20,7 +20,8 @@ type taskResultItem struct {
 }
 
 func parseTaskResult(text string) *taskResult {
-	if len(text) > 4096 || strings.Contains(text, "```") {
+	// Keep link lists in the ordinary reply, even when each item has a template marker.
+	if len(text) > 4096 || strings.Contains(text, "```") || strings.Count(text, "://") > 1 {
 		return nil
 	}
 	symbol, _, ok := strings.Cut(text, " ")
@@ -69,18 +70,16 @@ func parseTaskResult(text string) *taskResult {
 			return nil
 		}
 	}
-	if result.Kind == "search" && len(result.Items) == 1 {
-		item := result.Items[0]
-		if u := taskSourceURL(item.Source); u != nil {
-			result.Preview = taskPreview(u, item.Source, item.Title, item.Detail)
-		}
-	}
 	if result.Kind == "search" {
-		for _, item := range result.Items {
-			if item.Source == "" {
-				return nil
-			}
+		if len(result.Items) != 1 {
+			return nil
 		}
+		item := result.Items[0]
+		u := taskSourceURL(item.Source)
+		if u == nil {
+			return nil
+		}
+		result.Preview = taskPreview(u, item.Source, item.Title, item.Detail)
 	}
 	return result
 }
