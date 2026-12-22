@@ -214,21 +214,29 @@ func TestTaskCustomShortcut(t *testing.T) {
 	if !a.keysListening {
 		t.Fatal("task shortcut recorder did not take focus")
 	}
+	tt.Key(0, ui.KeyA)
+	frames(tt)
+	if !a.keysListening || a.settings.Get().Features.Task.Keys != "" {
+		t.Fatal("invalid key closed the recorder or changed the shortcut")
+	}
 	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
 	frames(tt)
 	saved := func() string { return a.settings.Get().Features.Task.Keys }
 	if saved() != "Control+Shift+Command+K" {
 		t.Fatalf("recorded %q", saved())
 	}
-	tt.Key(0, ui.KeyA)
-	frames(tt)
-	if saved() != "Control+Shift+Command+K" {
-		t.Fatal("a bare letter replaced the shortcut")
-	}
-	tt.Key(0, ui.KeyTab)
-	frames(tt)
-	if a.keysListening {
-		t.Fatal("shortcuts still suspended after Tab")
+	for _, revisit := range []bool{false, true} {
+		if revisit {
+			a.navigate("/history")
+			frames(tt)
+			a.navigate("/settings/tasks")
+			frames(tt)
+		}
+		tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyJ)
+		frames(tt)
+		if saved() != "Control+Shift+Command+K" || a.keysListening || a.settingsForm.taskShortcut.custom {
+			t.Fatalf("recorder stayed active after save (revisited=%v): keys=%q listening=%v", revisit, saved(), a.keysListening)
+		}
 	}
 	if err := tt.ClickControl("Keys to speak a task"); err != nil {
 		t.Fatal(err)
@@ -239,5 +247,25 @@ func TestTaskCustomShortcut(t *testing.T) {
 	frames(tt)
 	if saved() != "" || a.keysListening {
 		t.Fatalf("Off left %q or recorder active", saved())
+	}
+}
+
+func TestTaskTypedShortcut(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.setTasksOn(true)
+	a.navigate("/settings/tasks")
+	frames(tt)
+	if err := tt.ClickControl("Keys to speak a task"); err != nil {
+		t.Fatal(err)
+	}
+	click(t, tt, "Custom…")
+	click(t, tt, "Type the keys instead")
+	click(t, tt, "Custom keys to speak a task")
+	tt.Type("Control+Option+K")
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if a.settings.Get().Features.Task.Keys != "Control+Option+K" || a.settingsForm.taskShortcut.custom || a.keysListening {
+		t.Fatal("typed shortcut did not save and exit the editor")
 	}
 }

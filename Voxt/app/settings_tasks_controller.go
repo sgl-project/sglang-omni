@@ -109,6 +109,9 @@ func (a *app) showTaskBackups(versions bool) {
 }
 
 func (a *app) setTaskKeys(keys string) {
+	// Both recording and typing commit here. Drop AutoFocus so the next
+	// chord goes to global shortcuts, even after reopening Settings.
+	a.settingsForm.taskShortcut = keyRow{}
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Task = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
 	})
