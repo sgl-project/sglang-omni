@@ -152,6 +152,41 @@ SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 `mem_fraction_static=0.70` to leave enough memory for all eight encoder graph
 buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then serve with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --port 8000
+```
+
+On CPU the engine runs eager with no decode, prefill, or encoder graphs, decodes synchronously, serves no DFlash draft, and uses the `intel_amx` attention backend. The ASR stage defaults to 4 running requests, and the engine caps the KV pool at one full 131,072-token context for each: 524,288 tokens, or 56 GiB of host RAM, where the uncapped pool would be sized from free host RAM. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+This has been validated in BF16 on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0. Transcripts match the checkpoint's own transformers implementation, every response format and streaming work unchanged, and a 10 minute four-speaker meeting excerpt transcribes in one request.
+
+That validation needed a workaround. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` binds the calling stage thread to one core, and the encoder worker and request-build pool started after it inherit that mask, so the command above does not report ready within 10 minutes. The validation started the server in the background and widened every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine's memory:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --port 8000 &
+SERVER_PID=$!
+NODE0_CPUS=$(cat /sys/devices/system/node/node0/cpulist)
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t0' "$task/status" 2>/dev/null &&
+        taskset -cp "$NODE0_CPUS" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+Widen only those threads: resetting every thread's mask also moves the engine's other threads onto node 0 and slows decode about tenfold.
+
 ### Ascend NPU
 
 ```bash
@@ -229,11 +264,50 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 | `response_format` | string | `json` | `json`, `verbose_json`, or `text` |
 | `temperature` | float | model default (`0.0`) | Sampling temperature. A negative value returns HTTP 422 |
 | `max_new_tokens` | int | duration scaled | Max generated tokens. With the stock config, omitted requests use `max(512, 10 * audio seconds)`; empty audio uses a 128-token fallback. A fixed stage value disables duration scaling. Explicit values always win and are clamped to the remaining model context |
-| `prompt` | string | unset | Optional instruction override; omit to use the built-in transcribe+diarize prompt |
+| `prompt` | string | unset | Optional instruction override that replaces the built-in transcribe+diarize prompt rather than appending to it; omit to use the built-in prompt. `keyterms` still appends hotwords when `prompt` is set. See [OpenMOSS prompt recipes](https://github.com/OpenMOSS/MOSS-Transcribe-Diarize/blob/main/examples/prompts.md) for custom instructions |
+| `keyterms` | JSON string array | unset | Hotwords such as names and product terms, at most 20 of at most 30 characters each; more, or malformed JSON, returns HTTP 400. Repeated `keyterms[]` fields, which the OpenAI SDK sends for `extra_body={"keyterms": [...]}`, work too; a request may not send both forms. The server appends them to the instruction (`prompt`, or the built-in one) as `热词提示：a, b` when the instruction has Chinese characters, otherwise ` Hotwords: a, b`. `json` and `verbose_json` responses then report `applied_keyterms`, the number of terms applied |
 
 `verbose_json` parses the model markup into OpenAI-style `segments` with
 `start`, `end`, and speaker-prefixed `text` (for example `[S01]...`).
 `json` / `text` return the full transcript string without segment parsing.
+
+Pass hotwords with `keyterms`:
+
+```bash
+curl -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F model=OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  -F file=@docs/_static/audio/gaokao-listening.wav \
+  -F response_format=verbose_json \
+  -F 'keyterms=["David", "photosynthesis"]'
+```
+
+```python
+import json
+import requests
+
+hotwords = ["David", "photosynthesis"]
+
+with open("docs/_static/audio/gaokao-listening.wav", "rb") as f:
+    resp = requests.post(
+        "http://localhost:8000/v1/audio/transcriptions",
+        data={
+            "model": "OpenMOSS-Team/MOSS-Transcribe-Diarize",
+            "response_format": "verbose_json",
+            "keyterms": json.dumps(hotwords),
+        },
+        files={"file": ("gaokao-listening.wav", f, "audio/wav")},
+        timeout=300,
+    )
+
+resp.raise_for_status()
+payload = resp.json()
+print("applied_keyterms:", payload.get("applied_keyterms"))
+print(payload["text"])
+for segment in payload.get("segments", []):
+    print(
+        f"[{segment['start']:.2f}-{segment['end']:.2f}] {segment['text']}"
+    )
+```
 
 ### Speculative Decoding
 

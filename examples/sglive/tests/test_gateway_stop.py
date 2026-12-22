@@ -16,6 +16,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway = server.Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
+        # Nothing focused: no label, no form, not disabled.
+        self.page.evaluate.return_value = ["", False, False]
         self.gateway.tabs = Tabs([self.page])
         self.gateway.broadcast = AsyncMock()
         self.started = asyncio.Event()
@@ -51,6 +53,19 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patch.object(server, "FRONT_WS", ""),
         ):
             await server.client_socket(socket)
+
+    async def test_latency_summary_preserves_sample_order(self) -> None:
+        self.assertIsNone(self.gateway.summary()["route_ms"])
+        for value in (15, 2, 8):
+            self.gateway.record("route_ms", value)
+        self.assertEqual(
+            self.gateway.summary()["route_ms"], {"n": 3, "p50": 8, "p90": 15}
+        )
+        self.gateway.record("route_ms", 5)
+        self.assertEqual(
+            self.gateway.summary()["route_ms"], {"n": 4, "p50": 6.5, "p90": 15}
+        )
+        self.assertEqual(self.gateway.samples["route_ms"], [15, 2, 8, 5])
 
     async def test_stop_during_routing(self) -> None:
         """A late router response used to press a key after the stop acknowledgement."""

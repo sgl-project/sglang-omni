@@ -471,6 +471,23 @@ def test_only_xpu_keeps_the_gdn_extend_out_of_the_prefill_graphs(
     assert platform.supports_graph_captured_gdn_extend() is captures_gdn_extend
 
 
+@pytest.mark.parametrize(
+    ("platform", "requested_priority", "stream_priority"),
+    [
+        (XPUOmniPlatform(), -1, 0),
+        (XPUOmniPlatform(), 1, 0),
+        (CUDAOmniPlatform(), -1, -1),
+        (ROCMOmniPlatform(), -1, -1),
+        (NPUOmniPlatform(), -1, -1),
+        (CPUOmniPlatform(), -1, -1),
+    ],
+)
+def test_only_xpu_creates_a_requested_priority_stream_at_the_default_priority(
+    platform: OmniPlatform, requested_priority: int, stream_priority: int
+) -> None:
+    assert platform.get_stream_priority(requested_priority) == stream_priority
+
+
 def test_a_platform_declines_a_device_that_is_not_its_own() -> None:
     """A caller holding a tensor's device does not have to check that first."""
     platform = CUDAOmniPlatform()

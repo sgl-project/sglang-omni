@@ -1,4 +1,4 @@
-"""The status bar of desktop mode on macOS: glass above every window that takes no click and no focus."""
+"""The status bar on macOS: glass above every window that takes no click and no focus."""
 
 from __future__ import annotations
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -524,11 +526,28 @@ func (s *Session) atRest() {
 	s.rest(Waiting, "", nil)
 }
 
+var shortKeyWord = regexp.MustCompile(`^\w{1,7}$`)
+
 func (s *Session) fail(err error) {
 	if s.Snapshot().State == Stopping {
 		return
 	}
-	s.rest(Failed, reasonOf(err), err)
+	reason := reasonOf(err)
+	// Some services echo the rejected key. Snapshot errors go into task history.
+	for _, entry := range s.cfg.Env {
+		name, key, _ := strings.Cut(entry, "=")
+		if (name != CompatibleKeyEnv && name != "DEEPSEEK_API_KEY") || key == "" || key == "no-key" || !strings.Contains(err.Error(), key) {
+			continue
+		}
+		if shortKeyWord.MatchString(key) {
+			// Match a whole value, not "1" in HTTP 401 or "sk" in "task".
+			value := regexp.MustCompile(`\b` + regexp.QuoteMeta(key) + `\b`)
+			err = errors.New(value.ReplaceAllLiteralString(err.Error(), "[redacted]"))
+		} else {
+			err = errors.New(strings.ReplaceAll(err.Error(), key, "[redacted]"))
+		}
+	}
+	s.rest(Failed, reason, err)
 }
 
 // rest ends the work in state.

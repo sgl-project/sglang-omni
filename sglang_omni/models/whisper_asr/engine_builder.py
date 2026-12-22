@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import is_flashinfer_available
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -54,6 +55,15 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.cpu import effective_cpu_count
+
+if is_flashinfer_available():
+    from sglang.srt.environ import envs
+
+    from sglang_omni.model_runner.decode_attention_metadata import (
+        install_decode_host_lengths,
+    )
+else:
+    pass
 
 if TYPE_CHECKING:
 
@@ -436,6 +446,20 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         *,
         generation_cuda_graph_enabled: bool,
     ) -> None:
+        if (
+            generation_cuda_graph_enabled
+            and self.sglang_runner is not None
+            and not self.speculative_num_steps
+            and is_flashinfer_available()
+            and not envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.get()
+        ):
+            # note (zhumengzhiren): Beam members can change KV rows while the leader request ids stay the same.
+            install_decode_host_lengths(
+                self.sglang_runner, reuse_cross_attention_plan=False
+            )
+        else:
+            pass
+
         if not generation_cuda_graph_enabled or (
             not self.enable_encoder_cuda_graph
             and not (
