@@ -19,7 +19,11 @@ from sglang_omni.models.gpt_sovits.decode_kernels import (
     normalized_projection,
 )
 from sglang_omni.models.gpt_sovits.hf_config import GPTSoVITSConfig
-from sglang_omni.models.gpt_sovits.model_runner import PrefillGraph, prefill_rows
+from sglang_omni.models.gpt_sovits.model_runner import (
+    PrefillGraph,
+    prefill_npu,
+    prefill_rows,
+)
 from sglang_omni.models.gpt_sovits.sglang_model import (
     GPTSoVITSTextToSemanticModel,
     prefix_language_model_mask,
@@ -370,3 +374,45 @@ def test_npu_prefill_replay_preserves_unused_kv_slots(
             unused = torch.ones(len(buffer), dtype=torch.bool)
             unused[slots.cpu()] = False
             assert (buffer.cpu()[unused] == 7).all()
+
+    # The short prompts must reuse their standalone graph even when an
+    # intervening row exceeds the largest graph. Check KV placement as well.
+    one = PrefillGraph(
+        model, pool, 1, 320, torch.npu.Stream(), torch.npu.graph_pool_handle()
+    )
+    lengths = [129, 401, 129]
+    phones = [43, 105, 43]
+    short = torch.randn(129, config.hidden_size, device="npu", dtype=torch.float16)
+    long = torch.randn(401, config.hidden_size, device="npu", dtype=torch.float16)
+    slots = 128 + torch.randperm(768, device="npu")[: sum(lengths)]
+    expected = one.replay([short], [43], [129], slots[:129])
+    reference = [buffer[slots[:129]].clone() for buffer in buffers]
+    for buffer in buffers:
+        buffer.fill_(7)
+    actual, captured = prefill_npu(
+        model, pool, {(1, 320): one}, [short, long, short], phones, lengths, slots
+    )
+    assert not captured
+    for i in (0, 2):
+        torch.testing.assert_close(actual[i], expected[0], rtol=0, atol=0)
+        for buffer, kv in zip(buffers, reference, strict=True):
+            assert torch.equal(buffer[slots.split(lengths)[i]], kv)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_npu(), reason="Ascend NPU required")
+@torch.no_grad()
+def test_npu_repeated_prefill_rows_match_across_graph_sizes() -> None:
+    """An identical prompt must not acquire a different FFN result in each batch slot."""
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(42)
+        config = GPTSoVITSConfig(num_hidden_layers=1)
+        model = GPTSoVITSTextToSemanticModel(config).to("npu", torch.float16).eval()
+        hidden, attention = torch.randn(2, 320, config.hidden_size).to(
+            "npu", torch.float16
+        )
+    layer = model.layers[0]
+    expected = layer.close_block(hidden, attention)
+    for rows in (2, 6, 12):
+        actual = layer.close_block(hidden.repeat(rows, 1), attention.repeat(rows, 1))
+        torch.testing.assert_close(actual, expected.repeat(rows, 1), rtol=0, atol=0)

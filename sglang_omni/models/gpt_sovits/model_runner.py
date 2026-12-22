@@ -322,6 +322,57 @@ class PrefillGraph:
         return self.logits[: len(embeddings)].clone()
 
 
+def prefill_npu(
+    model: GPTSoVITSTextToSemanticModel,
+    kv_pool: MHATokenToKVPool,
+    graphs: dict[tuple[int, int], PrefillGraph],
+    embeddings: list[torch.Tensor],
+    phones: list[int],
+    lengths: list[int],
+    locations: torch.Tensor,
+) -> tuple[torch.Tensor, bool]:
+    # A long neighbour or a full batch must not change a prompt from
+    # fixed-width graph attention to a different packed FP16 computation.
+    widths = [
+        next((n for n in PREFILL_TOKEN_CAPACITIES if length <= n), None)
+        for length in lengths
+    ]
+    outputs = []
+    start = offset = 0
+    all_captured = True
+    while start < len(lengths):
+        width = widths[start]
+        end = start + 1
+        if width is not None and graphs:
+            limit = min(start + PREFILL_ROW_CAPACITIES[-1], len(lengths))
+            while end < limit and widths[end] == width:
+                end += 1
+            rows = next(n for n in PREFILL_ROW_CAPACITIES if n >= end - start)
+            graph = graphs[rows, width]
+            size = sum(lengths[start:end])
+            output = graph.replay(
+                embeddings[start:end],
+                phones[start:end],
+                lengths[start:end],
+                locations[offset : offset + size],
+            )
+        else:
+            # Uncaptured prompts keep their own matrix shapes and KV range.
+            size = lengths[start]
+            output = model.prefill(
+                embeddings[start],
+                [phones[start]],
+                [size],
+                kv_pool,
+                locations[offset : offset + size],
+            )
+            all_captured = False
+        outputs.append(output)
+        offset += size
+        start = end
+    return (outputs[0] if len(outputs) == 1 else torch.cat(outputs)), all_captured
+
+
 class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
     """Prefill composes phone and semantic embeddings; every step draws with the GPT-SoVITS sampler on the GPU."""
 
@@ -806,7 +857,17 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         longest = max(sequence_lengths)
         tokens = next((n for n in PREFILL_TOKEN_CAPACITIES if longest <= n), longest)
         graph = self.prefill_graphs.get((rows, tokens))
-        if graph is not None and self.prefill_pool is kv_pool:
+        if device.type == "npu":
+            logits, used_graph = prefill_npu(
+                model,
+                kv_pool,
+                self.prefill_graphs if self.prefill_pool is kv_pool else {},
+                embeddings,
+                phone_counts,
+                sequence_lengths,
+                forward_batch.out_cache_loc,
+            )
+        elif graph is not None and self.prefill_pool is kv_pool:
             logits = graph.replay(
                 embeddings, phone_counts, sequence_lengths, forward_batch.out_cache_loc
             )

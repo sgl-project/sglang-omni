@@ -315,7 +315,29 @@ class SoVITSSynthesizer(SemanticCodec):
         generators: list[torch.Generator | None],
     ) -> list[torch.Tensor]:
         """Decode one waveform per sentence, broadcasting conditioning for a shared voice."""
-        batch = batch_content(semantic_ids, phone_ids)
+        # On Ascend the prior can round the same seeded sentence differently
+        # across graph shapes. Replay its own shape on the vocoder stream,
+        # keeping request scheduling, AR batching and host copies batched.
+        if (
+            len(semantic_ids) > 1
+            and semantic_ids[0].device.type == "npu"
+            and any(generator is not None for generator in generators)
+        ):
+            return [
+                self.decode(
+                    [codes],
+                    [phones],
+                    [reference],
+                    speed=speed,
+                    noise_scale=noise_scale,
+                    generators=[generator],
+                )[0]
+                for codes, phones, reference, generator in zip(
+                    semantic_ids, phone_ids, references, generators, strict=True
+                )
+            ]
+        else:
+            batch = batch_content(semantic_ids, phone_ids)
         assert len(references) == len(semantic_ids)
         if shared_voice(references):
             content_timbre, flow_bias, style_bias = self.condition(references[0])
