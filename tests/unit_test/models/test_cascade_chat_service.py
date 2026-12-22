@@ -237,6 +237,12 @@ async def test_a_completion_continues_the_call_its_assistant_message_left_open(
             created=0,
             flush=position == len(completion),
             wire=OPENAI_CHAT_WIRE,
+            finish_reason=(
+                {"type": "stop", "matched": None}
+                if position == len(completion)
+                else None
+            ),
+            stop_token_ids=None,
         )
         async for event in events:
             delta = json.loads(event.removeprefix("data: "))["choices"][0]["delta"]
