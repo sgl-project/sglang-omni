@@ -17,6 +17,8 @@ from sglang.srt.distributed.parallel_state import (
     initialize_model_parallel,
     model_parallel_is_initialized,
 )
+from sglang.srt.layers.quantization.fp8 import Fp8Config
+from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
 from sglang.srt.managers.req_types import MultimodalDataItem
 from sglang.srt.multimodal.modality import Modality
 from sglang.srt.runtime_context import get_context, get_parallel
@@ -260,6 +262,20 @@ def cpu_audio_model() -> Iterator[MossTranscribeDiarizeForConditionalGeneration]
         else:
             pass
         published.restore()
+
+
+def test_a_quantized_model_leaves_an_ignored_audio_encoder_unquantized(
+    cpu_audio_model: MossTranscribeDiarizeForConditionalGeneration,
+) -> None:
+    """An ignore entry names the encoder as the checkpoint does, and must keep each of its layers out of FP8."""
+    model = MossTranscribeDiarizeForConditionalGeneration(
+        cpu_audio_model.config,
+        Fp8Config(ignored_layers=["model.whisper_encoder", "model.language_model"]),
+    )
+
+    for layer in model.whisper_encoder.layers:
+        for linear in (layer.self_attn.qkv_proj, layer.fc1, layer.fc2):
+            assert isinstance(linear.quant_method, UnquantizedLinearMethod)
 
 
 @pytest.mark.skipif(

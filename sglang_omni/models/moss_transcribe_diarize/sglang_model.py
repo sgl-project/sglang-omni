@@ -81,7 +81,11 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
         super().__init__()
         self.config = config
         self.encoder_is_unquantized = quant_config is None
-        self.whisper_encoder = WhisperEncoder(config.audio_config, quant_config)
+        self.whisper_encoder = WhisperEncoder(
+            config.audio_config,
+            quant_config,
+            prefix=add_prefix("model.whisper_encoder", prefix),
+        )
         self.vq_adaptor = VQAdaptor(
             input_dim=config.adaptor_input_dim,
             hidden_size=config.text_config.hidden_size,
