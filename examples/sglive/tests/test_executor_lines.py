@@ -22,7 +22,11 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run_script(
-    monkeypatch: pytest.MonkeyPatch, replies: list[str], check, content: str = PAGE
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[str],
+    check,
+    content: str = PAGE,
+    events: list[dict] | None = None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
@@ -42,10 +46,10 @@ def run_script(
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=executor.VIEWPORT)
             await page.set_content(content)
-            events: list[dict] = []
 
             async def emit(event: dict) -> None:
-                events.append(event)
+                if events is not None:
+                    events.append(event)
 
             runner = Executor("", "local", Tabs([page]), emit, lambda action: True)
             runner.may_act.set()
@@ -83,7 +87,11 @@ def test_select_off_a_dropdown_is_a_failed_step(
         assert answer == "gave up"
         assert "no dropdown" in texts[1]
 
-    run_script(monkeypatch, ["select 990 990 Large\n", "done gave up"], check)
+    events: list[dict] = []
+    replies = ["select 990 990 Large\n", "click 990 990 empty space\n", "done gave up"]
+    run_script(monkeypatch, replies, check, events=events)
+    failed = [event["failed"] for event in events if event["type"] == "action"]
+    assert failed[:2] == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -402,3 +410,108 @@ def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
 ) -> None:
     with pytest.raises(ValueError):
         executor.parse_action(line)
+
+
+FIELDS = """<body style="margin:0"><textarea style="position:absolute;left:0;top:0;width:1280px;height:200px"></textarea>
+<div contenteditable style="position:absolute;left:0;top:200px;width:1280px;height:200px"></div>
+<input style="position:absolute;left:0;top:400px;width:1280px;height:200px">
+<script>window.enters = 0; onkeydown = e => { if (e.key === "Enter") window.enters++; }</script></body>"""
+READ_FIELDS = (
+    "[document.querySelector('textarea').value,"
+    "document.querySelector('[contenteditable]').innerText.replace(/\\n+/g,'\\n').trim(),"
+    "document.querySelector('input').value,window.enters]"
+)
+
+
+@pytest.mark.parametrize("y,field", [(125, 0), (375, 1)])
+@pytest.mark.parametrize("fence", ["", "```\n"])
+def test_a_text_of_several_lines_is_typed_whole(
+    monkeypatch: pytest.MonkeyPatch, y: int, field: int, fence: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert values[field].replace("\n\n", "\n") == "Dear Ada,\nSee you.\nBob"
+        # In a chat box a pressed Enter would send the message, and nobody would have been asked.
+        assert values[3] == 0
+
+    reply = f"{fence}click 500 {y} Body\ntype Dear Ada,\n\nSee you.\nBob\n{fence}"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+def test_the_command_after_a_text_of_several_lines_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "one\ntwo\nthree\nfour"
+        assert values[2] == "Bob"
+
+    reply = "click 500 125 Body\ntype one\ntwo\nappend \nthree\nfour\nclick 500 625 Name\ntype Bob"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+def test_a_text_of_several_lines_does_not_press_enter_in_a_one_line_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert values[2].split() == ["Ada", "Bob"]
+        assert values[3] == 0
+
+    run_script(
+        monkeypatch, ["click 500 625 Name\ntype Ada\nBob\n", "done"], check, FIELDS
+    )
+
+
+@pytest.mark.parametrize(
+    "reply,left",
+    [
+        ("append \nBest, Bob\n", "old draft\nBest, Bob"),
+        ("append\n\nBest, Bob\n", "old draft\n\nBest, Bob"),
+        ("type\nBest, Bob\n", "Best, Bob"),
+    ],
+)
+def test_a_text_that_starts_on_the_next_line_does_not_send_the_draft(
+    monkeypatch: pytest.MonkeyPatch, reply: str, left: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert (values[0], values[3]) == (left, 0)
+
+    page = FIELDS.replace("></textarea>", ">old draft</textarea>")
+    run_script(monkeypatch, [f"click 500 125 Body\n{reply}", "done"], check, page)
+
+
+def test_an_explanation_after_the_closing_fence_is_not_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert (await page.evaluate(READ_FIELDS))[0] == "one\ntwo"
+
+    reply = "```\nclick 500 125 Body\ntype one\ntwo\n```\nThis fills in the body."
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+def test_an_indented_text_without_effect_still_counts_as_stuck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[-1] and len(texts) < 6
+
+    replies = ["type def f():\n    return 1"] * 8
+    run_script(monkeypatch, replies, check, "<body>Nothing to type into</body>")
+
+
+@pytest.mark.parametrize("after, marked", [("done", True), ("enter\n", False)])
+def test_click_mark_stays_until_the_next_action(
+    monkeypatch: pytest.MonkeyPatch, after: str, marked: bool
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_MARK", True)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "pricing"
+        assert (
+            await page.evaluate("!!document.getElementById('__sglive_mark')") is marked
+        )
+
+    run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)

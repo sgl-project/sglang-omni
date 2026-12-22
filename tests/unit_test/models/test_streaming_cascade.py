@@ -2857,6 +2857,29 @@ def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_
     assert one_gpu == two_gpu
 
 
+def test_the_xpu_profile_is_base_clone_with_each_service_on_its_own_xpu() -> None:
+    xpu = yaml.safe_load(
+        (PROFILES / "qwen3-asr-qwen3-tts-base-clone-xpu/launch.yaml").read_text()
+    )
+    base = yaml.safe_load(
+        (PROFILES / "qwen3-asr-qwen3-tts-base-clone/launch.yaml").read_text()
+    )
+    assert xpu.pop("model_path") == str(PROFILES / "qwen3-asr-qwen3-tts-base-clone-xpu")
+    base.pop("model_path")
+    xpu_services = xpu.pop("services")
+    base_services = base.pop("services")
+    for card, (xpu_service, base_service) in enumerate(
+        zip(xpu_services, base_services, strict=True)
+    ):
+        assert xpu_service.pop("env") == {"ZE_AFFINITY_MASK": str(card)}
+        xpu_command = xpu_service["command"]
+        assert xpu_command.pop(xpu_command.index("--mem-fraction-static") + 1) == "0.60"
+        base_command = base_service["command"]
+        base_command.pop(base_command.index("--mem-fraction-static") + 1)
+    assert xpu_services == base_services
+    assert xpu == base
+
+
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
 def test_profiles_expand_components_into_independent_session_nodes(profile):
     config = profile_config(profile)
