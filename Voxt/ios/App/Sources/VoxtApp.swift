@@ -21,21 +21,21 @@ struct VoxtApp: App {
         #if canImport(VoxtLocal)
         // Experimental (project.local.yml): the local models, downloaded in the app (P0 UI), copied into Documents/Models
         // with the Files app, or (H3) into Documents/Import; they install checked, file by file.
-        let downloader = Self.modelDownloader(reuse: models)
+        let catalog = Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) }
+        let downloader = Self.modelDownloader(catalog, reuse: models)
         AppDelegate.downloader = downloader
         LocalInstall.checkCompileCache(models: models)
         LocalInstall.register(models: models, incoming: models.deletingLastPathComponent().appendingPathComponent("Import", isDirectory: true),
                               downloaded: downloader?.readyFolder, compileCache: LocalInstall.compileCache,
-                              refused: { [models] in downloader?.refusedCleanup(in: models) })
+                              refused: { [models] in ModelDownloader.refusedCleanup(in: models, catalog: catalog) })
         #endif
     }
 
     #if canImport(VoxtLocal)
     /// The build's model catalog (catalog.json in the app) and download base URL (VoxtModelBaseURL, from the
     /// VOXT_MODEL_BASE_URL build setting); nil without both: the app says downloads are not available in this build.
-    private static func modelDownloader(reuse models: URL) -> ModelDownloader? {
-        func bundled(_ name: String) -> Data? { Bundle.main.url(forResource: name, withExtension: "json").flatMap { try? Data(contentsOf: $0) } }
-        return ModelDownloader.forBuild(catalog: bundled("catalog"),
+    private static func modelDownloader(_ catalog: Data?, reuse models: URL) -> ModelDownloader? {
+        ModelDownloader.forBuild(catalog: catalog,
                                  baseURL: Bundle.main.object(forInfoDictionaryKey: "VoxtModelBaseURL") as? String, models: models)
     }
     #endif

@@ -55,8 +55,6 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     public private(set) var catalog: ModelCatalog
     /// The catalog with the 4B, when `catalog` leaves it out (DownloadState.cleanupBytes).
     private var withCleanup: ModelCatalog?
-    /// The 4B's files of this build's pack, whether or not the user asked for them.
-    private let cleanupFiles: [ModelCatalog.File]
     private let baseURL: URL
     private let root: URL
     private let chunksFolder: URL
@@ -117,7 +115,6 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                     DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: work)
                 }) {
         self.catalog = catalog
-        cleanupFiles = catalog.files.filter { $0.part != ModelCatalog.firstPart }
         self.baseURL = baseURL
         self.root = root
         chunksFolder = root.appendingPathComponent("chunks", isDirectory: true)
@@ -181,11 +178,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     }
 
     /// Why the 4B in `models` must not load on this launch, nil when it may. Where the models take turns only this
-    /// build's 4B is known to fit: another one installed before it could end the app.
-    public func refusedCleanup(in models: URL) -> LocalReadiness.Model? {
+    /// build's 4B (`catalog`: its catalog.json) is known to fit: another one installed before it could end the app. A build
+    /// that lists no 4B refuses any, also when it cannot download.
+    public static func refusedCleanup(in models: URL, catalog: Data?) -> LocalReadiness.Model? {
         guard LocalEngines.oneModelAtATime else { return nil }
+        let cleanup = catalog.flatMap { try? ModelCatalog(data: $0) }?.files.filter { $0.part != ModelCatalog.firstPart } ?? []
         let listed = ModelCatalog.listed(models)
-        return cleanupFiles.allSatisfy { ModelCatalog.lists(listed, $0) } ? nil : .notInstalled
+        return !cleanup.isEmpty && cleanup.allSatisfy { ModelCatalog.lists(listed, $0) } ? nil : .notInstalled
     }
 
     /// Free bytes on the volume of `url`, or of its nearest folder that exists (the staging root before the first start).

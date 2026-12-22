@@ -423,10 +423,21 @@ extension LocalEnginesTests {
             configuration.protocolClasses = [ChunkServer.self]
             let downloader = try #require(ModelDownloader.forBuild(catalog: build.catalogData, baseURL: build.base.absoluteString,
                                                                    models: models, root: root.appendingPathComponent("staging"), configuration: configuration))
-            LocalInstall.register(models: models, downloaded: downloader.readyFolder, refused: { downloader.refusedCleanup(in: models) })
+            LocalInstall.register(models: models, downloaded: downloader.readyFolder, refused: { ModelDownloader.refusedCleanup(in: models, catalog: build.catalogData) })
             return downloader
         }
         try launch(full, little: false).invalidate()
+        #expect(LocalEngines.readiness.cleanup == .released(.idle))
+        // Builds that list no 4B, or cannot download, leave it out too; the matching 4B needs no download address.
+        let ownCatalog = full.catalogData
+        LocalEngines.oneModelAtATime = true
+        let recognition = try makeModelsFixture(root.appendingPathComponent("recognition"), files: ["qasr06am/config.json": Data("{}".utf8)])
+        for catalog in [nil, Data("{".utf8), recognition.catalogData] {
+            #expect(ModelDownloader.forBuild(catalog: catalog, baseURL: nil, models: models) == nil)
+            LocalInstall.register(models: models, refused: { ModelDownloader.refusedCleanup(in: models, catalog: catalog) })
+            #expect(LocalEngines.readiness == LocalReadiness(asr: .released(.idle), cleanup: .notInstalled))
+        }
+        LocalInstall.register(models: models, refused: { ModelDownloader.refusedCleanup(in: models, catalog: ownCatalog) })
         #expect(LocalEngines.readiness.cleanup == .released(.idle))
         let downloader = try launch(small, little: true)
         #expect(LocalEngines.readiness == LocalReadiness(asr: .released(.idle), cleanup: .notInstalled), "the recognition stays")
