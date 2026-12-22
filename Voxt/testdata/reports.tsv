@@ -140,3 +140,4 @@ report	fix	symptom	level	check
 #5532	#5532	Keep approval prompts available when the task capsule is off	L	TestTaskCapsuleOffAllowsApproval
 #5532	#5532	Show temporary results and failures with the task capsule off	L	TestTaskResultNotice
 #5532	#5532	Open the chosen result without losing other grouped replies	L	TestTaskResultOpen
+#5532	#5532	Move a task result without opening it or snapping back on a new reply	L	TestTaskResultDrag

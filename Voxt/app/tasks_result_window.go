@@ -15,6 +15,8 @@ import (
 // the panel selection, unread state and keyboard focus.
 type taskResultNotice struct {
 	win        *mygo.Window
+	frame      mygo.Rectangle
+	drag       *taskPanelDrag
 	rows       []taskResultRow
 	hovered    bool
 	remaining  time.Duration
@@ -115,6 +117,8 @@ func (a *app) pruneTaskResults() {
 func (a *app) clearTaskResults() {
 	n := &a.panel.result
 	n.rows = nil
+	n.frame = mygo.Rectangle{}
+	n.drag = nil
 	n.hovered = false
 	n.generation++
 	if n.win != nil {
@@ -136,12 +140,57 @@ func taskResultFrame(area mygo.Rectangle, count int) mygo.Rectangle {
 	return mygo.Rectangle{X: area.X + area.Width - 16 + layout.Pad - w, Y: area.Y + 16 - layout.Pad, Width: w, Height: count*meetingAskFaceH + 2*layout.Pad}
 }
 
+func (a *app) dragTaskResult(dx, dy float32) {
+	n := &a.panel.result
+	native := a.overlayNative()
+	var cursor mygo.Point
+	if native {
+		cursor = overlayCursor()
+	}
+	if n.drag == nil {
+		n.drag = &taskPanelDrag{from: n.frame, start: cursor}
+	}
+	frame := n.drag.move(dx, dy, cursor, native)
+	if !n.drag.moved {
+		return
+	}
+	area := ovTestArea
+	if native {
+		area = mygo.Screen.DisplayNearestPoint(cursor).WorkArea
+	}
+	frame.Height = n.frame.Height
+	frame = a.onScreen(frame, area)
+	if frame != n.frame {
+		n.frame = frame
+		if n.win != nil {
+			n.win.SetPosition(frame.X, frame.Y)
+		}
+	}
+}
+
+func (a *app) endTaskResultDrag() bool {
+	n := &a.panel.result
+	moved := n.drag != nil && n.drag.moved
+	n.drag = nil
+	return moved
+}
+
 func (a *app) drawTaskResults() {
+	n := &a.panel.result
+	area := a.overlayArea()
+	if n.frame.Width > 0 && a.overlayNative() {
+		area = mygo.Screen.DisplayMatching(n.frame).WorkArea
+	}
+	frame := taskResultFrame(area, len(n.rows))
+	// Keep the current stack where it was dragged until all rows go away.
+	if n.frame.Width > 0 {
+		frame.X, frame.Y = n.frame.X, n.frame.Y
+		frame = a.onScreen(frame, area)
+	}
+	n.frame = frame
 	if !a.overlayNative() {
 		return
 	}
-	n := &a.panel.result
-	frame := taskResultFrame(a.overlayArea(), len(n.rows))
 	if n.win == nil {
 		content := taskResultsContent(func() []taskResultRow { return n.rows }, a, func() meetingOverlayFaceStyle {
 			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}

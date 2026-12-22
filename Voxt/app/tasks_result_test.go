@@ -55,6 +55,9 @@ func TestTaskResultNotice(t *testing.T) {
 	frames(tt)
 	tt.Move(float32(frame.Width/2), float32(frame.Height/2))
 	frames(tt)
+	if b, ok := tt.Find("Close"); !ok || b.X < float32(frame.Width)/2 || b.Y > layout.Pad {
+		t.Fatalf("close not at top right: %v", b)
+	}
 	click(t, tt, "Close")
 	if len(n.rows) != 0 || a.panel.open || a.task(item.id) == nil || !item.unseen {
 		t.Fatal("close changed the task")
@@ -122,5 +125,41 @@ func TestTaskResultExpiry(t *testing.T) {
 	a.setTaskCapsule(true)
 	if len(n.rows) != 0 {
 		t.Fatal("capsule and notice both visible")
+	}
+}
+
+func TestTaskResultDrag(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setTaskCapsule(false)
+	first, second := r.begin("weather"), r.begin("news")
+	answer(a, first, "Sunny")
+	n := &a.panel.result
+	before := n.frame
+	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}) }, before.Width, before.Height)
+	frames(tt)
+	b, ok := tt.Find("Sunny")
+	if !ok {
+		t.Fatal("no preview")
+	}
+	x, y := b.X+b.W/2, b.Y+b.H/2
+	tt.Press(x, y)
+	frames(tt)
+	tt.Move(x-15, y+8)
+	frames(tt)
+	tt.Release(x-15, y+8)
+	frames(tt)
+	if n.frame.X != before.X-15 || n.frame.Y != before.Y+8 || a.panel.open || n.drag != nil {
+		t.Fatalf("drag moved %v to %v, open=%v", before, n.frame, a.panel.open)
+	}
+	at := n.frame
+	answer(a, second, "Today")
+	if n.frame.X != at.X || n.frame.Y != at.Y || n.frame.Height <= at.Height {
+		t.Fatalf("second result moved stack: %v", n.frame)
+	}
+	a.dismissTaskResults()
+	r.change(first, func(s *harness.Snapshot) { s.State = harness.Failed })
+	if n.frame != before {
+		t.Fatalf("new stack did not start at top right: %v", n.frame)
 	}
 }

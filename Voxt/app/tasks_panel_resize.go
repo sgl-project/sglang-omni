@@ -80,20 +80,10 @@ func (a *app) dragTaskPanelAt(dx, dy float32, nearest func(mygo.Point) mygo.Disp
 		}
 	}
 	d := pw.drag
-	d.dx += dx
-	d.dy += dy
-	x, y := int(d.dx), int(d.dy)
-	if nearest != nil {
-		// Screen coordinates stay stable as the window follows the pointer.
-		x, y = cursor.X-d.start.X, cursor.Y-d.start.Y
-	}
-	if !d.moved && x*x+y*y < 16 {
+	frame := d.move(dx, dy, cursor, nearest != nil)
+	if !d.moved {
 		return
 	}
-	d.moved = true
-	frame := d.from
-	frame.X += x
-	frame.Y += y
 	if nearest != nil {
 		// A wide card can still overlap the old display when the pointer crosses.
 		pw.area = nearest(cursor).WorkArea
@@ -104,4 +94,23 @@ func (a *app) dragTaskPanelAt(dx, dy float32, nearest func(mygo.Point) mygo.Disp
 	}
 	taskCardWindow{a}.placed(frame)
 	a.syncTaskPanel()
+}
+
+// Both task windows use the same click tolerance and screen coordinates.
+func (d *taskPanelDrag) move(dx, dy float32, cursor mygo.Point, native bool) mygo.Rectangle {
+	d.dx += dx
+	d.dy += dy
+	x, y := int(d.dx), int(d.dy)
+	if native {
+		// Screen coordinates stay stable as the window follows the pointer.
+		x, y = cursor.X-d.start.X, cursor.Y-d.start.Y
+	}
+	if !d.moved && x*x+y*y < 16 {
+		return d.from
+	}
+	d.moved = true
+	frame := d.from
+	frame.X += x
+	frame.Y += y
+	return frame
 }
