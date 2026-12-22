@@ -55,3 +55,26 @@ func TestTaskPanelCloseTabParksDraft(t *testing.T) {
 		t.Fatal("lost the follow-up or attached it to another task")
 	}
 }
+
+func TestTaskPanelCloseTabSpacing(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("hihi")
+	answer(r.a, item, "finished")
+	r.a.panelShowTask(item.id)
+	frames(r.tt)
+	title, found := r.tt.Find("hihi")
+	closeTab, ok := r.tt.Find("Close task tab")
+	if !found || !ok {
+		t.Fatal("missing title or close button")
+	}
+	gap := closeTab.X - title.X - title.W
+	t.Logf("title %+v, close %+v, gap %v", title, closeTab, gap)
+	if gap < 0 || gap > 2 || closeTab.W < 20 || closeTab.H < 20 {
+		t.Fatal("close target must sit next to the title without overlapping it")
+	}
+	r.tt.Move(title.X+title.W/2, title.Y+title.H/2)
+	frames(r.tt)
+	if hovered, ok := r.tt.Find("Close task tab"); !ok || hovered != closeTab {
+		t.Fatal("hover moved the close button")
+	}
+}

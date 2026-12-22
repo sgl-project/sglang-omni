@@ -457,7 +457,12 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 				if multiple {
 					title = strconv.Itoa(number) + " " + title
 				}
-				button := ui.ButtonBase(c.Key(id)).Height(48).Padding(0, 6).Center().Shrink(0).Label(label).Checked(current).Tooltip(tip).Disabled(locked && !current)
+				closable := taskID != "" && tone != toneWork && tone != toneNeed && !locked && !state.Draft.Sending
+				right := float32(6)
+				if closable {
+					right = 1
+				}
+				button := ui.ButtonBase(c.Key(id)).Height(48).Padding(0, right, 0, 6).Center().Shrink(0).Label(label).Checked(current).Tooltip(tip).Disabled(locked && !current)
 				if current && local.sessions.sessionShown != id {
 					local.sessions.sessionShown = id
 					button.ScrollIntoView()
@@ -473,11 +478,11 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 						}
 					})
 					if current {
-						ui.Box(c).Absolute().Left(5).Right(5).Bottom(0).Height(2).Radius(1).Background(k.Accent)
+						ui.Box(c).Absolute().Left(5).Right(right - 1).Bottom(0).Height(2).Radius(1).Background(k.Accent)
 					}
 				})
-				if taskID != "" && tone != toneWork && tone != toneNeed && !locked && !state.Draft.Sending {
-					closeButton := ui.ButtonBase(c.Key("close-tab-"+taskID)).Size(20, 20).Radius(10).Center().Label(i18n.T("Close task tab")).Tooltip(i18n.T("Close task tab"))
+				if closable {
+					closeButton := ui.ButtonBase(c.Key("close-tab-"+taskID)).Margin(0, 0, 0, -8).Size(20, 20).Radius(10).Center().Label(i18n.T("Close task tab")).Tooltip(i18n.T("Close task tab"))
 					if button.Hovered() || closeButton.Hovered() || closeButton.Pressed() {
 						closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(ovText2(c)) })
 					}
