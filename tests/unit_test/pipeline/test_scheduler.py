@@ -160,7 +160,7 @@ def req_to_token_pool() -> SimpleNamespace:
 
 def cpu_pools() -> tuple[ReqToTokenPool, TokenToKVPoolAllocator, UnifiedRadixCache]:
     request_pool = ReqToTokenPool(
-        size=2, max_context_len=128, device="cpu", enable_memory_saver=False
+        size=2, row_width=128, device="cpu", enable_memory_saver=False
     )
     allocator = TokenToKVPoolAllocator(128, torch.float32, "cpu", None, False)
     tree_cache = UnifiedRadixCache(

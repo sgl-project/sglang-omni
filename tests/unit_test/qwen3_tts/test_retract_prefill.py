@@ -505,7 +505,7 @@ def radix_chunk_state(request: pytest.FixtureRequest) -> Iterator[RadixChunkStat
                 need_sort=False,
             )
         req_to_token_pool = ReqToTokenPool(
-            size=4, max_context_len=128, device="cpu", enable_memory_saver=False
+            size=4, row_width=128, device="cpu", enable_memory_saver=False
         )
         cache = RadixCache(
             CacheInitParams(

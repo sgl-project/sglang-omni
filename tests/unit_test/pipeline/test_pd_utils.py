@@ -162,7 +162,7 @@ def test_continuation_round_trip_rebuilds_prebuilt_request() -> None:
     continuation = DecodeContinuation.decode(make_continuation().encode())
     req_to_token_pool = ReqToTokenPool(
         size=4,
-        max_context_len=32,
+        row_width=32,
         device="cpu",
         enable_memory_saver=False,
     )

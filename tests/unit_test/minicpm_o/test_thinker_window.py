@@ -254,7 +254,7 @@ def test_cut_moves_the_kept_kv_down_the_session_row(
         pass
     kv_cache = make_kv_cache(dtype, device)
     request_rows = ReqToTokenPool(
-        size=1, max_context_len=128, device=device, enable_memory_saver=False
+        size=1, row_width=128, device=device, enable_memory_saver=False
     )
     generator = torch.Generator().manual_seed(0)
     slots = torch.randperm(255, generator=generator)[:104] + 1

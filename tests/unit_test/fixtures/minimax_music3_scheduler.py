@@ -65,7 +65,7 @@ def scheduler(
         )
         request_pool = ReqToTokenPool(
             size=32,
-            max_context_len=11000,
+            row_width=11000,
             device="cpu",
             enable_memory_saver=False,
         )

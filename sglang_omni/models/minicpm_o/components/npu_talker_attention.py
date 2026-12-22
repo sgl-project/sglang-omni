@@ -33,7 +33,7 @@ class TalkerPagedAttention:
         self.token_to_kv_pool = backend.token_to_kv_pool
         self.req_to_token_pool = backend.req_to_token_pool
         self.page_size = backend.page_size
-        self.max_context_len = backend.max_context_len
+        self.max_kv_len = backend.max_kv_len
         self.block_tables = backend.forward_metadata.block_tables[:batch_size]
         self.sequence_lengths = backend.forward_metadata.seq_lens[:batch_size].int()
         self.cumulative_query_lengths = torch.arange(
@@ -77,6 +77,6 @@ class TalkerPagedAttention:
             head_dim=head_size,
             gamma=1,
             softmax_scale=layer.scaling,
-            max_kv_len=self.max_context_len,
+            max_kv_len=self.max_kv_len,
         )
         return attention_output.view(-1, query_head_count * head_size)

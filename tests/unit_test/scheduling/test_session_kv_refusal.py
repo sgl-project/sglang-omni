@@ -86,7 +86,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         )
         request_pool = ReqToTokenPool(
             size=4,
-            max_context_len=CONTEXT_LENGTH,
+            row_width=CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )

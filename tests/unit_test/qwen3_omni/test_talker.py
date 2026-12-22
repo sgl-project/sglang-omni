@@ -1190,7 +1190,7 @@ def row_readiness_scheduler(
         size=64, dtype=torch.float16, device="cpu", kvcache=kv_pool, need_sort=False
     )
     scheduler.req_to_token_pool = ReqToTokenPool(
-        size=4, max_context_len=64, device="cpu", enable_memory_saver=False
+        size=4, row_width=64, device="cpu", enable_memory_saver=False
     )
     scheduler.tree_cache = RadixCache(
         CacheInitParams(

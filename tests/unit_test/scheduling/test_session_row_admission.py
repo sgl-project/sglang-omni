@@ -66,7 +66,7 @@ class AdmissionScheduler:
         self.continuation_aware_admission = continuation_aware_admission
         self.req_to_token_pool = ReqToTokenPool(
             size=request_rows,
-            max_context_len=CONTEXT_LENGTH,
+            row_width=CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )

@@ -183,7 +183,7 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
         )
         req_to_token_pool = ReqToTokenPool(
             size=max_running_requests,
-            max_context_len=CONTEXT_LENGTH,
+            row_width=CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )

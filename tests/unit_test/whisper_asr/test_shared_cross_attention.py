@@ -161,7 +161,7 @@ class FakeFlashInferBackend(FlashInferAttnBackend):
         self.dispatch_reason = dispatch_reason
         self.decode_uses_dequant_workspace = decode_uses_dequant_workspace
         self.runner_ids = FakeRunnerIds(reads_are_translated=reads_are_translated)
-        self.max_context_len = 1500
+        self.max_kv_len = 1500
         self.use_ragged = False
         self.kv_indptr: list[torch.Tensor] = [
             torch.zeros((17,), dtype=torch.int32),

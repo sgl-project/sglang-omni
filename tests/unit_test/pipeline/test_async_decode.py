@@ -576,7 +576,7 @@ def real_radix_pools(size=64):
         size=size, dtype=torch.float16, device="cpu", kvcache=kv, need_sort=False
     )
     req_to_token_pool = ReqToTokenPool(
-        size=4, max_context_len=64, device="cpu", enable_memory_saver=False
+        size=4, row_width=64, device="cpu", enable_memory_saver=False
     )
     cache = RadixCache(
         CacheInitParams(
