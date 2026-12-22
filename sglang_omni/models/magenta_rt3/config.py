@@ -49,6 +49,7 @@ class MagentaRT3SessionGenerateFactoryArgs(FactoryArgs):
     gather_window_ms: float = Field(
         default=GATHER_WINDOW_MS,
         ge=0,
+        allow_inf_nan=False,
         description="How long the stage waits for the streaming sessions whose next unit is due within it, to step them together; 0 steps what is ready.",
     )
 

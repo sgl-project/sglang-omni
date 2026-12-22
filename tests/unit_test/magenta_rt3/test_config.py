@@ -2,6 +2,7 @@
 import inspect
 
 import pytest
+from pydantic import ValidationError
 
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.resolver import ConfigResolver
@@ -97,3 +98,10 @@ def test_the_gather_window_flag_reaches_the_session_generate_factory():
     assert (
         factory_arguments(resolved, SESSION_GENERATE_STAGE)["gather_window_ms"] == 2.5
     )
+    for bad_value in ("inf", "nan"):
+        bad_patches = patches_from_dotted_cli(
+            [(f"{SESSION_GENERATE_STAGE}.factory.gather_window_ms", bad_value)],
+            config,
+        )
+        with pytest.raises(ValidationError):
+            ConfigResolver(config).resolve(bad_patches)
