@@ -54,7 +54,7 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 			}
 		}
 	}()
-	quitting := false
+	quitting, ended := false, 0 // ended: the last request whose end was printed
 	for {
 		state := client.State()
 		if lines == nil && state.Phase == sglive.Confirming { // nobody is left to answer
@@ -62,7 +62,7 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 				return err
 			}
 		}
-		if lines == nil && state.Phase == sglive.Idle && len(client.Updates()) == 0 {
+		if lines == nil && state.Request == ended {
 			return nil
 		}
 		select {
@@ -86,6 +86,9 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 				return fmt.Errorf("the gateway closed the connection: %w", client.Err())
 			}
 			print(out, update)
+			if update.Ended {
+				ended = update.State.Request
+			}
 			if quitting && update.Event.Type == "stopped" {
 				return nil
 			}
