@@ -166,13 +166,14 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The app's downloader for this build (`catalog`: its catalog.json, `baseURL`: VoxtModelBaseURL); nil without
     /// both, or with a base that is not HTTPS: the app then says downloads are not available. `models`, the installed
     /// Models, is reused: after an install moved the files out, a relaunch clones them back instead of fetching.
-    /// Where the models take turns in memory the 4B is a trial, so its download is asked for apart. `root` and `configuration`: tests only; the app's are the
-    /// defaults of `background`.
-    public static func forBuild(catalog: Data?, baseURL: String?, models: URL, root: URL? = nil,
+    /// Where the models take turns in memory the 4B is a trial, so its download is asked for apart, and `smallCatalog`
+    /// (catalog-small.json: a 4B that fits there, a little worse at the cleanup) replaces `catalog` if the build has one.
+    /// `root` and `configuration`: tests only; the app's are the defaults of `background`.
+    public static func forBuild(catalog: Data?, smallCatalog: Data? = nil, baseURL: String?, models: URL, root: URL? = nil,
                                 configuration: URLSessionConfiguration? = nil) -> ModelDownloader? {
-        guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
-              let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
         let asks = LocalEngines.oneModelAtATime
+        guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
+              let catalog = (asks ? smallCatalog ?? catalog : catalog).flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
         guard let root, let configuration else { return background(catalog: catalog, baseURL: base, asksForCleanup: asks, reuseFolders: [models]) }
         return ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration, asksForCleanup: asks, reuseFolders: [models])
     }

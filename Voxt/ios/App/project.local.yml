@@ -42,6 +42,9 @@ targets:
         # host is authorized yet, so both stay empty and the app says downloads are not available in this build.
         VOXT_MODEL_BASE_URL: ""
         VOXT_MODEL_CATALOG: ""
+        # Optional: the catalog.json of the smaller 4B, for phones that give the app little memory. Same base URL: the
+        # chunks are named by their SHA-256, so one place holds both.
+        VOXT_MODEL_CATALOG_SMALL: ""
         INFOPLIST_FILE: $(DERIVED_FILE_DIR)/Voxt-Local-Info.plist
         # The 0.6B ASR and the 4B cleanup model need more than the default ~3.4 GB: without this key the app was
         # ended while it recognised (real device, 2026-12-16); with it the same take finished.

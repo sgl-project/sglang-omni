@@ -189,6 +189,28 @@ extension ModelDownloaderTests {
         #expect(downloader.snapshot.phase == .ready && fixture.site.requests.isEmpty, "every file came from Models")
     }
 
+    /// A phone that gives the app little memory downloads the build's smaller 4B, if it has one; every other phone the full one.
+    @Test func aPhoneWithLittleMemoryDownloadsTheSmaller4B() throws {
+        let dir = scratchDirectory()
+        defer { LocalEngines.oneModelAtATime = false; try? FileManager.default.removeItem(at: dir) }
+        var smaller = sampleModels
+        smaller["q4b.gguf"] = Data("small".utf8)
+        let full = try makeModelsFixture(dir.appendingPathComponent("full"), files: sampleModels)
+        let small = try makeModelsFixture(dir.appendingPathComponent("small"), files: smaller)
+        func version(little: Bool, small: Data?) throws -> String {
+            LocalEngines.oneModelAtATime = little
+            let downloader = try #require(ModelDownloader.forBuild(catalog: full.catalogData, smallCatalog: small, baseURL: "https://models.example/m",
+                                                                   models: dir.appendingPathComponent("Models"), root: dir.appendingPathComponent("staging"),
+                                                                   configuration: .ephemeral))
+            defer { downloader.invalidate() }
+            return downloader.catalog.version
+        }
+        #expect(small.catalog.version != full.catalog.version)
+        #expect(try version(little: true, small: small.catalogData) == small.catalog.version)
+        #expect(try version(little: false, small: small.catalogData) == full.catalog.version)
+        #expect(try version(little: true, small: nil) == full.catalog.version)
+    }
+
     #if os(macOS)
     /// project.local.yml's build step, run against one build folder as incremental builds reuse it: the catalog of the
     /// last build only, none when unset, and a base URL or a catalog alone fails the build before signing.
@@ -204,12 +226,12 @@ extension ModelDownloaderTests {
         let a = dir.appendingPathComponent("a.json"), b = dir.appendingPathComponent("b.json")
         try Data("A".utf8).write(to: a)
         try Data("B".utf8).write(to: b)
-        func build(base: String, catalog: String) throws -> Int32 {
+        func build(base: String, catalog: String, small: String = "") throws -> Int32 {
             let process = Process()
             process.executableURL = step
             process.environment = ["PATH": "/usr/bin:/bin", "TARGET_BUILD_DIR": dir.path,
                                    "UNLOCALIZED_RESOURCES_FOLDER_PATH": "Voxt.app",
-                                   "VOXT_MODEL_BASE_URL": base, "VOXT_MODEL_CATALOG": catalog]
+                                   "VOXT_MODEL_BASE_URL": base, "VOXT_MODEL_CATALOG": catalog, "VOXT_MODEL_CATALOG_SMALL": small]
             process.standardError = FileHandle.nullDevice
             try process.run()
             process.waitUntilExit()
@@ -220,6 +242,13 @@ extension ModelDownloaderTests {
         #expect(try build(base: "", catalog: "") == 0 && !fm.fileExists(atPath: bundled.path), "A -> unset: removed")
         #expect(try build(base: host, catalog: a.path) == 0)
         #expect(try build(base: host, catalog: b.path) == 0 && (try Data(contentsOf: bundled)) == Data("B".utf8), "A -> B")
+        let little = resources.appendingPathComponent("catalog-small.json")
+        #expect(try build(base: host, catalog: a.path, small: b.path) == 0)
+        #expect(try Data(contentsOf: bundled) == Data("A".utf8) && Data(contentsOf: little) == Data("B".utf8))
+        #expect(try build(base: host, catalog: b.path) == 0 && !fm.fileExists(atPath: little.path), "small -> unset: removed")
+        #expect(try build(base: "", catalog: "", small: b.path) != 0, "the small one alone")
+        #expect(try build(base: host, catalog: b.path, small: dir.appendingPathComponent("gone.json").path) != 0)
+        #expect(try build(base: host, catalog: b.path) == 0)
         for (base, catalog) in [(host, ""), ("", b.path), (host, dir.appendingPathComponent("gone.json").path)] {
             #expect(try build(base: base, catalog: catalog) != 0, "incomplete: \(base) \(catalog)")
             #expect(!fm.fileExists(atPath: bundled.path), "no catalog left from the build before")
