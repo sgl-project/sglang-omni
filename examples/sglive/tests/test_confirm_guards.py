@@ -345,6 +345,9 @@ DRAWN = {
     "div with onclick": f'<div onclick="1" tabindex=0 style="{PLACE}">LABEL</div>',
     "div that takes the focus": f'<div tabindex=0 style="{PLACE}">LABEL</div>',
     "div with a pointer cursor": f'<div tabindex=0 style="{PLACE};cursor:pointer"><b>LABEL</b></div>',
+    "title on a div around an icon": f'<div tabindex=0 style="{PLACE};cursor:pointer" title="LABEL">{ICON}</div>',
+    "title on a div around an i": f'<div tabindex=0 style="{PLACE};cursor:pointer" title="LABEL"><i style="{PLACE}"></i></div>',
+    "title on a div around a cross": f'<div tabindex=0 style="{PLACE};cursor:pointer" title="LABEL"><b>\u00d7</b></div>',
 }
 
 
@@ -374,6 +377,16 @@ def test_a_button_named_only_for_a_screen_reader_or_made_of_a_div_is_asked_about
         f'<div contenteditable style="{PLACE};cursor:pointer">delete this</div>',
         # A row of a list that opens on a click: its text is content, not a label.
         f'<div style="{PLACE};cursor:pointer">Re: please send the invoice to the supplier</div>',
+        # An icon in a harmless button; an svg element has no innerText.
+        f'<div style="{PLACE};cursor:pointer" title="Open">{ICON}</div>',
+        # A field in a small dialog is not the Send button next to it, and neither is the dialog.
+        f'<div role=dialog tabindex=-1 style="{PLACE}"><textarea style="{PLACE}"></textarea><button>Send</button></div>',
+        f'<div role=dialog tabindex=-1 style="{PLACE}">New message <button style="margin-top:60px">Send</button></div>',
+        # A script that listens on the whole page or on a wrapper does not make their text a label.
+        f'<body onclick="1"><p style="{PLACE}">Contact</p><button style="margin-top:99px">Delete</button></body>',
+        f'<div onclick="1"><p style="{PLACE}">Contact information</p></div>',
+        f'<div onclick="1"><p style="{PLACE}">Contact</p>Delete old drafts, or send them later</div>',
+        f'<div role=option style="{PLACE}">Re: please send the invoice to the supplier</div>',
     ],
 )
 def test_text_that_is_not_a_label_is_not_asked_about(content: str) -> None:
@@ -383,3 +396,22 @@ def test_text_that_is_not_a_label_is_not_asked_about(content: str) -> None:
         assert await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
 
     run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "around", ["role=dialog tabindex=-1", "tabindex=0", "onclick=1"]
+)
+@pytest.mark.parametrize("label,asks", [("Send", True), ("Search", False)])
+def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_it(
+    around: str, label: str, asks: bool
+) -> None:
+    async def check(page) -> None:
+        await page.locator("[name=text]").focus()
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "enter"}, None) != asks
+
+    run_on_page(
+        f"<div {around}>New message<form><input name=text><input type=submit value={label}></form></div>",
+        check,
+    )

@@ -513,11 +513,13 @@ PRESSED_JS = (
     "const t=e=>e?[...new Set([e.innerText||e.value||[...e.querySelectorAll('slot')]"
     ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent).join(' '),...said(e)]"
     ".map(s=>(s||'').trim()).filter(Boolean))].join(' '):'';"
-    # A div made into a button by a script shows it by taking the focus or by a pointer cursor. Its text counts as a
-    # label only while it is as short as one; a field holds what the user typed.
-    "const made=e=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
-    "if(e.hasAttribute('tabindex')||getComputedStyle(e).cursor==='pointer')"
-    "return e.matches('input,textarea,select')||e.isContentEditable||e.innerText.trim().length>30?null:e;return null};"
+    # A div made into a button by a script shows it by onclick, by taking the focus or by a pointer cursor. Its text
+    # counts as a label only while it is as short as one; a field holds what the user typed. An icon inside inherits the
+    # cursor, so the search goes on until something has a name.
+    "const made=e=>{if(!e||e.matches('input,textarea,select')||e.isContentEditable)return null;"
+    "for(;e&&e.localName!=='body';e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.matches('[onclick],[role=option],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){"
+    "if((e.innerText||'').trim().length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
@@ -622,7 +624,7 @@ def parse_action(line: str) -> dict:
 
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
-    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机|close window|退出应用",
+    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机|close window|退出应用",
     re.IGNORECASE,
 )
 RISKY_KEY = re.compile(
@@ -637,7 +639,7 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = (
     "button,a,summary,input[type=submit],input[type=button],input[type=image],input[type=reset],"
-    "[role=button],[role=menuitem],[role=link],[role=option],[role=tab],[role=switch],[onclick]"
+    "[role=button],[role=menuitem],[role=link],[role=tab],[role=switch]"
 )
 SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
 TEXT_INPUTS = (
@@ -1152,7 +1154,7 @@ class Executor:
                 f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
                 f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
                 f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
-                "return [t(b)||t(s),!!f&&f.method.toLowerCase()==='post',!!(b||s)&&(b||s).matches(':disabled')]}",
+                "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
     async def allowed(self, action: dict, target, focus=None) -> bool:
