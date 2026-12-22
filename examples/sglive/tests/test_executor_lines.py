@@ -2,12 +2,15 @@
 
 import asyncio
 import html
+import io
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
+from PIL import Image
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 PAGE = """<ul><li style="padding:8px 8px 8px 100px"><a href="javascript:void(0)" onclick="document.title='pricing'">Pricing</a></li></ul>
@@ -27,6 +30,7 @@ def run_script(
     replies: list[str],
     check,
     content: str = PAGE,
+    reply_s: float = 0,
     events: list[dict] | None = None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
@@ -34,6 +38,7 @@ def run_script(
 
     async def deltas(self, client, image: str, text: str):
         texts.append(text)
+        await asyncio.sleep(reply_s)
         yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
@@ -52,7 +57,9 @@ def run_script(
                 if events is not None:
                     events.append(event)
 
-            runner = Executor("", "local", Tabs([page]), emit, lambda action: True)
+            runner = Executor(
+                "", "local", Tabs([page]), emit, AsyncMock(return_value=True)
+            )
             runner.may_act.set()
             try:
                 answer = await asyncio.wait_for(runner.run("request"), timeout=30)
@@ -415,6 +422,807 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
     run_script(monkeypatch, [click, click, "done"], check)
 
 
+SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
+<script>setInterval(()=>clock.textContent=performance.now().toFixed(0),30)</script>
+<button id=b style="position:absolute;left:540px;top:360px;width:200px;height:80px" onclick="window.clicks=(window.clicks||0)+1">Save</button></body>"""
+OTHER = SAVE.replace("#fee", "#eef").replace(">Save<", ">Settings<")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_click_on_a_page_that_changed_under_it_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    texts: list[str] = []
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=executor.VIEWPORT)
+            await page.set_content(SAVE)
+
+            async def deltas(self, client, image: str, text: str):
+                texts.append(text)
+                if len(texts) == 1:
+                    if changed:
+                        # The page changes after the screenshot, while the model answers.
+                        await page.set_content(OTHER)
+                    yield "click 500 500 Save\n"
+                else:
+                    yield "done looked again"
+
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            runner = Executor(
+                "", "local", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+            )
+            runner.may_act.set()
+            try:
+                answer = await asyncio.wait_for(runner.run("save it"), timeout=30)
+                clicks = await page.evaluate("window.clicks || 0")
+            finally:
+                await browser.close()
+        assert answer == "looked again"
+        if changed:
+            assert clicks == 0
+            assert "changed" in texts[1]
+        else:
+            assert clicks == 1
+
+    asyncio.run(run())
+
+
+BUTTON = """<body style="margin:0"><button style="position:absolute;left:540px;top:360px;width:200px;height:80px"
+onclick="window.clicks=(window.clicks||0)+1">{label}</button></body>"""
+SPINNER = """<div style="width:30px;height:30px;margin:auto;border:4px solid #888;border-top-color:#000;border-radius:50%;
+animation:turn .6s linear infinite"></div><style>@keyframes turn{to{transform:rotate(360deg)}}</style>"""
+
+
+def gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes a request that ends because the screen keeps changing answer "gave up"."""
+    original = Executor.run
+
+    async def run(self, task: str) -> str:
+        try:
+            return await original(self, task)
+        except PlaywrightError as exc:
+            assert "keeps changing" in str(exc)
+            return "gave up"
+
+    monkeypatch.setattr(Executor, "run", run)
+
+
+@pytest.mark.parametrize("control", [True, False])
+def test_a_click_on_a_control_that_never_stops_moving_gets_through(
+    monkeypatch: pytest.MonkeyPatch, control: bool
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        # After one skip, what is under the point is known to be the same in the same place: its spinner is only pixels.
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+        assert await page.evaluate("window.clicks || 0") >= 1
+        assert runner.handles == []
+
+    gives_up(monkeypatch)
+    content = BUTTON.format(label=SPINNER)
+    if not control:
+        content = content.replace("button", "section")
+    run_script(monkeypatch, ["click 500 500 Save\n"] * 5, check, content, reply_s=0.1)
+
+
+@pytest.mark.parametrize("changes,pressed", [(2, "C"), (9, None)])
+def test_a_button_that_changes_after_every_look_is_not_pressed_on_the_second(
+    monkeypatch: pytest.MonkeyPatch, changes: int, pressed: str | None
+) -> None:
+    original = Executor.step_text
+    looks = 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        if looks <= changes:
+            # The model answers a screenshot of the button before this one: A, then B, then C.
+            await self.page.evaluate(
+                "n => { const b = document.querySelector('button'); b.textContent = 'ABCDEFGHIJ'[n]; b.style.background = `hsl(${n * 70} 80% 50%)` }",
+                looks,
+            )
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.pressed") == pressed
+        assert answer == ("gave up" if pressed is None else "")
+        # The second look was out of date as well.
+        assert "SKIPPED" in texts[2]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    gives_up(monkeypatch)
+    content = BUTTON.format(label="A").replace(
+        "window.clicks=(window.clicks||0)+1", "window.pressed=this.textContent"
+    )
+    run_script(monkeypatch, ["click 500 500\n"] * 3 + ["done"], check, content)
+
+
+def test_one_reply_fills_a_dense_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each click and typed text redraws the page beside the next field, which is not a change under the click.
+    form = '<body style="margin:0">' + "".join(
+        f'<input style="position:absolute;left:0;top:{top}px;width:80px;height:24px">'
+        for top in (0, 28, 56)
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        values = "[...document.querySelectorAll('input')].map(e => e.value)"
+        assert await page.evaluate(values) == ["a", "b", "c"]
+        assert len(texts) == 2
+
+    reply = (
+        "click 30 15 one\ntype a\nclick 30 50 two\ntype b\nclick 30 85 three\ntype c\n"
+    )
+    monkeypatch.setattr(executor, "CALLS_PER_STEP", 6)
+    run_script(monkeypatch, [reply, "done"], check, form)
+
+
+@pytest.mark.parametrize(
+    "reply", ["click 500 500 Send\n", "key Escape\nclick 500 500 Send\n"]
+)
+def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    prompts: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert "changed" in texts[1]
+        # The first Send never happened, so the second one is not a repeat.
+        assert len(prompts) == 2 and "again" not in prompts[1]
+
+    async def allowed(self, action: dict, target, focus=None) -> bool:
+        async def confirm(prompt: dict) -> bool:
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                await self.page.evaluate(
+                    "document.querySelector('button').style.background = '#036'"
+                )
+            return True
+
+        self.confirm = confirm
+        return await original(self, action, target, focus)
+
+    original = Executor.allowed
+    monkeypatch.setattr(Executor, "allowed", allowed)
+    content = BUTTON.format(label="Send")
+    run_script(monkeypatch, [reply, "click 500 500 Send\n"], check, content)
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_speech_during_the_recheck_holds_the_click(
+    monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    shots = 0
+    original = Executor.screenshot
+
+    async def screenshot(self) -> bytes:
+        nonlocal shots
+        shots += 1
+        shot = await original(self)
+        if shots == 2:
+            # The user starts to speak while the page is captured again before the click.
+            self.may_act.clear()
+
+            async def route() -> None:
+                await asyncio.sleep(0.2)
+                assert await self.page.evaluate("window.clicks || 0") == 0
+                if stopped:
+                    self.stopped.set()
+                self.may_act.set()
+
+            self.route = asyncio.create_task(route())
+        return shot
+
+    async def check(page, runner, answer, texts) -> None:
+        await runner.route
+        assert await page.evaluate("window.clicks || 0") == (0 if stopped else 1)
+
+    monkeypatch.setattr(Executor, "screenshot", screenshot)
+    content = BUTTON.format(label="Save")
+    run_script(monkeypatch, ["click 500 500 Save\n", "done"], check, content)
+
+
+DOTS = """<body style="margin:0"><script>window.pressed = 0; onmousedown = () => pressed++</script>
+<div id=start style="position:absolute;left:300px;top:380px;width:40px;height:40px;background:#036"></div>
+<div id=end style="position:absolute;left:940px;top:380px;width:40px;height:40px;background:#036"></div></body>"""
+SELECT = """<body style="margin:0"><label style="position:absolute;left:540px;top:360px"><span id=name>Billing plan</span><br>
+<select id=plan><option>Free</option><option>Pro</option></select></label></body>"""
+FIELDS = """<body style="margin:0"><input id=first autofocus><input id=second></body>"""
+SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="left = 1">Unsubscribe</button></body>"""
+
+
+@pytest.mark.parametrize(
+    "content,change,reply,effect,untouched",
+    [
+        (DOTS, "start.remove()", "drag 250 500 750 500 dot", "pressed", 0),
+        (DOTS, "end.remove()", "drag 250 500 750 500 dot", "pressed", 0),
+        (
+            SELECT,
+            "document.getElementById('name').textContent = 'Shipping'",
+            "select 440 480 Pro",
+            "plan.value",
+            "Free",
+        ),
+        (FIELDS, "second.focus()", "type Ada", "second.value", ""),
+        (FIELDS, "second.focus()", "append Ada", "second.value", ""),
+        (SEARCH, "leave.focus()", "enter", "window.left || 0", 0),
+        (SEARCH, "leave.focus()", "key Enter", "window.left || 0", 0),
+    ],
+)
+@pytest.mark.parametrize("changed", [False, True])
+def test_other_actions_on_a_page_that_changed_under_them_are_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+    change: str,
+    reply: str,
+    effect: str,
+    untouched: int | str,
+    changed: bool,
+) -> None:
+    original = Executor.step_text
+
+    async def check(page, runner, answer, texts) -> None:
+        if changed:
+            assert await page.evaluate(effect) == untouched
+            assert f"changed before {reply.split()[0]}" in texts[1]
+            assert "write done" in texts[1]  # the way out when the target is gone
+            # A small model copies an old line from the history, so its old place must not be there.
+            assert reply == "enter" or reply not in texts[1]
+        else:
+            assert "SKIPPED" not in texts[1] and "FAILED" not in texts[1]
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if changed and not history:
+            # The page changes after the screenshot, while the model answers.
+            await self.page.evaluate(change)
+        return text
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, [reply + "\n", "done"], check, content)
+
+
+def test_a_field_focused_late_by_the_same_reply_is_typed_into(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The button has the focus until its handler moves it into the field, while the model writes the next line.
+    content = """<button onclick="setTimeout(() => to.focus(), 20)">Compose</button><input id=to>"""
+    original = Executor.focused
+
+    async def focused(self):
+        handle = await original(self)
+        await asyncio.sleep(0.05)
+        return handle
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("to.value") == "Ada"
+        assert len(texts) == 2
+
+    monkeypatch.setattr(Executor, "focused", focused)
+    run_script(monkeypatch, ["click 30 25 Compose\ntype Ada\n", "done"], check, content)
+
+
+QUEUE = """<body style="margin:0"><script>window.pressed = '';
+function row(name) {
+  const b = document.createElement('button');
+  b.textContent = 'Archive';
+  b.style.cssText = 'display:block;width:200px;height:100px';
+  b.onclick = () => { pressed += name; if (window.archive) archive(b, name) };
+  return b;
+}
+document.body.append(row('a'), row('b'), row('c'), row('d'))</script></body>"""
+INSERT = "document.body.prepend(row('new'))"
+REMOVE = "void (window.archive = b => b.remove())"
+HIDE = "void (window.archive = b => { b.nextSibling.style.display = 'none' })"
+RENDER = """void (window.archive = (b, name) => {
+  const all = [...document.querySelectorAll('button')];
+  all.forEach((e, i) => e.replaceWith(row('abcd'[i])));
+})"""
+
+
+@pytest.mark.parametrize(
+    "change,reply,pressed",
+    [
+        # Every row looks the same, so the pixels under the click do not tell that the rows moved.
+        (INSERT, "click 50 190", ""),
+        (REMOVE, "click 50 60\nclick 50 190", "a"),
+        (HIDE, "click 50 60\nclick 50 190", "a"),
+        # A list drawn anew in the same place is no reason to look again.
+        (RENDER, "click 50 60\nclick 50 190", "ab"),
+        ("1", "click 50 60\nclick 50 190", "ab"),
+    ],
+)
+def test_a_click_whose_target_moved_away_does_not_hit_its_neighbour(
+    monkeypatch: pytest.MonkeyPatch, change: str, reply: str, pressed: str
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(change)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (pressed != "ab")
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, [reply + "\n", "done"], check, QUEUE)
+
+
+@pytest.mark.parametrize("archived,pressed", [(True, "a"), (False, "ab")])
+def test_a_row_drawn_anew_elsewhere_is_not_mistaken_for_its_neighbour(
+    monkeypatch: pytest.MonkeyPatch, archived: bool, pressed: str
+) -> None:
+    # The page writes its whole list again after each click, as many do, so no old button is left to ask.
+    content = """<body style="margin:0"><style>li{height:100px;display:flex}button{width:200px}span{margin-left:300px}</style>
+<ul id=list style="margin:0;padding:0"></ul><script>window.pressed = ''; let mail = ['a', 'b', 'c', 'd'];
+const draw = () => { list.innerHTML = mail.map(m => `<li><button onclick="hit('${m}')">Archive</button><span>${m}</span></li>`).join('') };
+const hit = m => { pressed += m; if (ARCHIVED) mail = mail.filter(n => n !== m); draw() };
+draw()</script></body>""".replace(
+        "ARCHIVED", str(archived).lower()
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == archived
+
+    reply = "click 50 60\nclick 50 190\n"
+    run_script(monkeypatch, [reply, "done"], check, content)
+
+
+REUSED = """<body style="margin:0"><style>div{height:100px;display:flex}button{width:200px}span{margin-left:300px}</style>
+<div><button>Archive</button><span>a</span></div><div><button>Archive</button><span>b</span></div>
+<div><button>Archive</button><span>c</span></div><script>window.pressed = '';
+const rows = [...document.querySelectorAll('div')];
+rows.forEach(r => { r.firstChild.onclick = () => { pressed += r.lastChild.textContent } });
+const fill = names => rows.forEach((r, i) => { r.lastChild.textContent = names[i] })</script></body>"""
+COVER = """const t = document.createElement('p');
+t.style.cssText = 'position:absolute;margin:0;left:0;top:100px;width:200px;height:100px;background:' + COLOR;
+t.onclick = () => { pressed += 'toast' }; document.body.append(t)"""
+
+
+@pytest.mark.parametrize(
+    "change,pressed",
+    [
+        # The rows stay and show other names, as a list that scrolls by reusing them does.
+        ("fill('bcd')", ""),
+        # One row shows another name and nothing has moved, as when a list is updated in place.
+        ("fill('adc')", ""),
+        (COVER.replace("COLOR", "'transparent'"), ""),
+        # The cover leaves the middle of the button free and lies where the click lands.
+        (
+            COVER.replace("COLOR", "'transparent'").replace(
+                "width:200px", "width:80px"
+            ),
+            "",
+        ),
+    ],
+)
+def test_a_button_in_place_is_not_pressed_for_another_row_or_through_a_cover(
+    monkeypatch: pytest.MonkeyPatch, change: str, pressed: str
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(f"() => {{ {change} }}")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 50 190\n", "done"], check, REUSED)
+
+
+def test_a_row_that_tells_the_time_is_pressed_on_the_next_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = Executor.step_text
+    looks = 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        # The clock of the row ticks after every screenshot.
+        await self.page.evaluate("n => fill(['a', 'b 0:5' + n, 'c'])", looks)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        # The first change put a clock where there was none; from then on only its digits change.
+        assert await page.evaluate("pressed") == "b 0:52"
+        assert "SKIPPED" in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 50 190\n"] * 2 + ["done"], check, REUSED)
+
+
+def test_a_row_of_a_list_that_shows_another_number_is_another_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            await self.page.evaluate("fill(['1001', '1004', '1003'])")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == ""
+        assert "SKIPPED" in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    orders = REUSED.replace("div", "li")
+    for name, number in zip("abc", ("1001", "1002", "1003")):
+        orders = orders.replace(f"<span>{name}<", f"<span>{number}<")
+    assert "1002" in orders
+    run_script(monkeypatch, ["click 50 190\n", "done"], check, orders)
+
+
+CART = """<body style="margin:0"><style>p{height:100px;margin:0;display:flex}button{width:200px}b{margin-left:300px}</style>
+<p><button>+</button><b>1</b></p><p><button>+</button><b>1</b></p><p><button>+</button><b>1</b></p>
+<script>window.pressed = ''; const rows = [...document.querySelectorAll('p')];
+const wire = (r, name) => { r.firstChild.onclick = () => { pressed += name; r.lastChild.textContent++; REDRAW } };
+rows.forEach((r, i) => wire(r, 'abc'[i]))</script></body>"""
+
+
+@pytest.mark.parametrize(
+    "redraw", ["", "const n = r.cloneNode(true); r.replaceWith(n); wire(n, name)"]
+)
+def test_a_counter_is_pressed_twice_beside_another_that_shows_its_old_count(
+    monkeypatch: pytest.MonkeyPatch, redraw: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == "bb"
+
+    reply = "click 50 190\nclick 50 190\n"
+    run_script(monkeypatch, [reply, "done"], check, CART.replace("REDRAW", redraw))
+
+
+CLIPPED = """<body style="margin:0"><style>.r{height:100px}.r button{width:150px;height:60px}</style>
+<div id=list style="height:200px;overflow:hidden"></div>
+<button style="width:200px;height:90px" onclick="pressed = 'save'">Save</button><script>window.pressed = '';
+list.innerHTML = '<div class=r><button>Open</button></div>'.repeat(5)</script></body>"""
+
+
+def test_a_row_scrolled_out_of_sight_does_not_stand_in_for_the_button_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # A row that is cut off lies where the button is, and moves up with its list.
+            await self.page.evaluate("list.firstChild.remove()")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == "save"
+        assert "SKIPPED" not in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 50 319 Save\n", "done"], check, CLIPPED)
+
+
+@pytest.mark.parametrize(
+    "rows,redraw",
+    [(REUSED, ""), (CART, ""), (REUSED, "document.body.innerHTML += ''")],
+)
+@pytest.mark.parametrize(
+    "gone,reply",
+    [
+        (1, "click 50 190"),
+        # Nothing moves up into the place of the last row, but the name in the reply draws the click to the row above.
+        (2, "click 50 265 Archive"),
+        (2, "click 50 265 +"),
+    ],
+)
+def test_a_button_whose_row_is_gone_is_not_mistaken_for_the_next(
+    monkeypatch: pytest.MonkeyPatch, rows: str, redraw: str, gone: int, reply: str
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the row went away.
+            await self.page.evaluate(f"() => {{ rows[{gone}].remove(); {redraw} }}")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == ""
+        assert "SKIPPED" in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, [reply + "\n", "done"], check, rows)
+
+
+def test_reading_the_focus_does_not_wait_for_a_site_that_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        async def never(route) -> None:
+            await asyncio.Event().wait()
+
+        await page.route("**/hung", never)
+        await page.evaluate("() => { location.href = 'http://127.0.0.1/hung' }")
+        await asyncio.sleep(0.3)
+        assert await asyncio.wait_for(runner.focused(), timeout=5) is None
+        assert await asyncio.wait_for(runner.laid_out(), timeout=5) is None
+
+    run_script(monkeypatch, ["done"], check)
+
+
+# A canvas that is redrawn on every frame, and a video that plays what it draws.
+ANIMATED = """<body style="margin:0"><canvas width=1280 height=800 style="display:block"></canvas><script>
+const c = document.querySelector("canvas"), g = c.getContext("2d");
+(function draw() { for (let x = 0; x < 1280; x += 40) for (let y = 0; y < 800; y += 40) {
+g.fillStyle = Math.random() < .5 ? "#000" : "#fff"; g.fillRect(x, y, 40, 40) } requestAnimationFrame(draw) })();
+if (VIDEO) { const v = document.createElement("video"); v.muted = v.autoplay = true; v.srcObject = c.captureStream();
+v.style = "position:absolute;left:0;top:0;width:1280px;height:800px"; document.body.append(v) }
+for (const e of document.querySelectorAll("canvas,video"))
+e.onclick = () => window.clicks = (window.clicks || 0) + 1;</script></body>"""
+
+
+@pytest.mark.parametrize("video", ["false", "true"])
+def test_a_click_on_a_playing_video_or_an_animated_canvas_gets_through(
+    monkeypatch: pytest.MonkeyPatch, video: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+
+    gives_up(monkeypatch)
+    content = ANIMATED.replace("VIDEO", video)
+    script = ["click 500 500\n"] * 2 + ["done"]
+    run_script(monkeypatch, script, check, content, reply_s=0.1)
+
+
+# Drawn over a still canvas or video, which fills the page and takes no part in the click.
+OVER_PICTURE = """<body style="margin:0"><PICTURE width=1280 height=800 style="display:block"></PICTURE>
+<TAG style="position:absolute;left:100px;top:100px;width:200px;height:80px;background:#fee"
+onclick="window.clicks=(window.clicks||0)+1"></TAG></body>"""
+
+
+@pytest.mark.parametrize("picture", ["canvas", "video"])
+@pytest.mark.parametrize("tag", ["div", "img", "div role=menuitem"])
+def test_what_is_drawn_over_a_canvas_or_a_video_is_clicked(
+    monkeypatch: pytest.MonkeyPatch, picture: str, tag: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert "SKIPPED" not in texts[1]
+
+    content = (
+        OVER_PICTURE.replace("PICTURE", picture)
+        .replace("</TAG>", f"</{tag.split()[0]}>")
+        .replace("TAG", tag)
+    )
+    run_script(monkeypatch, ["click 156 175\n", "done"], check, content)
+
+
+# Drawn over the right end of a field: an icon that shows the password, a suggestion.
+OVER_FIELD = """<body style="margin:0"><FIELD style="position:absolute;left:100px;top:100px;width:400px;height:60px"></FIELD>
+<COVER id=cover style="position:absolute;left:440px;top:110px;width:40px;height:40px;background:#fee;list-style:none"
+onclick="window.clicks=(window.clicks||0)+1"></COVER></body>"""
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["seen", "appeared"])
+@pytest.mark.parametrize(
+    "field, cover", [("input", "span"), ("textarea", "li"), ("button", "span")]
+)
+def test_what_covers_part_of_a_control_is_clicked_only_if_it_was_seen(
+    monkeypatch: pytest.MonkeyPatch, field: str, cover: str, late: bool
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        # What appeared after the screenshot is skipped once and clicked when it has been seen.
+        assert ("SKIPPED" in texts[1]) is late
+        assert await page.evaluate("window.clicks || 0") == 1
+
+    content = OVER_FIELD.replace("FIELD", field).replace("COVER", cover)
+    if late:
+        content += "<script>cover.hidden=true;cover.style.display='none';setTimeout(()=>cover.style.display='block',400)</script>"
+    script = ["click 359 162\n"] * (2 if late else 1) + ["done"]
+    run_script(monkeypatch, script, check, content, reply_s=0.8 if late else 0)
+
+
+@pytest.mark.parametrize(
+    "cover",
+    [
+        '<a href="javascript:void(0)" ONCLICK><img style="ICON"></a>',
+        '<label for=other ONCLICK><i style="ICON"></i></label><input type=checkbox id=other style="position:absolute;top:400px">',
+        '<button style="width:4px;height:4px;padding:0;border:0" ONCLICK><i style="ICON"></i></button>',
+    ],
+    ids=["link", "label", "button"],
+)
+def test_an_icon_that_sticks_out_of_its_control_is_clicked(
+    monkeypatch: pytest.MonkeyPatch, cover: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "SKIPPED" not in texts[1]
+        assert await page.evaluate("window.clicks || 0") == 1
+
+    content = """<body style="margin:0"><input style="position:absolute;left:100px;top:100px;width:400px;height:60px">
+<div style="position:absolute;left:440px;top:110px;font-size:4px;line-height:4px">COVER</div></body>"""
+    icon = "position:absolute;left:0;top:0;width:40px;height:40px;background:#fee"
+    content = content.replace("COVER", cover).replace("ICON", icon)
+    content = content.replace("ONCLICK", 'onclick="window.clicks=(window.clicks||0)+1"')
+    run_script(monkeypatch, ["click 359 175\n", "done"], check, content)
+
+
+BOX = "position:absolute;left:100px;top:100px;width:200px;height:60px"
+CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
+
+
+@pytest.mark.parametrize(
+    "content, change, clicked",
+    [
+        (
+            f'<div style="{BOX}" {CLICKED}>Stop</div><p id=t style="position:absolute;left:205px;top:110px;margin:0;font-size:30px">000</p>',
+            "n => { t.textContent = '888'.slice(n - 1) + '111' }",
+            True,
+        ),
+        (
+            f'<table style="{BOX}"><tr {CLICKED}><td id=t style="font-size:40px;text-align:center">$10</table>',
+            "n => { t.textContent = '$' + ['88', '11', '74'][n - 1] }",
+            True,
+        ),
+        (
+            f'<canvas id=t style="{BOX}"></canvas><div style="{BOX}" {CLICKED}></div>',
+            "n => { const c = t.getContext('2d'); c.fillStyle = ['red', 'lime', 'blue'][n % 3]; c.fillRect(0, 0, 999, 999) }",
+            True,
+        ),
+        # The row shows another item each time: its plain Delete is that item's.
+        (
+            f'<ul><li style="{BOX}"><b id=t style="font-size:30px">first row</b> <div {CLICKED} style="position:absolute;inset:0">Delete</div></li></ul>',
+            "n => { t.textContent = ['WWWWWWW', 'iiiiiii iiii', 'MMMMMMM'][n - 1] }",
+            False,
+        ),
+        # The rows move up each time: another plain Delete is under the point.
+        (
+            f'<div id=t style="position:absolute;left:100px;top:100px">'
+            + "".join(
+                f'<div style="display:flex;height:60px"><div {CLICKED} style="width:110px">Delete</div>'
+                f'<b style="font-size:40px">{name}</b></div>'
+                for name in ("WWW", "iii", "MMM", "...", "XXX")
+            )
+            + "</div>",
+            "() => { t.firstElementChild.remove() }",
+            False,
+        ),
+        # An opacity of 0 is how a page lays a click target over a canvas, too.
+        (
+            f'<canvas id=t style="{BOX}"></canvas><div style="{BOX};opacity:0" {CLICKED}>Play</div>',
+            "n => { const c = t.getContext('2d'); c.fillStyle = ['red', 'lime', 'blue'][n % 3]; c.fillRect(0, 0, 999, 999) }",
+            True,
+        ),
+        # A dialog that was there but hidden opens over Save after the skip: the click would press its Log out.
+        *(
+            (
+                f'<button style="{BOX}">Save</button><p id=t style="position:absolute;left:205px;top:110px;margin:0;font-size:30px">000</p>'
+                f'<div id=d style="position:absolute;inset:0;{hidden}"><div style="{BOX}" {CLICKED}>Log out</div></div>',
+                "n => { n === 1 ? t.textContent = '888' : d.style.cssText = 'position:absolute;inset:0;background:white' }",
+                False,
+            )
+            for hidden in ("visibility:hidden", "opacity:0;pointer-events:none")
+        ),
+        # What a frame or a shadow root shows cannot be told from outside: like a video, it is known by its place.
+        (
+            f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
+            "n => { t.contentDocument.body.innerHTML = '<button style=font-size:30px;width:100% onclick=parent.clicks=1>' + 'WiM'[n - 1].repeat(5) }",
+            True,
+        ),
+        (
+            f'<div style="{BOX}" {CLICKED}><div id=t></div></div>',
+            "n => { (t.shadowRoot || t.attachShadow({mode: 'open'})).innerHTML = '<b style=font-size:50px>' + 'WiM'[n - 1].repeat(5) }",
+            True,
+        ),
+        # Another frame or component is under the point each time.
+        (
+            '<div id=t style="position:absolute;left:100px;top:100px">'
+            + "".join(
+                f'<div {CLICKED}><iframe srcdoc="<body style=background:{color} onclick=parent.clicks=1>" '
+                'style="display:block;border:0;width:200px;height:60px"></iframe></div>'
+                for color in ("red", "lime", "blue", "gold", "pink")
+            )
+            + "</div>",
+            "() => { t.firstElementChild.remove() }",
+            False,
+        ),
+        (
+            f'<iframe id=t style="{BOX};border:0" onload="this.contentDocument.onclick = () => {{ window.clicks = 1 }}"></iframe>',
+            "n => { t.src = 'about:blank?' + 'abc'[n - 1]; t.style.background = ['red', 'lime', 'blue'][n - 1] }",
+            False,
+        ),
+        (
+            f'<img id=t style="{BOX}" {CLICKED}>',
+            """async n => { t.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><rect width='9' height='9' fill='"
+            + ['red', 'lime', 'blue'][n - 1] + "'/></svg>"; await t.decode() }""",
+            False,
+        ),
+    ],
+    ids=[
+        "stopwatch",
+        "price",
+        "canvas",
+        "another-item",
+        "moved-up",
+        "transparent",
+        "hidden-dialog",
+        "faded-dialog",
+        "frame",
+        "shadow",
+        "another-frame",
+        "frame-of-another-page",
+        "picture",
+    ],
+)
+def test_what_is_not_a_control_is_clicked_on_the_look_after_a_skip(
+    monkeypatch: pytest.MonkeyPatch, content: str, change: str, clicked: bool
+) -> None:
+    original, looks = Executor.step_text, 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        # The page changes beside or under the point after every screenshot.
+        if looks <= 3:
+            await self.page.evaluate(change, looks)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "SKIPPED" in texts[1]
+        assert await page.evaluate("window.clicks || 0") == clicked
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 156 162\n"] * 2 + ["done"], check, content)
+
+
+def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:
+    original, reads = Executor.focused, 0
+
+    async def focused(self):
+        nonlocal reads
+        reads += 1
+        # The page that the click is leaving does not answer.
+        return await (asyncio.sleep(60) if reads == 2 else original(self))
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert len(texts) == 2 and runner.focus_read.done()
+
+    monkeypatch.setattr(Executor, "focused", focused)
+    run_script(
+        monkeypatch, ["click 500 500\n", "done"], check, BUTTON.format(label="Save")
+    )
+
+
+def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
+    data = io.BytesIO()
+    Image.new("RGB", (64, 40)).save(data, "PNG")
+    sample = executor.ScreenSample(data.getvalue())
+    assert "NO EFFECT" in executor.no_effect(sample, sample, ["click 1 1"])
+    skipped = "SKIPPED: the screen changed before click, so it was not done"
+    assert executor.no_effect(sample, sample, [skipped]) == ""
+
+
 @pytest.mark.parametrize(
     "line,expected",
     [
@@ -512,7 +1320,8 @@ def test_enter_settles_before_the_next_screenshot(
         return await screenshot(self)
 
     async def check(page, runner, answer, texts) -> None:
-        assert frames == [(0, 0), (1, 1)]
+        # The later lines of a reply take a screenshot of their own before they act.
+        assert [frame for frame in frames if frame[0]] == [(1, 1)]
         assert settle.await_args.args[-1] is None
 
     monkeypatch.setattr(Executor, "settle", settle)

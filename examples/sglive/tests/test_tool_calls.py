@@ -561,6 +561,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_drag_dispatches_browser_pointer_sequence_and_ends_step(self) -> None:
         page = AsyncMock()
+        shot = io.BytesIO()
+        Image.new("RGB", (128, 80)).save(shot, "JPEG")
         page.evaluate.return_value = ["", False, False]
         agent = Executor(
             "https://example.org/v1",
@@ -595,7 +597,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             patch.object(executor, "DESKTOP", False),
             patch.object(executor, "SETTLE_S", 0),
             patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
+            patch.object(agent, "screenshot", return_value=shot.getvalue()),
             patch.object(executor, "looks_same", return_value=False),
         ):
             result = await agent.run("Move Lunch")
