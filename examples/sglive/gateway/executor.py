@@ -120,12 +120,19 @@ KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
-# Prefill screenshots taken while a step settles, so the next step whose screenshot is one of them only decodes.
+# Prefill a screenshot taken while a step settles, so the next step only decodes when its screenshot is the same.
 PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
-PREFILL_PERIOD_S = 0.125
-# Note (Jiaxin Deng): one step decoding plus two frames prefilling, as in the Skydive replica; an older frame
-# that is still prefilling is cancelled so that a newer one never waits behind it.
-PREFILL_INFLIGHT = 2
+# Note (Jiaxin Deng): one early frame a settle. A second one is still prefilling when the step starts and slows it
+# down whenever the screen has changed again.
+PREFILL_AT_S = 0.125
+LOADS_TIMEOUT_S = 0.2
+# Note (Jiaxin Deng): a request between two chunks of its prefill is in none of the request counts, only in the tokens.
+LOAD_COUNTS = (
+    "num_running_reqs",
+    "num_waiting_reqs",
+    "num_unreceived_reqs",
+    "num_total_tokens",
+)
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -331,7 +338,7 @@ def request_key(body: dict) -> bytes:
 
 @dataclass
 class FramePrefill:
-    """Sends screenshots ahead of the step that will read them, newest first, at most PREFILL_INFLIGHT at a time."""
+    """Sends a screenshot ahead of the step that will read it, when the server has nothing else to do."""
 
     base_url: str
     client: httpx.AsyncClient
@@ -346,13 +353,27 @@ class FramePrefill:
         key = request_key(body)
         if key in self.inflight or key in self.warmed:
             return
-        while len(self.inflight) >= PREFILL_INFLIGHT:
-            self.inflight.pop(next(iter(self.inflight))).cancel()
-        self.sent += 1
         self.inflight[key] = asyncio.create_task(self.send(key, body))
+
+    async def busy(self) -> bool:
+        """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
+        reply = await self.client.get(
+            f"{self.base_url}/loads",
+            headers=executor_headers(self.key_variable),
+            timeout=LOADS_TIMEOUT_S,
+        )
+        try:
+            loads = reply.json()["loads"] if reply.is_success else []
+            return any(load.get(count) for load in loads for count in LOAD_COUNTS)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
 
     async def send(self, key: bytes, body: dict) -> None:
         try:
+            # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
+            if await self.busy():
+                return
+            self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with self.client.stream(
                 "POST",
@@ -1827,23 +1848,20 @@ class Executor:
         previous_shot: ScreenSample | None,
         clicked_at: tuple[int, int] | None,
     ) -> None:
-        """Waits SETTLE_S after a pointer action or browser submission, prefilling frames meanwhile."""
+        """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
         deadline = time.perf_counter() + SETTLE_S
-        while (left := deadline - time.perf_counter()) > 0:
-            await asyncio.sleep(min(PREFILL_PERIOD_S, left) if self.prefill else left)
-            # A frame taken just before the step's own screenshot would not finish prefilling ahead of it.
-            if self.prefill and deadline - time.perf_counter() > PREFILL_PERIOD_S / 2:
-                shot = await self.screenshot()
-                sample = (
-                    previous_shot.next_sample(shot)
-                    if previous_shot is not None
-                    else ScreenSample(shot)
-                )
-                note = await self.screen_note(
-                    sample, previous_shot, history, clicked_at
-                )
-                seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
-                self.prefill.warm(await self.step_request(task, seen, shot))
+        if self.prefill:
+            await asyncio.sleep(PREFILL_AT_S)
+            shot = await self.screenshot()
+            sample = (
+                previous_shot.next_sample(shot)
+                if previous_shot is not None
+                else ScreenSample(shot)
+            )
+            note = await self.screen_note(sample, previous_shot, history, clicked_at)
+            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+            self.prefill.warm(await self.step_request(task, seen, shot))
+        await asyncio.sleep(max(0, deadline - time.perf_counter()))
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
