@@ -42,6 +42,7 @@ func (a *app) openMeetingDetail(id string) {
 	if id == "" {
 		return
 	}
+	a.flushMeetingContext()
 	a.stopMeetingPlayback()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.mv.detail = &meetingDetail{id: id, loading: true, audioProbe: 1}

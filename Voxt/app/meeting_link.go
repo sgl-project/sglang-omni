@@ -242,7 +242,7 @@ func (a *app) startMeetingThen(failed func(msg string, err error)) {
 	if a.meetMgr == nil {
 		return
 	}
-	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
+	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting), Context: a.takeNextMeetingContext()}
 	target, main := a.meetingTranslateTarget()
 	pick := meeting.Mode(a.prefs.Features.Meeting.Mode)
 	if pick == meeting.ModeCaptions {
@@ -252,6 +252,9 @@ func (a *app) startMeetingThen(failed func(msg string, err error)) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		id, err := a.meetMgr.Start(ctx, req)
+		if err == nil {
+			a.post(func() { a.clearNextMeetingContext(req.Context) })
+		}
 		if err == nil && pick == meetingModeTranslate {
 			err = a.meetMgr.SetTranslate(id, target, main)
 		}
