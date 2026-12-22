@@ -7018,7 +7018,6 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
         speculative_penalized_rows=lambda requests: penalized_rows,
         speculative_verify_masks_min_p=False,
         speculative_masks_min_p_of=lambda requests: False,
-        restore_output_penalty_history=lambda step_batch: None,
         after_speculative_step=after_speculative_step,
         record_speculative_output=record_speculative_output,
     )

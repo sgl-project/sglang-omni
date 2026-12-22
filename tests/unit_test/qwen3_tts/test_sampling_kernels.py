@@ -15,7 +15,7 @@ from sglang.srt.layers.sampler import (
     top_k_top_p_min_p_sampling_from_probs_torch,
 )
 from sglang.srt.runtime_context import get_context
-from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
+from sglang.srt.sampling.penalties import apply_scaling_penalties
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import torch
 from sglang.srt.layers.sampler import multinomial_with_seed
-from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
+from sglang.srt.sampling.penalties import apply_scaling_penalties
 from sglang.srt.utils import DynamicGradMode
 
 from sglang_omni.platforms import current_platform

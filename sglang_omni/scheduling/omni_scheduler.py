@@ -3686,11 +3686,7 @@ class OmniScheduler(Generic[RequestDataT]):
     def run_speculative_batch(self, batch: ScheduleBatch) -> GenerationBatchResult:
         """Submit a draft/verify round; stream_output emits the committed tokens."""
         is_prefill = batch.forward_mode.is_extend()
-        if is_prefill:
-            # note (wilsonzheng0327): a re-prefilled request samples its next token
-            # here, and speculative decode never cumulates penalty history.
-            self.model_runner.restore_output_penalty_history(batch)
-        else:
+        if not is_prefill:
             # note (wilsonzheng0327): requests keep Req.return_logprob off, which would
             # rescore the prompt and skip the prefix cache, so the batch asks the draft
             # worker for the verified tokens' logprobs itself. The runner's sampler
@@ -3704,6 +3700,8 @@ class OmniScheduler(Generic[RequestDataT]):
                 batch.token_ids_logprobs = [None] * len(batch.reqs)
             else:
                 pass
+        else:
+            pass
         if self.enable_overlap:
             self.future_map.resolve_seq_lens_cpu(batch)
             if (
