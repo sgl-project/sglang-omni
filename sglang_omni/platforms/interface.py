@@ -76,9 +76,9 @@ class BackendPolicyServerArgs(Protocol):
 
 
 class RMSNormCall(Protocol):
-    """A norm call with the ``F.rms_norm`` signature.
+    """A norm call with the F.rms_norm signature.
 
-    Model code calls this shape, so the plain path is ``F.rms_norm`` itself.
+    Model code calls this shape, so the plain path is F.rms_norm itself.
     """
 
     def __call__(
@@ -91,7 +91,7 @@ class RMSNormCall(Protocol):
 
 
 class RMSNormAddKernel(Protocol):
-    """Fused ``residual += hidden_states`` plus RMSNorm.
+    """Fused residual += hidden_states plus RMSNorm.
 
     Returns the normalized tensor and the updated residual sum, so the caller
     does not issue a separate add.
@@ -217,7 +217,7 @@ class OmniPlatform(DeviceMixin):
         return reference_rmsnorm
 
     def get_add_rmsnorm(self) -> RMSNormAddKernel | None:
-        """The fused residual-add RMSNorm kernel, or ``None`` when the device has
+        """The fused residual-add RMSNorm kernel, or None when the device has
         none; callers then add the residual before normalizing."""
         return None
 
@@ -336,6 +336,10 @@ class OmniPlatform(DeviceMixin):
     def supports_graph_captured_host_read(self) -> bool:
         """Whether a capture tolerates a body that reads a tensor on the host."""
         return True
+
+    def get_stream_priority(self, requested_priority: int) -> int:
+        """The priority a stream requested at requested_priority is created at."""
+        return requested_priority
 
     def get_torch_profiler(self) -> TorchProfiler:
         from sglang_omni.profiler.torch_profiler import TorchProfiler

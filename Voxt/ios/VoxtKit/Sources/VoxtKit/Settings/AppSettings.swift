@@ -20,6 +20,8 @@ public enum SpeechEngineKind: String, Codable, Sendable {
     case onDevice
     /// An OpenAI-compatible speech service (/v1/audio/transcriptions).
     case remote
+    /// Experimental: Voxt's own models on this iPhone. Only builds with VoxtLocal offer it (LocalEngines).
+    case local
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -43,7 +45,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public struct FeatureSettings: Codable, Equatable, Sendable {
-        public init() {}
+        public init(cleanup: Bool = true, structure: Bool = false, prompt: String = "") {
+            self.cleanup = cleanup
+            self.structure = structure
+            self.prompt = prompt
+        }
 
         public var cleanup = true
         public var structure = false
@@ -85,6 +91,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
+        /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
+        public var localCleanup = true
     }
 
     /// The Voxt keyboard (iOS only).
@@ -108,7 +116,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public var version = 1
     public var general = General()
-    public var transcribe = FeatureSettings()
+    public var transcribe = FeatureSettings(cleanup: true, structure: true)
     public var translate = Translate()
     public var rewrite = FeatureSettings()
     public var languageModel = LanguageModel()
@@ -168,17 +176,33 @@ public extension AppSettings.Speech {
 public final class SettingsStore: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
+    /// True if `load()` hit a non-ENOENT read error (e.g. Data Protection locked
+    /// on a background wake). While set, `save(_:)` re-checks readability before
+    /// writing and throws if the existing file is still unreadable.
+    private var readFailed = false
 
     public init(directory: URL) {
         url = directory.appendingPathComponent("settings.json")
     }
 
     /// The saved settings; the defaults when there are none or they cannot
-    /// be read (a broken file is kept aside, not overwritten).
+    /// be read (a broken file is kept aside, not overwritten; a transient I/O
+    /// error leaves the file on disk untouched).
     public func load() -> AppSettings {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: url) else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+            readFailed = false
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            readFailed = false
+            return AppSettings()
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            readFailed = false
+            return AppSettings()
+        } catch {
+            readFailed = true
             return AppSettings()
         }
         do {
@@ -214,6 +238,20 @@ public final class SettingsStore: @unchecked Sendable {
     public func save(_ settings: AppSettings) throws {
         lock.lock()
         defer { lock.unlock() }
+        if readFailed {
+            // Re-verify readability before writing so we neither clobber an unreadable
+            // settings.json with defaults nor silently drop user edits.
+            do {
+                _ = try Data(contentsOf: url)
+                readFailed = false
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                readFailed = false
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+                readFailed = false
+            } catch {
+                throw error
+            }
+        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

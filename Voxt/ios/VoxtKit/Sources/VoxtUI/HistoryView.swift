@@ -35,7 +35,9 @@ struct HistoryView: View {
                         .deleteDisabled(model.retryingID == take.id)
                     }
                     .onDelete { offsets in
-                        model.deleteUnsent(Set(offsets.map { model.unsent[$0].id }))
+                        // Background keyboard dictations/retries can mutate `unsent` while swipe-to-delete finishes.
+                        let ids = Set(offsets.compactMap { model.unsent.indices.contains($0) ? model.unsent[$0].id : nil })
+                        if !ids.isEmpty { model.deleteUnsent(ids) }
                     }
                 }
             }
@@ -57,11 +59,16 @@ struct HistoryView: View {
                         .foregroundStyle(.secondary)
                         Text(entry.title.isEmpty ? entry.result : entry.title)
                             .lineLimit(3)
+                        if let skip = entry.cleanupSkip {
+                            Text(skip.message).font(.caption).foregroundStyle(.orange)
+                        }
                     }
                 }
             }
             .onDelete { offsets in
-                model.deleteHistory(Set(offsets.map { model.history[$0].id }))
+                // Background keyboard dictations can prepend to `history` while swipe-to-delete finishes.
+                let ids = Set(offsets.compactMap { model.history.indices.contains($0) ? model.history[$0].id : nil })
+                if !ids.isEmpty { model.deleteHistory(ids) }
             }
         }
         .navigationTitle(L("History"))
@@ -103,7 +110,9 @@ struct HistoryDetail: View {
                 }
                 .buttonStyle(.borderless)
             }
-            if !entry.warning.isEmpty {
+            if let skip = entry.cleanupSkip {
+                Section { Text(skip.message).font(.callout) }
+            } else if !entry.warning.isEmpty {
                 Section(L("Kept as recognised")) { Text(entry.warning).font(.callout) }
             }
             if !entry.source.isEmpty {

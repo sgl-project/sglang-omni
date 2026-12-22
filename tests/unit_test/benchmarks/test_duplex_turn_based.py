@@ -739,11 +739,10 @@ def test_deployment_grants_beyond_server_vad_turns_pass(
     assert evaluate_trace(trace, profile=TURN_BASED)["violations"] == []
 
 
-def with_progress(
-    response_id: str, event_type: str = "sglang.response.progress"
+def with_response_report(
+    response_id: str, event_type: str
 ) -> list[dict[str, JsonValue]]:
-    """The turn-based trace with an alignment progress report after the first
-    response.created."""
+    """Insert a report after the first response.created."""
     trace = turn_based_trace()
     created = next(
         index
@@ -751,29 +750,31 @@ def with_progress(
         if record["direction"] == "receive"
         and record["event"]["type"] == "response.created"
     )
-    progress = {
+    report: dict[str, JsonValue] = {
         "type": event_type,
-        "event_id": "evt_progress",
+        "event_id": "evt_report",
         "response_id": response_id,
         "item_id": "item_0",
-        "output_index": 0,
-        "content_index": 0,
-        "text_end": 5,
-        "audio_ms": 200.0,
     }
-    record = {**trace[created], "event": progress}
+    if event_type == "sglang.response.screen":
+        report["text"] = "Display only"
+    else:
+        report.update(output_index=0, content_index=0, text_end=5, audio_ms=200.0)
+    record = {**trace[created], "event": report}
     return [*trace[: created + 1], record, *trace[created + 1 :]]
 
 
 @pytest.mark.parametrize(
-    "event_type", ["sglang.response.progress", "sglang.response.heard"]
+    "event_type",
+    ["sglang.response.progress", "sglang.response.heard", "sglang.response.screen"],
 )
-def test_progress_reports_must_name_a_created_response(event_type: str) -> None:
+def test_reports_must_name_a_created_response(event_type: str) -> None:
+    """A valid display-only screen event used to fail the protocol check."""
     first = receive_events(turn_based_trace(), "response.created")[0]
-    known = with_progress(first["response"]["id"], event_type)
+    known = with_response_report(first["response"]["id"], event_type)
     assert evaluate_trace(known, profile=TURN_BASED)["violations"] == []
     unknown = evaluate_trace(
-        with_progress("resp_missing", event_type), profile=TURN_BASED
+        with_response_report("resp_missing", event_type), profile=TURN_BASED
     )
     assert unknown["violations"] == [f"{event_type}: unknown response"]
 

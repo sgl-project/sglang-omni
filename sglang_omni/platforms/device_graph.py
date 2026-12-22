@@ -9,8 +9,9 @@ choice belongs on the platform rather than in a per-model branch.
 
 from __future__ import annotations
 
+import gc
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from typing import Literal, Protocol, TypedDict
 
 import torch
@@ -97,6 +98,9 @@ class CudaDeviceGraphBackend:
     # memory, and a stream of another device records nothing of this one's work.
     capture_streams: dict[int, torch.cuda.Stream] = {}
 
+    def __init__(self, *, opens_outside_inference_mode: bool = False) -> None:
+        self.opens_outside_inference_mode = opens_outside_inference_mode
+
     def graph_pool_handle(self) -> CudaGraphPoolHandle:
         return torch.cuda.graph_pool_handle()
 
@@ -127,8 +131,15 @@ class CudaDeviceGraphBackend:
         else:
             pass
         if reclaim_memory:
-            with torch.cuda.graph(cuda_graph=graph, **kwargs):
-                yield graph
+            if self.opens_outside_inference_mode:
+                capture = torch.cuda.graph(cuda_graph=graph, **kwargs)
+                with ExitStack() as stack:
+                    with torch.inference_mode(False):
+                        stack.enter_context(capture)
+                    yield graph
+            else:
+                with torch.cuda.graph(cuda_graph=graph, **kwargs):
+                    yield graph
         else:
             begin_kwargs = {
                 key: value for key, value in kwargs.items() if key != "stream"
@@ -146,7 +157,11 @@ class CudaDeviceGraphBackend:
                 capture_stream = self.capture_streams[device_index]
                 capture_stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(capture_stream):
-                graph.capture_begin(**begin_kwargs)
+                if self.opens_outside_inference_mode:
+                    with torch.inference_mode(False):
+                        graph.capture_begin(**begin_kwargs)
+                else:
+                    graph.capture_begin(**begin_kwargs)
                 try:
                     yield graph
                 finally:
@@ -268,11 +283,145 @@ class XpuDeviceGraphBackend:
                     graph.capture_end()
 
 
+@contextmanager
+def freeze_gc_for_capture() -> Iterator[None]:
+    """Suspend automatic cyclic GC during graph capture.
+
+    Preserve the caller's GC state without explicitly freezing
+    or unfreezing the heap.
+    """
+    if not gc.isenabled():
+        yield
+        return
+    else:
+        pass
+    gc.collect()
+    gc.disable()
+    try:
+        yield
+    finally:
+        try:
+            gc.collect()
+        finally:
+            gc.enable()
+
+
+class DeviceGraphBatchCapture:
+    """Shared stream, graph pool, and allocator handle for multi-graph capture.
+
+    Centralizes accelerator stream lifecycle, shared pool allocation, explicit
+    allocator flushing, and backend capture delegation. Warmup scheduling,
+    flush frequency, memory headroom checks, and rollback policy belong to the
+    calling model runner.
+    """
+
+    def __init__(
+        self,
+        backend: DeviceGraphBackend,
+        *,
+        device: torch.device,
+        pool: DeviceGraphPool,
+        stream: torch.Stream | None,
+        thread_local_errors: bool = False,
+        reclaim_memory: bool | None = None,
+    ) -> None:
+        self.backend = backend
+        self.device = device
+        self.pool = pool
+        self.stream = stream
+        self.thread_local_errors = thread_local_errors
+        if reclaim_memory is None:
+            self.reclaim_memory = not backend.supports_non_reclaiming_capture()
+        else:
+            self.reclaim_memory = reclaim_memory
+        self.captured_count: int = 0
+
+    def flush_allocator(self) -> None:
+        """Synchronize the capture stream and release cached allocator blocks."""
+        if self.stream is not None:
+            self.stream.synchronize()
+        else:
+            pass
+        if self.device.type != "cpu":
+            device_module = torch.get_device_module(self.device)
+            empty_cache = getattr(device_module, "empty_cache", None)
+            if empty_cache is not None:
+                empty_cache()
+            else:
+                pass
+        else:
+            pass
+
+    @contextmanager
+    def capture(self) -> Iterator[ReplayableGraph]:
+        """Record one graph into the shared pool on the batch capture stream."""
+        with self.backend.capture(
+            pool=self.pool,
+            stream=self.stream,
+            thread_local_errors=self.thread_local_errors,
+            reclaim_memory=self.reclaim_memory,
+        ) as graph:
+            yield graph
+        self.captured_count += 1
+
+
+@contextmanager
+def batch_capture(
+    backend: DeviceGraphBackend,
+    *,
+    device: torch.device,
+    pool: DeviceGraphPool | None = None,
+    stream: torch.Stream | None = None,
+    thread_local_errors: bool = False,
+    reclaim_memory: bool | None = None,
+    freeze_gc: bool = True,
+) -> Iterator[DeviceGraphBatchCapture]:
+    """Open a shared stream, graph pool, and optional GC scope for capture."""
+    if device.type == "cpu":
+        device_context: AbstractContextManager[object] = nullcontext()
+        stream_context: AbstractContextManager[object] = nullcontext()
+        caller_stream: torch.Stream | None = None
+        capture_stream = stream
+    else:
+        device_module = torch.get_device_module(device)
+        caller_stream = device_module.current_stream(device)
+        if stream is None:
+            capture_stream = device_module.Stream(device=device)
+        else:
+            capture_stream = stream
+        capture_stream.wait_stream(caller_stream)
+        device_context = device_module.device(device)
+        stream_context = device_module.stream(capture_stream)
+
+    gc_context: AbstractContextManager[None] = (
+        freeze_gc_for_capture() if freeze_gc else nullcontext()
+    )
+    try:
+        with gc_context, device_context, stream_context:
+            resolved_pool = backend.graph_pool_handle() if pool is None else pool
+            yield DeviceGraphBatchCapture(
+                backend,
+                device=device,
+                pool=resolved_pool,
+                stream=capture_stream,
+                thread_local_errors=thread_local_errors,
+                reclaim_memory=reclaim_memory,
+            )
+    finally:
+        if caller_stream is not None:
+            caller_stream.wait_stream(capture_stream)
+        else:
+            pass
+
+
 __all__ = [
     "CudaDeviceGraphBackend",
     "DeviceGraphBackend",
+    "DeviceGraphBatchCapture",
     "DeviceGraphPool",
     "NpuDeviceGraphBackend",
     "ReplayableGraph",
     "XpuDeviceGraphBackend",
+    "batch_capture",
+    "freeze_gc_for_capture",
 ]

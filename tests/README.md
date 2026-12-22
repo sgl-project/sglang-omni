@@ -14,8 +14,10 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
+│   ├── test_asr_ci_realtime.py
 │   ├── test_fun_asr_realtime.py
-│   └── test_haru_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -29,7 +31,8 @@ tests/
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   ├── test_pr_labeler.py
-    │   └── test_run_accelerator_unit_tests.py
+    │   ├── test_run_accelerator_unit_tests.py
+    │   └── test_workflows.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
@@ -59,6 +62,17 @@ tests/
     │   └── test_video.py
     ├── sampling/
     │   └── test_seed.py
+    ├── scripts/
+    │   ├── test_asr_ci_labels.py
+    │   ├── test_check_comment_backticks.py
+    │   ├── test_check_doc_style.py
+    │   ├── test_check_doc_style_navigation.py
+    │   ├── test_check_if_else.py
+    │   ├── test_docs_diff.py
+    │   ├── test_mac_ci_gate.py
+    │   ├── test_mac_metal_ci_gate.py
+    │   ├── test_review_docs.py
+    │   └── test_xpu_ci_model_labels.py
     ├── vendor/
     │   ├── test_sglang_layers_patch.py
     │   └── test_sglang_server_args.py
@@ -140,6 +154,7 @@ tests/
     │   ├── test_engine_builder.py
     │   ├── test_flow_head.py
     │   ├── test_hf_config.py
+    │   ├── test_incremental_codec.py
     │   ├── test_model_runner.py
     │   ├── test_pipeline.py
     │   ├── test_preprocessing.py

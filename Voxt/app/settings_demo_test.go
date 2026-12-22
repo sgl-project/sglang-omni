@@ -61,6 +61,7 @@ func TestSettingsDemoActionControls(t *testing.T) {
 				frames(tester)
 			}
 			for _, step := range test.steps {
+				step.label = platformText(step.label)
 				var err error
 				switch {
 				case step.context:
@@ -113,9 +114,9 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Audio", "Shortcuts", "Appearance", "Privacy", "Storage", "Experimental", "About"), want: []string{
+		{name: "sections", fixture: "en/settings-tasks-normal", steps: historySteps("General", "Permissions", "Audio", "Shortcuts", "Tasks", "Appearance", "Privacy", "Storage", "Experimental", "About"), want: []string{
 			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio",
-			"navigate /settings/shortcuts", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/experimental", "navigate /settings/about",
+			"navigate /settings/shortcuts", "navigate /settings/tasks", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/experimental", "navigate /settings/about",
 		}},
 		{name: "close", fixture: "en/settings-normal", steps: historySteps("Close"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsOpen {
@@ -137,6 +138,7 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "setup guide", fixture: "en/settings-normal", scroll: "Open setup guide", steps: historySteps("Open setup guide"), want: []string{"openOnboarding"}},
 		{name: "theme", fixture: "en/settings-appearance-normal", steps: historySteps("Dark"), want: []string{"setTheme dark"}},
 		{name: "interface scale", fixture: "en/settings-appearance-normal", steps: historySteps("125%"), want: []string{"setInterfaceScale 1.25"}},
+		{name: "font", fixture: "en/settings-appearance-normal", steps: historySteps("Serif"), want: []string{"setFont serif"}},
 		{name: "sidebar", fixture: "en/settings-appearance-normal", steps: historySteps("Icons only"), want: []string{"setSidebarChoice icons"}},
 		{name: "reduce motion", fixture: "en/settings-appearance-normal", steps: historySteps("Reduce motion"), want: []string{"setReduceMotion true"}},
 		{name: "opening", fixture: "en/settings-appearance-normal", steps: historySteps("Play the opening at start"), want: []string{"setOpening false"}},

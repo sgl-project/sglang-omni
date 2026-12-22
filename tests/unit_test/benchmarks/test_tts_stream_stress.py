@@ -759,6 +759,99 @@ class TestSavedAudio:
         assert not entry["is_success"]
         assert "partial_audio_frame" in entry["error"]
 
+    @pytest.mark.parametrize("stream_format", ["audio", "sse"])
+    @pytest.mark.parametrize(
+        (
+            "fallback_channels",
+            "response_channels",
+            "response_bit_depth",
+            "audio_bytes",
+            "error",
+        ),
+        [
+            pytest.param(1, 2, 16, 6, "partial_audio_frame", id="truncated-stereo"),
+            pytest.param(2, 1, 16, 6, None, id="complete-mono"),
+            pytest.param(1, 1, 24, 9, None, id="complete-24-bit"),
+            pytest.param(1, 1, 12, 6, "invalid_pcm_bit_depth", id="fractional-byte"),
+        ],
+    )
+    def test_saved_audio_frame_integrity_uses_response_format(
+        self,
+        tmp_path: Path,
+        stream_format: str,
+        fallback_channels: int,
+        response_channels: int,
+        response_bit_depth: int,
+        audio_bytes: int,
+        error: str | None,
+    ) -> None:
+        """Validate PCM frame alignment and WER eligibility using response headers over CLI fallbacks."""
+        web = pytest.importorskip("aiohttp.web")
+        speech = bytes(range(audio_bytes))
+        audio_dir = tmp_path / "audio"
+
+        async def speak(request: web.Request) -> web.StreamResponse:
+            response = web.StreamResponse(
+                headers={
+                    "X-Sample-Rate": "16000",
+                    "X-Channels": str(response_channels),
+                    "X-Bit-Depth": str(response_bit_depth),
+                }
+            )
+            await response.prepare(request)
+            for audio_chunk in (speech[:1], speech[1:]):
+                if stream_format == "sse":
+                    delta = json.dumps(
+                        {
+                            "type": "speech.audio.delta",
+                            "audio": base64.b64encode(audio_chunk).decode("ascii"),
+                        }
+                    )
+                    await response.write(f"data: {delta}\n\n".encode())
+                else:
+                    await response.write(audio_chunk)
+            if stream_format == "sse":
+                await response.write(
+                    b'data: {"type":"speech.audio.done","finish_reason":"stop"}\n\n'
+                )
+            else:
+                pass
+            return response
+
+        _, responder = run_against_local_server(
+            tmp_path,
+            speak,
+            "--stream-format",
+            stream_format,
+            "--response-format",
+            "pcm",
+            "--channels",
+            str(fallback_channels),
+            "--total-requests",
+            "1",
+            "--save-audio-dir",
+            str(audio_dir),
+        )
+
+        (record,) = responder.records
+        (entry,) = json.loads((audio_dir / "generated.json").read_text("utf-8"))
+        assert (record.is_success, entry["is_success"]) == (
+            error is None,
+            error is None,
+        )
+        if error is not None:
+            assert error in record.broken_reasons
+            assert error in entry["error"]
+        else:
+            with wave.open(entry["wav_path"], "rb") as wav_file:
+                assert wav_file.getframerate() == 16000
+                assert wav_file.getnchannels() == response_channels
+                assert wav_file.getsampwidth() == response_bit_depth // 8
+                assert wav_file.readframes(wav_file.getnframes()) == speech
+                assert record.audio_duration_s == pytest.approx(
+                    wav_file.getnframes() / wav_file.getframerate()
+                )
+
     def test_a_save_directory_that_cannot_be_created_is_rejected(
         self, tmp_path: Path
     ) -> None:

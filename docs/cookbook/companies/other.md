@@ -1,6 +1,6 @@
 # Other
 
-Models whose developers do not have a page of their own.
+Models whose developers do not have a page of their own, and applications built on SGLang-Omni.
 
 ```{toctree}
 ---
@@ -9,5 +9,7 @@ titlesonly: true
 ---
 
 ../ellsa2.md
+../irodori_tts.md
 ../miburi.md
+../sglive.md
 ```

@@ -17,6 +17,7 @@ from sglang_omni.models.moss_tts.audio_tokenizer import (
     MossAudioTokenizerVocoder,
     MossAudioTokenizerVocoderDecoder,
     MossAudioVocoder,
+    codec_autocast_enabled,
 )
 from sglang_omni.models.moss_tts.delay_pattern import split_moss_audio_segments
 from sglang_omni.models.moss_tts.payload_types import (
@@ -64,10 +65,7 @@ def autocast_if_supported(
     device: torch.device,
     dtype: torch.dtype | None,
 ) -> Iterator[None]:
-    enabled = (device.type == "cuda" and dtype in (torch.float16, torch.bfloat16)) or (
-        device.type == "cpu" and dtype is torch.bfloat16
-    )
-    if enabled:
+    if codec_autocast_enabled(device, dtype):
         with torch.autocast(
             device_type=device.type,
             dtype=cast(torch.dtype, dtype),
@@ -184,17 +182,17 @@ def decode_codes_batch(
 ) -> list[torch.Tensor]:
     """Batched non-streaming decode of code rows, shared by MOSS-TTS models.
 
-    Each item is ``[T_i, n_vq]`` code rows. Waves of at most ``max_batch_size``
-    items are zero-padded into one ``[n_vq, B, T_max]`` batch; the quantizer
-    runs in FP32 with autocast disabled and ``decoder`` runs under the
+    Each item is [T_i, n_vq] code rows. Waves of at most max_batch_size
+    items are zero-padded into one [n_vq, B, T_max] batch; the quantizer
+    runs in FP32 with autocast disabled and decoder runs under the
     compute-dtype autocast with host-side lengths (no GPU sync). The attention
     backend is the decoder's own resolution, so this path works with any
     backend the decoder supports. Returns one CPU fp32 waveform
-    ``[channels, samples_i]`` per item.
+    [channels, samples_i] per item.
 
-    ``interleaved_channels`` mirrors the codec's channel-interleave restore:
-    the decoder emits ``[B, 1, T * C]`` with channels interleaved into the
-    sample axis, which is de-interleaved into ``[B, C, T]`` before slicing.
+    interleaved_channels mirrors the codec's channel-interleave restore:
+    the decoder emits [B, 1, T * C] with channels interleaved into the
+    sample axis, which is de-interleaved into [B, C, T] before slicing.
     """
     if not codes_rows:
         return []

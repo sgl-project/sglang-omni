@@ -1,10 +1,19 @@
 import Combine
 import Foundation
+#if os(iOS) && canImport(CallKit)
+import CallKit
+#endif
 
 /// Why a session ended without a result.
 public enum SessionProblem: Codable, Equatable, Sendable {
     case microphoneDenied
     case microphoneBusy
+    /// APP-04: another app holds the microphone (a call, a recording app); the system refused to share it.
+    case microphoneInUse
+    /// AU2: the microphone did not start (a format or engine error); a tap tries again. The system's error goes to diagnostics only.
+    case microphoneUnavailable
+    /// AU2: the microphone can only open again with Voxt on screen (a keyboard retry failed in the background).
+    case microphoneNeedsApp
     case speechNotAuthorized
     case noSpeech
     /// The device cannot recognise this language offline (its locale).
@@ -22,6 +31,10 @@ public enum SessionProblem: Codable, Equatable, Sendable {
     case emptyAnswer
     case noSource
     case other(String)
+    /// The local models cannot load, and what to do about it (the raw reason is in the trace).
+    case localModels(PackageProblem)
+    /// H4: a warning beside a local result: why it is not the full clean-up.
+    case cleanupSkipped(CleanupSkip)
 }
 
 /// A session's state, as the voice screen shows it.
@@ -50,6 +63,10 @@ public struct SessionEnvironment: Sendable {
     public var takes: TakeStore?
     /// How often a recording is appended to its take: at most this much is lost when the app is killed.
     public var flushInterval: Duration = .seconds(2)
+    /// Streams audio to the ASR engine while speaking when the engine supports live streaming.
+    public var enableLiveStreaming: Bool = true
+    /// How often live PCM chunks are forwarded to the active streaming ASR session.
+    public var streamInterval: Duration = .milliseconds(200)
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -69,6 +86,8 @@ public struct SessionEnvironment: Sendable {
             switch settings.speech.engine {
             case .onDevice:
                 return AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch)
+            case .local:
+                return LocalEngines.speech(settings.speech)
             case .remote:
                 return RemoteSpeechEngine(core: core, preset: settings.speech.preset, endpoint: settings.speech.endpoint,
                                           model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
@@ -84,15 +103,22 @@ public struct SessionEnvironment: Sendable {
 /// up: the next instruction carries the turns before it.
 @MainActor
 public final class VoiceSession: ObservableObject {
-    @Published public private(set) var state = SessionState.idle
+    @Published public private(set) var state = SessionState.idle {
+        // M2: a memory warning held back during the take lets go of the models once it ends, on every path
+        // (cancelled, failed recognition, Translate or Rewrite), not only after a local clean-up.
+        didSet { if Self.busy(oldValue) && !isBusy { LocalEngines.takeEnded() } }
+    }
     /// The take kept for the last failure or cancel, if it was written.
     @Published public private(set) var kept: UUID?
     @Published public private(set) var level: Float = 0
+    @Published public private(set) var liveTranscript = ""
     @Published public private(set) var speech = ""
     @Published public private(set) var result = ""
     @Published public private(set) var title = ""
     @Published public private(set) var warning = ""
     @Published public private(set) var warningField = ""
+    /// MEAS-05: the last result's local outcome (source and clean-up times); nil off the local path.
+    public private(set) var local: LocalOutcome?
     @Published public private(set) var turns: [CoreTurn] = []
     @Published public var feature: Feature
     /// The text Translate or Rewrite works on when it is typed or pasted.
@@ -111,6 +137,11 @@ public final class VoiceSession: ObservableObject {
     private var written = 0
     private var takeWritten = false
     private var flushing: Task<Void, Never>?
+    private var warmupTask: Task<Void, Never>?
+    private var streamTask: Task<Void, Never>?
+    private var liveStream: (any StreamingSpeechSession)?
+    private var liveStreamFailed = false
+    private var streamSent = 0
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -126,7 +157,9 @@ public final class VoiceSession: ObservableObject {
         self.settings = settings
     }
 
-    public var isBusy: Bool {
+    public var isBusy: Bool { Self.busy(state) }
+
+    private static func busy(_ state: SessionState) -> Bool {
         switch state {
         case .starting, .recording, .recognizing, .composing: return true
         default: return false
@@ -134,7 +167,7 @@ public final class VoiceSession: ObservableObject {
     }
 
     public var isUsingMicrophone: Bool {
-        state == .starting || state == .recording
+        state == .starting || state == .recording || recorderOwner != nil
     }
 
     /// Starts recording, after the microphone permission.
@@ -164,17 +197,23 @@ public final class VoiceSession: ObservableObject {
         recorderOwner = attempt
         do {
             try await env.recorder.start(onLevel: { [weak self] value in
-                Task { @MainActor in self?.level = value }
+                Task { @MainActor in
+                    guard let self, self.state == .starting || self.state == .recording else { return }
+                    self.level = value
+                }
             }, onInterrupted: { [weak self] in
                 Task { @MainActor in
-                    guard let self, self.state == .recording else { return }
+                    guard let self, self.state == .starting || self.state == .recording else { return }
                     self.stop()
                 }
             })
             guard starting == attempt else {
-                if recorderOwner == attempt || (recorderOwner == nil && state != .recording) {
+                // Release the recorder unless a newer attempt is already actively recording.
+                if recorderOwner == attempt {
                     recorderOwner = nil
-                    env.recorder.cancel() // cancelled while it opened; a newer start does not own the recorder
+                }
+                if state != .recording {
+                    env.recorder.cancel()
                 }
                 return
             }
@@ -196,6 +235,7 @@ public final class VoiceSession: ObservableObject {
                     }
                 }
             }
+            startWarmupAndLiveStream(settings: settings())
             if stopRequested {
                 stopRequested = false
                 stop()
@@ -211,9 +251,25 @@ public final class VoiceSession: ObservableObject {
             case .busy:
                 state = .failed(.microphoneBusy)
             default:
-                state = .failed(.other(error.localizedDescription))
+                state = .failed(Self.microphoneTaken(error) ? .microphoneInUse : .microphoneUnavailable)
             }
         }
+    }
+
+    /// APP-04: the audio session refused because another app has the microphone: insufficient priority ('!pri',
+    /// 561017449) or cannot interrupt others ('!int', 560557684). H3: or any failure, or a loss with no error, while a
+    /// phone or VoIP call is in progress: the system then often reports a generic engine error instead.
+    nonisolated static func microphoneTaken(_ error: Error?, inCall: Bool = callInProgress()) -> Bool {
+        guard let e = error.map({ $0 as NSError }) else { return inCall }
+        return inCall || e.domain == NSOSStatusErrorDomain && [561_017_449, 560_557_684].contains(e.code)
+    }
+
+    nonisolated static func callInProgress() -> Bool {
+        #if os(iOS) && canImport(CallKit)
+        CXCallObserver().calls.contains { !$0.hasEnded }
+        #else
+        false
+        #endif
     }
 
     /// Stops recording and runs the rest of the session; while the
@@ -227,9 +283,22 @@ public final class VoiceSession: ObservableObject {
         recorderOwner = nil
         let recording = env.recorder.stop()
         flushing?.cancel()
-        if take != nil { append(recording.samples[written...]) }
+        streamTask?.cancel()
+        streamTask = nil
+        let activeLiveStream = liveStream
+        let sentCount = streamSent
+        let streamBroken = liveStreamFailed
+        let salvagedPartial = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        liveStream = nil
+        liveStreamFailed = false
+        streamSent = 0
+        liveTranscript = ""
+        if take != nil, written < recording.samples.count { append(recording.samples[written...]) }
         level = 0
         guard recording.duration >= env.minimumSeconds else {
+            if let activeLiveStream {
+                Task { await activeLiveStream.cancel() }
+            }
             if let take { discard(take) }
             take = nil
             state = .failed(.noSpeech)
@@ -238,14 +307,51 @@ public final class VoiceSession: ObservableObject {
         if let take, takeWritten {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
-        recognize(recording)
+        recognize(
+            recording,
+            liveStream: streamBroken ? nil : activeLiveStream,
+            streamSent: sentCount,
+            salvagedPartial: salvagedPartial
+        )
     }
 
-    private func recognize(_ recording: Recording) {
+    private func recognize(
+        _ recording: Recording,
+        liveStream: (any StreamingSpeechSession)? = nil,
+        streamSent: Int = 0,
+        salvagedPartial: String = ""
+    ) {
         let snapshot = settings()
         state = .recognizing
+        final class Box: @unchecked Sendable {
+            var recording: Recording?
+            init(_ recording: Recording) { self.recording = recording }
+        }
+        let box = Box(recording)
         work = Task { [weak self] in
-            await self?.run(recording: recording, settings: snapshot)
+            guard let self, let audio = box.recording else { return }
+            box.recording = nil
+            let text: String?
+            if let liveStream {
+                if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
+                    text = streamed
+                } else if !Task.isCancelled {
+                    // Seamless fallback to full saved recording so trailing audio is never
+                    // silently truncated; salvage partial text only if batch also fails.
+                    let fallbackSalvage = [liveStream.latestPartial, salvagedPartial]
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .first { !$0.isEmpty } ?? ""
+                    text = await self.transcribe(recording: audio, settings: snapshot, salvageOnFailure: fallbackSalvage)
+                } else {
+                    text = nil
+                }
+            } else {
+                text = await self.transcribe(recording: audio, settings: snapshot, salvageOnFailure: salvagedPartial)
+            }
+            guard let text, !Task.isCancelled else { return }
+            self.speech = text
+            self.state = .composing
+            await self.compose(speech: text, settings: snapshot)
         }
     }
 
@@ -272,11 +378,22 @@ public final class VoiceSession: ObservableObject {
         starting = nil
         stopRequested = false
         flushing?.cancel()
+        warmupTask?.cancel()
+        warmupTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        liveTranscript = ""
+        if let active = liveStream {
+            liveStream = nil
+            Task { await active.cancel() }
+        }
+        liveStreamFailed = false
+        streamSent = 0
         if state == .recording {
             recorderOwner = nil
             if take != nil {
                 let recording = env.recorder.stop()
-                append(recording.samples[written...])
+                if written < recording.samples.count { append(recording.samples[written...]) }
             } else {
                 env.recorder.cancel()
             }
@@ -292,8 +409,16 @@ public final class VoiceSession: ObservableObject {
     public func retry(_ id: UUID) async {
         guard !isBusy, let takes = env.takes, takes.claim(id) else { return }
         defer { takes.release(id) }
+        let attempt = UUID()
+        starting = attempt
+        defer {
+            if starting == attempt {
+                starting = nil
+            }
+        }
         newTake = false
         kept = nil
+        state = .recognizing
         // A long take is tens of megabytes of audio: read it off the main
         // actor so a retry does not freeze the interface while it loads.
         let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
@@ -301,8 +426,8 @@ public final class VoiceSession: ObservableObject {
                   let recording = try? takes.recording(id) else { return nil }
             return (take: saved, recording: recording)
         }.value
-        // The load awaited: the session may have started something else since.
-        guard !isBusy else { return }
+        // Cancelled while loading PCM from disk.
+        guard starting == attempt, state == .recognizing else { return }
         guard let saved = loaded else {
             state = .failed(.noSpeech)
             return
@@ -370,6 +495,7 @@ public final class VoiceSession: ObservableObject {
     /// Why the result was kept as recognised (the language model's step
     /// was skipped), nil when it was not.
     public var warningProblem: SessionProblem? {
+        if let skip = local?.skip { return .cleanupSkipped(skip) }  // the core's warning is raw ("piece 1 of 1 …")
         if !warningField.isEmpty {
             return .missing(warningField)
         }
@@ -378,50 +504,149 @@ public final class VoiceSession: ObservableObject {
 
     private func reset(keepTurns: Bool) {
         stopRequested = false
+        liveTranscript = ""
         speech = ""
         result = ""
         title = ""
         warning = ""
         warningField = ""
+        local = nil
         if !keepTurns {
             turns = []
         }
         state = .idle
     }
 
-    private func run(recording: Recording, settings: AppSettings) async {
-        // On-device Apple speech does not auto-detect, so keep the explicit main
-        // language (or nil when "Same as this iPhone" to preserve the device locale).
-        // Remote Whisper auto-detects when the user speaks other languages.
-        let language: String?
+    private func speechLanguage(for settings: AppSettings) -> String? {
         if settings.speech.engine == .onDevice {
-            language = settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
-        } else {
-            language = feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+            return settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
         }
-        let engine = env.speech(settings, env.keys)
-        let text: String
-        do {
-            text = try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: settings.activeTerms))
-        } catch {
-            finish(problem: Self.problem(speech: error))
+        return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+    }
+
+    private func startWarmupAndLiveStream(settings snapshot: AppSettings) {
+        warmupTask?.cancel()
+        let provider = snapshot.languageModel.provider(keys: env.keys)
+        let core = env.core
+        warmupTask = Task {
+            _ = try? await core.warmup(WarmupRequest(provider: provider))
+        }
+
+        streamTask?.cancel()
+        liveTranscript = ""
+        liveStream = nil
+        liveStreamFailed = false
+        streamSent = 0
+        guard env.enableLiveStreaming,
+              let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
         }
-        guard !Task.isCancelled else { return }
-        speech = text
-        state = .composing
-        await compose(speech: text, settings: settings)
+        let lang = speechLanguage(for: snapshot)
+        let terms = snapshot.activeTerms
+        let interval = env.streamInterval
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let session = try await streamingEngine.startStreaming(language: lang, terms: terms) else {
+                    return
+                }
+                guard !Task.isCancelled, self.state == .recording else {
+                    await session.cancel()
+                    return
+                }
+                session.setPartialHandler { [weak self] partial in
+                    Task { @MainActor in
+                        guard let self, self.state == .recording else { return }
+                        let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty && self.liveTranscript != trimmed {
+                            self.liveTranscript = trimmed
+                        }
+                    }
+                }
+                self.liveStream = session
+                while !Task.isCancelled, self.state == .recording {
+                    let next = self.env.recorder.samples(from: self.streamSent)
+                    if !next.isEmpty {
+                        self.streamSent += next.count
+                        do {
+                            try await session.append(next[...])
+                        } catch {
+                            self.liveStreamFailed = true
+                            await session.cancel()
+                            self.liveStream = nil
+                            return
+                        }
+                    }
+                    try? await Task.sleep(for: interval)
+                }
+            } catch {
+                self.liveStreamFailed = true
+            }
+        }
+    }
+
+    private func finishLiveStream(
+        _ stream: any StreamingSpeechSession,
+        audio: Recording,
+        sent: Int
+    ) async -> String? {
+        do {
+            if sent < audio.samples.count {
+                try await stream.append(audio.samples[sent...])
+            }
+            let text = try await stream.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        } catch {
+            await stream.cancel()
+            return nil
+        }
+    }
+
+    private func transcribe(recording: Recording, settings: AppSettings, salvageOnFailure: String = "") async -> String? {
+        let language = speechLanguage(for: settings)
+        let engine = env.speech(settings, env.keys)
+        let prepared = await cleanForSpeech(recording)
+        do {
+            return try await engine.transcribe(SpeechInput(recording: prepared, language: language, terms: settings.activeTerms))
+        } catch {
+            if !Task.isCancelled, !salvageOnFailure.isEmpty {
+                return salvageOnFailure
+            }
+            finish(problem: Self.problem(speech: error))
+            return nil
+        }
+    }
+
+    /// Applies the shared Go `dsp.ProcessFile` front-end (high-pass + speech leveling + limiter)
+    /// before ASR without altering the raw archived take on disk.
+    private func cleanForSpeech(_ recording: Recording) async -> Recording {
+        guard !recording.samples.isEmpty else { return recording }
+        let pcm = WAV.encodePCM16(recording.samples[...])
+        do {
+            let res = try await env.core.cleanAudio(AudioCleanRequest(
+                pcmBase64: pcm.base64EncodedString(),
+                sampleRate: Recording.sampleRate
+            ))
+            guard let outData = Data(base64Encoded: res.pcmBase64), !outData.isEmpty else {
+                return recording
+            }
+            let samples = WAV.decodePCM16(outData)
+            return samples.isEmpty ? recording : Recording(samples: samples)
+        } catch {
+            return recording
+        }
     }
 
     private func compose(speech text: String, settings: AppSettings) async {
         let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
         do {
-            let answer = try await env.core.process(request)
+            let answer = try await LocalSwitchCore.$speech.withValue(settings.speech) { try await env.core.process(request) }
             guard !Task.isCancelled else { return }
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
             warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
+            local = answer.local
             keep(speech: text, request: request)
             if let take {
                 discard(take)
@@ -447,7 +672,7 @@ public final class VoiceSession: ObservableObject {
     /// Records a delivered answer in the history.
     private func keep(speech text: String, request: ProcessRequest) {
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
-                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started))
+                                 result: result, title: title, warning: warning, cleanupSkip: local?.skip, seconds: Date().timeIntervalSince(started))
         do {
             try env.history.add(entry)
             onHistoryChange?()
@@ -494,11 +719,13 @@ public final class VoiceSession: ObservableObject {
         case SpeechError.unavailable(let locale): return .speech(locale)
         case let e as CoreError where e.code == CoreError.config: return .speechConfig(e.message)
         case let e as CoreError: return .speech(e.message)
+        case LocalEngineError.unavailable(let why): return .localModels(PackageProblem(why))
         default: return .speech(error.localizedDescription)
         }
     }
 
     nonisolated static func problem(core error: Error) -> SessionProblem {
+        if case LocalEngineError.unavailable(let why) = error { return .localModels(PackageProblem(why)) }
         guard let e = error as? CoreError else {
             return .other(error.localizedDescription)
         }
