@@ -108,6 +108,8 @@ Small also loads the `Zyphra/ZONOS3-Mini` autoencoder, so the server must reach 
 
 A checkpoint whose `params.json` names a `wave_encoder` reads every context clip (voice references, and the audio a request transcribes, translates or asks about) through its own trained wave encoder: 44.1 kHz audio to one 1024-wide latent per frame, 15 frames a second, in the place of codec codes and the frozen dequantizer. The clip is encoded whole, at the level it arrives at. Such a checkpoint takes no `vq_codes` for a context clip; the audio of `continue_audio` and of `history` turns is still codes. Input audio is grouped `refcomp_x_asr` frames to a prompt row and a voice reference `refcomp_x_tts`.
 
+Experts that a checkpoint stores in NVFP4 (`<name>_packed`, `<name>_block_scale` and `<name>_global_scale` tensors) load as the bf16 weights they stand for, so the checkpoint needs the memory and GPU layout of a bf16 one.
+
 ### Speech synthesis
 
 `/v1/audio/speech` works as for Mini, and `instructions` describes the voice or delivery. Small accepts several references. References that share a `speaker` number are clips of one voice, and a reference without `speaker` is speaker `k` for the `k`-th reference. Each clip counts up to 60 seconds and all references together up to 240 seconds.

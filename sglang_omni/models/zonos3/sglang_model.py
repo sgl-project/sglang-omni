@@ -33,6 +33,7 @@ from sglang_omni.models.zonos3.backbone_kernels import (
 from sglang_omni.models.zonos3.hf_config import Zonos3Config
 from sglang_omni.models.zonos3.hf_export import training_weights
 from sglang_omni.models.zonos3.mixers import Zonos3Attention, Zonos3GatedDeltaNet
+from sglang_omni.models.zonos3.nvfp4 import plain_expert_weights
 from sglang_omni.models.zonos3.reference_compression import (
     ContextSegment,
     Zonos3ContextDequantizer,
@@ -945,12 +946,16 @@ class Zonos3SGLangModel(nn.Module):
 
     @torch.no_grad()
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
-        """Each tensor-parallel rank keeps its own part of the sharded tensors; an HF export loads through its training names."""
+        """Each tensor-parallel rank keeps its own part of the sharded tensors; an HF export loads through its training names, and experts stored in NVFP4 as bf16."""
         parameters = dict(self.named_parameters())
         rank_count = get_parallel().tp_size
         rank = get_parallel().tp_rank
         loaded_names: set[str] = set()
-        for checkpoint_name, tensor in training_weights(weights):
+        # Experts stored in NVFP4 load as the bf16 weights they stand for, converted on this rank's device.
+        device = next(iter(parameters.values())).device
+        for checkpoint_name, tensor in plain_expert_weights(
+            training_weights(weights), device
+        ):
             if checkpoint_name.startswith(
                 UNUSED_CHECKPOINT_PREFIXES
             ) or checkpoint_name.endswith(UNUSED_CHECKPOINT_SUFFIXES):

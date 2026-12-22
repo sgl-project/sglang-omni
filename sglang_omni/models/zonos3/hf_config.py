@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -12,8 +13,13 @@ from pathlib import Path
 from typing import Literal
 
 from huggingface_hub import snapshot_download, try_to_load_from_cache
+from safetensors import safe_open
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
 
+from sglang_omni.models.zonos3.nvfp4 import (
+    EXPERT_NAME_FRAGMENT,
+    NVFP4_LOADED_BYTE_CHANGES,
+)
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.hf import ZONOS3_LAYOUT_MARKERS
 
@@ -290,9 +296,22 @@ def checkpoint_shards(index_path: Path) -> list[str]:
 
 
 def checkpoint_weight_bytes(weight_directory: Path) -> int | None:
-    """Return the weight size, or None when an unsized index precedes the local shards."""
+    """Return the weight size as loaded, or None when an unsized index precedes the local shards."""
     checkpoint_path = Path(checkpoint_file(str(weight_directory)))
-    if checkpoint_path.name != CHECKPOINT_INDEX_NAME:
+    if checkpoint_path.suffix == ".safetensors":
+        # Experts stored in NVFP4 load as bf16, which changes the bytes of each stored tensor.
+        weight_bytes = checkpoint_path.stat().st_size
+        with safe_open(checkpoint_path, framework="pt") as weights_file:
+            for name in weights_file.keys():
+                for suffix, byte_change in NVFP4_LOADED_BYTE_CHANGES.items():
+                    if name.endswith(suffix) and EXPERT_NAME_FRAGMENT in name:
+                        weight_bytes += byte_change * math.prod(
+                            weights_file.get_slice(name).get_shape()
+                        )
+                    else:
+                        pass
+        return weight_bytes
+    elif checkpoint_path.name != CHECKPOINT_INDEX_NAME:
         return checkpoint_path.stat().st_size
     else:
         checkpoint_index = json.loads(checkpoint_path.read_text())
