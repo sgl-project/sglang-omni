@@ -93,6 +93,18 @@ def spoken_text(text: str, model_kind: str | None) -> str:
         return text
 
 
+def clip_metrics(
+    manifest: dict[str, dict], clips: dict[str, dict], model_kind: str | None
+) -> dict[str, float]:
+    return quality(
+        manifest,
+        {
+            clip_id: spoken_text(outputs["text"], model_kind)
+            for clip_id, outputs in clips.items()
+        },
+    )
+
+
 def transcribe(
     runtime_bin: Path,
     model_directory: Path,
@@ -210,8 +222,11 @@ def check(
             )
         else:
             pass
+        reference_metrics = clip_metrics(
+            manifest, reference["clips"], golden.get("model_kind")
+        )
         for name, value in metrics.items():
-            delta = (value - reference["metrics"][name]) * 100
+            delta = (value - reference_metrics[name]) * 100
             if abs(delta) > tolerance["metric_pp"]:
                 failures.append(f"{name} is {delta:+.2f} pp from {reference_device}'s")
             else:
@@ -299,10 +314,7 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
                 pass
         else:
             pass
-        golden["devices"][outputs["device"]] = {
-            "metrics": outputs["metrics"],
-            "clips": outputs["clips"],
-        }
+        golden["devices"][outputs["device"]] = {"clips": outputs["clips"]}
         write_golden(arguments.golden, golden)
         print(f"added {outputs['device']} to {arguments.golden}")
         return
@@ -373,13 +385,7 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
         results = transcribe_corpus(
             arguments.runtime_bin, arguments.data_root, golden, manifest
         )
-        metrics = quality(
-            manifest,
-            {
-                clip_id: spoken_text(row["text"], golden.get("model_kind"))
-                for clip_id, row in results.items()
-            },
-        )
+        metrics = clip_metrics(manifest, results, golden.get("model_kind"))
     device = chip()
 
     if arguments.outputs:
@@ -400,7 +406,7 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
     else:
         pass
     if arguments.write:
-        golden["devices"][device] = {"metrics": metrics, "clips": results}
+        golden["devices"][device] = {"clips": results}
         write_golden(arguments.golden, golden)
         print(f"wrote {len(results)} clips for {device} to {arguments.golden}")
         return
