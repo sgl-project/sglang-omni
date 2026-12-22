@@ -37,6 +37,18 @@
       "removed": 2
     },
     {
+      "page": "cookbook/moss_tts.html",
+      "title": "MOSS-TTS",
+      "added": 4,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/personaplex.html",
+      "title": "PersonaPlex",
+      "added": 2,
+      "removed": 0
+    },
+    {
       "page": "cookbook/whisper_asr.html",
       "title": "Whisper ASR",
       "added": 8,
@@ -63,8 +75,8 @@
     {
       "page": "other_platforms/installation_xpu.html",
       "title": "Installation \u2014 Intel XPU",
-      "added": 8,
-      "removed": 2
+      "added": 12,
+      "removed": 3
     }
   ],
   "added": [
