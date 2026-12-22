@@ -335,6 +335,32 @@ class TurnPolicy:
         self.stop(out, why)
         return out
 
+    def uncommitted_samples(self) -> int:
+        """Samples of the user's audio not yet in a released turn: the utterance being heard and the part of a frame not yet listened to."""
+        frames = self.utt if self.in_utt else []
+        return sum(len(frame) for frame in frames) + len(self.rem)
+
+    def clear(self) -> list[Action]:
+        """The client clears its input buffer: the utterance not yet released is dropped, with the reply begun on it; answers to the turn questions already asked about it are ignored."""
+        out: list[Action] = []
+        if self.reply is not None and not self.reply.get("released"):
+            self.stop(out, "input_cleared")
+        else:
+            pass
+        # A new generation: the pending answers no longer match.
+        self.gen += 1
+        self.asking = False
+        self.pend = None
+        self.max_pf = 0.0
+        self.side_utt = False
+        self.side_asked = False
+        self.side_wait = False
+        self.side_why = None
+        self.pre = []
+        self.rem = np.zeros(0, np.float32)
+        self.end_utterance()
+        return out
+
     def reply_done(self, record: Record) -> None:
         if self.reply is record:
             self.reply = None

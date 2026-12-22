@@ -19,11 +19,16 @@ from sglang_omni.models.sophon_realtime.turn_question import (
 )
 from sglang_omni.models.sophon_realtime_v2.backend import (
     INPUT_SAMPLE_RATE_HZ,
+    SPEECH_SAMPLE_RATE_HZ,
     Brain,
     Conversation,
     Exchange,
 )
-from sglang_omni.models.sophon_realtime_v2.config import SophonV2Options, engine_options
+from sglang_omni.models.sophon_realtime_v2.config import (
+    ENGINE_OPTION_NAMES,
+    SophonV2Options,
+    engine_options,
+)
 from sglang_omni.models.sophon_realtime_v2.prompts import SophonV2Prompts
 from sglang_omni.models.sophon_realtime_v2.reply import (
     CJK,
@@ -53,6 +58,7 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
+    Capabilities,
     InteractionAdapter,
     OutputSink,
     PlaybackControlSink,
@@ -69,6 +75,31 @@ IMAGE_TTL_S = 10.0
 LONG_UTTERANCE_S = 6.0
 # The longest a verbatim text waits for the reply that is speaking
 SAY_WAIT_S = 30.0
+# The turn policy listens in 20 ms frames
+UNIT_MS = 20
+
+
+def session_capabilities(
+    options: SophonV2Options, voices: tuple[str, ...], sees_pictures: bool
+) -> Capabilities:
+    """What a v2 session offers on /v1/realtime."""
+    return Capabilities(
+        interaction="native",
+        input_sample_rate_hz=INPUT_SAMPLE_RATE_HZ,
+        output_sample_rate_hz=SPEECH_SAMPLE_RATE_HZ,
+        output_modalities=("audio", "text"),
+        max_granted_modalities=2,
+        native_unit_ms=UNIT_MS,
+        tail_policy="pad",
+        input_modalities=("audio", "image") if sees_pictures else ("audio",),
+        voices=voices,
+        supports_instruction_updates=True,
+        function_names=tuple(options.tool_names),
+        supports_cancel=True,
+        # A stopped reply or say interrupts the audio the client has queued (session.sglang.priority_output_control).
+        supports_priority_output_control=True,
+        engine_options=ENGINE_OPTION_NAMES,
+    )
 
 
 @dataclass
@@ -133,6 +164,8 @@ class SophonV2Session(InteractionAdapter):
         self.say_lock = asyncio.Lock()
         self.say_generation = 0
         self.saying: asyncio.Task[None] | None = None
+        # Why the say being said was stopped
+        self.say_why = "barge_in"
         # When the audio sent so far ends at the listener
         self.audio_end = 0.0
         # note (BKtensor): close does not wait for the reply tasks to notice; once closed, nothing starts.
@@ -378,6 +411,10 @@ class SophonV2Session(InteractionAdapter):
         async def split() -> None:
             """A call closes the response; the answer comes as a new one."""
             nonlocal response
+            if not response.is_started:
+                return
+            else:
+                pass
             await finish("completed", "function_call")
             self.replies += 1
             response = Response(
@@ -416,6 +453,7 @@ class SophonV2Session(InteractionAdapter):
                     json.dumps(arguments, ensure_ascii=False),
                 )
             )
+            reply.call_sent()
             try:
                 return await asyncio.wait_for(
                     asyncio.shield(future), reply_options.tool_wait
@@ -453,7 +491,8 @@ class SophonV2Session(InteractionAdapter):
             await reply.run()
         except asyncio.CancelledError:
             status, reason = "cancelled", str(record.get("why") or "cancelled")
-        except (RuntimeError, ValueError) as error:
+        except Exception as error:
+            # Whatever failed (the thinker, the speaker or the talker), the response gets its terminal event.
             logger.warning(f"{self.session_id}: reply {self.replies} failed: {error!r}")
             status, reason = "failed", "error"
         finally:
@@ -513,9 +552,10 @@ class SophonV2Session(InteractionAdapter):
         else:
             pass
 
-    def stop_saying(self) -> None:
-        """The user speaks: the verbatim text being said stops, and those queued are dropped."""
+    def stop_saying(self, why: str = "barge_in") -> None:
+        """The user speaks (or the client cancels): the verbatim text being said stops, and those queued are dropped."""
         self.say_generation += 1
+        self.say_why = why
         if self.saying is not None and not self.saying.done():
             self.saying.cancel()
         else:
@@ -555,24 +595,7 @@ class SophonV2Session(InteractionAdapter):
             )
             await emit(ResponseStarted(response.response_id))
             await emit(TextDelta(response.response_id, response.item_id, text))
-            status: ResponseStatus = "completed"
-            reason = "stop"
-            self.saying = asyncio.current_task()
-            try:
-                for sentence in sentences(text):
-                    voice.add(sentence, is_first=True)
-                await voice.finish()
-            except asyncio.CancelledError:
-                status, reason = "cancelled", "barge_in"
-                await voice.cancel()
-                if self.playback_control is not None:
-                    self.playback_control(
-                        PlaybackControl(response.response_id, "interrupt")
-                    )
-                else:
-                    pass
-            finally:
-                self.saying = None
+            status, reason = await self.say_through(voice, text, response)
             await emit(TextFinished(response.response_id, response.item_id, text))
             if response.has_audio:
                 await emit(AudioFinished(response.response_id, response.item_id))
@@ -598,6 +621,36 @@ class SophonV2Session(InteractionAdapter):
             else:
                 pass
 
+    async def say_through(
+        self, voice: Voice, text: str, response: Response
+    ) -> tuple[ResponseStatus, str]:
+        """Say the text until it has played, as a reply's speech is: the user's voice, response.cancel or a talker failure ends it, and the response always gets its terminal status."""
+        self.saying = asyncio.current_task()
+        self.say_why = "barge_in"
+        try:
+            for sentence in sentences(text):
+                voice.add(sentence, is_first=True)
+            await voice.finish()
+            # Until its audio has played, the user can still stop it.
+            await voice.drain()
+            return "completed", "stop"
+        except asyncio.CancelledError:
+            await voice.cancel()
+            if self.playback_control is not None:
+                # The client may still be playing audio of the stopped say.
+                self.playback_control(
+                    PlaybackControl(response.response_id, "interrupt")
+                )
+            else:
+                pass
+            return "cancelled", self.say_why
+        except Exception as error:
+            logger.warning(f"{self.session_id}: a say failed: {error!r}")
+            await voice.cancel()
+            return "failed", "error"
+        finally:
+            self.saying = None
+
     def is_replying(self) -> bool:
         """A released reply that is still being said."""
         record = self.policy.reply
@@ -608,8 +661,19 @@ class SophonV2Session(InteractionAdapter):
             return isinstance(task, asyncio.Task) and not task.done()
 
     async def cancel(self) -> None:
+        if self.saying is not None and not self.saying.done():
+            # response.cancel stops the active response: a say is one, as a reply is.
+            self.stop_saying("client_cancelled")
+        else:
+            pass
         for action in self.policy.cancel("client_cancelled"):
             await self.carry_out([action])
+
+    async def clear(self) -> int:
+        """input_audio_buffer.clear: the audio of the turn not yet taken is discarded, with the reply begun on it; answers to turn questions asked about it are ignored."""
+        samples = self.policy.uncommitted_samples()
+        await self.carry_out(self.policy.clear())
+        return samples
 
     async def close(self) -> None:
         self.is_closed = True

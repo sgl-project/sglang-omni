@@ -253,8 +253,21 @@ class Voice:
             pass
         self.open_text = ""
 
+    def check(self) -> None:
+        """Raise the talker worker's failure: once it has failed, nothing more will be said."""
+        task = self.task
+        if task is not None and task.done() and not task.cancelled():
+            error = task.exception()
+            if error is not None:
+                raise error
+            else:
+                pass
+        else:
+            pass
+
     def ahead(self) -> float:
-        """Seconds of speech still to be heard, of the segments given to the talker: what was sent and not played yet, plus what is not said yet."""
+        """Seconds of speech still to be heard, of the segments given to the talker: what was sent and not played yet, plus what is not said yet. Every wait on it ends when the talker worker fails: its failure is raised here."""
+        self.check()
         now = self.clock()
         played_out = max(0.0, (self.playback_end or now) - now)
         in_progress = max(0.0, speech_seconds(self.saying) - self.said_s)
@@ -301,14 +314,8 @@ class Voice:
         while self.queued or self.saying:
             if self.task is None or self.task.done():
                 # The talker worker is gone: nothing more will be said.
-                if (
-                    self.task is not None
-                    and not self.task.cancelled()
-                    and self.task.exception() is not None
-                ):
-                    raise self.task.exception()
-                else:
-                    break
+                self.check()
+                break
             else:
                 await asyncio.sleep(0.02)
         while self.playback_end is not None and self.playback_end - self.clock() > 0.05:
@@ -377,6 +384,9 @@ class Reply:
         self.result = ReplyResult(said=said)
         # The response was closed for a call; the reply goes on in a new one
         self.is_after_split = False
+        # Calls the client has been sent (call_sent), and those whose response has been closed (split_after_calls)
+        self.calls_sent = 0
+        self.calls_split = 0
 
     @property
     def fillers(self) -> list[str]:
@@ -534,17 +544,29 @@ class Reply:
                 break
             elif len(thought.calls) > calls_seen:
                 calls_seen = len(thought.calls)
-                await self.voice.drain()
-                if self.split is not None and self.result.is_started:
-                    await self.split()
-                    self.result.is_started = False
-                    self.is_after_split = True
-                else:
-                    pass
+                await self.split_after_calls()
             else:
                 pass
             await asyncio.sleep(0.05)
         return calls_seen
+
+    def call_sent(self) -> None:
+        """The session has sent the client a call of this reply, in the response that is open."""
+        self.calls_sent += 1
+
+    async def split_after_calls(self) -> None:
+        """A call closes the response that made it: what is said after it goes in a new response, however soon its result came back."""
+        if self.calls_sent > self.calls_split:
+            self.calls_split = self.calls_sent
+            if self.split is not None:
+                await self.voice.drain()
+                await self.split()
+                self.result.is_started = False
+                self.is_after_split = True
+            else:
+                pass
+        else:
+            pass
 
     async def write(
         self, said: str, max_tokens: int, min_words: int
@@ -642,6 +664,7 @@ class Reply:
                         options.min_words if said.strip() else options.first_min_words
                     )
                     text, is_end = await self.write(said, CLAUSE_TOKENS, min_words)
+                await self.split_after_calls()
                 if self.is_after_split:
                     # The first words of a new response never start with the last sentence's punctuation.
                     text = LEADING_MARKS.sub("", text)
@@ -723,6 +746,7 @@ class Reply:
                     continue
                 else:
                     pass
+                await self.split_after_calls()
                 await self.say(text, is_filler)
                 self.is_after_split = False
                 if (
