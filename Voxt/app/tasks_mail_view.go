@@ -8,8 +8,50 @@ import (
 
 // Keep recipient headers separate from the body, especially blind copies.
 // Neither recipient names nor links inside a draft are interactive.
-func taskMailCard(c *ui.Context, draft *taskMailDraft, color ui.Color, actions tasksActions) {
-	taskMailContent(c, draft, color, actions, i18n.T("Email draft"))
+func taskMailCard(c *ui.Context, result *taskResult, color ui.Color, actions tasksActions) {
+	e := result.edit
+	if e == nil || !e.editing {
+		taskMailContent(c, result.Mail, color, actions, i18n.T("Email draft"))
+	}
+	if e == nil {
+		return
+	}
+	c = c.Key(e.id).Key(e.source)
+	change := *e
+	if e.editing {
+		ui.Column(c.Key("editor")).Gap(6).MinWidth(0).Children(func() {
+			field := func(key, title string, value *string) {
+				ui.Row(c.Key(key)).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, title).Width(50).FontSize(12)
+					ui.TextInput(c.Key("value"), value).Label(title).Grow(1).MinWidth(0)
+				})
+			}
+			field("to", i18n.T("To"), &change.draft.To)
+			field("cc", i18n.T("Cc"), &change.draft.CC)
+			field("bcc", i18n.T("Bcc"), &change.draft.BCC)
+			field("subject", i18n.T("Subject"), &change.draft.Subject)
+			ui.TextArea(c.Key("body"), &change.draft.Body).Label(i18n.T("Message body")).Lines(3, 9).MinWidth(0)
+		})
+	}
+	ui.Row(c.Key("edit-actions")).AlignItems(ui.Center).Gap(8).Children(func() {
+		label := i18n.T("Edit draft")
+		if e.editing {
+			label = i18n.T("Done")
+		}
+		if linkButton(c.Key("edit"), label).Clicked() {
+			change.editing = !e.editing
+		}
+		if e.editing {
+			if iconButtonSized(c.Key("copy"), icons.Copy, i18n.T("Copy body"), 22, 13).Clicked() {
+				actions.copyFeatureText(change.draft.Body)
+			}
+		} else if linkButton(c.Key("compose"), i18n.T("Open in mail app")).Clicked() {
+			actions.updateTaskMail(change, true)
+		}
+	})
+	if change != *e {
+		actions.updateTaskMail(change, false)
+	}
 }
 
 func taskMailContent(c *ui.Context, draft *taskMailDraft, color ui.Color, actions tasksActions, title string) {

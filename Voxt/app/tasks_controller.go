@@ -58,10 +58,11 @@ type taskRun interface {
 // taskItem is a task of the page: a conversation, with what it does now
 // or did last (snap) and its earlier turns.
 type taskItem struct {
-	id, dir string
-	model   settings.TaskModel
-	turns   []taskTurn
-	snap    harness.Snapshot
+	mailEdit *taskMailEdit
+	id, dir  string
+	model    settings.TaskModel
+	turns    []taskTurn
+	snap     harness.Snapshot
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
 	sessions      []string
 	private       bool   // never save this conversation, even if history is turned back on
@@ -281,7 +282,7 @@ func (a *app) insertTaskAnswer(id string) {
 	item.inserting, a.panel.keyed = true, false // rule 4
 	a.syncTaskPanel()
 	ended := item.snap.Ended
-	text, target, field, io := taskAnswer(item.snap.Result).pasteText(), item.target, item.field, a.textIO()
+	text, target, field, io := item.currentAnswer().pasteText(), item.target, item.field, a.textIO()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -502,24 +503,6 @@ func (a *app) removeTask(id string) {
 	a.saveTasks()
 }
 
-// copyTaskAnswer copies what a task's answer gives.
-func (a *app) copyTaskAnswer(id string) {
-	item := a.task(id)
-	if item == nil {
-		return
-	}
-	if text := taskAnswerWithVideo(item.snap).copyText(); text != "" {
-		a.copyFeatureText(text)
-		a.tasksUI.copied = id
-		a.later(1500*time.Millisecond, func() {
-			if a.tasksUI.copied == id {
-				a.tasksUI.copied = ""
-				a.syncTaskPanel()
-			}
-		})
-	}
-}
-
 // tasksAsking is how many tasks ask the user something.
 func (a *app) tasksAsking() int {
 	n := 0
@@ -537,7 +520,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Executables: item.executables, Launching: item.launching, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Executables: item.executables, Launching: item.launching, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {

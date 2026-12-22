@@ -462,6 +462,9 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		actions.newSession()
 	}
 	ui.Spacer(c)
+	if state.Card != nil && state.Card.Result != nil && state.Card.Result.edit != nil && state.Card.Result.edit.editing {
+		return
+	}
 	if len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
 		return
 	}

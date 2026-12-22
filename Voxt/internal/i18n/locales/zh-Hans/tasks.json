@@ -1,4 +1,9 @@
 {
+  "Check the email addresses, subject and message before opening your mail app.": "请检查邮件地址、主题和正文后再打开邮件 App。",
+  "Could not open your mail app.": "无法打开邮件 App。",
+  "Edit draft": "编辑草稿",
+  "Message body": "邮件正文",
+  "Open in mail app": "在邮件 App 中打开",
   "Copy Markdown": "复制 Markdown",
   "Choose a .csv file.": "请选择 .csv 文件。",
   "Export all rows as CSV": "导出全部数据为 CSV",

@@ -99,6 +99,7 @@ type taskTurnViewState struct {
 }
 
 type taskStateInput struct {
+	mailEdit             *taskMailEdit
 	CustomModel          bool
 	HasDraft             bool
 	ID, Title, Dir, Home string
@@ -147,6 +148,15 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	case taskGives(s):
 		task.taskAnswerViewState = taskAnswerWithVideo(s)
 		task.developer(s.Result, in.ID, in.Dir)
+		if r := task.Result; r != nil && r.Mail != nil && in.ID != "" {
+			e := taskMailEdit{id: in.ID, source: s.Result, turn: s.Started, draft: *r.Mail}
+			if in.mailEdit != nil {
+				e = *in.mailEdit
+			}
+			r.edit = &e
+			r.Mail = &e.draft
+			task.CanInsert = task.CanInsert && strings.TrimSpace(e.draft.Body) != ""
+		}
 		if in.NoDiff && len(in.Files) == 0 {
 			task.Status = translator.T("Model reply")
 			task.Note = translator.T("No changes detected in the task folder")

@@ -13,7 +13,7 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 	k := tok(c.Theme())
 	ui.Column(c.Key("result")).Grow(1).MinWidth(0).Gap(10).Children(func() {
 		if result.Mail != nil {
-			taskMailCard(c.Key("mail"), result.Mail, color, actions)
+			taskMailCard(c.Key("mail"), result, color, actions)
 			return
 		}
 		if result.Summary != "" {

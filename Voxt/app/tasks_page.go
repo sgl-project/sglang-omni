@@ -13,6 +13,7 @@ import (
 
 // tasksActions is what the page and the task panel can do.
 type tasksActions interface {
+	updateTaskMail(taskMailEdit, bool)
 	exportTaskTable([][]string)
 	copyTaskTable([][]string)
 	runDeveloperCommand(*developerResult)

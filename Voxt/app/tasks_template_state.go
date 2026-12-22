@@ -9,6 +9,7 @@ import (
 // A result is already useful as plain text on older clients and the clipboard.
 // Only enhance complete replies. Never drop unrecognized lines or invent fields.
 type taskResult struct {
+	edit     *taskMailEdit
 	Kind     string
 	Summary  string
 	Mail     *taskMailDraft

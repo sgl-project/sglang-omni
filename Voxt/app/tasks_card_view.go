@@ -173,6 +173,9 @@ func taskEarlier(c *ui.Context, turn *taskTurnViewState, actions tasksActions) {
 // task, the field for the user's next words. What it left running stands
 // above them: in sight, however long the answer is.
 func taskCardFoot(c *ui.Context, task *taskViewState, draft *taskDraftViewState, actions tasksActions, local *tasksLocalUI, keys bool) {
+	if task.Result != nil && task.Result.edit != nil && task.Result.edit.editing {
+		keys = false
+	}
 	taskServicesBlock(c, task, actions)
 	if len(task.Asks) > 0 {
 		// Under the content, always in sight however long it is.

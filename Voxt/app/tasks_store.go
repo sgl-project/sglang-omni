@@ -78,6 +78,9 @@ func (item *taskItem) record(snap harness.Snapshot) {
 		item.followedSteps = len(old.Steps)
 	}
 	item.snap = snap
+	if item.currentMail() == nil {
+		item.mailEdit = nil
+	}
 	item.know(snap)
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -77,4 +78,22 @@ func (a taskAnswerViewState) copyText() string {
 		return a.Give
 	}
 	return a.pasteText()
+}
+
+// copyTaskAnswer copies what a task's answer gives.
+func (a *app) copyTaskAnswer(id string) {
+	item := a.task(id)
+	if item == nil {
+		return
+	}
+	if text := item.currentAnswer().copyText(); text != "" {
+		a.copyFeatureText(text)
+		a.tasksUI.copied = id
+		a.later(1500*time.Millisecond, func() {
+			if a.tasksUI.copied == id {
+				a.tasksUI.copied = ""
+				a.syncTaskPanel()
+			}
+		})
+	}
 }
