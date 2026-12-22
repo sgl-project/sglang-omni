@@ -256,8 +256,7 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		},
 	}
 	state.CanReprocessSpeech = state.CanReprocess && input.OnNeuralEngine
-	// The menu shows only with something in it.
-	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
+	state.ShowMore = true // Dictionary… is always in the menu
 	if !input.FinishingSince.IsZero() {
 		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince, Percent: input.FinishingPercent}
 	}

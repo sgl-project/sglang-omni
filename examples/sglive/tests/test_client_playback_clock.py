@@ -64,6 +64,7 @@ const contexts = [];
 let firstBuffer;
 
 class FakeWebSocket {
+  static OPEN = 1;
   constructor() {
     this.binaryType = "";
     this.readyState = 1;
@@ -270,6 +271,12 @@ sandbox.WebSocket.prototype.send = () => {};
 
 (async () => {
   const out = {};
+  const { navigator } = sandbox;
+  sandbox.navigator = {};
+  await getElement("mic").onclick();
+  out.plainHttp = [getElement("micError").textContent, getElement("mic").disabled];
+  sandbox.navigator = navigator;
+
   await getElement("mic").onclick();
   out.denied = getElement("micError").textContent;
   allowed = true;
@@ -296,7 +303,18 @@ sandbox.WebSocket.prototype.send = () => {};
 
   plugged.splice(1);
   await getElement("mic").onclick();
-  out.afterUnplug = [requested, getElement("microphone").value];
+  out.afterUnplug = [[...requested], getElement("microphone").value];
+  const { createMediaStreamSource } = FakeAudioContext.prototype;
+  FakeAudioContext.prototype.createMediaStreamSource = () => { throw new Error("no source"); };
+  await getElement("mic").onclick();
+  out.halfOpened = [getElement("micError").textContent, tracks.at(-1).stopped, getElement("mic").disabled];
+  FakeAudioContext.prototype.createMediaStreamSource = createMediaStreamSource;
+
+  await getElement("mic").onclick();
+  hear(0, 4);
+  activeWs.readyState = 3;
+  activeWs.onclose();
+  out.afterDisconnect = [tracks.at(-1).stopped, getElement("microphone").disabled, getElement("silent").hidden];
   console.log(JSON.stringify(out));
 })();
 """
@@ -318,6 +336,8 @@ class ClientPlaybackClockTest(unittest.TestCase):
     def test_a_dead_microphone_is_named_and_can_be_replaced(self) -> None:
         """A virtual default microphone delivered only zeros while the page kept saying it was listening."""
         result = self.run_client_harness(DEVICES_JS)
+        self.assertIn("TypeError", result["plainHttp"][0])
+        self.assertFalse(result["plainHttp"][1])
         self.assertIn("NotAllowedError", result["denied"])
         self.assertEqual(result["allowed"], "")
         self.assertIsNone(result["quietRoom"])
@@ -333,6 +353,10 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertEqual(
             result["afterUnplug"], [[None, "usb", "busy", "usb", None], "default"]
         )
+        # A microphone that opened but could not be used is released, and the button works again.
+        self.assertIn("no source", result["halfOpened"][0])
+        self.assertEqual(result["halfOpened"][1:], [True, False])
+        self.assertEqual(result["afterDisconnect"], [True, True, True])
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(LOCAL_STOP_JS)
