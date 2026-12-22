@@ -23,6 +23,7 @@ from gateway.executor import (
     ScreenSample,
     executor_headers,
     looks_same,
+    released_on_cancel,
 )
 from playwright.async_api import Error as PlaywrightError
 
@@ -373,7 +374,8 @@ class ListenAhead:
             return ""
         started = time.perf_counter()
         try:
-            await executor.execute(action)
+            async with released_on_cancel(executor.page):
+                await executor.execute(action)
         except PlaywrightError:
             # A failed draft changed nothing; the executor's own first step goes ahead as if there were no draft.
             return ""
