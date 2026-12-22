@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit 965dadb1d3dc. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit 79df3e154755. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -359,6 +359,10 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/zyphra.html">Zyphra</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/zonos2.html">Zonos2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/zonos3.html">Zonos3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/amphionlive.html">AmphionLive-1.0</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -1932,17 +1936,14 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span c
 </section>
 <section id="minicpm-o-4-5-omni-chat-and-speech-single-xpu">
 <span id="minicpm-o-45-omni-chat-and-speech-single-xpu"></span><h3>MiniCPM-o 4.5 (omni chat and speech, single XPU)<a class="headerlink" href="#minicpm-o-4-5-omni-chat-and-speech-single-xpu" title="Link to this heading">#</a></h3>
-<p>On a 24 GB card the defaults need four changes. The thinker’s weights take about 15 GB and
+<p>On a 24 GB card the defaults need three changes. The thinker’s weights take about 15 GB and
 its default memory fraction leaves the KV cache no room, so raise it. The talker reserves
-KV for 131072 tokens (7.5 GB) unless capped. Code2Wav’s <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> is validated on CUDA
-only and refuses to start on XPU. And on <code class="docutils literal notranslate"><span class="pre">torch==2.14.0+xpu</span></code>, matmuls and convolutions on
-Code2Wav’s default high-priority decode stream crash the process on the first device, so
-give that stream normal priority:</p>
+KV for 131072 tokens (7.5 GB) unless capped. And Code2Wav’s <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> is validated on
+CUDA only and refuses to start on XPU:</p>
 <p><strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">ZE_AFFINITY_MASK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.80<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--talker.engine.max_total_tokens<span class="w"> </span><span class="m">8192</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--code2wav.factory.decode_stream_priority<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--code2wav.factory.enable_dit_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--code2wav.factory.enable_hift_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
@@ -2378,7 +2379,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 21, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>
