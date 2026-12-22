@@ -16,7 +16,7 @@ import (
 func newMeetingDemoTester(t *testing.T, host *meetingDemoHost) *ui.Tester {
 	t.Helper()
 	fixture := host.current()
-	width, height := 1000, 700
+	width, height := 1000, 760 // room for a meeting's second line under Linux fonts
 	if fixture.state.Kind == "remote-dialog" {
 		height = 1600
 	}
