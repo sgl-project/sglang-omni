@@ -1,0 +1,764 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/fishaudio_drama3/benchmarks.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #1834 at commit bd2b69e204e2. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/fishaudio_drama3/benchmarks.html</h1><p class="links"><a href="../../../index.html">All changed pages</a> &middot; <a href="../../../../cookbook/fishaudio_drama3/benchmarks.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>14 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-fish-audio-drama-3-benchmarks">
+<h1 data-eq="1">Fish Audio Drama 3 Benchmarks</h1>
+<p data-eq="2"><a class="reference internal" href="../../../../cookbook/fishaudio_drama3.html"><span class="std std-doc">Back to the Fish Audio Drama 3 quick start</span></a>.</p>
+<p data-eq="3">The measurements behind the settings on the <a class="reference internal" href="../../../../cookbook/fishaudio_drama3.html"><span class="std std-doc">Fish Audio Drama 3</span></a> and <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/tuning.html"><span class="std std-doc">Tuning</span></a> pages. Each table names its hardware, workload and checkpoint; compare rows within a table rather than across tables.</p>
+<section id="b-streaming-performance">
+<h2 data-eq="4">Streaming Performance</h2>
+<p data-eq="5">All numbers below were measured on NVIDIA H200 GPUs with streaming requests on Seed-TTS English prompts. Each request clones a voice from one pre-encoded reference (<code class="docutils literal notranslate"><span class="pre">vq_codes</span></code> with its transcript) and uses <code class="docutils literal notranslate"><span class="pre">temperature</span></code> 1.0, <code class="docutils literal notranslate"><span class="pre">top_p</span></code> 0.9, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> 30 and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 500. Throughput counts generated acoustic frames per second. TTFA is the time to first audio. RTF is the time from sending a request to its last audio chunk, divided by the duration of the returned audio.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="6"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (frames/s)</p></th>
+<th class="head text-right"><p>TTFA p50</p></th>
+<th class="head text-right"><p>TTFA p95</p></th>
+<th class="head text-right"><p>RTF (mean)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="7"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>166.7</p></td>
+<td class="text-right"><p>88.9 ms</p></td>
+<td class="text-right"><p>90.8 ms</p></td>
+<td class="text-right"><p>0.131</p></td>
+</tr>
+<tr class="row-odd" data-eq="8"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>287.0</p></td>
+<td class="text-right"><p>96.2 ms</p></td>
+<td class="text-right"><p>130.1 ms</p></td>
+<td class="text-right"><p>0.152</p></td>
+</tr>
+<tr class="row-even" data-eq="9"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>467.6</p></td>
+<td class="text-right"><p>108.2 ms</p></td>
+<td class="text-right"><p>156.4 ms</p></td>
+<td class="text-right"><p>0.186</p></td>
+</tr>
+<tr class="row-odd" data-eq="10"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>678.1</p></td>
+<td class="text-right"><p>153.2 ms</p></td>
+<td class="text-right"><p>210.9 ms</p></td>
+<td class="text-right"><p>0.256</p></td>
+</tr>
+<tr class="row-even" data-eq="11"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>927.6</p></td>
+<td class="text-right"><p>210.1 ms</p></td>
+<td class="text-right"><p>287.2 ms</p></td>
+<td class="text-right"><p>0.373</p></td>
+</tr>
+<tr class="row-odd" data-eq="12"><td class="text-right"><p>32</p></td>
+<td class="text-right"><p>1,244.7</p></td>
+<td class="text-right"><p>304.6 ms</p></td>
+<td class="text-right"><p>396.1 ms</p></td>
+<td class="text-right"><p>0.551</p></td>
+</tr>
+<tr class="row-even" data-eq="13"><td class="text-right"><p>64</p></td>
+<td class="text-right"><p>1,687.3</p></td>
+<td class="text-right"><p>450.9 ms</p></td>
+<td class="text-right"><p>1,020.1 ms</p></td>
+<td class="text-right"><p>0.801</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="14"><em>Table 1. Drama 3 streaming performance on one H200. Each cell is the mean of four runs.</em></p>
+<p data-eq="15">A single stream gets its first audio in under 100 ms. At concurrency 16, audio is still generated about 2.7× faster than it plays back, and at concurrency 64 mean RTF stays at 0.80. In SGLang-Omni, how the pipeline stages are grouped into processes and placed on GPUs is deployment-time configuration rather than per-model code. Table 2 uses this to compare two vocoder placements at higher concurrency, with the vocoder in its own process and its default GPU share, 1,088 requests per concurrency level, and the average of six server starts. Its throughput also counts the end-of-speech frame that ends each stream.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="16"><th class="head"><p>Vocoder placement</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (frames/s)</p></th>
+<th class="head text-right"><p>TTFA p50</p></th>
+<th class="head text-right"><p>TTFA p95</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="17"><td><p>Engine’s GPU</p></td>
+<td class="text-right"><p>128</p></td>
+<td class="text-right"><p>2,177</p></td>
+<td class="text-right"><p>685 ms</p></td>
+<td class="text-right"><p>1,412 ms</p></td>
+</tr>
+<tr class="row-odd" data-eq="18"><td><p>Engine’s GPU</p></td>
+<td class="text-right"><p>256</p></td>
+<td class="text-right"><p>2,422</p></td>
+<td class="text-right"><p>3,403 ms</p></td>
+<td class="text-right"><p>4,255 ms</p></td>
+</tr>
+<tr class="row-even" data-eq="19"><td><p>Second GPU</p></td>
+<td class="text-right"><p>128</p></td>
+<td class="text-right"><p>3,692</p></td>
+<td class="text-right"><p>401 ms</p></td>
+<td class="text-right"><p>995 ms</p></td>
+</tr>
+<tr class="row-odd" data-eq="20"><td><p>Second GPU</p></td>
+<td class="text-right"><p>256</p></td>
+<td class="text-right"><p>4,160</p></td>
+<td class="text-right"><p>2,146 ms</p></td>
+<td class="text-right"><p>2,469 ms</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="21"><em>Table 2. Drama 3 streaming performance by vocoder placement. Each cell is the mean of six server starts.</em></p>
+<p data-eq="22">With the vocoder on the engine’s GPU, at 256 streams the vocoder is fully loaded and each new stream’s first audio waits in its queue. Moving it to a second GPU, as described under <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/tuning.html#deployment-performance"><span class="std std-ref">Deployment Performance</span></a>, gave about 72% more throughput and a 37% lower median TTFA at 256 streams. Use this layout when you need many concurrent streams and a short time to first audio together.</p>
+</section>
+<section id="b-fp8-and-int4-checkpoints">
+<h2 data-eq="23">FP8 and Int4 Checkpoints</h2>
+<p data-eq="24">Table 3 compares the two checkpoints on one H200 with the default server settings: the 1,088 Seed-TTS English prompts, each cloning the voice of its own reference clip, sent as non-streaming requests at concurrency 8. WER is computed on the generated audio transcribed by Qwen3-ASR-1.7B.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="25"><th class="head"><p>Checkpoint</p></th>
+<th class="head text-right"><p>Weights</p></th>
+<th class="head text-right"><p>Latency mean</p></th>
+<th class="head text-right"><p>Latency p95</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>WER (corpus)</p></th>
+<th class="head text-right"><p>WER without samples above 50%</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="26"><td><p><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3</span></code> (FP8 experts)</p></td>
+<td class="text-right"><p>37.0 GB</p></td>
+<td class="text-right"><p>1.235 s</p></td>
+<td class="text-right"><p>1.902 s</p></td>
+<td class="text-right"><p>0.281</p></td>
+<td class="text-right"><p>6.47</p></td>
+<td class="text-right"><p>1.99%</p></td>
+<td class="text-right"><p>1.32%</p></td>
+</tr>
+<tr class="row-odd" data-eq="27"><td><p><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code></p></td>
+<td class="text-right"><p>20.8 GB</p></td>
+<td class="text-right"><p>1.334 s</p></td>
+<td class="text-right"><p>2.178 s</p></td>
+<td class="text-right"><p>0.320</p></td>
+<td class="text-right"><p>5.99</p></td>
+<td class="text-right"><p>1.63%</p></td>
+<td class="text-right"><p>1.42%</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="28"><em>Table 3. Drama 3 FP8 and int4 checkpoints on Seed-TTS English, concurrency 8, one H200.</em></p>
+<p data-eq="29">The int4 checkpoint is about 8% slower per request and its WER stays at the FP8 level: the gap between the two is about as large as the run-to-run spread of one checkpoint (a second FP8 run measured 1.365 s mean latency and 2.02% WER).</p>
+</section>
+<section id="b-tensor-parallel-layouts">
+<h2 data-eq="30">Tensor-Parallel Layouts</h2>
+<p data-eq="31">Table 4 compares the layouts under <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/tuning.html#tensor-parallelism"><span class="std std-ref">Tensor Parallelism</span></a> with one H200 on the Seed-TTS English workload of Table 3, all measured with checkpoint revision <code class="docutils literal notranslate"><span class="pre">78e5ab7</span></code>; compare its rows with each other rather than with Table 3.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="32"><th class="head"><p>Setup</p></th>
+<th class="head text-right"><p>Latency mean</p></th>
+<th class="head text-right"><p>Latency p95</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>WER (corpus)</p></th>
+<th class="head text-right"><p>Samples above 50% WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="33"><td><p>One H200</p></td>
+<td class="text-right"><p>1.048 s</p></td>
+<td class="text-right"><p>1.551 s</p></td>
+<td class="text-right"><p>0.237</p></td>
+<td class="text-right"><p>7.62</p></td>
+<td class="text-right"><p>0.85%</p></td>
+<td class="text-right"><p>0</p></td>
+</tr>
+<tr class="row-odd" data-eq="34"><td><p>Two RTX 5090, tensor parallel</p></td>
+<td class="text-right"><p>1.255 s</p></td>
+<td class="text-right"><p>1.876 s</p></td>
+<td class="text-right"><p>0.283</p></td>
+<td class="text-right"><p>6.37</p></td>
+<td class="text-right"><p>0.90%</p></td>
+<td class="text-right"><p>0</p></td>
+</tr>
+<tr class="row-even" data-eq="35"><td><p>Four RTX 5090, tensor parallel</p></td>
+<td class="text-right"><p>1.403 s</p></td>
+<td class="text-right"><p>2.081 s</p></td>
+<td class="text-right"><p>0.316</p></td>
+<td class="text-right"><p>5.69</p></td>
+<td class="text-right"><p>0.87%</p></td>
+<td class="text-right"><p>0</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="36"><em>Table 4. Drama 3 FP8 checkpoint on Seed-TTS English, non-streaming requests at concurrency 8.</em></p>
+<p data-eq="37">The two RTX 5090 tensor-parallel rows above predate enabling Triton codebook and head sampling on compute capability 12.0.</p>
+</section>
+<section id="b-native-mlx-parity-and-performance">
+<h2 data-eq="38">Native MLX Parity and Performance</h2>
+<p data-eq="39">The numerical reference for the <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">native MLX server</span></a> is mlx-audio 0.6.2 (<code class="docutils literal notranslate"><span class="pre">f6d5da9</span></code>: <code class="docutils literal notranslate"><span class="pre">mlx_audio/tts/models/fish_drama3</span></code> and <code class="docutils literal notranslate"><span class="pre">mlx_audio/codec/models/fish_s1_dac</span></code>) on the same checkpoint and MLX 0.32.3; <code class="docutils literal notranslate"><span class="pre">native/licenses/fishaudio_drama3-MIT.txt</span></code> holds its license. The native runtime runs the gated delta rule on MLX’s <code class="docutils literal notranslate"><span class="pre">mx::fast::gated_delta_update</span></code>, where mlx-audio runs its own Metal kernel, and the two round their bf16 outputs differently. With mlx-audio’s gated delta step on the same MLX primitive and the same seed (given to <code class="docutils literal notranslate"><span class="pre">fishaudio_drama3_synthesize</span></code>), the native runtime samples the same codes and decodes the same PCM16 samples on every seeded test request.</p>
+<p data-eq="40">Measured on an Apple M4 Max (64 GB), warm, in ABBA order (native, reference, reference, native). The server takes no seed, so each side ran each request three times; the table gives each round’s median real-time factor (generation time over audio duration) and the median time to the first streamed audio. Native times include the HTTP request and PCM encoding. The 4-bit checkpoint:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="41"><th class="head"><p>Request</p></th>
+<th class="head text-right"><p>Real-time factor, native</p></th>
+<th class="head text-right"><p>Real-time factor, mlx-audio 0.6.2</p></th>
+<th class="head text-right"><p>First streamed audio, native</p></th>
+<th class="head text-right"><p>First streamed audio, mlx-audio</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="42"><td><p>English, no reference</p></td>
+<td class="text-right"><p>0.376 / 0.377</p></td>
+<td class="text-right"><p>0.372 / 0.372</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="43"><td><p>English, cloned voice</p></td>
+<td class="text-right"><p>0.375 / 0.373</p></td>
+<td class="text-right"><p>0.375 / 0.372</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-even" data-eq="44"><td><p>Chinese, cloned voice</p></td>
+<td class="text-right"><p>0.367 / 0.370</p></td>
+<td class="text-right"><p>0.366 / 0.366</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="45"><td><p>Two speakers, cloned voice</p></td>
+<td class="text-right"><p>0.371 / 0.373</p></td>
+<td class="text-right"><p>0.368 / 0.369</p></td>
+<td class="text-right"><p>0.19 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-even" data-eq="46"><td><p>26 s passage, two chunks</p></td>
+<td class="text-right"><p>0.374 / 0.371</p></td>
+<td class="text-right"><p>0.369 / 0.377</p></td>
+<td class="text-right"><p>0.22 s</p></td>
+<td class="text-right"><p>0.22 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="47">Loading takes 4.1 s native and 4.5 s for the reference, from a warm file cache. Peak MLX memory (<code class="docutils literal notranslate"><span class="pre">mx.get_peak_memory()</span></code>) is 28.2 GB native on the passage and 28.7 GB in the reference; the server’s process footprint stays near 32 GB under mixed load, against 23 GB idle.</p>
+<p data-eq="48">The 8-bit checkpoint, measured the same way:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="49"><th class="head"><p>Request</p></th>
+<th class="head text-right"><p>Real-time factor, native</p></th>
+<th class="head text-right"><p>Real-time factor, mlx-audio 0.6.2</p></th>
+<th class="head text-right"><p>First streamed audio, native</p></th>
+<th class="head text-right"><p>First streamed audio, mlx-audio</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="50"><td><p>English, no reference</p></td>
+<td class="text-right"><p>0.513 / 0.513</p></td>
+<td class="text-right"><p>0.513 / 0.514</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="51"><td><p>English, cloned voice</p></td>
+<td class="text-right"><p>0.507 / 0.506</p></td>
+<td class="text-right"><p>0.510 / 0.506</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+</tr>
+<tr class="row-even" data-eq="52"><td><p>Chinese, cloned voice</p></td>
+<td class="text-right"><p>0.500 / 0.499</p></td>
+<td class="text-right"><p>0.502 / 0.501</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="53"><td><p>Two speakers, cloned voice</p></td>
+<td class="text-right"><p>0.504 / 0.500</p></td>
+<td class="text-right"><p>0.508 / 0.505</p></td>
+<td class="text-right"><p>0.26 s</p></td>
+<td class="text-right"><p>0.26 s</p></td>
+</tr>
+<tr class="row-even" data-eq="54"><td><p>26 s passage, two chunks</p></td>
+<td class="text-right"><p>0.496 / 0.495</p></td>
+<td class="text-right"><p>0.498 / 0.497</p></td>
+<td class="text-right"><p>0.30 s</p></td>
+<td class="text-right"><p>0.30 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="55">Loading takes 6.4 to 6.8 s native and 6.9 to 7.2 s for the reference. Peak MLX memory is 47.1 GB in the reference, and the server’s process footprint reaches 48 GB. Its routed experts are twice the size of the 4-bit ones and its other projections are bf16, and it runs about 1.35 times slower.</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-fish-audio-drama-3-benchmarks">
+<h1 data-eq="1">Fish Audio Drama 3 Benchmarks</h1>
+<p data-eq="2"><a class="reference internal" href="../../../../cookbook/fishaudio_drama3.html"><span class="std std-doc">Back to the Fish Audio Drama 3 quick start</span></a>.</p>
+<p data-eq="3">The measurements behind the settings on the <a class="reference internal" href="../../../../cookbook/fishaudio_drama3.html"><span class="std std-doc">Fish Audio Drama 3</span></a> and <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/tuning.html"><span class="std std-doc">Tuning</span></a> pages. Each table names its hardware, workload and checkpoint; compare rows within a table rather than across tables.</p>
+<section id="h-streaming-performance">
+<h2 data-eq="4">Streaming Performance</h2>
+<p data-eq="5">All numbers below were measured on NVIDIA H200 GPUs with streaming requests on Seed-TTS English prompts. Each request clones a voice from one pre-encoded reference (<code class="docutils literal notranslate"><span class="pre">vq_codes</span></code> with its transcript) and uses <code class="docutils literal notranslate"><span class="pre">temperature</span></code> 1.0, <code class="docutils literal notranslate"><span class="pre">top_p</span></code> 0.9, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> 30 and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 500. Throughput counts generated acoustic frames per second. TTFA is the time to first audio. RTF is the time from sending a request to its last audio chunk, divided by the duration of the returned audio.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="6"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (frames/s)</p></th>
+<th class="head text-right"><p>TTFA p50</p></th>
+<th class="head text-right"><p>TTFA p95</p></th>
+<th class="head text-right"><p>RTF (mean)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="7"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>166.7</p></td>
+<td class="text-right"><p>88.9 ms</p></td>
+<td class="text-right"><p>90.8 ms</p></td>
+<td class="text-right"><p>0.131</p></td>
+</tr>
+<tr class="row-odd" data-eq="8"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>287.0</p></td>
+<td class="text-right"><p>96.2 ms</p></td>
+<td class="text-right"><p>130.1 ms</p></td>
+<td class="text-right"><p>0.152</p></td>
+</tr>
+<tr class="row-even" data-eq="9"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>467.6</p></td>
+<td class="text-right"><p>108.2 ms</p></td>
+<td class="text-right"><p>156.4 ms</p></td>
+<td class="text-right"><p>0.186</p></td>
+</tr>
+<tr class="row-odd" data-eq="10"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>678.1</p></td>
+<td class="text-right"><p>153.2 ms</p></td>
+<td class="text-right"><p>210.9 ms</p></td>
+<td class="text-right"><p>0.256</p></td>
+</tr>
+<tr class="row-even" data-eq="11"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>927.6</p></td>
+<td class="text-right"><p>210.1 ms</p></td>
+<td class="text-right"><p>287.2 ms</p></td>
+<td class="text-right"><p>0.373</p></td>
+</tr>
+<tr class="row-odd" data-eq="12"><td class="text-right"><p>32</p></td>
+<td class="text-right"><p>1,244.7</p></td>
+<td class="text-right"><p>304.6 ms</p></td>
+<td class="text-right"><p>396.1 ms</p></td>
+<td class="text-right"><p>0.551</p></td>
+</tr>
+<tr class="row-even" data-eq="13"><td class="text-right"><p>64</p></td>
+<td class="text-right"><p>1,687.3</p></td>
+<td class="text-right"><p>450.9 ms</p></td>
+<td class="text-right"><p>1,020.1 ms</p></td>
+<td class="text-right"><p>0.801</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="14"><em>Table 1. Drama 3 streaming performance on one H200. Each cell is the mean of four runs.</em></p>
+<p data-eq="15">A single stream gets its first audio in under 100 ms. At concurrency 16, audio is still generated about 2.7× faster than it plays back, and at concurrency 64 mean RTF stays at 0.80. In SGLang-Omni, how the pipeline stages are grouped into processes and placed on GPUs is deployment-time configuration rather than per-model code. Table 2 uses this to compare two vocoder placements at higher concurrency, with the vocoder in its own process and its default GPU share, 1,088 requests per concurrency level, and the average of six server starts. Its throughput also counts the end-of-speech frame that ends each stream.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="16"><th class="head"><p>Vocoder placement</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (frames/s)</p></th>
+<th class="head text-right"><p>TTFA p50</p></th>
+<th class="head text-right"><p>TTFA p95</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="17"><td><p>Engine’s GPU</p></td>
+<td class="text-right"><p>128</p></td>
+<td class="text-right"><p>2,177</p></td>
+<td class="text-right"><p>685 ms</p></td>
+<td class="text-right"><p>1,412 ms</p></td>
+</tr>
+<tr class="row-odd" data-eq="18"><td><p>Engine’s GPU</p></td>
+<td class="text-right"><p>256</p></td>
+<td class="text-right"><p>2,422</p></td>
+<td class="text-right"><p>3,403 ms</p></td>
+<td class="text-right"><p>4,255 ms</p></td>
+</tr>
+<tr class="row-even" data-eq="19"><td><p>Second GPU</p></td>
+<td class="text-right"><p>128</p></td>
+<td class="text-right"><p>3,692</p></td>
+<td class="text-right"><p>401 ms</p></td>
+<td class="text-right"><p>995 ms</p></td>
+</tr>
+<tr class="row-odd" data-eq="20"><td><p>Second GPU</p></td>
+<td class="text-right"><p>256</p></td>
+<td class="text-right"><p>4,160</p></td>
+<td class="text-right"><p>2,146 ms</p></td>
+<td class="text-right"><p>2,469 ms</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="21"><em>Table 2. Drama 3 streaming performance by vocoder placement. Each cell is the mean of six server starts.</em></p>
+<p data-eq="22">With the vocoder on the engine’s GPU, at 256 streams the vocoder is fully loaded and each new stream’s first audio waits in its queue. Moving it to a second GPU, as described under <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/tuning.html#deployment-performance"><span class="std std-ref">Deployment Performance</span></a>, gave about 72% more throughput and a 37% lower median TTFA at 256 streams. Use this layout when you need many concurrent streams and a short time to first audio together.</p>
+</section>
+<section id="h-fp8-and-int4-checkpoints">
+<h2 data-eq="23">FP8 and Int4 Checkpoints</h2>
+<p data-eq="24">Table 3 compares the two checkpoints on one H200 with the default server settings: the 1,088 Seed-TTS English prompts, each cloning the voice of its own reference clip, sent as non-streaming requests at concurrency 8. WER is computed on the generated audio transcribed by Qwen3-ASR-1.7B.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="25"><th class="head"><p>Checkpoint</p></th>
+<th class="head text-right"><p>Weights</p></th>
+<th class="head text-right"><p>Latency mean</p></th>
+<th class="head text-right"><p>Latency p95</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>WER (corpus)</p></th>
+<th class="head text-right"><p>WER without samples above 50%</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="26"><td><p><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3</span></code> (FP8 experts)</p></td>
+<td class="text-right"><p>37.0 GB</p></td>
+<td class="text-right"><p>1.235 s</p></td>
+<td class="text-right"><p>1.902 s</p></td>
+<td class="text-right"><p>0.281</p></td>
+<td class="text-right"><p>6.47</p></td>
+<td class="text-right"><p>1.99%</p></td>
+<td class="text-right"><p>1.32%</p></td>
+</tr>
+<tr class="row-odd" data-eq="27"><td><p><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code></p></td>
+<td class="text-right"><p>20.8 GB</p></td>
+<td class="text-right"><p>1.334 s</p></td>
+<td class="text-right"><p>2.178 s</p></td>
+<td class="text-right"><p>0.320</p></td>
+<td class="text-right"><p>5.99</p></td>
+<td class="text-right"><p>1.63%</p></td>
+<td class="text-right"><p>1.42%</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="28"><em>Table 3. Drama 3 FP8 and int4 checkpoints on Seed-TTS English, concurrency 8, one H200.</em></p>
+<p data-eq="29">The int4 checkpoint is about 8% slower per request and its WER stays at the FP8 level: the gap between the two is about as large as the run-to-run spread of one checkpoint (a second FP8 run measured 1.365 s mean latency and 2.02% WER).</p>
+</section>
+<section id="h-tensor-parallel-layouts">
+<h2 data-eq="30">Tensor-Parallel Layouts</h2>
+<p data-eq="31">Table 4 compares the layouts under <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/tuning.html#tensor-parallelism"><span class="std std-ref">Tensor Parallelism</span></a> with one H200 on the Seed-TTS English workload of Table 3, all measured with checkpoint revision <code class="docutils literal notranslate"><span class="pre">78e5ab7</span></code>; compare its rows with each other rather than with Table 3.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="32"><th class="head"><p>Setup</p></th>
+<th class="head text-right"><p>Latency mean</p></th>
+<th class="head text-right"><p>Latency p95</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>WER (corpus)</p></th>
+<th class="head text-right"><p>Samples above 50% WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="33"><td><p>One H200</p></td>
+<td class="text-right"><p>1.048 s</p></td>
+<td class="text-right"><p>1.551 s</p></td>
+<td class="text-right"><p>0.237</p></td>
+<td class="text-right"><p>7.62</p></td>
+<td class="text-right"><p>0.85%</p></td>
+<td class="text-right"><p>0</p></td>
+</tr>
+<tr class="row-odd" data-eq="34"><td><p>Two RTX 5090, tensor parallel</p></td>
+<td class="text-right"><p>1.255 s</p></td>
+<td class="text-right"><p>1.876 s</p></td>
+<td class="text-right"><p>0.283</p></td>
+<td class="text-right"><p>6.37</p></td>
+<td class="text-right"><p>0.90%</p></td>
+<td class="text-right"><p>0</p></td>
+</tr>
+<tr class="row-even" data-eq="35"><td><p>Four RTX 5090, tensor parallel</p></td>
+<td class="text-right"><p>1.403 s</p></td>
+<td class="text-right"><p>2.081 s</p></td>
+<td class="text-right"><p>0.316</p></td>
+<td class="text-right"><p>5.69</p></td>
+<td class="text-right"><p>0.87%</p></td>
+<td class="text-right"><p>0</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="36"><em>Table 4. Drama 3 FP8 checkpoint on Seed-TTS English, non-streaming requests at concurrency 8.</em></p>
+<p data-eq="37">The two RTX 5090 tensor-parallel rows above predate enabling Triton codebook and head sampling on compute capability 12.0.</p>
+</section>
+<section id="h-single-rtx-5090-streaming">
+<h2 class="mk mk-add" data-mk="h-10629">Single RTX 5090 Streaming</h2>
+<p class="mk mk-add" data-mk="h-10664">The shipped RTX 5090 profile uses the default overlap decoder at c8; stateful
+decode is not enabled. Measured with all 1,088 SeedTTS English prompts,
+streaming and cloning each prompt’s own reference, on one RTX 5090:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-add row-odd" data-mk="h-10963"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Overlap throughput (audio s/s)</p></th>
+<th class="head text-right"><p>Mean first audio</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-add row-even" data-mk="h-11186"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>7.15</p></td>
+<td class="text-right"><p>74 ms</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-11331"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>27.41</p></td>
+<td class="text-right"><p>109 ms</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="mk mk-add" data-mk="h-11502"><em>Table 5. Drama 3 int4 overlap streaming throughput and mean time to first
+audio on one RTX 5090.</em></p>
+<p class="mk mk-add" data-mk="h-11615">Quality on the same prompts, one run:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-add row-odd" data-mk="h-11734"><th class="head"><p>Metric</p></th>
+<th class="head text-right"><p>Overlap</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-add row-even" data-mk="h-11861"><td><p>WER (corpus)</p></td>
+<td class="text-right"><p>1.95%</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-11958"><td><p>WER, excluding samples above 50%</p></td>
+<td class="text-right"><p>1.79%</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-12074"><td><p>Speaker similarity</p></td>
+<td class="text-right"><p>63.15</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-12177"><td><p>UTMOS</p></td>
+<td class="text-right"><p>3.895</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="mk mk-add" data-mk="h-12291"><em>Table 6. Drama 3 int4 quality on SeedTTS English, one RTX 5090.</em></p>
+<p class="mk mk-add" data-mk="h-12371">The stateful decoder measured within run-to-run noise at c1/c8 (7.12 vs 7.15
+audio s/s at c1, 27.16 vs 27.41 at c8) while costing ~1.7 GiB and a separate
+vocoder process; it is therefore not shipped. At c16 stateful improves the
+first-audio p99 (0.29 s vs 4.83 s), but that requires a separate c16 budget
+(16 requests, vocoder 0.15, <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 1000). Rare requests can end at
+the first frame (<code class="docutils literal notranslate"><span class="pre">Drama</span> <span class="pre">3</span> <span class="pre">generated</span> <span class="pre">no</span> <span class="pre">audio</span> <span class="pre">frames</span></code>, HTTP 500); the overlap
+path showed this in 0-1 of 1,088 requests per run.</p>
+</section>
+<section id="h-native-mlx-parity-and-performance">
+<h2 data-eq="38">Native MLX Parity and Performance</h2>
+<p data-eq="39">The numerical reference for the <a class="reference internal" href="../../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">native MLX server</span></a> is mlx-audio 0.6.2 (<code class="docutils literal notranslate"><span class="pre">f6d5da9</span></code>: <code class="docutils literal notranslate"><span class="pre">mlx_audio/tts/models/fish_drama3</span></code> and <code class="docutils literal notranslate"><span class="pre">mlx_audio/codec/models/fish_s1_dac</span></code>) on the same checkpoint and MLX 0.32.3; <code class="docutils literal notranslate"><span class="pre">native/licenses/fishaudio_drama3-MIT.txt</span></code> holds its license. The native runtime runs the gated delta rule on MLX’s <code class="docutils literal notranslate"><span class="pre">mx::fast::gated_delta_update</span></code>, where mlx-audio runs its own Metal kernel, and the two round their bf16 outputs differently. With mlx-audio’s gated delta step on the same MLX primitive and the same seed (given to <code class="docutils literal notranslate"><span class="pre">fishaudio_drama3_synthesize</span></code>), the native runtime samples the same codes and decodes the same PCM16 samples on every seeded test request.</p>
+<p data-eq="40">Measured on an Apple M4 Max (64 GB), warm, in ABBA order (native, reference, reference, native). The server takes no seed, so each side ran each request three times; the table gives each round’s median real-time factor (generation time over audio duration) and the median time to the first streamed audio. Native times include the HTTP request and PCM encoding. The 4-bit checkpoint:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="41"><th class="head"><p>Request</p></th>
+<th class="head text-right"><p>Real-time factor, native</p></th>
+<th class="head text-right"><p>Real-time factor, mlx-audio 0.6.2</p></th>
+<th class="head text-right"><p>First streamed audio, native</p></th>
+<th class="head text-right"><p>First streamed audio, mlx-audio</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="42"><td><p>English, no reference</p></td>
+<td class="text-right"><p>0.376 / 0.377</p></td>
+<td class="text-right"><p>0.372 / 0.372</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="43"><td><p>English, cloned voice</p></td>
+<td class="text-right"><p>0.375 / 0.373</p></td>
+<td class="text-right"><p>0.375 / 0.372</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-even" data-eq="44"><td><p>Chinese, cloned voice</p></td>
+<td class="text-right"><p>0.367 / 0.370</p></td>
+<td class="text-right"><p>0.366 / 0.366</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="45"><td><p>Two speakers, cloned voice</p></td>
+<td class="text-right"><p>0.371 / 0.373</p></td>
+<td class="text-right"><p>0.368 / 0.369</p></td>
+<td class="text-right"><p>0.19 s</p></td>
+<td class="text-right"><p>0.18 s</p></td>
+</tr>
+<tr class="row-even" data-eq="46"><td><p>26 s passage, two chunks</p></td>
+<td class="text-right"><p>0.374 / 0.371</p></td>
+<td class="text-right"><p>0.369 / 0.377</p></td>
+<td class="text-right"><p>0.22 s</p></td>
+<td class="text-right"><p>0.22 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="47">Loading takes 4.1 s native and 4.5 s for the reference, from a warm file cache. Peak MLX memory (<code class="docutils literal notranslate"><span class="pre">mx.get_peak_memory()</span></code>) is 28.2 GB native on the passage and 28.7 GB in the reference; the server’s process footprint stays near 32 GB under mixed load, against 23 GB idle.</p>
+<p data-eq="48">The 8-bit checkpoint, measured the same way:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="49"><th class="head"><p>Request</p></th>
+<th class="head text-right"><p>Real-time factor, native</p></th>
+<th class="head text-right"><p>Real-time factor, mlx-audio 0.6.2</p></th>
+<th class="head text-right"><p>First streamed audio, native</p></th>
+<th class="head text-right"><p>First streamed audio, mlx-audio</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="50"><td><p>English, no reference</p></td>
+<td class="text-right"><p>0.513 / 0.513</p></td>
+<td class="text-right"><p>0.513 / 0.514</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="51"><td><p>English, cloned voice</p></td>
+<td class="text-right"><p>0.507 / 0.506</p></td>
+<td class="text-right"><p>0.510 / 0.506</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+</tr>
+<tr class="row-even" data-eq="52"><td><p>Chinese, cloned voice</p></td>
+<td class="text-right"><p>0.500 / 0.499</p></td>
+<td class="text-right"><p>0.502 / 0.501</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+<td class="text-right"><p>0.25 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="53"><td><p>Two speakers, cloned voice</p></td>
+<td class="text-right"><p>0.504 / 0.500</p></td>
+<td class="text-right"><p>0.508 / 0.505</p></td>
+<td class="text-right"><p>0.26 s</p></td>
+<td class="text-right"><p>0.26 s</p></td>
+</tr>
+<tr class="row-even" data-eq="54"><td><p>26 s passage, two chunks</p></td>
+<td class="text-right"><p>0.496 / 0.495</p></td>
+<td class="text-right"><p>0.498 / 0.497</p></td>
+<td class="text-right"><p>0.30 s</p></td>
+<td class="text-right"><p>0.30 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="55">Loading takes 6.4 to 6.8 s native and 6.9 to 7.2 s for the reference. Peak MLX memory is 47.1 GB in the reference, and the server’s process footprint reaches 48 GB. Its routed experts are twice the size of the 4-bit ones and its other projections are bf16, and it runs about 1.35 times slower.</p>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
