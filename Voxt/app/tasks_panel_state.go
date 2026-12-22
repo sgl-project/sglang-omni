@@ -28,6 +28,7 @@ type taskPanelCapsule struct {
 }
 
 type taskPanelViewState struct {
+	SingleTitle   string `json:"single_title,omitempty"`
 	Width, Height int
 	Sessions      []sessionChipViewState `json:"sessions,omitempty"`
 	Open          bool                   `json:"open"`
@@ -63,6 +64,9 @@ func buildTaskPanelViewState(translator *i18n.Translator, in taskPanelInput) tas
 		state.Ticking = state.Ticking || task.Running
 		if task.ID == in.Current {
 			state.Card = task
+			if len(in.Tasks) == 1 {
+				state.SingleTitle = noteExcerpt(task.displayTitle())
+			}
 			if state.Draft.Voice != nil && !task.HasDraft && len(task.Asks) == 0 {
 				state.Draft.To = task.ID
 				state.Draft.CanStop = task.Running && task.Tone != toneStop

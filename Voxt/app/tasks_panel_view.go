@@ -528,7 +528,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 						if state.Card.Running {
 							tone = toneWork
 						}
-						title = noteExcerpt(state.Card.displayTitle())
+						title = state.SingleTitle
 						if title == "" {
 							title = i18n.T("Task")
 						}
