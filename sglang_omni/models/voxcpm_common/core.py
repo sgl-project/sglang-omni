@@ -618,7 +618,7 @@ class LocalAttention(nn.Module):
             "cos_local",
             self.rotary_emb.cos_cached[:cache_length]
             .detach()
-            .to(device=device, dtype=dtype)
+            .to(device=device, dtype=torch.float32)
             .unsqueeze(0)
             .unsqueeze(0)
             .contiguous(),
@@ -628,7 +628,7 @@ class LocalAttention(nn.Module):
             "sin_local",
             self.rotary_emb.sin_cached[:cache_length]
             .detach()
-            .to(device=device, dtype=dtype)
+            .to(device=device, dtype=torch.float32)
             .unsqueeze(0)
             .unsqueeze(0)
             .contiguous(),
@@ -657,20 +657,26 @@ class LocalAttention(nn.Module):
             else:
                 cos = (
                     self.rotary_emb.cos_cached[:length]
-                    .to(device=x.device, dtype=x.dtype)
+                    .to(device=x.device, dtype=torch.float32)
                     .unsqueeze(0)
                     .unsqueeze(0)
                 )
                 sin = (
                     self.rotary_emb.sin_cached[:length]
-                    .to(device=x.device, dtype=x.dtype)
+                    .to(device=x.device, dtype=torch.float32)
                     .unsqueeze(0)
                     .unsqueeze(0)
                 )
-            query_first, query_second = query.chunk(2, dim=-1)
-            query = query * cos + torch.cat((-query_second, query_first), dim=-1) * sin
-            key_first, key_second = key.chunk(2, dim=-1)
-            key = key * cos + torch.cat((-key_second, key_first), dim=-1) * sin
+            query_fp32 = query.float()
+            query_first, query_second = query_fp32.chunk(2, dim=-1)
+            query = (
+                query_fp32 * cos + torch.cat((-query_second, query_first), dim=-1) * sin
+            ).to(x.dtype)
+            key_fp32 = key.float()
+            key_first, key_second = key_fp32.chunk(2, dim=-1)
+            key = (
+                key_fp32 * cos + torch.cat((-key_second, key_first), dim=-1) * sin
+            ).to(x.dtype)
             attended = F.scaled_dot_product_attention(
                 query, key, value, enable_gqa=self.kv_heads != self.heads
             )
