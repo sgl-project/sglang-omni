@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -25,11 +27,16 @@ func Lines(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
+// Broken is a line at which the gateway breaks the connection. The next client
+// gets the lines after it.
+const Broken = "broken"
+
 // Serve plays lines to one client and returns the address to dial. It checks
 // each message of the client against the recording, and sends a frame first, as
 // the gateway does all the time.
 func Serve(t *testing.T, lines []string) string {
 	t.Helper()
+	var mu sync.Mutex // guards lines
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -44,7 +51,16 @@ func Serve(t *testing.T, lines []string) string {
 			}
 		}
 		send(`{"type":"frame","jpeg":"` + strings.Repeat("A", 1<<20) + `"}`)
-		for _, line := range lines {
+		mu.Lock()
+		part := lines
+		if i := slices.Index(lines, Broken); i >= 0 {
+			part, lines = lines[:i], lines[i+1:]
+		} else {
+			lines = nil
+		}
+		last := lines == nil
+		mu.Unlock()
+		for _, line := range part {
 			if text, ok := strings.CutPrefix(line, "< "); ok {
 				send(text)
 				continue
@@ -59,7 +75,9 @@ func Serve(t *testing.T, lines []string) string {
 				t.Errorf("client sent %s, recorded %s", got, line[2:])
 			}
 		}
-		_, _, _ = conn.Read(ctx) // until the client leaves
+		if last {
+			_, _, _ = conn.Read(ctx) // until the client leaves
+		}
 	}))
 	t.Cleanup(server.Close)
 	return "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"

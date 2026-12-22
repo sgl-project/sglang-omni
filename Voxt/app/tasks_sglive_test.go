@@ -126,6 +126,50 @@ func TestSGLiveLateEvents(t *testing.T) {
 	}
 }
 
+// The connection breaks while a confirmation is open. The gateway then drops the
+// action and forgets the request, so the card must not offer the old question,
+// and Try again must say what was asked, for a new approval.
+func TestSGLiveBreaksWhileAsking(t *testing.T) {
+	const (
+		hello   = `> {"type":"hello","confirm_button":true}`
+		ask     = `< {"type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1,"desktop":true}`
+		typed   = `< {"type":"action","action":{"action":"type","text":"Ada"}}`
+		look    = `< {"type":"task","text":"","route":"look"}`
+		request = "write Ada and send the form"
+		left    = "Look at the screen and do only what is left of this request: " + request
+	)
+	send := func(text string) string { return `> {"type":"text","text":"` + text + `"}` }
+	for name, tc := range map[string]struct {
+		first, second []string // the actions that ran before each break
+		again         string
+	}{
+		"done after the first break":  {nil, []string{typed}, request},
+		"done before the first break": {[]string{typed}, nil, left},
+		"done before both":            {[]string{typed}, []string{typed}, left},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := slices.Concat([]string{hello, send(request), look}, tc.first, []string{ask, sglivetest.Broken,
+				hello, send(tc.again), look}, tc.second, []string{ask, sglivetest.Broken,
+				hello, send(left), look, ask, `> {"type":"confirm","id":1,"ok":true}`, `< {"type":"done","answer":"Sent."}`})
+			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), request)
+			for range 2 {
+				a.pump("the failure", func() bool { return item.snap.State == harness.Failed })
+				if len(item.snap.Asks) != 0 || sgliveCard(a, item).Problem == nil {
+					t.Fatalf("asks %+v after the connection broke", item.snap.Asks)
+				}
+				a.continueTask(item.id)
+				a.pump("the retry", func() bool { return !a.tasks.sending && item.snap.State != harness.Failed })
+			}
+			a.pump("the confirmation", func() bool { return item.snap.State == harness.Asking })
+			a.replyTask(item.id, item.snap.Asks[0].ID, true)
+			a.pump("the end", func() bool { return !item.snap.State.Busy() })
+			if item.snap.State != harness.Waiting || item.snap.Result != "Sent." {
+				t.Fatalf("state %s, result %q", item.snap.State, item.snap.Result)
+			}
+		})
+	}
+}
+
 func TestSGLiveProblems(t *testing.T) {
 	t.Run("failed step", func(t *testing.T) {
 		a, item := speakToSGLive(t, sgliveEndpoint(t, "failed"), "choose the missing option")
