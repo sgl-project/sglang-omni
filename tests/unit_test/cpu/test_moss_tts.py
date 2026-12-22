@@ -8,9 +8,10 @@ from unittest.mock import patch
 
 import pytest
 
-from sglang_omni.models.moss_tts import config, stages
+from sglang_omni.models.moss_tts import config, engine_builder, stages
 from sglang_omni.models.moss_tts.engine_builder import MossTtsEngineBuilder
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 
 
 def test_moss_tts_cpu_default_does_not_request_prefill_graph(
@@ -51,3 +52,38 @@ def test_moss_tts_cpu_engine_ignores_gpu_memory_budgets(
     assert build.call_args.args[0].total_gpu_memory_fraction is None
     assert build.call_args.kwargs["device"] is None
     assert build.call_args.kwargs["server_args_overrides"] == overrides
+
+
+@pytest.mark.parametrize(
+    ("platform", "overrides", "kv_cache_bytes", "expected_tokens"),
+    [
+        (CPUOmniPlatform(), {"max_running_requests": 16}, None, 16 * 4096),
+        (CPUOmniPlatform(), {"max_running_requests": 3}, None, 3 * 4096),
+        (
+            CPUOmniPlatform(),
+            {"max_running_requests": 16, "max_total_tokens": 8192},
+            None,
+            8192,
+        ),
+        (CPUOmniPlatform(), {"max_running_requests": 16}, 1 << 30, None),
+        (CUDAOmniPlatform(), {"max_running_requests": 16}, None, None),
+    ],
+    ids=["cpu", "cpu-request-limit", "cpu-token-cap", "cpu-kv-bytes", "cuda"],
+)
+def test_moss_tts_cpu_kv_pool_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform,
+    overrides: dict[str, int],
+    kv_cache_bytes: int | None,
+    expected_tokens: int | None,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    monkeypatch.setattr(
+        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+    )
+    builder = MossTtsEngineBuilder()
+    builder.context_length = 4096
+
+    builder.adjust_overrides(overrides)
+
+    assert overrides.get("max_total_tokens") == expected_tokens
