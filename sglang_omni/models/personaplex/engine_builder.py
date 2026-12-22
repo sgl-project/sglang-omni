@@ -115,7 +115,9 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             # note (wilsonzheng0327): The decode step reads its row from fusion_buffer
             # and leaves its hidden state in hidden_out, so SGLang can replay it.
             # Other platforms keep the eager path they were validated on.
-            "disable_cuda_graph": not current_platform.is_cuda(),
+            "disable_cuda_graph": not (
+                current_platform.is_cuda() or current_platform.is_xpu()
+            ),
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
             "enable_torch_compile": False,
@@ -180,7 +182,7 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         runner = PersonaPlexModelRunner(model_worker, output_proc)
         server_args = model_worker.server_args
         if (
-            current_platform.is_cuda()
+            (current_platform.is_cuda() or current_platform.is_xpu())
             and not server_args.disable_cuda_graph
             and self.depformer_cuda_graph_batch_sizes
         ):

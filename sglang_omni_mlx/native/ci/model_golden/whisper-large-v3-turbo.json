@@ -13,7 +13,7 @@
  "baseline": {
   "source": "Original Voxt: Swift on MLX Audio (Voxt Phase 1 benchmark, in-app A0, 392/392 texts identical to native)",
   "wer_en": 0.06842,
-  "cer_zh": 0.12247,
+  "cer_zh": 0.12226,
   "mer_mixed": 0.18081
  },
  "tolerance": {
@@ -22,11 +22,6 @@
  },
  "devices": {
   "Apple M1 Pro": {
-   "metrics": {
-    "wer_en": 0.06842,
-    "cer_zh": 0.12247,
-    "mer_mixed": 0.18081
-   },
    "clips": {
     "0000_en_short": {
      "text": "socrates begins the timaeus with a summary of the republic",

@@ -29,7 +29,16 @@ ROLES = {
     "AXRow": "row",
 }
 MAX_CONTROLS = 60
+CONTAINERS = {
+    "AXWebArea",
+    "AXWindow",
+    "AXScrollArea",
+    "AXApplication",
+    "AXList",
+    "AXTable",
+}
 MAX_VISITS = 400
+MAX_DEPTH = 40
 TREE_BUDGET_SECONDS = 0.25
 secure_input = ctypes.CDLL(
     "/System/Library/Frameworks/Carbon.framework/Carbon"
@@ -37,6 +46,10 @@ secure_input = ctypes.CDLL(
 secure_input.restype = ctypes.c_bool
 
 Rectangle = tuple[float, float, float, float]
+
+
+class ControlMoved(PlaywrightError):
+    """The control is not at its listed place any more; nothing was pressed."""
 
 
 class Control(TypedDict):
@@ -82,25 +95,41 @@ def bounds(element: AXUIElementRef) -> Rectangle | None:
 def controls(pid: int, display: Rectangle) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
+        # Note (Jiaxin Deng): Chromium builds the tree of a web page only for a client that asks for it; without this the
+        # list held the toolbar, extensions and tabs, and a click on a page option had to guess its position.
+        AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
         window = attribute(app, "AXFocusedWindow")
         if window is None:
             return []
         left, top, right, bottom = display
+        # The page is what a request is about, so its controls are visited before the browser's own.
+        # Note (Jiaxin Deng): the browser's controls fill a list of their own, so a toolbar met before the page cannot use up
+        # the page's places.
+        page: deque = deque()
         queue = deque([window])
-        found = []
+        found: list[Control] = []
+        outside: list[Control] = []
+        seen = set()
         deadline = time.monotonic() + TREE_BUDGET_SECONDS
         for _ in range(MAX_VISITS):
-            if not queue or len(found) == MAX_CONTROLS or time.monotonic() >= deadline:
+            if (
+                not (page or queue)
+                or len(found) == MAX_CONTROLS
+                or time.monotonic() >= deadline
+            ):
                 break
-            element = queue.popleft()
+            in_page = bool(page)
+            element = (page or queue).popleft()
             if attribute(element, "AXHidden"):
                 continue
             children = attribute(element, "AXVisibleChildren")
             if children is None:
                 children = attribute(element, "AXChildren")
+            raw_role = attribute(element, "AXRole")
             if children:
-                queue.extend(children[: MAX_VISITS - len(queue)])
-            role = ROLES.get(attribute(element, "AXRole"))
+                target = page if in_page or raw_role == "AXWebArea" else queue
+                target.extend(children[: MAX_VISITS - len(target)])
+            role = ROLES.get(raw_role)
             if (
                 not role
                 or not attribute(element, "AXEnabled")
@@ -112,13 +141,18 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             if rect is None:
                 continue
             x1, y1, x2, y2 = rect
+            # Chromium exposes some controls twice, once in the page and once in its own tree.
+            key = (role, name, round(x1), round(y1), round(x2), round(y2))
+            if key in seen:
+                continue
             if left <= (x1 + x2) / 2 < right and top <= (y1 + y2) / 2 < bottom:
+                seen.add(key)
                 state = ""
                 if role in {"checkbox", "radio"}:
                     state = {1: " [checked]", 0: " [unchecked]"}.get(
                         attribute(element, "AXValue"), ""
                     )
-                found.append(
+                (found if in_page or raw_role == "AXWebArea" else outside).append(
                     Control(
                         role=role,
                         name=name,
@@ -127,7 +161,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        return found
+        return found + outside[: MAX_CONTROLS - len(found)]
 
 
 def hit(x: float, y: float) -> AXUIElementRef | None:
@@ -137,21 +171,59 @@ def hit(x: float, y: float) -> AXUIElementRef | None:
     return element if error == AX.kAXErrorSuccess else None
 
 
+def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
+    for _ in range(MAX_DEPTH):
+        element = attribute(element, "AXParent")
+        if element is None or element == ancestor:
+            return element is not None
+    return False
+
+
 def press_control(control: Control, x: float, y: float, double: bool) -> bool:
     """Only post a mouse click when the control does not provide a press action."""
     element = control["element"]
+    chain = []
     actual = hit(x, y)
-    for _ in range(5):
+    for _ in range(6):
         if actual is None or actual == element:
             break
+        chain.append(actual)
         actual = attribute(actual, "AXParent")
-    if (
-        actual != element
-        or label(element) != control["name"]
-        or not attribute(element, "AXEnabled")
-    ):
-        raise PlaywrightError("Control changed or is covered; look again")
+    direct = actual is not None and actual == element
+    # Note (Jiaxin Deng): a styled web radio or checkbox hides its input behind the label it draws, so the point hits that
+    # label. It counts only when the hit, below the control's own small parent, carries the control's name.
+    parent = attribute(element, "AXParent")
+    labelled = (
+        not direct
+        and control["role"] in ("radio", "checkbox")
+        and parent is not None
+        and parent in chain
+        and attribute(parent, "AXRole") not in CONTAINERS
+        and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
+    )
+    if label(element) != control["name"] or not attribute(element, "AXEnabled"):
+        raise ControlMoved("Control changed; look again")
+    # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
+    # That container does not cover it; a popup or another control at the point is not an ancestor.
+    # The page or window itself at the point means that the control has moved away.
+    around = (
+        bool(chain)
+        and attribute(chain[0], "AXRole") not in CONTAINERS
+        and contains(chain[0], element)
+    )
+    if not (direct or labelled or around):
+        cover = (
+            f"{attribute(chain[0], 'AXRole')} {label(chain[0])!r}"
+            if chain
+            else "nothing readable"
+        )
+        raise ControlMoved(f"Control is covered by {cover}; look again")
     error, actions = AX.AXUIElementCopyActionNames(element, None)
+    if labelled and (double or error or "AXPress" not in (actions or ())):
+        # A mouse click at the point would land on the label's element, not on the control that was checked.
+        raise PlaywrightError(
+            "Control is covered by its label and has no press action; look again"
+        )
     if (
         double
         or error == AX.kAXErrorNotImplemented

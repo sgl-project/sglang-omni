@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import collections
+import hashlib
 import io
 import itertools
 import json
@@ -12,7 +14,7 @@ import os
 import re
 import sys
 import time
-from contextlib import aclosing, nullcontext
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -40,6 +42,13 @@ MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
 DUMP_COUNTER = itertools.count(1)
+# Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
+CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
+# Note (Jiaxin Deng): static on purpose; an animated mark changes the frame during settle, so frame prefill would miss.
+MARK_JS = """([x,y])=>{document.getElementById('__sglive_mark')?.remove();if(x===null)return;
+const m=document.createElement('div');m.id='__sglive_mark';
+m.style.cssText=`position:fixed;left:${x-14}px;top:${y-14}px;width:28px;height:28px;border:3px solid #ff3b30;
+border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:2147483647`;document.documentElement.appendChild(m)}"""
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -59,7 +68,7 @@ BROWSER_LINES = """You control a web browser for a user who talks to you by voic
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first
+type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
 append TEXT          adds TEXT at the end of the focused field, keeping what is there
 enter
 select X Y OPTION    for a dropdown; never click its options
@@ -76,7 +85,7 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window
+type TEXT            types at the cursor of the focused window. TEXT may take several lines
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
@@ -104,6 +113,12 @@ KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
+# Prefill screenshots taken while a step settles, so the next step whose screenshot is one of them only decodes.
+PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
+PREFILL_PERIOD_S = 0.125
+# Note (Jiaxin Deng): one step decoding plus two frames prefilling, as in the Skydive replica; an older frame
+# that is still prefilling is cancelled so that a newer one never waits behind it.
+PREFILL_INFLIGHT = 2
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -277,6 +292,97 @@ def parse_tool_call(content: str) -> dict:
     return tool_action(name, arguments)
 
 
+def line_body(model: str, image: str, text: str) -> dict:
+    """The request of one line-style step."""
+    return {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": image}},
+                    {"type": "text", "text": text},
+                ],
+            },
+        ],
+        "stream": True,
+        "stream_options": {"include_usage": True, "continuous_usage_stats": True},
+    }
+
+
+def data_url(shot: bytes) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(shot).decode()
+
+
+def request_key(body: dict) -> bytes:
+    return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
+
+
+@dataclass
+class FramePrefill:
+    """Sends screenshots ahead of the step that will read them, newest first, at most PREFILL_INFLIGHT at a time."""
+
+    base_url: str
+    client: httpx.AsyncClient
+    inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
+    warmed: collections.deque = field(
+        default_factory=lambda: collections.deque(maxlen=4)
+    )
+    sent: int = 0
+
+    def warm(self, body: dict) -> None:
+        key = request_key(body)
+        if key in self.inflight or key in self.warmed:
+            return
+        while len(self.inflight) >= PREFILL_INFLIGHT:
+            self.inflight.pop(next(iter(self.inflight))).cancel()
+        self.sent += 1
+        self.inflight[key] = asyncio.create_task(self.send(key, body))
+
+    async def send(self, key: bytes, body: dict) -> None:
+        try:
+            # Streamed, so closing the connection aborts a cancelled prefill on the server.
+            async with self.client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                json={**body, "max_tokens": 1},
+                headers=executor_headers(),
+            ) as reply:
+                reply.raise_for_status()
+                async for _ in reply.aiter_lines():
+                    pass
+            self.warmed.append(key)
+        except httpx.HTTPError:
+            pass
+        finally:
+            if self.inflight.get(key) is asyncio.current_task():
+                del self.inflight[key]
+
+    async def claim(self, body: dict) -> bool:
+        """Called before a step sends body: waits for its own prefill and cancels the rest, which nobody will read."""
+        key = request_key(body)
+        own = self.inflight.pop(key, None)
+        for task in self.inflight.values():
+            task.cancel()
+        self.inflight.clear()
+        if own:
+            try:
+                await asyncio.shield(own)
+            except asyncio.CancelledError:
+                own.cancel()
+                raise
+        return key in self.warmed
+
+    def close(self) -> None:
+        for task in self.inflight.values():
+            task.cancel()
+        self.inflight.clear()
+
+
 LINE_COMMANDS = (
     "goto",
     "click",
@@ -294,6 +400,8 @@ LINE_COMMANDS = (
     "done",
     "ignore",
 )
+# The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
+COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
 DRAG_CONTROL_LINE = re.compile(
     r"^#(\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+.*)?$", re.IGNORECASE
 )
@@ -321,6 +429,24 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     difference = ImageChops.difference(a.thumbnail, b.thumbnail)
     return ImageStat.Stat(difference).mean[0] < limit
+
+
+def no_effect(
+    sample: ScreenSample, previous: ScreenSample | None, history: list[str]
+) -> str:
+    """The note the last action gets when the screen did not change after it, or an empty string."""
+    if not (
+        previous is not None
+        and previous.data
+        and history
+        and "   " not in history[-1]
+        and looks_same(sample, previous)
+    ):
+        return ""
+    elif history[-1] == "wait":
+        return "NOTHING HAPPENED: it is your move"
+    else:
+        return "NO EFFECT: the screen did not change"
 
 
 def is_command(line: str) -> bool:
@@ -379,6 +505,15 @@ SNAP_JS = (
     "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 SNAP_RADIUS_PX = 80
+FOCUSED_FIELD_JS = (
+    "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
+    "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
+)
+# Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
+# 0/5 in text mode); "screen did not change" alone did not tell it why.
+FIELD_NOTE = (
+    "; that is the focused text field: to submit it, write enter or click its button"
+)
 
 
 def name_words(name: str) -> list[str]:
@@ -410,10 +545,26 @@ def has_word(text: str, word: str) -> bool:
     return word in re.findall(r"[a-z0-9]+", text) if word.isascii() else word in text
 
 
+# Two coordinates with spaces or one comma between them, then the name. Models write "300, 324" and "309,180".
+POINT_LINE = re.compile(r"(\d+)(\s*,\s*|\s+)(\d+)(?:\s+(.*))?$", re.DOTALL)
+# "1,000" and "1,280" may be one number with a thousands comma.
+THOUSANDS = re.compile(r"\d,\d{3}")
+
+
+def split_point(rest: str) -> tuple[str, str, str]:
+    """The x, y and name of a click or a select. A line that can be read two ways is refused, so the model rewrites it."""
+    found = POINT_LINE.match(rest)
+    if not found or THOUSANDS.fullmatch(found[1] + found[2] + found[3]):
+        raise ValueError(f"no two coordinates: {rest!r}")
+    else:
+        return found[1], found[3], (found[4] or "").strip()
+
+
 def parse_action(line: str) -> dict:
     line = next(
         part for part in line.strip().strip("`").splitlines() if part.strip()
     ).strip()
+    line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
     if kind in ("click", "double") and rest.startswith("#"):
@@ -422,12 +573,12 @@ def parse_action(line: str) -> dict:
             "id": int(re.match(r"#(\d+)", rest).group(1)),
         }
     elif kind in ("click", "double"):
-        x, y, *name = rest.split(maxsplit=2)
+        x, y, name = split_point(rest)
         return {
             "action": {"click": "click", "double": "double_click"}[kind],
             "x": int(x),
             "y": int(y),
-            "element": "".join(name),
+            "element": name,
         }
     elif kind == "drag" and (control_match := DRAG_CONTROL_LINE.match(rest)):
         return {
@@ -448,8 +599,11 @@ def parse_action(line: str) -> dict:
     elif kind == "open":
         return {"action": "open_app", "name": rest}
     elif kind == "select":
-        x, y, option = rest.split(" ", 2)
-        return {"action": "select", "x": int(x), "y": int(y), "option": option.strip()}
+        x, y, option = split_point(rest)
+        if not option:
+            raise ValueError(f"no option: {line!r}")
+        else:
+            return {"action": "select", "x": int(x), "y": int(y), "option": option}
     elif kind == "scroll":
         return {"action": "scroll", "dy": int(rest)}
     elif kind == "tab":
@@ -510,6 +664,16 @@ def same_target(a: dict, b: dict) -> bool:
         )
 
 
+def same_action(a: dict, b: dict) -> bool:
+    """Whether two planned actions are the same input: equal text, option, key or distance, at the same point."""
+    names = ("x", "y", "element")
+    if {k: v for k, v in a.items() if k not in names} != {
+        k: v for k, v in b.items() if k not in names
+    }:
+        return False
+    return all(abs(a.get(axis, 0) - b.get(axis, 0)) <= 5 for axis in ("x", "y"))
+
+
 @dataclass
 class Tabs:
     """The tabs of the isolated browser and which one is in front; shared by the gateway and every executor."""
@@ -547,6 +711,8 @@ class StepMetric:
     prompt_tokens: int | None
     cached_tokens: int | None
     action: dict
+    # Whether this step's screenshot had been prefilled; None when prefill is off.
+    prefilled: bool | None = None
 
 
 @dataclass
@@ -572,6 +738,9 @@ class Executor:
     irreversible: list[dict] = field(default_factory=list)
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
+    prefill: FramePrefill | None = None
+    # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
+    drafted: asyncio.Future[dict | None] | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -716,28 +885,38 @@ class Executor:
         outcome: str,
         shot: bytes,
     ):
-        image = "data:image/jpeg;base64," + base64.b64encode(shot).decode()
+        image = data_url(shot)
         if STYLE == "tools":
             async for action, call in self.ask_tools_model(
                 client, task, outcome, image
             ):
                 yield action, call
             return
-        controls = "".join(
-            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
-        )
-        text = (
-            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
-            + ("\n".join(history[-12:]) or "none")
-        )
+        text = await self.step_text(task, history)
         pending, yielded, done = "", 0, None
+        # A type or append line and the lines of its text after it, until the next command.
+        held: list[str] = []
+        fenced = False
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += delta
-                    while done is None and "\n" in pending and yielded < MAX_LINES:
+                    while (
+                        done is None
+                        and "\n" in pending
+                        and (held or yielded < MAX_LINES)
+                    ):
                         line, _, pending = pending.partition("\n")
+                        fence = line.strip().startswith("```")
+                        if held and not is_command(line) and not (fenced and fence):
+                            held.append(line.rstrip())
+                            continue
+                        elif held:
+                            yield self.read_text(held)
+                            held = []
+                            if yielded == MAX_LINES:
+                                return
+                        fenced = fenced or fence
                         if (
                             is_command(line)
                             and line.strip().strip("`").split(" ", 1)[0] == "done"
@@ -745,15 +924,23 @@ class Executor:
                             # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
                             # paragraph); acting on the first line alone cut such answers short.
                             done = line
+                        elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
+                            yielded += 1
+                            held = [line]
                         elif is_command(line):
                             yielded += 1
                             yield self.read_action(line), line.strip()
-                    if yielded == MAX_LINES:
+                    if yielded == MAX_LINES and not held:
                         return
         except (httpx.HTTPError, anthropic.APIError):
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
+        if held:
+            if not is_command(pending):
+                held.append(pending)
+                pending = ""
+            yield self.read_text(held)
         if done is not None:
             answer = (
                 (parse_action(done)["answer"] + "\n" + pending)
@@ -766,6 +953,22 @@ class Executor:
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
             yield self.read_action(pending), pending.strip()
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        controls = "".join(
+            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
+            for number, entry in enumerate(self.table, 1)
+        )
+        return (
+            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
+            + ("\n".join(history[-12:]) or "none")
+        )
+
+    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+        """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
+        return line_body(
+            self.model, data_url(shot), await self.step_text(task, history)
+        )
 
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
@@ -817,28 +1020,10 @@ class Executor:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
-        body = {
-            "model": self.model,
-            "temperature": 0,
-            "max_tokens": 300,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": image}},
-                        {"type": "text", "text": text},
-                    ],
-                },
-            ],
-            "stream": True,
-            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
-        }
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=body,
+            json=line_body(self.model, image, text),
             headers=executor_headers(),
         ) as reply:
             reply.raise_for_status()
@@ -848,6 +1033,15 @@ class Executor:
                     self.usage = data.get("usage") or self.usage
                     for choice in data.get("choices", []):
                         yield choice["delta"].get("content") or ""
+
+    def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        while len(lines) > 1 and not lines[-1].strip(" `"):
+            lines.pop()
+        action = self.read_action(lines[0])
+        text = "\n".join([action["text"], *lines[1:]])
+        action["text"] = text.lstrip("\n") if action["action"] == "type" else text
+        # no_effect takes three spaces in the history for the start of a note.
+        return action, "\n".join(" ".join(line.split()) for line in lines).strip()
 
     def read_action(self, line: str) -> dict:
         try:
@@ -1044,16 +1238,36 @@ class Executor:
             action["y"] / 1000 * self.image_size[1],
         )
 
+    async def enter_text(self, text: str) -> None:
+        if DESKTOP or "\n" not in text.rstrip():
+            await self.page.keyboard.type(text)
+        else:
+            # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
+            await self.page.keyboard.insert_text(text)
+
+    async def mark(self, point: tuple[float, float] | None) -> None:
+        try:
+            await self.page.evaluate(MARK_JS, list(point) if point else [None, None])
+        except PlaywrightError:
+            # The click may have started a navigation; the new page has no mark to clear or place.
+            pass
+
     async def execute(self, action: dict) -> None:
         kind = action["action"]
+        if CLICK_MARK:
+            await self.mark(None)
         if kind == "goto":
             await self.page.goto(
                 action["url"], wait_until="domcontentloaded", timeout=15000
             )
         elif kind == "click":
             await self.page.mouse.click(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
         elif kind == "double_click":
             await self.page.mouse.dblclick(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
         elif kind == "drag":
             start_x, start_y = self.pixel(action)
             end_x = action["to_x"] / 1000 * self.image_size[0]
@@ -1074,11 +1288,16 @@ class Executor:
                     await self.page.mouse.up()
         elif kind == "type":
             if not DESKTOP:
-                await self.page.keyboard.press("Control+a")
-            await self.page.keyboard.type(action["text"])
+                await self.page.keyboard.press("ControlOrMeta+a")
+            await self.enter_text(action["text"])
         elif kind == "append":
-            await self.page.keyboard.press("Control+End")
-            await self.page.keyboard.type(action["text"])
+            if DESKTOP:
+                await self.page.keyboard.press("Control+End")
+            else:
+                # Control+End does not move the caret on a Mac; ArrowRight leaves a selection at its end.
+                await self.page.keyboard.press("ControlOrMeta+a")
+                await self.page.keyboard.press("ArrowRight")
+            await self.enter_text(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select":
@@ -1095,6 +1314,14 @@ class Executor:
             labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
+            if match is None:
+                # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
+                # that failed select until the run timed out.
+                bare = wanted.rstrip(".。")
+                match = next(
+                    (label for label in labels if label.lower().rstrip(".。") == bare),
+                    None,
+                )
             if match is None:
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
@@ -1133,21 +1360,74 @@ class Executor:
                 return
             last = shot
 
+    @asynccontextmanager
+    async def prefilling(self, client: httpx.AsyncClient):
+        if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
+            self.prefill = FramePrefill(self.base_url, client)
+        try:
+            yield
+        finally:
+            if self.prefill:
+                self.prefill.close()
+
+    async def screen_note(
+        self,
+        sample: ScreenSample,
+        previous: ScreenSample | None,
+        history: list[str],
+        clicked_at: tuple[int, int] | None,
+    ) -> str:
+        """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        note = no_effect(sample, previous, history)
+        if (
+            note
+            and clicked_at
+            and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
+        ):
+            note += FIELD_NOTE
+        return note
+
+    async def settle(
+        self,
+        task: str,
+        history: list[str],
+        previous_shot: ScreenSample | None,
+        clicked_at: tuple[int, int] | None,
+    ) -> None:
+        """Waits SETTLE_S for the page to react to a click, prefilling the frames it shows meanwhile."""
+        deadline = time.perf_counter() + SETTLE_S
+        while (left := deadline - time.perf_counter()) > 0:
+            await asyncio.sleep(min(PREFILL_PERIOD_S, left) if self.prefill else left)
+            # A frame taken just before the step's own screenshot would not finish prefilling ahead of it.
+            if self.prefill and deadline - time.perf_counter() > PREFILL_PERIOD_S / 2:
+                shot = await self.screenshot()
+                sample = (
+                    previous_shot.next_sample(shot)
+                    if previous_shot is not None
+                    else ScreenSample(shot)
+                )
+                note = await self.screen_note(
+                    sample, previous_shot, history, clicked_at
+                )
+                seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+                self.prefill.warm(await self.step_request(task, seen, shot))
+
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
         previous_shot = None
+        clicked_at = None
         outcome = ""
         guessed = ""
         if self.http is not None:
             client_context = nullcontext(self.http)
         else:
             client_context = httpx.AsyncClient(timeout=60)
-        async with client_context as client:
+        async with client_context as client, self.prefilling(client):
             clicked = False
             for step in range(MAX_STEPS):
                 if clicked:
-                    await asyncio.sleep(SETTLE_S)
+                    await self.settle(task, history, previous_shot, clicked_at)
                 fence = self.page.foreground() if DESKTOP else None
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
@@ -1206,18 +1486,9 @@ class Executor:
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
-                if (
-                    previous_shot is not None
-                    and previous_shot.data
-                    and history
-                    and "   " not in history[-1]
-                    and looks_same(sample, previous_shot)
+                if note := await self.screen_note(
+                    sample, previous_shot, history, clicked_at
                 ):
-                    note = (
-                        "NOTHING HAPPENED: it is your move"
-                        if history[-1] == "wait"
-                        else "NO EFFECT: the screen did not change"
-                    )
                     history[-1] += "   " + note
                     if self.messages and self.messages[-1]["role"] == "tool":
                         self.messages[-1]["content"] += "\n" + note
@@ -1238,6 +1509,13 @@ class Executor:
                     )
                     return None
                 started = time.perf_counter()
+                prefilled = (
+                    await self.prefill.claim(
+                        await self.step_request(task, history, shot)
+                    )
+                    if self.prefill
+                    else None
+                )
                 calls, results = [], []
                 self.usage = {}
                 async with aclosing(
@@ -1251,6 +1529,32 @@ class Executor:
                             else call
                         )
                         calls.append(call)
+                        if step == 0 and len(calls) == 1 and self.drafted:
+                            done = await self.drafted
+                            if done is not None:
+                                # Note (Jiaxin Deng): this frame may already show the draft's action, and would then
+                                # call it "NO EFFECT" in the next step.
+                                previous_shot = None
+                                if action["action"] == "click":
+                                    await self.snap(action)
+                                clicked = done["action"] == "click"
+                                clicked_at = self.pixel(done) if clicked else None
+                                if same_action(action, done):
+                                    history.append(line)
+                                    results.append(f"{line}   ok")
+                                    if action["action"] in ENDS_STEP:
+                                        break
+                                    started = time.perf_counter()
+                                    continue
+                                # Note (Jiaxin Deng): this step was planned without the draft's action, so nothing
+                                # of it runs and the next one looks at the screen the draft left.
+                                history.append(
+                                    " ".join(str(value) for value in done.values())
+                                )
+                                results.append(
+                                    f"{line}   SKIPPED: {history[-1]} was done first, look again"
+                                )
+                                break
                         entry = None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
@@ -1318,6 +1622,7 @@ class Executor:
                         if not await self.allowed(action, fence, focus):
                             return None
                         started = time.perf_counter()
+                        clicked_at = None
                         try:
                             clicked = action["action"] in (
                                 "click",
@@ -1328,13 +1633,16 @@ class Executor:
                                 await self.page.act(fence, action, entry)
                                 if clicked:
                                     await asyncio.sleep(0.08)
-                                    focus = self.page.focus(fence)
+                                # Command+l or Tab moves the focus as a click does; the next line types into the new field.
+                                focus = self.page.focus(fence)
                             else:
                                 await self.execute(action)
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
                                 line += SENT_NOTE
+                            if clicked and not DESKTOP:
+                                clicked_at = self.pixel(action)
                             history.append(line)
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:
@@ -1355,6 +1663,7 @@ class Executor:
                                 "cached_tokens"
                             ),
                             action,
+                            prefilled,
                         )
                         self.metrics.append(metric)
                         await self.emit(
@@ -1362,6 +1671,7 @@ class Executor:
                                 "type": "action",
                                 "t": time.time(),
                                 "px": self.pixel(action) if "x" in action else None,
+                                "failed": "FAILED" in history[-1],
                                 **metric.__dict__,
                             }
                         )
