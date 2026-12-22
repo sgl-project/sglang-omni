@@ -513,9 +513,11 @@ CONTROL_JS = (
     # It is one only where the click lands on it, not on something drawn over it.
     f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable],video,canvas')];"
 )
+# seen: every element that was drawn, as only the pixels can tell what one that covers a control looked like.
 LAYOUT_JS = (
-    f"()=>{{{CONTROL_JS}return all().map(c=>{{const r=c.getBoundingClientRect();"
-    "return [c,r,text(c),open(c,r),own(c)]})}"
+    f"()=>{{{CONTROL_JS}const layout=all().map(c=>{{const r=c.getBoundingClientRect();"
+    "return [c,r,text(c),open(c,r),own(c)]});"
+    "layout.seen=new Set([...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length));return layout}"
 )
 # Whether the control under each point is still there and can be clicked where the click lands: false if not, null if
 # there is no control to tell by. A point is where the model aimed and where the snap put it. A control drawn anew, or a
@@ -525,6 +527,7 @@ LAYOUT_JS = (
 # of digits alone is a clock or a count. A parent that only stands for a row is taken less strictly: digits may always
 # change in it, and once eased any of its text.
 # A control a click could reach goes before one that only lies there, such as a row its list has cut off.
+# Null also if something that is not a control, such as an icon over the end of a field, covered it all along.
 IN_PLACE_JS = (
     f"([layout,points,eased])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
@@ -539,8 +542,10 @@ IN_PLACE_JS = (
     "const now=same.length||!c.isConnected||!kept()?same:[c];"
     "if(!now.length)return (c.isConnected&&[aim,land].some(p=>on(rect(c),...p)))||layout.some(([e,r,t])=>!on(r,...aim)&&"
     "(e.isConnected||drawn.has(t))&&[aim,land].some(p=>on(rect(e.isConnected?e:drawn.get(t)),...p)))?false:null;"
-    "return now.some(e=>{const r=rect(e);return (on(r,...aim)||on(r,...land))&&"
-    "(!opened||open(e,r,on(r,...land)?land:null))})});"
+    "const there=now.filter(e=>[aim,land].some(p=>on(rect(e),...p)));"
+    "if(there.some(e=>!opened||open(e,rect(e),on(rect(e),...land)?land:null)))return true;"
+    f"const cover=document.elementFromPoint(...land),other=cover&&cover.closest('{CONTROLS}');"
+    "return layout.seen.has(cover)&&there.some(e=>on(rect(e),...land)&&(!other||other.contains(e)))?null:false});"
     "return found.includes(false)?false:found.includes(null)?null:true}"
 )
 FOCUSED_FIELD_JS = (

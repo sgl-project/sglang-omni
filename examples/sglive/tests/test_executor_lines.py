@@ -929,6 +929,31 @@ def test_what_is_drawn_over_a_canvas_or_a_video_is_clicked(
     run_script(monkeypatch, ["click 156 175\n", "done"], check, content)
 
 
+# Drawn over the right end of a field: an icon that shows the password, a suggestion.
+OVER_FIELD = """<body style="margin:0"><FIELD style="position:absolute;left:100px;top:100px;width:400px;height:60px"></FIELD>
+<COVER id=cover style="position:absolute;left:440px;top:110px;width:40px;height:40px;background:#fee;list-style:none"
+onclick="window.clicks=(window.clicks||0)+1"></COVER></body>"""
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["seen", "appeared"])
+@pytest.mark.parametrize(
+    "field, cover", [("input", "span"), ("textarea", "li"), ("button", "span")]
+)
+def test_what_covers_part_of_a_control_is_clicked_only_if_it_was_seen(
+    monkeypatch: pytest.MonkeyPatch, field: str, cover: str, late: bool
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        # What appeared after the screenshot is skipped once and clicked when it has been seen.
+        assert ("SKIPPED" in texts[1]) is late
+        assert await page.evaluate("window.clicks || 0") == 1
+
+    content = OVER_FIELD.replace("FIELD", field).replace("COVER", cover)
+    if late:
+        content += "<script>cover.hidden=true;cover.style.display='none';setTimeout(()=>cover.style.display='block',400)</script>"
+    script = ["click 359 162\n"] * (2 if late else 1) + ["done"]
+    run_script(monkeypatch, script, check, content, reply_s=0.8 if late else 0)
+
+
 def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:
     original, reads = Executor.focused, 0
 
