@@ -349,8 +349,12 @@ class ListenAhead:
             and draft.generation == self.generation
         )
 
-    async def perform(self, executor: Executor, draft: Draft) -> str:
-        """Performs a settled draft as the task's first action; returns the note for the executor's prompt, or ""."""
+    async def perform(
+        self, executor: Executor, draft: Draft, settle: bool = True
+    ) -> str:
+        """Performs a settled draft as the task's first action; returns the note for the executor's prompt, or "".
+        settle waits for the page after a click, for an executor that has not looked at the screen yet.
+        """
         action = dict(draft.action)
         await executor.may_act.wait()
         why = "superseded"
@@ -387,7 +391,7 @@ class ListenAhead:
                 "from_draft": True,
             }
         )
-        if action["action"] == "click":
+        if settle and action["action"] == "click":
             # Note (Jiaxin Deng): the executor's first step does not know about this click, so it would look at the
             # screen from before it and could click again.
             await executor.settle("", [], None, None)

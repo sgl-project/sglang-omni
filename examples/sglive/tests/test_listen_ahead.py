@@ -106,10 +106,10 @@ class Session:
         return await self.page.evaluate("window.clicks")
 
 
-def run(check, script, listen_ahead: bool = True) -> None:
+def run(check, script, listen_ahead: bool = True, deltas=None) -> None:
     """script(request text) is the executor's reply to a first step; later steps answer done."""
 
-    async def deltas(self, client, image: str, text: str):
+    async def reply(self, client, image: str, text: str):
         yield (script(text) if text.endswith("Previous actions:\nnone") else "done ok")
 
     async def main() -> None:
@@ -129,7 +129,7 @@ def run(check, script, listen_ahead: bool = True) -> None:
                 await browser.close()
 
     with (
-        patch.object(Executor, "deltas", deltas),
+        patch.object(Executor, "deltas", deltas or reply),
         patch.object(executor, "SETTLE_S", 0),
     ):
         asyncio.run(main())
@@ -206,19 +206,44 @@ def test_draft_is_performed_at_commit_without_the_router() -> None:
     run(check, lambda text: state["line"])
 
 
-def test_held_draft_replaces_the_speculative_first_step() -> None:
-    state: dict = {}
+@pytest.mark.parametrize("same", [True, False])
+def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
+    """The step's own first action is not repeated; a step that starts differently is dropped and planned again."""
+    state: dict = {"requests": []}
 
     async def check(session: Session) -> None:
         x, y = await session.grid("#name")
-        state["line"] = f"click {x} {y} Name"
+        state["draft"] = f"click {x} {y} Name"
+        state["step"] = state["draft"] if same else "scroll 200"
         await session.draft("fill the name")
+        state["requests"].clear()
         with patch.object(server, "SPECULATE", True):
-            await session.say_final("fill the name")
+            await session.say_final("fill the name with Ada")
         assert await session.clicks() == ["name"]
-        assert [event.get("from_draft") for event in session.of("action")] == [True]
+        actions = session.of("action")
+        kinds = [
+            (event["action"]["action"], event.get("from_draft")) for event in actions
+        ]
+        assert kinds == [("click", True)] + ([("type", None)] if same else [])
+        assert await session.page.input_value("#name") == ("Ada" if same else "")
+        # The next request sees the draft's action as done, and there is no other first step.
+        assert len(state["requests"]) == 2
+        assert "click" in state["requests"][1].split("Previous actions:")[1]
 
-    run(check, lambda text: "done ok" if "Already done" in text else state["line"])
+    def script(text: str) -> str:
+        state["requests"].append(text)
+        if "with Ada" in text:
+            return state["step"] + "\ntype Ada"
+        return state["draft"]
+
+    async def deltas(self, client, image: str, text: str):
+        if text.endswith("Previous actions:\nnone"):
+            yield script(text)
+        else:
+            state["requests"].append(text)
+            yield "done ok"
+
+    run(check, script, deltas=deltas)
 
 
 def test_refused_draft_leaves_the_speculative_step_in_place() -> None:

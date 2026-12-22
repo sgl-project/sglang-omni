@@ -409,6 +409,8 @@ class Gateway:
                     self.ask_confirm,
                     http=self.http,
                 )
+                if self.listen_ahead:
+                    executor.drafted = asyncio.get_running_loop().create_future()
                 run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
                 routing = route_request(
@@ -436,12 +438,6 @@ class Gateway:
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
-                # Note (Jiaxin Deng): the speculative step was planned on the screen before the draft's action.
-                if draft is not None and run:
-                    executor.stopped.set()
-                    run.cancel()
-                    await asyncio.gather(run, return_exceptions=True)
-                    executor = run = None
                 await self.begin_task(
                     text,
                     since,
@@ -457,9 +453,17 @@ class Gateway:
                 )
                 if look:
                     if draft is not None:
-                        task += await self.listen_ahead.perform(self.executor, draft)
+                        note = await self.listen_ahead.perform(
+                            self.executor, draft, settle=not run
+                        )
+                        if not run:
+                            task += note
                     if run:
                         adopted.set()
+                        if executor.drafted:
+                            executor.drafted.set_result(
+                                draft.action if draft and draft.used else None
+                            )
                     if await (run or self.executor.run(task)) == IGNORED:
                         await self.broadcast({"type": "ignored", "text": text})
                 else:
