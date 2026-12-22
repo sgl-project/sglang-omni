@@ -1,0 +1,107 @@
+{
+  "changed": [
+    {
+      "page": "README.html",
+      "title": "SGLang-Omni Documentation",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "basic_usage/tts.html",
+      "title": "TTS Model Usage",
+      "added": 3,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/arkasr.html",
+      "title": "ARK-ASR-3B",
+      "added": 54,
+      "removed": 48
+    },
+    {
+      "page": "cookbook/companies/other.html",
+      "title": "Other",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fishaudio_drama3/benchmarks.html",
+      "title": "Fish Audio Drama 3 Benchmarks",
+      "added": 25,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fishaudio_drama3/tuning.html",
+      "title": "Fish Audio Drama 3 Tuning",
+      "added": 7,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/haru.html",
+      "title": "Haru",
+      "added": 12,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/minicpm_o.html",
+      "title": "MiniCPM-o",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/moss_transcribe_diarize.html",
+      "title": "MOSS-Transcribe-Diarize",
+      "added": 16,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/moss_tts.html",
+      "title": "MOSS-TTS",
+      "added": 4,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/sophon_realtime.html",
+      "title": "Sophon-Realtime",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/whisper_asr.html",
+      "title": "Whisper ASR",
+      "added": 8,
+      "removed": 0
+    },
+    {
+      "page": "developer_reference/ci_labels.html",
+      "title": "CI Workflows and Labels",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 9,
+      "removed": 2
+    },
+    {
+      "page": "developer_reference/mlx/long_audio.html",
+      "title": "ASR long-recording measurements",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "other_platforms/installation_xpu.html",
+      "title": "Installation \u2014 Intel XPU",
+      "added": 56,
+      "removed": 3
+    }
+  ],
+  "added": [
+    "cookbook/amphionlive.html",
+    "cookbook/companies/amphion.html",
+    "cookbook/irodori_tts.html",
+    "design/amphionlive_1_0.html"
+  ],
+  "removed": []
+}
