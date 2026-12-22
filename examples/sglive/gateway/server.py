@@ -681,6 +681,10 @@ class Gateway:
             await asyncio.sleep(0.2)
             if not self.clients:
                 continue
+            if all(not task or task.done() for task in (self.task, self.pending)):
+                self.tabs.follow()
+            else:
+                pass
             try:
                 shot = await self.tabs.page.screenshot(
                     type="jpeg", quality=55, timeout=2000
@@ -786,6 +790,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pages.append(await context.new_page())
         await pages[-1].goto(url)
     gateway.tabs = Tabs(pages)
+    gateway.tabs.watch(context)
     await pages[0].bring_to_front()
     # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
     if (
