@@ -29,16 +29,19 @@ from sglang.kernels.ops.speculative.dspark.dspark_verify_window import (
     BuildOutTokens,
     build_out_tokens,
 )
+from sglang.srt.configs.model_execution import in_draft_model_scope
 from sglang.srt.environ import envs
 from sglang.srt.layers.attention.dsv4.unified_kv_gate import is_unified_kv_triton
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import PPProxyTensors
 from sglang.srt.models.dspark import Qwen3DSparkModel
 from sglang.srt.runtime_context import get_exec, get_parallel, get_spec
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.verify_accept import BlockAccept
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components.dspark_draft import (
@@ -48,10 +51,7 @@ from sglang.srt.speculative.dspark_components.dspark_draft import (
     select_draft_hidden_without_anchor,
 )
 from sglang.srt.speculative.dspark_components.dspark_planner import VerifyWindow
-from sglang.srt.speculative.dspark_components.dspark_verify import (
-    AcceptOuts,
-    TargetVerifyExecutor,
-)
+from sglang.srt.speculative.dspark_components.dspark_verify import TargetVerifyExecutor
 from sglang.srt.speculative.dspark_components.dspark_worker_v2 import DSparkWorkerV2
 from sglang.srt.speculative.ragged_verify import (
     RaggedVerifyMode,
@@ -194,7 +194,7 @@ BlockDraw = Callable[
     [torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, TalkerSamplingState],
     tuple[torch.Tensor, torch.Tensor],
 ]
-BlockAccept = Callable[
+BlockVerify = Callable[
     [torch.Tensor, torch.Tensor, torch.Tensor, TalkerSamplingState],
     tuple[torch.Tensor, torch.Tensor],
 ]
@@ -417,13 +417,17 @@ class FoldedTalkerDraw:
         self.sampling_rows = rows
         self.draw_kernel = draw_kernel
 
-    def stage_sampling_params(
-        self, *, bs: int, sampling_info: SamplingBatchInfo
-    ) -> None:
+    def prepare_step(self, *, bs: int, sampling_info: SamplingBatchInfo) -> None:
         """The worker loads the sampling rows before the forward."""
         return None
 
-    def __call__(self, hidden_states: torch.Tensor, input_ids: torch.Tensor) -> None:
+    def __call__(
+        self,
+        hidden_states: torch.Tensor,
+        input_ids: torch.Tensor,
+        req_pool_indices: torch.Tensor,
+    ) -> None:
+        del req_pool_indices
         bs = hidden_states.shape[0] // self.query_token_num
         if self.sample_from_anchor:
             model_hidden = hidden_states
@@ -466,7 +470,7 @@ class ExactAcceptGraphs:
         rows: StaticSamplingRows,
         draft_tokens: torch.Tensor,
         shaped_draft_logits: torch.Tensor,
-        fallback: BlockAccept,
+        fallback: BlockVerify,
         backend: DeviceGraphBackend,
         device: torch.device,
         kernel: BlockAcceptKernel | None = None,
@@ -605,7 +609,7 @@ class ExactAcceptGraphs:
         shaped_draft_logits: torch.Tensor,
         draft_tokens: torch.Tensor,
         prefix_lens: torch.Tensor,
-    ) -> AcceptOuts | None:
+    ) -> BlockAccept | None:
         """One replay for the verify, the commit lengths and the output tokens; None when no graph fits."""
         count = draft_tokens.shape[0]
         size = self.padded_size(count)
@@ -615,13 +619,13 @@ class ExactAcceptGraphs:
             pass
         self.prefix_lens[:count].copy_(prefix_lens)
         self.replay(size, target_logits, shaped_draft_logits, draft_tokens)
-        return AcceptOuts(
-            correct_len=self.accepted_count[:count].clone(),
-            bonus=self.next_tokens[:count].clone(),
+        return BlockAccept(
+            num_correct_drafts=self.accepted_count[:count].clone(),
+            bonus_tokens=self.next_tokens[:count].clone(),
             cap_trim_lens=self.no_trim[:count],
-            commit_lens=self.commit_lens[:count].clone(),
+            accept_lens=self.commit_lens[:count].clone(),
             new_seq_lens=self.new_seq_lens[:count].clone(),
-            out_tokens=self.out_tokens[:count].clone(),
+            tokens=self.out_tokens[:count].clone(),
         )
 
     def accept(
@@ -762,23 +766,22 @@ class TalkerDraftProposer(DraftBlockProposer):
             state,
         )
 
-    def _stage_sampling_params(  # noqa: leading-underscore  # upstream graph replay hook
-        self,
-        draft_sampler: FoldedTalkerDraw,
-        *,
-        bs: int,
-        sampling_info: SamplingBatchInfo,
-    ) -> None:
-        # note (LUOseu): the committed length advances even when the parent's cached temperatures are unchanged.
+    def stage_seeded_noise(self, *, graph_bs: int | None, reqs: list[Req]) -> None:
+        """Write the seeded rows' noise of this block where a draft graph replay reads it."""
+        del reqs
         state = self.sampling_state
         assert state is not None
-        if state.seeded_rows is not None:
+        if graph_bs is not None and state.seeded_rows is not None:
+            folded_draw = (
+                self._draft_sampler
+            )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             state.seeded_rows.write_noise(
-                state.generated, draft_sampler.exponential_noise
+                state.generated, folded_draw.exponential_noise
             )
         else:
             pass
 
+    @in_draft_model_scope
     def propose(
         self,
         *,
@@ -801,7 +804,6 @@ class TalkerDraftProposer(DraftBlockProposer):
             draft_input=draft_input,
             verify_window=verify_window,
             bs=bs,
-            device=device,
             embed_module=(
                 target_model.get_input_embeddings()
                 if self.sample_from_anchor
@@ -810,6 +812,7 @@ class TalkerDraftProposer(DraftBlockProposer):
             draft_sampler=folded_draw,
             sampling_info=sampling_info,
             anchor_prepared=anchor_prepared,
+            before_forward=self.stage_seeded_noise,
         )
         draft_block_ids = draft_forward.draft_block_ids
         is_folded = folded_draw is not None and draft_forward.can_run_graph
@@ -941,7 +944,7 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
     """Accept drafts against the talker's exact per-position distribution."""
 
     sampling_state: TalkerSamplingState | None = None
-    accept_function: BlockAccept = staticmethod(accept_block)
+    accept_function: BlockVerify = staticmethod(accept_block)
     accept_graphs: ExactAcceptGraphs | None = None
     kv_graphs: DraftKvInjectionGraphs | None = None
 
@@ -975,7 +978,7 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
         prefix_lens: torch.Tensor,
         draft_tokens: torch.Tensor,
         simulate_bonus_sampling_info: None,
-    ) -> AcceptOuts:
+    ) -> BlockAccept:
         state = self.sampling_state
         assert not folded_accept and layout is None and target_logits is not None
         assert simulate_bonus_sampling_info is None
@@ -1009,13 +1012,13 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
             verify_num_draft_tokens=self.verify_num_draft_tokens,
             gamma=self.gamma,
         )
-        return AcceptOuts(
-            correct_len=accepted_count,
-            bonus=next_tokens,
+        return BlockAccept(
+            num_correct_drafts=accepted_count,
+            bonus_tokens=next_tokens,
             cap_trim_lens=finalized.cap_trim_lens,
-            commit_lens=finalized.commit_lens,
+            accept_lens=finalized.commit_lens,
             new_seq_lens=finalized.new_seq_lens,
-            out_tokens=out_tokens,
+            tokens=out_tokens,
         )
 
     def commit_hidden(
@@ -1283,16 +1286,16 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
     def request_seeded_rows(self, batch: ScheduleBatch) -> TalkerSeededRows | None:
         """Restage compact seed metadata when SGLang filters or merges the batch."""
         sampling_info = batch.sampling_info
-        if sampling_info.is_all_greedy:
+        if sampling_info.facts.all_greedy:
             return None
         elif (
             self.seed_batch_top_ks is sampling_info.top_ks
-            and self.seed_batch_native_seeds is sampling_info.sampling_seed
+            and self.seed_batch_native_seeds is sampling_info.sampling_seeds
         ):
             return self.seeded_rows
         else:
             pass
-        native_seeds = sampling_info.sampling_seed
+        native_seeds = sampling_info.sampling_seeds
         device = sampling_info.top_ks.device
         if native_seeds is not None:
             self.seeded_rows = TalkerSeededRows(
@@ -1321,7 +1324,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         self,
         batch: ScheduleBatch,
         on_publish: None = None,
-        grammar_barrier: None = None,
         *,
         pp_proxy_tensors: PPProxyTensors | None = None,
     ) -> GenerationBatchResult:
@@ -1333,13 +1335,15 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         slots = None
         if is_decode:
             sampling_info = batch.sampling_info
+            facts = sampling_info.facts
             seeded_rows = self.request_seeded_rows(batch)
             # The talker's request builder sets none of these, and the exact verify has
             # no term for them.
             assert not (
-                sampling_info.need_min_p_sampling
-                or sampling_info.logit_bias is not None
-                or sampling_info.has_custom_logit_processor
+                facts.need_min_p
+                or facts.logit_bias
+                or facts.custom_logit_processor
+                or facts.penalties
                 or batch.return_logprob
             )
             runner = self.target_worker.omni_runner
@@ -1347,11 +1351,11 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                 len(batch.reqs), sampling_info
             )
             # note (0xtoward): the plain sampling graph and seeded draw sort fully; the unseeded eager draw can use topk.
-            max_top_k = sampling_info.max_top_k
+            max_top_k = facts.max_top_k
             if (
-                sampling_info.is_all_greedy
+                facts.all_greedy
                 or uses_sampling_graph
-                or sampling_info.sampling_seed is not None
+                or sampling_info.sampling_seeds is not None
                 or seeded_rows is not None
                 or max_top_k is None
                 or max_top_k >= sampling_info.vocab_size
@@ -1359,9 +1363,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                 max_top_k = None
             else:
                 pass
-            need_top_filtering = (
-                sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling
-            )
+            need_top_filtering = facts.need_top_k or facts.need_top_p
             slots = self.runner_slot_state()
             rows = batch.req_pool_indices
             state = None
@@ -1369,7 +1371,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                 state = self.sampling_rows.gather(
                     slots,
                     rows,
-                    is_all_greedy=sampling_info.is_all_greedy,
+                    is_all_greedy=facts.all_greedy,
                     max_top_k=max_top_k,
                     need_top_filtering=need_top_filtering,
                     seeded_rows=seeded_rows,
@@ -1382,7 +1384,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                 state = state_from_slots(
                     slots,
                     rows,
-                    is_all_greedy=sampling_info.is_all_greedy,
+                    is_all_greedy=facts.all_greedy,
                     max_top_k=max_top_k,
                     need_top_filtering=need_top_filtering,
                 )
@@ -1398,7 +1400,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         result = super().forward_batch_generation(
             batch,
             on_publish,
-            grammar_barrier,
             pp_proxy_tensors=pp_proxy_tensors,
         )
         if slots is not None:

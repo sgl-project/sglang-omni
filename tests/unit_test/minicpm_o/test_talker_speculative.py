@@ -24,8 +24,9 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMo
 from sglang.srt.model_executor.model_runner import ModelRunnerOutput
 from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.runtime_context import get_context, get_parallel
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.draft_worker_common import (
     make_draft_block_spec_info,
     make_draft_input_v2,
@@ -68,6 +69,7 @@ from sglang_omni.models.minicpm_o.talker_model_runner import (
 from sglang_omni.models.minicpm_o.talker_slot_kernels import commit_slot_rows
 from sglang_omni.platforms import current_platform
 from sglang_omni.sampling import speculative_noise
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import SchedulerRequest
 from tests.unit_test.fixtures.accelerator import require_cuda
 
@@ -162,9 +164,14 @@ def sample_native_distribution(
     slots.top_ps[:count] = sampling_state.top_ps
     rows = torch.arange(count, device=logits.device)
     sampling_info = slots.sampling_info(rows)
-    sampling_info.is_all_greedy = is_all_greedy
-    sampling_info.is_any_greedy = is_all_greedy
-    sampling_info.sampling_seed = torch.zeros(
+    sampling_info.facts = SamplingFacts(
+        all_greedy=is_all_greedy,
+        any_greedy=is_all_greedy,
+        need_top_p=True,
+        need_top_k=True,
+        seeded=True,
+    )
+    sampling_info.sampling_seeds = torch.zeros(
         count, dtype=torch.long, device=logits.device
     )
     sampling_info.sampling_mask_batch_indices = rows
@@ -211,11 +218,13 @@ def sample_native_eager_distribution(
     slots.top_ps[:count] = sampling_state.top_ps
     rows = torch.arange(count, device=logits.device)
     sampling_info = slots.sampling_info(rows)
-    sampling_info.sampling_seed = None
-    sampling_info.max_top_k = sampling_state.max_top_k
-    sampling_info.need_top_k_sampling = sampling_state.need_top_filtering
-    sampling_info.need_top_p_sampling = sampling_state.need_top_filtering
-    sampling_info.is_any_greedy = sampling_state.need_top_filtering
+    sampling_info.sampling_seeds = None
+    sampling_info.facts = SamplingFacts(
+        any_greedy=sampling_state.need_top_filtering,
+        need_top_p=sampling_state.need_top_filtering,
+        need_top_k=sampling_state.need_top_filtering,
+        max_top_k=sampling_state.max_top_k,
+    )
     original_topk = torch.topk
     observed: list[tuple[torch.Tensor, torch.Tensor]] = []
 
@@ -757,6 +766,9 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
     worker.talker_proposer = SimpleNamespace()
     worker.exact_verify_executor = SimpleNamespace()
     worker.gamma = 2
+    scheduler = object.__new__(OmniScheduler)
+    with get_context().override_server_args():
+        scheduler.sampling_params_pool = SamplingParamsPool(3, VOCAB_SIZE, device)
 
     def admit(
         requests: list[tuple[str, int, int | None, int]], *, deterministic: bool = False
@@ -785,22 +797,26 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
                 seq_lens=prompt_lengths,
                 orig_seq_lens=prompt_lengths,
             )
-            batch.sampling_info = SamplingBatchInfo.from_schedule_batch(
-                batch, VOCAB_SIZE
+            for request, (_, slot, _, _) in zip(batch.reqs, requests, strict=True):
+                request.kv.req_pool_idx = slot
+            batch.sampling_info = SamplingBatchInfo(vocab_size=VOCAB_SIZE, device="cpu")
+            scheduler.sampling_params_pool.admit(batch.reqs)
+            scheduler._set_sampling_launch_state(
+                batch
+            )  # noqa: leading-underscore  # upstream scheduler contract
+            pending = [
+                SchedulerRequest(
+                    request_id=request.rid,
+                    data=SimpleNamespace(req=request, talker_model_inputs={}),
+                )
+                for request in batch.reqs
+            ]
+            slots.reset(
+                rows,
+                pending,
+                batch.sampling_info,
+                torch.zeros(len(rows), VOCAB_SIZE, dtype=torch.bool),
             )
-        pending = [
-            SchedulerRequest(
-                request_id=request.rid,
-                data=SimpleNamespace(req=request, talker_model_inputs={}),
-            )
-            for request in batch.reqs
-        ]
-        slots.reset(
-            rows,
-            pending,
-            batch.sampling_info,
-            torch.zeros(len(rows), VOCAB_SIZE, dtype=torch.bool),
-        )
         slots.append(rows, torch.full_like(rows, 4))
         return batch
 
@@ -812,6 +828,10 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
         monkeypatch.setattr(
             DSparkWorkerV2, "forward_batch_generation", lambda *args, **kwargs: result
         )
+        with get_context().override_server_args(speculative_algorithm="DSPARK"):
+            scheduler._set_sampling_launch_state(
+                batch
+            )  # noqa: leading-underscore  # upstream scheduler contract
         worker.forward_batch_generation(batch)
         assert (
             worker.talker_proposer.sampling_state
@@ -827,7 +847,7 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
     assert metadata.seeds[metadata.indices == 0].tolist() == [0]
     assert 1 not in metadata.indices.tolist()
     assert state.generated.tolist() == [1, 1, 1]
-    assert worker.request_seeded_rows(batch) is metadata
+    assert decode(batch, [0, 0, 0]).seeded_rows is metadata
 
     batch.filter_batch(reqs_to_exclude=batch.reqs[0])
     state = decode(batch, [1, 1])
@@ -929,7 +949,7 @@ def test_folded_draw_hook_draws_the_talker_shaped_block() -> None:
 
     native_noise = hook.exponential_noise[:3].clone()
     with torch.no_grad():
-        hook(hidden_states, input_ids)
+        hook(hidden_states, input_ids, torch.arange(3))
         base_logits = model.compute_base_logits(
             hidden_states.view(3, gamma + 1, hidden)[:, 1:].reshape(-1, hidden)
         )[0].view(3, gamma, -1)
@@ -982,11 +1002,11 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        hook(hidden, inputs)
+        hook(hidden, inputs, request_rows)
     torch.cuda.current_stream().wait_stream(stream)
     proposal_graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(proposal_graph, stream=stream):
-        hook(hidden, inputs)
+        hook(hidden, inputs, request_rows)
 
     def replay_draft(forward_batch: ForwardBatch) -> ModelRunnerOutput:
         token_count = forward_batch.input_ids.numel()
@@ -1002,7 +1022,9 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
     draft_model_runner = SimpleNamespace(
         device=device.type,
         attn_backend=SimpleNamespace(needs_cpu_seq_lens=False),
-        decode_cuda_graph_runner=SimpleNamespace(can_run_graph=Mock(return_value=True)),
+        decode_cuda_graph_runner=SimpleNamespace(
+            can_run_graph=Mock(return_value=True), capture_bs=[capacity]
+        ),
         runner_ids=None,
         forward=replay_draft,
     )
@@ -1066,9 +1088,14 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
             target[: count * (gamma + 1)], shaped, tokens, prefix_lengths[:count]
         )
         assert result is not None
-        assert torch.equal(result.commit_lens, result.correct_len + 1)
+        assert torch.equal(result.accept_lens, result.num_correct_drafts + 1)
         return torch.cat(
-            (tokens, result.correct_len[:, None], result.bonus[:, None]), dim=1
+            (
+                tokens,
+                result.num_correct_drafts[:, None],
+                result.bonus_tokens[:, None],
+            ),
+            dim=1,
         ).cpu()
 
     batches = [
@@ -1182,12 +1209,12 @@ def test_accept_graphs_replay_the_greedy_verify_on_the_folded_block() -> None:
         cap_trim_lens=torch.zeros(3, dtype=torch.int32, device=device),
         prefix_lens=prefix_lens,
     )
-    assert torch.equal(outs.correct_len, expected_accepted)
-    assert torch.equal(outs.bonus, expected_bonus)
-    assert torch.equal(outs.commit_lens, expected.commit_lens)
+    assert torch.equal(outs.num_correct_drafts, expected_accepted)
+    assert torch.equal(outs.bonus_tokens, expected_bonus)
+    assert torch.equal(outs.accept_lens, expected.commit_lens)
     assert torch.equal(outs.new_seq_lens, expected.new_seq_lens)
     assert torch.equal(
-        outs.out_tokens,
+        outs.tokens,
         build_out_tokens(
             draft_tokens=tokens,
             correct_len=expected_accepted,
@@ -1302,9 +1329,10 @@ def test_accept_graphs_keep_the_native_batch_branch_when_slots_change() -> None:
         )
 
         assert result is not None
-        assert torch.equal(result.bonus[1:2], native_tokens[1:2])
+        assert torch.equal(result.bonus_tokens[1:2], native_tokens[1:2])
         assert torch.equal(
-            result.correct_len[1:2], (native_tokens[1:2] == distinct_token).long()
+            result.num_correct_drafts[1:2],
+            (native_tokens[1:2] == distinct_token).long(),
         )
 
 
@@ -1388,7 +1416,7 @@ def test_accept_graphs_follow_loaded_native_sorting_metadata(
         )
         if mode == "fullsort":
             assert result is not None
-            correct, bonus = result.correct_len, result.bonus
+            correct, bonus = result.num_correct_drafts, result.bonus_tokens
         else:
             assert (
                 result is None
