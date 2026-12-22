@@ -85,6 +85,16 @@ def keypress(combo: str) -> None:
         post(event)
 
 
+def type_characters(text: str) -> None:
+    """Press one key per character, whatever the keyboard layout."""
+    for character in text:
+        for down in (True, False):
+            event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+            Q.CGEventSetFlags(event, 0)
+            Q.CGEventKeyboardSetUnicodeString(event, len(character), character)
+            post(event)
+
+
 async def click(
     x: float, y: float, double: bool, before_press: Callable[[], None]
 ) -> None:

@@ -1349,6 +1349,44 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "text,selection,keys",
+    [
+        ("12*34=", None, "12*34="),
+        ("archive", None, None),  # letters are shortcuts outside a text field
+        ("555 1234", None, None),  # a space presses the focused button
+        ("12*34=", (0, 0), None),  # a text field takes a paste
+    ],
+)
+def test_arithmetic_is_pressed_only_where_there_is_no_text_field(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, text: str, selection, keys
+) -> None:
+    page, target, log = quartz_page
+    quartz, typed, pasted = macos_input.Q, [], []
+
+    def post(tap, event) -> None:
+        if quartz.CGEventGetType(event) == quartz.kCGEventKeyDown:
+            typed.append(
+                quartz.CGEventKeyboardGetUnicodeString(event, 4, None, None)[1]
+            )
+
+    async def wait_for_paste(element, before) -> None:
+        pasted.append(text)
+
+    monkeypatch.setattr(quartz, "CGEventPost", post)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax, "insert", lambda element, text: False)
+    monkeypatch.setattr(ax, "selection", lambda element: selection)
+    monkeypatch.setattr(ax, "Paste", MagicMock())
+    monkeypatch.setattr(ax, "wait_for_paste", wait_for_paste)
+    asyncio.run(page.act(target, {"action": "type", "text": text}))
+    if keys:
+        assert ("".join(typed), pasted) == (keys, [])
+    else:
+        assert pasted == [text] and len(typed) == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
     page, target, log = quartz_page
     asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
