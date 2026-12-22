@@ -30,11 +30,9 @@ install() {
     echo "Inkling venv at ${INKLING_VENV} already has SGLang ${SGLANG_COMMIT}"
 
     if PYTHONPATH="${REPO_ROOT}" FLASHINFER_DISABLE_JIT=1 "${INKLING_PYTHON}" - <<'PY'
-from flashinfer.jit.env import get_aot_artifacts
-from flashinfer.sampling import get_sampling_module
+import sglang  # noqa: F401
 
-if not get_aot_artifacts("sampling"):
-    raise SystemExit(1)
+from flashinfer.sampling import get_sampling_module
 
 get_sampling_module()
 PY
