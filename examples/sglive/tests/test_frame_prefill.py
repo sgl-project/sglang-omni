@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import os
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,7 +29,9 @@ def reply(text: str) -> httpx.Response:
 
 
 class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
-    async def run_task(self, *, prefill: bool) -> tuple[list[dict], list]:
+    async def run_task(
+        self, *, prefill: bool, **fields: str
+    ) -> tuple[list[dict], list]:
         page = MagicMock()
         page.screenshot = AsyncMock(return_value=jpeg(200))
         page.wait_for_load_state = AsyncMock()
@@ -40,18 +43,25 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         )
         page.mouse.click = AsyncMock()
         bodies: list[dict] = []
+        self.bearers: list[str | None] = []
         steps = iter(
             ["click 10 10 name field\n", "click 20 20 next\n", "done filled\n"]
         )
 
         def handle(request: httpx.Request) -> httpx.Response:
             bodies.append(json.loads(request.content))
+            self.bearers.append(request.headers.get("authorization"))
             return reply("x" if bodies[-1]["max_tokens"] == 1 else next(steps))
 
         transport = httpx.MockTransport(handle)
         client = httpx.AsyncClient
         agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+            **fields,
         )
         agent.may_act.set()
         with (
@@ -76,6 +86,23 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             self.assertLess(bodies.index(before), bodies.index(after))
             self.assertEqual(before["messages"], after["messages"])
         self.assertIn("NO EFFECT", steps[1]["messages"][1]["content"][1]["text"])
+        self.assertEqual([metric.prefilled for metric in metrics], [False, True])
+
+    async def test_prefill_uses_the_vision_key_and_reasoning_body(self) -> None:
+        with patch.dict(
+            os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
+        ):
+            bodies, metrics = await self.run_task(
+                prefill=True, key_variable="VISION_API_KEY", reasoning="low"
+            )
+        warm = [body for body in bodies if body["max_tokens"] == 1]
+        steps = [body for body in bodies if body["max_tokens"] != 1]
+        self.assertEqual(self.bearers, ["Bearer vision-key"] * 5)
+        self.assertEqual(len(warm), 2)
+        for before, after in zip(warm, steps[1:]):
+            self.assertEqual(after["reasoning_effort"], "low")
+            self.assertEqual(after["max_tokens"], 300 + executor.REASONING_TOKENS)
+            self.assertEqual({**before, "max_tokens": after["max_tokens"]}, after)
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
     async def test_prefill_is_off_by_default(self) -> None:
