@@ -5342,6 +5342,30 @@ async def test_reply_admission_times_out_and_cancels_component_work(
         hooks.thread.join(5)
 
 
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu",
+        "qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk",
+    ],
+)
+def test_tool_profiles_enable_history_warming_and_a_shorter_opening(
+    profile: str,
+) -> None:
+    graph = profile_config(profile).component_graph()
+    assert graph.node("dialog").component.prefill_history
+    tts = graph.node("tts").component
+    assert (tts.min_cjk_clause_chars, tts.first_cjk_clause_chars) == (6, 3)
+    assert tts.prefetch_next
+
+
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
 def test_profiles_speak_the_user_language(profile):
     config = profile_config(profile)
