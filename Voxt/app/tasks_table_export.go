@@ -10,6 +10,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
+func (a *app) copyTaskTable(rows [][]string) { a.copyFeatureText(taskTableText(rows)) }
+
 func (a *app) exportTaskTable(rows [][]string) {
 	chooseHistoryFile(a, "voxt-table.csv", func(dst string) {
 		if !strings.EqualFold(filepath.Ext(dst), ".csv") {
@@ -20,10 +22,10 @@ func (a *app) exportTaskTable(rows [][]string) {
 			err := writeTaskTable(dst, rows)
 			a.post(func() {
 				if err != nil {
-					a.toast(i18n.T("Could not export the text: %v", err))
+					a.toast(i18n.T("Could not export CSV: %v", err))
 					return
 				}
-				a.toast(i18n.T("Saved %s", filepath.Base(dst)))
+				a.toast(i18n.T("Exported table to %s", filepath.Base(dst)))
 			})
 		})
 	})

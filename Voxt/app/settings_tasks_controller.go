@@ -150,7 +150,7 @@ func (a *app) checkTaskComputer(interactive bool) {
 			if !a.computerSetup.Checking || a.computerSetup.serial != serial {
 				return
 			}
-			a.computerSetup = taskComputerSetup{serial: serial, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
+			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
 			if !interactive {
 				return
 			}

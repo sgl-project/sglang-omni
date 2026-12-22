@@ -88,31 +88,38 @@ func taskPermissionRows(c *ui.Context, setup *taskComputerSetup, actions setting
 	if setup == nil {
 		setup = &taskComputerSetup{}
 	}
-	label := i18n.T("Check and set up")
-	if setup.Checking {
-		label = i18n.T("Checking…")
-	} else if setup.Checked {
-		label = i18n.T("Check again")
-	}
-	settingRowNote(c, "tasks-computer-helper", i18n.T("Computer permissions"), i18n.T("Voxt finds DeepSeek Harness, including copies installed through Voxt. In System Settings, enable its helper “DSH Computer Use”. If missing, drag it from Finder, then check again. Background Chrome needs neither permission."), func() {
-		if ghostButton(c.Key("show-computer-helper"), label).Disabled(setup.Checking).Clicked() && !setup.Checking {
-			actions.showTaskComputerHelper()
-		}
-	})
-	row := func(key, title, note, button, pane string, allowed bool) {
-		if setup.Checked {
-			if allowed {
-				title = i18n.T("%s · Allowed", title)
-			} else {
-				title = i18n.T("%s · Not allowed", title)
+	t := c.Theme()
+	settingRowNote(c, "tasks-computer-helper", i18n.T("Computer permissions"), i18n.T("In System Settings, enable DSH Computer Use. Background Chrome does not need these permissions."), func() {
+		if !setup.Checked || !setup.Access || !setup.Screen {
+			if ghostButton(c.Key("setup"), i18n.T("Set up permissions")).Disabled(setup.Checking).Clicked() {
+				actions.showTaskComputerHelper()
 			}
 		}
+		if secondaryIconButton(c.Key("recheck"), icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).Disabled(setup.Checking).Clicked() {
+			actions.checkTaskComputer(false)
+		}
+	})
+	row := func(key, title, note, button, pane string, allowed, optional bool) {
 		settingRowNote(c, key, title, note, func() {
-			if ghostButton(c.Key("open"), button).Clicked() {
+			switch {
+			case setup.Checking:
+				statusChecking(c, i18n.T("Checking…"))
+			case setup.Failed:
+				statusMark(c, icons.DangerTriangle, t.Warning, i18n.T("Unable to check")).Tooltip(i18n.T("Could not verify the DeepSeek Harness helper. Check that the desktop app is installed."))
+			case !setup.Checked:
+				statusMark(c, icons.InfoCircle, tok(t).Text2, i18n.T("Not checked"))
+			case allowed:
+				statusMark(c, icons.CheckCircle, t.Success, i18n.T("Allowed"))
+			case optional:
+				statusMark(c, icons.InfoCircle, tok(t).Text2, i18n.T("Not allowed"))
+			default:
+				statusMark(c, icons.DangerTriangle, t.Warning, i18n.T("Not allowed"))
+			}
+			if !setup.Checking && (!allowed || !setup.Checked) && ghostIconButton(c.Key("open"), icons.SquareArrowRightUp, button).Label(button).Clicked() {
 				actions.openPrivacy(c.Services(), pane)
 			}
 		})
 	}
-	row("tasks-computer-access", i18n.T("Accessibility"), i18n.T("Lets the DeepSeek Harness helper read controls, type and click in Mac apps. Select “DSH Computer Use” in System Settings."), i18n.T("Open Accessibility"), privacyAccessibility, setup.Access)
-	row("tasks-computer-screen", i18n.T("Screen Recording"), i18n.T("Only needed for DeepSeek Harness screenshots. Allows access to screen contents and system audio. Website and mail sign-ins are separate."), i18n.T("Open Screen Recording"), privacyScreenCapture, setup.Screen)
+	row("tasks-computer-access", i18n.T("Accessibility"), i18n.T("Read controls, type and click in Mac apps."), i18n.T("Open Accessibility"), privacyAccessibility, setup.Access, false)
+	row("tasks-computer-screen", i18n.T("Screen Recording"), i18n.T("Optional for screenshots. Allows access to screen contents and system audio."), i18n.T("Open Screen Recording"), privacyScreenCapture, setup.Screen, true)
 }

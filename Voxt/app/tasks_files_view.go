@@ -18,14 +18,15 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 		group.Children(func() {
 			n := len(task.Files)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, i18n.N(n, "%d file changed", "%d files changed", n)).FontSize(12).TextColor(k.Text2).Grow(1)
+				label := i18n.N(n, "%d file changed", "%d files changed", n)
+				if task.report != "" {
+					label += " · " + task.report
+				}
+				ui.Text(c, label).FontSize(12).TextColor(k.Text2).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(label)
 				if linkButton(c.Key("folder"), i18n.T("Open project folder")).Clicked() {
 					actions.showTaskFolder(task.ID)
 				}
 			})
-			if task.report != "" {
-				ui.Text(c, task.report).FontSize(12).TextColor(k.Text2)
-			}
 			for i, file := range task.Files {
 				if i == taskFilesMax {
 					ui.Text(c, i18n.T("+%d", n-taskFilesMax)).FontSize(12).TextColor(k.Text2)

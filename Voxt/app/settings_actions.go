@@ -95,6 +95,7 @@ type settingsTasksActions interface {
 	chooseTasksFolder()
 	setTaskComputer(on bool)
 	showTaskComputerHelper()
+	checkTaskComputer(bool)
 	openPrivacy(services permissionServices, url string)
 	setTaskAsk(on bool)
 	setTaskBackup(on bool)

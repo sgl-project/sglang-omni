@@ -671,12 +671,12 @@
   "Could not verify the DeepSeek Harness helper. Check that the desktop app is installed.": "无法验证 DeepSeek Harness 的电脑操作助手，请检查桌面版是否安装完整。",
   "The DeepSeek Harness helper has Accessibility and Screen Recording access.": "DeepSeek Harness 的电脑操作助手已获辅助功能和屏幕录制权限。",
   "Computer permissions": "电脑操作权限",
-  "Check and set up": "检查并设置",
-  "Voxt finds DeepSeek Harness, including copies installed through Voxt. In System Settings, enable its helper “DSH Computer Use”. If missing, drag it from Finder, then check again. Background Chrome needs neither permission.": "Voxt 会自动查找 DeepSeek Harness，包括通过 Voxt 安装的版本。请在系统设置中开启它的助手「DSH Computer Use」。找不到时，从访达拖入选中的助手，再回来重新检查。只用后台 Chrome 可跳过。",
-  "%s · Allowed": "%s · 已允许",
-  "%s · Not allowed": "%s · 未允许",
-  "Lets the DeepSeek Harness helper read controls, type and click in Mac apps. Select “DSH Computer Use” in System Settings.": "允许 DeepSeek Harness 的助手读取、填写和点击 Mac App 中的控件。在系统设置中选择「DSH Computer Use」。",
-  "Only needed for DeepSeek Harness screenshots. Allows access to screen contents and system audio. Website and mail sign-ins are separate.": "需要 DeepSeek Harness 截图时再开启，允许访问屏幕内容与系统音频。网站和邮箱仍需本人登录。",
+  "Set up permissions": "设置权限",
+  "In System Settings, enable DSH Computer Use. Background Chrome does not need these permissions.": "请在系统设置中为「DSH Computer Use」授权。仅使用后台 Chrome 时无需授权。",
+  "Unable to check": "检查失败",
+  "Not checked": "尚未检查",
+  "Read controls, type and click in Mac apps.": "允许在 Mac App 中读取控件、输入文字和点击。",
+  "Optional for screenshots. Allows access to screen contents and system audio.": "可选，仅截图时需要。开启后可访问屏幕内容和系统音频。",
   "Open Screen Recording": "打开录屏设置",
   "Screen Recording": "屏幕录制"
 }

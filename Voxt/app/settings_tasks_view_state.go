@@ -9,6 +9,7 @@ import (
 
 type taskComputerSetup struct {
 	serial   uint64
+	Failed   bool `json:"failed,omitempty"`
 	Checking bool `json:"checking,omitempty"`
 	Checked  bool `json:"checked,omitempty"`
 	Access   bool `json:"access,omitempty"`

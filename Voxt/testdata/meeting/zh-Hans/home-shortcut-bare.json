@@ -15,7 +15,7 @@
         "title": "快捷键",
         "ok": false,
         "warn": false,
-        "text": "转录的快捷键 A：单独一个键会让所有 App 都用不了这个键，请加上 ⌃、⌥、⇧、⌘ 或 fn。",
+        "text": "转录的快捷键 A：请搭配 ⌃、⌥、⇧、⌘ 或 fn 使用，以免影响其他 App 的正常输入。",
         "kind": "warn",
         "action": "打开转录页",
         "fix": "transcribe"

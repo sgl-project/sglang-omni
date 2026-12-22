@@ -24,11 +24,11 @@ func developerTable(c *ui.Context, d *developerResult, k *tokens) {
 		start := *page * limit
 		end := min(count, start+limit)
 		bar.Children(func() {
-			if ui.Button(c.Key("prev"), i18n.T("Prev")).Disabled(start == 0).Clicked() {
+			if ui.Button(c.Key("prev"), i18n.T("Previous rows")).Disabled(start == 0).Clicked() {
 				*page--
 			}
-			ui.Text(c, i18n.T("%d–%d of %d", start+1, end, count)).Grow(1).MinWidth(0).TextAlign(ui.Center).FontSize(12).TextColor(k.Text2)
-			if ui.Button(c.Key("next"), i18n.T("Next")).Disabled(end == count).Clicked() {
+			ui.Text(c, i18n.T("Rows %d–%d of %d", start+1, end, count)).Grow(1).MinWidth(0).TextAlign(ui.Center).FontSize(12).TextColor(k.Text2)
+			if ui.Button(c.Key("next"), i18n.T("Next rows")).Disabled(end == count).Clicked() {
 				*page++
 			}
 		})

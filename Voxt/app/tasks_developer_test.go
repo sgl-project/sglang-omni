@@ -170,8 +170,8 @@ func TestTaskDeveloperTablePages(t *testing.T) {
 	view := cardOf(item.snap)
 	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &view.taskAnswerViewState, tok(c.Theme()).Text, nil) }, 310, 540)
 	frames(tt)
-	click(t, tt, "Next")
-	if !has(tt, "32–62 of 100") {
+	click(t, tt, "Next rows")
+	if !has(tt, "Rows 32–62 of 100") {
 		t.Fatal(tt.Texts())
 	}
 	a.copyTaskAnswer(item.id)

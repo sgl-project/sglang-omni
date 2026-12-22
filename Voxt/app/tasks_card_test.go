@@ -486,8 +486,18 @@ func TestTaskComputerSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if !has(tt, "Check and set up") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
+	if !has(tt, "Set up permissions") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
+	}
+	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
+	frames(tt)
+	if !has(tt, "Allowed") || !has(tt, "Check again") || has(tt, "Set up permissions") || has(tt, "Open Accessibility") || has(tt, "Open Screen Recording") {
+		t.Fatal(tt.Texts())
+	}
+	a.computerSetup = taskComputerSetup{Failed: true}
+	frames(tt)
+	if !has(tt, "Unable to check") || has(tt, "Not allowed") {
+		t.Fatal(tt.Texts())
 	}
 	a.computerSetup = taskComputerSetup{Checked: true, Screen: true}
 	if !a.tasksPageModel(time.Now()).PermissionHint {

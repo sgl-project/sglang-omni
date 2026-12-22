@@ -157,7 +157,7 @@
           "has_shortcut": true,
           "needs_accessibility": true,
           "problems": [
-            "单独一个键会让所有 App 都用不了这个键，请加上 ⌃、⌥、⇧、⌘ 或 fn。"
+            "请搭配 ⌃、⌥、⇧、⌘ 或 fn 使用，以免影响其他 App 的正常输入。"
           ]
         },
         {

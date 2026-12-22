@@ -56,7 +56,7 @@ func developerBlock(c *ui.Context, d *developerResult, actions tasksActions, too
 				tools()
 			} else if iconButtonSized(c.Key("copy"), icons.Copy, i18n.T("Copy"), 24, 14).Clicked() {
 				if d.kind == "table" {
-					actions.copyFeatureText(taskTableText(d.table))
+					actions.copyTaskTable(d.table)
 				} else {
 					actions.copyFeatureText(d.raw)
 				}
