@@ -61,6 +61,39 @@ final class CoreMLClean {
         return try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode)
     }
 
+    /// A bad compile loads and answers without an error, so the first load in a process compares the model's next tokens on
+    /// a fixed text with the ones three good builds agree on (6-bit Core ML, 6-bit and int8 Core AI).
+    /// Of 46 compared tokens, usable builds down to 4-bit miss at most 5; a build with four layers swapped misses 13 or more.
+    func selfCheck(once folder: URL) throws {
+        guard Self.checkedLock.withLock({ !Self.checked.contains(folder.path) }) else { return }
+        defer { decoder.reset() }
+        try Self.selfCheck(decoder, LlamaClean.tokenize(vocab, Self.checkText, special: true).map(row))
+        Self.checkedLock.withLock { _ = Self.checked.insert(folder.path) }
+    }
+    static func selfCheck(_ decoder: any CleanDecoder, _ rows: [[Float16]]) throws {
+        let first = 64, last = rows.count - 1
+        guard last == first + checkNext.count - 2 else { throw LlamaClean.fail("the self-check text has \(rows.count) tokens") }
+        var got = [try decoder.prefill(rows[..<first], start: 0)]
+        for a in stride(from: first, to: last, by: decoder.q) { got += try decoder.verify(rows[a..<min(a + decoder.q, last)], start: a) }
+        got.append(try decoder.decode(rows[last], pos: last))
+        let wrong = zip(got, checkNext).filter { $1 >= 0 && $0 != $1 }.count
+        CoreMLDecoder.trace?("self-check \(wrong) wrong")
+        guard wrong <= 8 else { throw LlamaClean.fail("the compiled clean-up model gives wrong answers (\(wrong) of 46)") }
+    }
+    private static let checkedLock = NSLock()
+    nonisolated(unsafe) private static var checked: Set<String> = []
+    static let checkText = """
+        <|im_start|>user
+        Clean up this dictation and keep the meaning: um so the meeting is on Tuesday, no wait, Wednesday at three, and we need five, sorry, six copies of the sales report. 嗯，那个，明天上午九点，不对，十点，在二楼会议室开会，请把，请把合同打印两份。<|im_end|>
+        <|im_start|>assistant
+        So the meeting is on Wednesday at three, and we need six copies of the sales report. 明天上午十点在二楼会议室开会，请把合同打印两份。<|im_end|>
+
+        """
+    /// The token after each of the rows from 63 on; -1 where the builds differ.
+    static let checkNext = [99360, 100352, -1, 99898, 69442, 3837, -1, 198, 151645, 785, 39814, 785, 279, 6438, 374, 389, 7920, 518, 220, -1,
+                            323, 582, 1184, 4743, 10993, 315, 279, 6625, 1895, 13, 7281, 236, 35727, 102449, 94498, 27442, 96050, 114437,
+                            112818, 113716, 37945, 102703, 101937, 102703, 77540, 69442, 1773, 151645, -1, 151645]
+
     func row(_ id: llama_token) -> [Float16] {
         let h = decoder.hidden
         return embed.withUnsafeBytes { Array(UnsafeBufferPointer(start: $0.bindMemory(to: Float16.self).baseAddress! + Int(id) * h, count: h)) }

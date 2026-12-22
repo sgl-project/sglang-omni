@@ -41,6 +41,31 @@ import Testing
     }
     #endif
 
+    /// Answers each row with the token the self-check wants, except the first `wrong` compared ones.
+    final class Scripted: CleanDecoder {
+        let maxLen = 2048, hidden = 1, canVerify = true, q: Int
+        var wrong: Int, calls: [String] = []
+        init(q: Int, wrong: Int) { (self.q, self.wrong) = (q, wrong) }
+        func next(_ row: Int) -> Int {
+            let want = CoreMLClean.checkNext[row - 63]
+            guard want >= 0, wrong > 0 else { return want >= 0 ? want : 7 }
+            wrong -= 1; return want + 1
+        }
+        func prefill(_ rows: ArraySlice<[Float16]>, start: Int) throws -> Int { calls.append("prefill \(rows.count)"); return next(start + rows.count - 1) }
+        func verify(_ rows: ArraySlice<[Float16]>, start: Int) throws -> [Int] { calls.append("verify \(rows.count)"); return (start..<start + rows.count).map(next) }
+        func decode(_ row: [Float16], pos: Int) throws -> Int { calls.append("decode"); return next(pos) }
+        func reset() {}
+    }
+
+    @Test(arguments: [(24, ["prefill 64", "verify 24", "verify 24", "decode"]), (64, ["prefill 64", "verify 48", "decode"])])
+    func theSelfCheckRefusesAModelThatAnswersWrong(q: Int, calls: [String]) throws {
+        let rows = [[Float16]](repeating: [0], count: 113), good = Scripted(q: q, wrong: 8)
+        try CoreMLClean.selfCheck(good, rows)
+        #expect(good.calls == calls)
+        #expect(throws: (any Error).self) { try CoreMLClean.selfCheck(Scripted(q: q, wrong: 9), rows) }
+        #expect(throws: (any Error).self) { try CoreMLClean.selfCheck(Scripted(q: q, wrong: 0), Array(rows.dropLast())) }
+    }
+
     @Test func aCoreAIFolderIsReadyOnlyWhenWhole() throws {
         let fm = FileManager.default
         for gone in [nil, "head.aimodel/main.hash", "chunk_00-00.aimodel", "chunk_01-01.aimodel/main.mlirb", "embed.f16"] as [String?] {
