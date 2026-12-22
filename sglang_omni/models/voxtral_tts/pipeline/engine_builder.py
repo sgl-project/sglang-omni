@@ -6,7 +6,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sglang.srt.configs.model_config_parser_registry import (
     ModelConfigParserBase,
@@ -30,6 +30,7 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import get_decode_cuda_graph_bs
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
 
@@ -77,6 +78,8 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
         del dtype
         # Note (jianan): Only eager generation was validated on B60. Verify
         # graph replay and torch.compile on XPU before enabling either by default.
+        # On CPU, keep the validated eager default. Enabling compile also opts
+        # into Voxtral's TRITON/ATEN GEMM autotuning during startup.
         is_xpu = current_platform.is_xpu()
         return {
             "max_running_requests": 16,
@@ -84,13 +87,23 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
             "disable_cuda_graph": is_xpu,
             "disable_overlap_schedule": True,
             "model_config_parser": VOXTRAL_CONFIG_PARSER,
-            "enable_torch_compile": not (
-                is_xpu or current_platform.is_cpu() or self.uses_cpu()
-            ),
+            "enable_torch_compile": not (is_xpu or self.uses_cpu()),
             "mem_fraction_static": 0.85,
             "max_prefill_tokens": 8192,
             "sampling_backend": "pytorch",
         }
+
+    def adjust_overrides(self, overrides: dict[str, Any]) -> None:
+        if (
+            self.uses_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                overrides["max_running_requests"] * self.context_length
+            )
+        else:
+            pass
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         if server_args.enable_torch_compile:
