@@ -78,7 +78,12 @@ logger = logging.getLogger(__name__)
 # note (Junnan Li): A session's first unit and every later unit differ in mel window and encoder history, so warm-up runs one of each.
 WARM_UP_UNITS = 2
 # note (0xtoward): these KV formats store per-block scales, so their bytes per token are not one element size.
-BLOCK_QUANTIZED_KV_CACHE_DTYPES = ("nvfp4", "fp4_mx_block16", "mxfp8")
+BLOCK_QUANTIZED_KV_CACHE_DTYPES = (
+    "nvfp4",
+    "fp4_mx_block16",
+    "fp4_e4m3_block16",
+    "mxfp8",
+)
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -387,6 +387,20 @@ def test_thinker_kv_pool_holds_the_derived_tokens_within_its_card_share(
         )
 
 
+def test_thinker_kv_pool_refuses_to_size_a_format_with_block_scales(
+    snapshot: Path,
+) -> None:
+    """These formats store scales beside each block, so one element size undercounts the bytes of a token."""
+    with pytest.raises(ValueError, match="block-quantized KV caches"):
+        native_stages.create_thinker_scheduler(
+            str(snapshot),
+            device="cpu",
+            kv_cache_tokens=1000,
+            total_gpu_memory_fraction=0.4,
+            server_args_overrides={"kv_cache_dtype": "fp4_e4m3_block16"},
+        )
+
+
 @pytest.mark.parametrize(
     ("cli_flags", "disable_cuda_graph"),
     [
