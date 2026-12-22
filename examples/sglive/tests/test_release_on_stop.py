@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from gateway import executor, server
 from gateway.executor import Executor, Tabs
+from gateway.listen_ahead import Draft, ListenAhead
 from playwright.async_api import Keyboard, Mouse, async_playwright
 
 PAGE = """<textarea id=old autofocus>old</textarea><textarea id=next></textarea>
@@ -51,6 +52,20 @@ def test_stop_releases_a_routed_shortcut(
         return gateway.fast({"action": "press_key", "key": "ControlOrMeta+a"}, 0.0)
 
     asyncio.run(stop_midway(monkeypatch, start, busy))
+
+
+def test_stop_releases_what_a_listen_ahead_draft_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ListenAhead, "live_check", AsyncMock(return_value=""))
+
+    def start(gateway: server.Gateway):
+        gateway.executor.may_act.set()
+        ahead = ListenAhead(gateway)
+        draft = Draft("type hello", action={"action": "type", "text": "hello"})
+        return ahead.perform(gateway.executor, draft)
+
+    asyncio.run(stop_midway(monkeypatch, start))
 
 
 def test_a_drag_stopped_before_the_press_sends_no_release(
