@@ -23,7 +23,7 @@ stages:
 
 services:
   - name: asr
-    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.08"]
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.08", --asr.engine.enable_torch_compile, "false", --asr.engine.max_running_requests, "16"]
     port: 8002
     env: {CUDA_VISIBLE_DEVICES: "0"}
   - name: tts

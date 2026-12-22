@@ -9,7 +9,7 @@ export HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_S
 cd $REPO
 ( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling ) > $L/llm.log 2>&1 &
 echo $! > $L/llm.pid
-( CUDA_VISIBLE_DEVICES=6 exec $V/bin/sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25 ) > $L/asr.log 2>&1 &
+( CUDA_VISIBLE_DEVICES=6 exec $V/bin/sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25 --asr.engine.enable_torch_compile false --asr.engine.max_running_requests 16 ) > $L/asr.log 2>&1 &
 echo $! > $L/asr.pid
 ( CUDA_VISIBLE_DEVICES=0,1 PYTHONPATH=$REPO exec $V/bin/python -m sglang_omni.cli serve --model-path $W/models/MiniCPM-o-4_5 --variant session --max_sessions 1 --perception.gpu 1 --talker.gpu 1 --speech.gpu 1 --enable-realtime --host 127.0.0.1 --port 28900 ) > $L/minicpmo.log 2>&1 &
 echo $! > $L/minicpmo.pid

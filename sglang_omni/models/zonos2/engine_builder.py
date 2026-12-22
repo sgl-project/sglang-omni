@@ -190,6 +190,7 @@ class Zonos2EngineBuilder(TtsEngineBuilder["Zonos2SGLangRequestData"]):
         defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
             "cuda_graph_max_bs": self.cuda_graph_max_bs,
+            "torch_compile_max_bs": self.max_running_requests,
             "disable_cuda_graph": False,
             # async-decode lookahead overlaps the resolve D2H with the next
             # forward; the overlap scheduler must be enabled for it.

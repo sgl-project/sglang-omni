@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from sglang_omni.scheduling.generation_batch_policy import (
+    DEFAULT_TORCH_COMPILE_MAX_BS,
     build_default_cuda_graph_bs,
     build_generation_batch_overrides,
     operator_selected_prefill_backend,
@@ -59,8 +60,14 @@ def test_build_generation_batch_overrides_tie_batch_knobs() -> None:
     assert build_generation_batch_overrides(max_running_requests=16) == {
         "max_running_requests": 16,
         "cuda_graph_max_bs": 16,
-        "torch_compile_max_bs": 16,
+        "torch_compile_max_bs": DEFAULT_TORCH_COMPILE_MAX_BS,
         "cuda_graph_bs": [1, 2, 4, 8, 12, 16],
+    }
+    assert build_generation_batch_overrides(max_running_requests=2) == {
+        "max_running_requests": 2,
+        "cuda_graph_max_bs": 2,
+        "torch_compile_max_bs": 2,
+        "cuda_graph_bs": [1, 2],
     }
 
 
@@ -158,8 +165,14 @@ def test_build_generation_batch_overrides_rebinds_default_caps_when_max_changes(
     )
     assert overrides["max_running_requests"] == 32
     assert overrides["cuda_graph_max_bs"] == 32
-    assert overrides["torch_compile_max_bs"] == 32
+    assert overrides["torch_compile_max_bs"] == DEFAULT_TORCH_COMPILE_MAX_BS
     assert overrides["cuda_graph_bs"] == [1, 2, 4, 8, 12, 16, 24, 32]
+
+    explicit = build_generation_batch_overrides(
+        max_running_requests=16,
+        server_args_overrides={"max_running_requests": 32, "torch_compile_max_bs": 32},
+    )
+    assert explicit["torch_compile_max_bs"] == 32
 
 
 def test_a_null_flat_prefill_backend_override_is_not_a_selection() -> None:

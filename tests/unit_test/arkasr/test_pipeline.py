@@ -81,6 +81,8 @@ def test_arkasr_config_registered():
     assert config.stages[0].factory.prefill_coalesce_requests == 16
     assert config.stages[0].factory.prefill_coalesce_when_idle is True
     assert config.stages[0].factory.prefill_coalesce_requires_pending_builds is True
+    assert config.stages[0].engine.max_running_requests == 64
+    assert config.stages[0].engine.enable_torch_compile is False
     assert (
         PIPELINE_CONFIG_REGISTRY.get_config("ArkasrForConditionalGeneration")
         is ArkasrPipelineConfig

@@ -13,7 +13,7 @@ services:
     command: [python, -m, sglang.launch_server, --model-path, Qwen/Qwen3-4B-Instruct-2507, --port, "8000", --mem-fraction-static, "0.30"]
     port: 8000
   - name: asr
-    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.08"]
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.08", --asr.engine.enable_torch_compile, "false", --asr.engine.max_running_requests, "16"]
     port: 8002
   - name: tts
     command: [sgl-omni, serve, --model-path, Qwen/Qwen3-TTS-12Hz-1.7B-Base, --config, examples/configs/qwen3_tts_1_7b.yaml, --port, "8005", --mem-fraction-static, "0.12"]

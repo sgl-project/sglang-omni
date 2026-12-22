@@ -8,7 +8,10 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs, reject_removed_kwargs
 
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
-from sglang_omni.utils.gpu_compat import apply_torch_compile_cache_env
+from sglang_omni.utils.gpu_compat import (
+    apply_torch_compile_cache_env,
+    apply_torch_compile_mode_env,
+)
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 _DECODE_CUDA_GRAPH_ALIASES = {
@@ -123,6 +126,7 @@ def build_sglang_server_args(
     else:
         pass
     apply_torch_compile_cache_env()
+    apply_torch_compile_mode_env()
     apply_platform_decode_cuda_graph_backend(kwargs)
     if (
         kwargs.get("enable_deterministic_inference")

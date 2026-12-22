@@ -29,8 +29,10 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
 )
 from sglang_omni.utils import gpu_compat
 from sglang_omni.utils.gpu_compat import (
+    DEFAULT_TORCH_COMPILE_MODE,
     apply_gpu_compat_env_defaults,
     apply_torch_compile_cache_env,
+    apply_torch_compile_mode_env,
     get_gpu_compat_env_defaults,
 )
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
@@ -44,6 +46,7 @@ DEFAULT_TORCHINDUCTOR_CACHE_DIRECTORY = str(
 def isolate_torch_compile_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """CI exports the compile default, and the builder writes the cache directory."""
     monkeypatch.delenv("SGLANG_OMNI_TORCH_COMPILE_DEFAULT", raising=False)
+    monkeypatch.delenv("SGLANG_TORCH_COMPILE_MODE", raising=False)
     monkeypatch.delenv("SGLANG_CACHE_DIR", raising=False)
     monkeypatch.delenv("SGLANG_JIT_CACHE_DIR", raising=False)
     monkeypatch.delenv("TORCHINDUCTOR_CACHE_DIR", raising=False)
@@ -146,6 +149,43 @@ def test_torchinductor_cache_directory_keeps_existing_value() -> None:
 
     assert apply_torch_compile_cache_env(env) == "/var/cache/custom-torchinductor"
     assert env["TORCHINDUCTOR_CACHE_DIR"] == "/var/cache/custom-torchinductor"
+
+
+def test_torch_compile_mode_defaults_to_default_and_preserves_override() -> None:
+    unset_env: dict[str, str] = {}
+    assert apply_torch_compile_mode_env(unset_env) == DEFAULT_TORCH_COMPILE_MODE
+    assert unset_env["SGLANG_TORCH_COMPILE_MODE"] == DEFAULT_TORCH_COMPILE_MODE
+
+    custom_env = {"SGLANG_TORCH_COMPILE_MODE": "max-autotune-no-cudagraphs"}
+    assert apply_torch_compile_mode_env(custom_env) == "max-autotune-no-cudagraphs"
+    assert custom_env["SGLANG_TORCH_COMPILE_MODE"] == "max-autotune-no-cudagraphs"
+
+
+def test_server_args_builder_defaults_torch_compile_mode_when_unset(
+    tmp_path: Path,
+) -> None:
+    build_sglang_server_args(
+        write_mini_llama_checkpoint(tmp_path),
+        context_length=2048,
+        device="cuda",
+    )
+
+    assert os.environ["SGLANG_TORCH_COMPILE_MODE"] == DEFAULT_TORCH_COMPILE_MODE
+
+
+def test_server_args_builder_preserves_explicit_torch_compile_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SGLANG_TORCH_COMPILE_MODE", "reduce-overhead")
+
+    build_sglang_server_args(
+        write_mini_llama_checkpoint(tmp_path),
+        context_length=2048,
+        device="cuda",
+    )
+
+    assert os.environ["SGLANG_TORCH_COMPILE_MODE"] == "reduce-overhead"
 
 
 def test_server_args_builder_pins_torchinductor_cache_directory_when_unset(

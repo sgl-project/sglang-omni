@@ -86,6 +86,7 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
         is_xpu = current_platform.is_xpu()
         return {
             "max_running_requests": 16,
+            "torch_compile_max_bs": 16,
             "dtype": "bfloat16",
             "disable_cuda_graph": is_xpu,
             "disable_overlap_schedule": True,

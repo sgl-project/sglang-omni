@@ -14,7 +14,7 @@ services:
     port: 8000
     env: {ZE_AFFINITY_MASK: "0"}
   - name: asr
-    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.60"]
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.60", --asr.engine.enable_torch_compile, "false", --asr.engine.max_running_requests, "16"]
     port: 8002
     env: {ZE_AFFINITY_MASK: "1"}
   - name: tts

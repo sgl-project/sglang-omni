@@ -818,7 +818,7 @@ def test_qwen_thinker_threads_explicit_generation_batch_policy(monkeypatch) -> N
     assert build_calls[-1]["max_running_requests"] == 16
     assert build_calls[-1]["cuda_graph_max_bs"] == 16
     assert max(build_calls[-1]["cuda_graph_bs"]) == 16
-    assert build_calls[-1]["torch_compile_max_bs"] == 16
+    assert build_calls[-1]["torch_compile_max_bs"] == 4
     assert validation_calls[-1][0] == "Qwen3-Omni thinker"
     assert validation_calls[-1][1].max_running_requests == 16
 
@@ -900,7 +900,7 @@ def test_qwen_talker_ar_threads_explicit_generation_batch_policy(monkeypatch) ->
             "enable_torch_compile": False,
             "max_running_requests": 32,
             "sampling_backend": "pytorch",
-            "torch_compile_max_bs": 32,
+            "torch_compile_max_bs": 4,
             "tp_size": 1,
             "cuda_graph_backend_prefill": prefill_backend,
             "cuda_graph_bs_prefill": prefill_ladder,
@@ -914,7 +914,7 @@ def test_qwen_talker_ar_threads_explicit_generation_batch_policy(monkeypatch) ->
             "max_running_requests": 32,
             "cuda_graph_max_bs": 32,
             "cuda_graph_bs": [1, 2, 4, 8, 12, 16, 24, 32],
-            "torch_compile_max_bs": 32,
+            "torch_compile_max_bs": 4,
             "weight_prefix": "talker.",
         }
     ]

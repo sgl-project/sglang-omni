@@ -20,6 +20,7 @@ from sglang_omni.utils.gpu_memory import (
 logger = logging.getLogger(__name__)
 
 DEFAULTED_JIT_CACHE_DIR: str | None = None
+DEFAULT_TORCH_COMPILE_MODE = "default"
 
 _FLASHINFER_USE_CUDA_NORM = "FLASHINFER_USE_CUDA_NORM"
 _FLASHINFER_CUDA_ARCH_LIST = "FLASHINFER_CUDA_ARCH_LIST"
@@ -244,6 +245,22 @@ def apply_torch_compile_cache_env(
         target_env["TORCHINDUCTOR_CACHE_DIR"] = cache_directory
         logger.info(f"Torch compile cache directory: {cache_directory}")
         return cache_directory
+
+
+def apply_torch_compile_mode_env(
+    env: MutableMapping[str, str] | None = None,
+) -> str:
+    """Default SGLANG_TORCH_COMPILE_MODE to default unless explicitly set."""
+    target_env = os.environ if env is None else env
+    existing_mode = target_env.get("SGLANG_TORCH_COMPILE_MODE")
+    if existing_mode:
+        return existing_mode
+    else:
+        # note (0xtoward): SGLang defaults to max-autotune-no-cudagraphs, which
+        # benchmarks 19 Triton GEMM configs per bucket on cold boot and causes
+        # boot-to-boot variance; explicit environment overrides still win.
+        target_env["SGLANG_TORCH_COMPILE_MODE"] = DEFAULT_TORCH_COMPILE_MODE
+        return DEFAULT_TORCH_COMPILE_MODE
 
 
 def apply_gpu_compat_env_defaults(

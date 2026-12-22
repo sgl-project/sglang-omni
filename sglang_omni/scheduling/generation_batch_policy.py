@@ -32,6 +32,11 @@ _MISSING = object()
 # multiple of the real token count.
 _PREFILL_PADDING_FACTOR = 2
 
+# note (0xtoward): bound the default compile cap to 4 (buckets [1, 2, 4]) so a
+# stage with max_running_requests=64 does not silently compile 12 buckets on
+# cold boot; explicit stage defaults and CLI/YAML overrides still win.
+DEFAULT_TORCH_COMPILE_MAX_BS = 4
+
 # note (luojiaxuan): prefill attention backends whose graph metadata captures
 # an ordinary EXTEND batch. The triton backend captures decode, target verify,
 # draft extend and dLLM extend, so a full prefill graph over it fails during
@@ -281,8 +286,13 @@ def build_generation_batch_overrides(
         "cuda_graph_max_bs",
         incoming.pop("cuda_graph_max_bs", cuda_graph_max_bs),
     )
+    default_torch_compile_max_bs = min(
+        max_running_requests, DEFAULT_TORCH_COMPILE_MAX_BS
+    )
     torch_compile_max_bs = (
-        max_running_requests if torch_compile_max_bs is None else torch_compile_max_bs
+        default_torch_compile_max_bs
+        if torch_compile_max_bs is None
+        else torch_compile_max_bs
     )
     torch_compile_max_bs = normalize_positive_int(
         "torch_compile_max_bs",

@@ -162,6 +162,7 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
         sm_version = get_visible_gpu_sm_version(self.gpu_id)
         return {
             "max_running_requests": 64,
+            "torch_compile_max_bs": 64,
             "disable_cuda_graph": False,
             "mem_fraction_static": 0.85,
             "chunked_prefill_size": 8192,

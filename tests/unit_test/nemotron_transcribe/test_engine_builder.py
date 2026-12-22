@@ -549,4 +549,4 @@ def test_engine_defaults_merge_with_operator_concurrency(
     )
     assert overrides["max_running_requests"] == expected_slots
     assert overrides["cuda_graph_max_bs"] == expected_slots
-    assert overrides["torch_compile_max_bs"] == expected_slots
+    assert overrides["torch_compile_max_bs"] == min(expected_slots, 4)

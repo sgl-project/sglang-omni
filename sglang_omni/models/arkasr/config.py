@@ -78,7 +78,11 @@ class ArkasrPipelineConfig(PipelineConfig):
                 request_build_max_pending=16,
             ),
             # note (wilsonzheng0327): at 32 a full cap admits queued requests one or two per prefill, and throughput fell 30% from 32 to 64 concurrent requests on H200.
-            engine=EngineArgs(max_running_requests=64),
+            # note (0xtoward): compiled ARK-ASR cold-starts in over 550 s and is slower on long audio and c4 than eager on H200; operators can opt back in via engine.enable_torch_compile.
+            engine=EngineArgs(
+                max_running_requests=64,
+                enable_torch_compile=False,
+            ),
             gpu=0,
             terminal=True,
         )
