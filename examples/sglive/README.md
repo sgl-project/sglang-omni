@@ -79,7 +79,7 @@ Validated on Linux with six 24 GB Intel Arc Pro B60 cards (compute runtime 26.27
 1. Choose a folder with about 80 GB free for the environment, models, Hugging Face cache and logs:
 
    ```bash
-   export W=/data2/anupa/sglive
+   export W=/path/to/sglive
    mkdir -p $W/src $W/models $W/hf
    git clone https://github.com/sgl-project/sglang-omni.git $W/src/sglang-omni
    ```
