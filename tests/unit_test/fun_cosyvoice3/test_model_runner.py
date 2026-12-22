@@ -11,13 +11,18 @@ from types import SimpleNamespace
 import pytest
 import torch
 from flashinfer.sampling import get_sampling_module
+from sglang.srt.managers.req import Req
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.penalties import apply_scaling_penalties
 from sglang.srt.sampling.sampling_batch_info import SamplingFacts
+from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 
 import sglang_omni.models.fun_cosyvoice3.model_runner as model_runner_module
+from sglang_omni.model_runner import base as model_runner_base
 from sglang_omni.models.fun_cosyvoice3.model_runner import FunCosyVoice3ModelRunner
 from sglang_omni.models.fun_cosyvoice3.request_builders import (
     CosyVoice3SGLangRequestData,
@@ -28,6 +33,7 @@ from sglang_omni.models.fun_cosyvoice3.sglang_model import (
     VOCAB_SIZE,
     FunCosyVoice3SGLangModel,
 )
+from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.sampling.seed import SAMPLING_SEED_MASK
 from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fun_cosyvoice3.prefill_graph_engine import PrefillRecord
@@ -221,7 +227,10 @@ def test_cosyvoice3_torch_mps_ras_redraws_recent_speech_token(
         return torch.tensor([[6]], dtype=torch.long)
 
     monkeypatch.setattr(torch, "multinomial", fake_multinomial)
-    request = SimpleNamespace(request_id="req")
+    request = SimpleNamespace(
+        request_id="req",
+        data=SimpleNamespace(req=SimpleNamespace(penalty_index=None)),
+    )
 
     result = runner.apply_ras_fallback(
         logits_output,
@@ -296,6 +305,7 @@ def test_cosyvoice3_ras_masks_and_redraws_repeated_speech_tokens(
                 req=SimpleNamespace(
                     output_ids=array("q", output_ids),
                     sampling_params=SimpleNamespace(top_k=1 if row == 2 else 20),
+                    penalty_index=None,
                 ),
             )
         )
@@ -319,6 +329,58 @@ def test_cosyvoice3_ras_masks_and_redraws_repeated_speech_tokens(
     assert [
         [int(code) for code in request.data.output_codes] for request in requests
     ] == [[], [5], [9], [], [9], [9]]
+
+
+def test_cosyvoice3_ras_redraw_is_what_the_next_step_penalizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redrawn token missing from the penalty rows would be sampled again as if it had not been spoken."""
+    monkeypatch.setattr(model_runner_base, "current_platform", CPUOmniPlatform())
+    slots = torch.tensor([1])
+    with get_context().override_server_args(enable_deterministic_inference=False):
+        sampling_params_pool = SamplingParamsPool(2, 8, "cpu")
+        request = Req(
+            rid="req",
+            origin_input_text="",
+            origin_input_ids=[1],
+            sampling_params=SamplingParams(frequency_penalty=1.0),
+        )
+        request.kv.req_pool_idx = 1
+        request.output_ids.append(3)
+        sampling_params_pool.admit([request])
+        penalties = sampling_params_pool.gather(slots, slots).penalties
+    probs = torch.zeros(1, 8)
+    probs[0, 3], probs[0, 5] = 0.9, 0.1
+    runner = FunCosyVoice3ModelRunner(
+        SimpleNamespace(
+            gpu_id=0,
+            model_runner=SimpleNamespace(
+                model=None,
+                sampler=SimpleNamespace(use_ascend_backend=False),
+                sampling_params_pool=sampling_params_pool,
+            ),
+        ),
+        None,
+    )
+    penalties.commit(torch.tensor([3]))
+
+    runner.redraw_repeated_tokens(
+        SimpleNamespace(
+            next_token_ids=torch.tensor([3], dtype=torch.int32),
+            logits_output=SimpleNamespace(next_token_logits=probs),
+        ),
+        SimpleNamespace(
+            forward_mode=ForwardMode.DECODE,
+            sampling_info=SimpleNamespace(sampling_seeds=None),
+            positions=torch.zeros(1, dtype=torch.int64),
+        ),
+        [SimpleNamespace(data=SimpleNamespace(req=request))],
+        [3],
+    )
+
+    logits = torch.zeros(1, 8)
+    penalties.for_another_launch().apply(logits)
+    assert logits.tolist() == [[0.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 0.0]]
 
 
 @pytest.mark.accelerator
@@ -351,6 +413,7 @@ def test_cosyvoice3_seeded_ras_redraw_of_a_row_subset_matches_the_full_draw() ->
                     req=SimpleNamespace(
                         output_ids=array("q", [3 if row in repeating_rows else 4]),
                         sampling_params=SimpleNamespace(top_k=20),
+                        penalty_index=None,
                     )
                 )
             )
