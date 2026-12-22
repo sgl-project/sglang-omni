@@ -256,6 +256,18 @@ prefill replay or written inside dense prefill replay. Decode reads that K/V.
 | decoder prefill | aggregate prefill tokens (breakable) or batch size (dense) | `cuda_graph_backend_prefill`, `cuda_graph_bs_prefill`, `enable_dense_prefill_cuda_graph` |
 | decoder decode | batch size | `cuda_graph_bs`, `cuda_graph_max_bs` |
 
+Non-speculative decode CUDA Graphs using the stock FlashInfer cross-attention
+planner automatically use host encoder lengths when
+`SGLANG_ENABLE_METADATA_GLUE_GRAPH` is off. This applies independently of the
+encoder and prefill graph settings. Graph eligibility and cross-attention
+planning use host lengths to avoid repeated device readbacks in steady-state
+decode. Whisper rebuilds the cross-attention indices on each replay because
+beam members can move between KV rows under the same leader request ID. The
+first four cross-attention plans after capture are checked against the device
+replay buffer. Replays with missing, incomplete or out-of-iteration host
+metadata use the original planner. Custom planners, including the
+[shared-beam cross-attention path](#beam-search), retain their graph handling.
+
 To disable only the prefill graph while keeping decode and encoder CUDA Graphs
 enabled, override the ASR stage:
 
