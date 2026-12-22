@@ -40,14 +40,11 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(self.gateway.http.aclose)
 
-    async def send_text(self, text: str) -> None:
+    async def send(self, event: dict[str, str | int | bool]) -> None:
         socket = AsyncMock()
         socket.headers = {}
         socket.receive.side_effect = [
-            {
-                "type": "websocket.receive",
-                "text": json.dumps({"type": "text", "text": text}),
-            },
+            {"type": "websocket.receive", "text": json.dumps(event)},
             {"type": "websocket.disconnect"},
         ]
         with (
@@ -71,7 +68,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_during_routing(self) -> None:
         """A late router response used to press a key after the stop acknowledgement."""
-        await self.send_text("press enter")
+        await self.send({"type": "text", "text": "press enter"})
         await asyncio.wait_for(self.started.wait(), timeout=5)
         request = self.gateway.pending
         await self.gateway.stop("button")
@@ -82,9 +79,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_before_route_starts(self) -> None:
         """A queued command could run after stop, but new commands must still work."""
-        await self.send_text("全选")
+        await self.send({"type": "text", "text": "全选"})
         await self.gateway.stop("button")
-        await self.send_text("换行")
+        await self.send({"type": "text", "text": "换行"})
         await asyncio.sleep(0)
         self.page.keyboard.press.assert_awaited_once_with("Enter")
 
@@ -132,7 +129,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.gateway.pending)
 
     async def test_voice_stop_never_awaits_itself(self) -> None:
-        await self.send_text("停下来")
+        await self.send({"type": "text", "text": "停下来"})
         await asyncio.wait_for(self.gateway.pending, timeout=5)
         self.assertIsNone(self.gateway.pending)
         self.assertEqual(self.gateway.broadcast.await_args.args[0]["type"], "stopped")
@@ -274,3 +271,17 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.gateway.stop("button"), timeout=5)
             self.assertTrue(request.done())
             self.page.keyboard.press.assert_not_awaited()
+
+    async def test_click_on_a_stopped_confirmation(self) -> None:
+        """In browser mode a click on a confirmation that a stop had declined approved the next one."""
+        first = asyncio.create_task(self.gateway.ask_confirm({"action": "click"}))
+        await asyncio.sleep(0)
+        await self.gateway.stop("button")
+        self.assertFalse(await first)
+        second = asyncio.create_task(self.gateway.ask_confirm({"action": "click"}))
+        await asyncio.sleep(0)
+        await self.send({"type": "confirm", "id": 1, "ok": True})
+        await asyncio.sleep(0)
+        self.assertFalse(second.done())
+        await self.send({"type": "confirm", "id": 2, "ok": True})
+        self.assertTrue(await second)
