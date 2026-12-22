@@ -99,6 +99,7 @@ report	fix	symptom	level	check
 #5187	#5220	Transcribe pastes a streamed cleanup error instead of the recognized speech and logs a successful request	L	TestCleanupErrorEnvelope
 #5224	#5247	A pause in a long Qwen3-ASR dictation writes the speech context, or invented words, into the text	L	TestSpeechFreeParts
 #5239	#5240	A delayed editor read can paste the previous clipboard after a caret-only change or no readable field	L	testLatePasteboardRead
+#5226	#5231	Voxt discards recognized speech when the cleanup model reaches its token limit before returning visible text	L	TestCleanupProtocolFallback
 #5275	#5449	On macOS 15 a meeting cannot record system audio although System Settings allows Voxt to	M	TestMacHelperIdleSystemLevels
 #5289	#5289	Clearing spoken text blocks switching tasks or leaves an empty draft	L	TestTaskClearedSpeechSwitch
 #5289	#5289	Switching tabs leaves the microphone on the previous task	L	TestTaskTabsKeepDraft
