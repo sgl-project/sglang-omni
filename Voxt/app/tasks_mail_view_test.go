@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"image"
+	"image/draw"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -69,5 +72,41 @@ func TestTaskMailPasteFields(t *testing.T) {
 		if pasted != pair[1] || tt.Clipboard() != pair[1] {
 			t.Fatalf("%s clipboard %q pasted %q", pair[0], tt.Clipboard(), pasted)
 		}
+	}
+}
+
+// Hovering a header reveals just its own icon without changing the text bounds.
+func TestTaskMailHeaderHover(t *testing.T) {
+	answer := taskAnswer("To: test@example.invalid\nSubject: Lunch\n\nTomorrow?")
+	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, &taskMailTestActions{}, &answer, tok(c.Theme()).Text, nil) }, 320, 300)
+	frames(tt)
+	pixels := func(label string) []byte {
+		b, ok := tt.Find(label)
+		if !ok {
+			t.Fatal(label)
+		}
+		r := image.Rect(int(b.X), int(b.Y), int(b.X+b.W), int(b.Y+b.H))
+		buf := image.NewRGBA(r)
+		draw.Draw(buf, r, tt.Image(), r.Min, draw.Src)
+		return buf.Pix
+	}
+	idle, body := pixels("Copy recipients"), pixels("Copy body")
+	addr, _ := tt.Find("test@example.invalid")
+	tt.Move(addr.X+3, addr.Y+5)
+	frames(tt)
+	if bytes.Equal(idle, pixels("Copy recipients")) || !bytes.Equal(body, pixels("Copy body")) {
+		t.Fatal("hover should only reveal the header button")
+	}
+	b, _ := tt.Find("Copy recipients")
+	tt.Move(b.X+b.W/2, b.Y+b.H/2)
+	frames(tt)
+	if bytes.Equal(idle, pixels("Copy recipients")) {
+		t.Fatal("icon disappeared under pointer")
+	}
+	tt.Move(1, 1)
+	frames(tt)
+	after, _ := tt.Find("test@example.invalid")
+	if !bytes.Equal(idle, pixels("Copy recipients")) || after != addr {
+		t.Fatal("header did not return to rest")
 	}
 }
