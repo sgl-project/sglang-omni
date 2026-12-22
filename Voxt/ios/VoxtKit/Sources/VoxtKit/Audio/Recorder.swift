@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import os
 
 /// Records the microphone for a session.
 public protocol AudioRecorder: AnyObject, Sendable {
@@ -29,7 +30,7 @@ public protocol MicrophoneHolder: AnyObject, Sendable {
     /// Opens the microphone without recording (start then records at
     /// once). After an interruption (a call, Siri) or a route change it
     /// opens again by itself; onLost runs when it cannot.
-    func hold(onLost: @escaping @Sendable () -> Void) async throws
+    func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws
     /// Closes the microphone, after the recording when one runs.
     func release()
 }
@@ -53,6 +54,8 @@ protocol AudioSessionDriver: AnyObject {
         onMediaReset: @escaping @Sendable () -> Void
     ) -> [NSObjectProtocol]
     func removeObservers(_ observers: [NSObjectProtocol])
+    /// AU2: the route's port types, the hardware rate and the channel counts; no port names or ids.
+    func route() -> [String: any Sendable]
 }
 
 /// Audio-engine abstraction so tap installation, teardown, route changes, and
@@ -64,6 +67,8 @@ protocol AudioEngineDriver: AnyObject {
     func rebuild()
     func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol
     func removeObserver(_ observer: NSObjectProtocol)
+    /// AU2: the input node's format as the engine sees it.
+    func inputFormat() -> [String: any Sendable]
 }
 
 /// Converts incoming microphone buffers of any hardware format (8/16/24/44.1/48 kHz,
@@ -213,6 +218,26 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
+
+    func route() -> [String: any Sendable] {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        let route = session.currentRoute
+        var fields: [String: any Sendable] = [
+            "in": route.inputs.map(\.portType.rawValue).joined(separator: "+"),
+            "out": route.outputs.map(\.portType.rawValue).joined(separator: "+"),
+            "hw_rate": session.sampleRate, "in_ch": session.inputNumberOfChannels, "out_ch": session.outputNumberOfChannels,
+        ]
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            fields["bt_hq"] = session.categoryOptions.contains(.bluetoothHighQualityRecording)
+        }
+        #endif
+        return fields
+        #else
+        return [:]
+        #endif
+    }
 }
 
 private final class SystemAudioEngineDriver: AudioEngineDriver {
@@ -265,6 +290,11 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
     func removeObserver(_ observer: NSObjectProtocol) {
         NotificationCenter.default.removeObserver(observer)
     }
+
+    func inputFormat() -> [String: any Sendable] {
+        let format = engine.inputNode.inputFormat(forBus: 0)
+        return ["node_rate": format.sampleRate, "node_ch": Int(format.channelCount)]
+    }
 }
 
 /// The microphone through AVAudioEngine, converted to 16 kHz mono as it
@@ -287,7 +317,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     private let session: AudioSessionDriver
     private let engine: AudioEngineDriver
-    private let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
+    static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "VoxtKit", category: "microphone")
+    let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
     private let lock = NSLock()
     private let clock: @Sendable () -> TimeInterval
     private var samples: [Float] = []
@@ -298,15 +329,24 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private var lastLevelAt: TimeInterval?
     private var onLevel: (@Sendable (Float) -> Void)?
     private var onInterrupted: (@Sendable () -> Void)?
-    private var onLost: (@Sendable () -> Void)?
+    private var onLost: (@Sendable (Error?) -> Void)?
     /// On the queue: held open between recordings (hold()).
     private var held = false
     /// On the queue: whether the audio session is configured with .mixWithOthers.
     private var mixing = false
     /// On the queue: resources acquired in begin() that close() must release.
     private var sessionActive = false
+    /// On the queue: between an interruption's start and end (a call); re-arming then only fails and drops the hold.
+    private var interrupted = false
     private var sessionObservers: [NSObjectProtocol] = []
     private var engineObserver: NSObjectProtocol?
+    /// AU2: one line per audio stage failure, notification, rebuild and first frame; metadata only, nil when off.
+    /// Under the lock: the diagnostics switch swaps it on the main thread while the queue and notifications read it.
+    public var trace: (@Sendable (_ event: String, _ fields: [String: any Sendable]) -> Void)? {
+        get { lock.withLock { traceSink } }
+        set { lock.withLock { traceSink = newValue } }
+    }
+    private var traceSink: (@Sendable (_ event: String, _ fields: [String: any Sendable]) -> Void)?
 
     public convenience init() {
         self.init(
@@ -347,13 +387,14 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     }
                     if !self.held {
                         try self.open(mixing: false)
-                    } else if !self.engine.isRunning {
+                    } else if !self.engine.isRunning || !self.sessionActive {
+                        // An interruption (a call) deactivated the session even when the engine still says it runs.
                         // A held background session stays mixable (.mixWithOthers) so re-arming
                         // from the background never triggers OSStatus 560557684.
                         do {
                             try self.rearm(mixing: true)
                         } catch {
-                            self.failHeld()
+                            self.failHeld(error)
                             throw error
                         }
                     }
@@ -363,7 +404,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         }
     }
 
-    public func hold(onLost: @escaping @Sendable () -> Void) async throws {
+    public func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 continuation.resume(with: Result {
@@ -419,11 +460,33 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         guard session.recordPermissionGranted else {
             throw RecorderError.microphoneDenied
         }
-        try setCategory(mixing: mixing)
-        try session.setActive(true)
+        try step("configure", "open") { try setCategory(mixing: mixing) }
+        try step("activate", "open") { try session.setActive(true) }
         sessionActive = true
         installObservers()
-        try startEngine()
+        try startEngine("open")
+    }
+
+    /// On the queue: runs one stage, reporting its failure.
+    private func step(_ stage: String, _ path: String, _ body: () throws -> Void) throws {
+        do {
+            try body()
+        } catch {
+            report(stage, path, error)
+            throw error
+        }
+    }
+
+    private func report(_ stage: String, _ path: String, _ error: Error) {
+        let e = error as NSError
+        let route = session.route().merging(engine.inputFormat()) { $1 }
+        // Release builds set no trace: the failing stage, its code and the route (port types and formats only) go to the system log.
+        Self.log.error("mic_failed stage=\(stage, privacy: .public) path=\(path, privacy: .public) domain=\(e.domain, privacy: .public) code=\(e.code, privacy: .public) route=\(route.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "), privacy: .public)")
+        trace?("mic_failed", route.merging(["stage": stage, "path": path, "domain": e.domain, "code": e.code]) { $1 })
+    }
+
+    private func audioFields() -> [String: any Sendable] {
+        trace == nil ? [:] : session.route().merging(engine.inputFormat()) { $1 }
     }
 
     private func setCategory(mixing: Bool) throws {
@@ -431,19 +494,57 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         self.mixing = mixing
     }
 
-    /// On the queue: installs the hardware tap and starts the engine.
-    private func startEngine() throws {
+    /// On the queue: installs the hardware tap and starts the engine; path is "open" or "rearm" (re-ready).
+    private func startEngine(_ path: String) throws {
+        do {
+            try startInputTap()
+        } catch {
+            let e = error as NSError
+            let zeroFormat = error as? RecorderError == .noInput
+            guard zeroFormat || e.code == Int(kAudioUnitErr_FormatNotSupported)
+                && (e.domain == "com.apple.coreaudio.avfaudio" || e.domain == NSOSStatusErrorDomain) else {
+                report("engine_start", path, error)
+                throw error
+            }
+            report(zeroFormat ? "input_format" : "engine_start", path, error)
+            // An engine kept across a route change can still read the previous route's input format (0 Hz after a
+            // Bluetooth input goes, or one the new route rejects). Try a fresh graph once.
+            rebuildEngineObserver()
+            do {
+                try startInputTap()
+            } catch {
+                let e = error as NSError
+                Self.log.error("mic_rebuild ok=false domain=\(e.domain, privacy: .public) code=\(e.code, privacy: .public)")
+                trace?("mic_rebuild", ["ok": false, "domain": e.domain, "code": e.code])
+                throw error
+            }
+            trace?("mic_rebuild", ["ok": true])
+        }
+        interrupted = false
+        trace?("mic_started", audioFields().merging(["path": path]) { $1 })
+    }
+
+    private func startInputTap() throws {
         guard let converter = SampleConverter() else {
             throw RecorderError.converter
         }
         final class TapState: @unchecked Sendable {
             var converting = false
+            var first = true
         }
         let tapState = TapState()
+        let startedAt = clock()
         try engine.startTap { [weak self] buffer in
+            guard let self else { return }
+            if tapState.first, let trace = self.trace {
+                tapState.first = false
+                let fields: [String: any Sendable] = ["rate": buffer.format.sampleRate, "ch": Int(buffer.format.channelCount),
+                                                      "ms": Int((self.clock() - startedAt) * 1000)]
+                self.queue.async { trace("mic_first_frame", fields) }
+            }
             // A held microphone that does not record converts nothing; a
             // new recording starts the converter afresh.
-            guard let self, self.lock.withLock({ self.running }) else {
+            guard self.lock.withLock({ self.running }) else {
                 tapState.converting = false
                 return
             }
@@ -469,29 +570,29 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private func rearm(mixing: Bool) throws {
         stopEngine()
         if self.mixing != mixing || !sessionActive {
-            try setCategory(mixing: mixing)
+            try step("configure", "rearm") { try setCategory(mixing: mixing) }
         }
         if !sessionActive {
-            try session.setActive(true)
+            try step("activate", "rearm") { try session.setActive(true) }
             sessionActive = true
         }
-        try startEngine()
+        try startEngine("rearm")
     }
 
     /// On the queue: closes a held session that can no longer run and notifies onLost.
-    private func failHeld() {
+    private func failHeld(_ error: Error?) {
         let lost = lock.withLock { onLost }
         close()
-        lost?()
+        lost?(error)
     }
 
     /// On the queue: re-arms a held microphone, or reports it lost.
     private func rearmHeld() {
-        guard held, !lock.withLock({ running }) else { return }
+        guard held, !interrupted, !lock.withLock({ running }) else { return }
         do {
             try rearm(mixing: true)
         } catch {
-            failHeld()
+            failHeld(error)
         }
     }
 
@@ -534,13 +635,16 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         sessionObservers = session.observe(
             onInterruption: { [weak self] began, shouldResume in
                 guard let self else { return }
+                self.trace?("mic_interruption", ["began": began, "resume": shouldResume])
                 if began {
                     self.notifyInterrupted()
                     self.queue.async {
                         self.sessionActive = false
+                        self.interrupted = true
                     }
                 } else {
                     self.queue.async {
+                        self.interrupted = false
                         guard self.held, !self.lock.withLock({ self.running }) else { return }
                         if shouldResume {
                             self.rearmHeld()
@@ -550,9 +654,11 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             },
             onMediaReset: { [weak self] in
                 guard let self else { return }
+                self.trace?("mic_media_reset", [:])
                 self.notifyInterrupted()
                 self.queue.async {
                     self.sessionActive = false
+                    self.interrupted = false
                     self.rebuildEngineObserver()
                     if self.held && !self.lock.withLock({ self.running }) {
                         self.rearmHeld()
@@ -570,6 +676,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         engineObserver = engine.observeConfigurationChange { [weak self] in
             guard let self else { return }
             self.queue.async {
+                self.trace?("mic_config_change", self.audioFields().merging(["recording": self.lock.withLock { self.running }]) { $1 })
                 self.handleConfigurationChange(
                     rearmRecording: { try self.rearm(mixing: self.held) },
                     rearmIdle: { self.rearmHeld() }
@@ -630,6 +737,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         let now = clock()
         return lock.withLock {
             guard running else { return nil }
+            if samples.isEmpty, let trace = traceSink, let startedAt = recordingStartedAt {  // P0: press to first frame of this take
+                let ms = Int((now - startedAt) * 1000)
+                queue.async { trace("take_first_frame", ["ms": ms]) }
+            }
             samples.append(contentsOf: chunk)
             guard let callback = onLevel else { return nil }
             if let last = lastLevelAt, now >= last, now - last < Self.levelInterval {
@@ -645,6 +756,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private func close() {
         held = false
         mixing = false
+        interrupted = false
         lock.withLock {
             running = false
             recordingStartedAt = nil
