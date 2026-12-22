@@ -116,7 +116,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_MEETING_CASE` | Prepared real-app scenario for `TestMacE2EMeetingDetectLive`: `zoom-test`, `zoom-meeting`, `chrome-other`, `chrome-meet`; run by hand before shipping meeting detection, as in [manual-test.md](manual-test.md), 15.3a. | Unset: the live scenario skips |
 | `VOXTNEW_MAC_E2E` | `1` runs the headless end-to-end tests on a real Mac. | Unset: the tests skip |
 | `VOXTNEW_MAC_MIC_CAPTURE` | `1` lets the Mac end-to-end test record from the real microphone. | Unset: the test skips |
-| `VOXTNEW_MAC_SYSTEM_IDLE` | `1` lets the Mac end-to-end test capture real system audio while the output is idle. Run by hand on a Mac with nothing playing, before a release or when the meeting waveform or silence reminder changes; the built helper needs system audio permission. | Unset: the test skips |
+| `VOXTNEW_MAC_SYSTEM_IDLE` | `1` lets the Mac end-to-end test capture real system audio while the output is idle. Run by hand on a Mac with nothing playing, before a release or when the system audio tap (on macOS 15 too: Mac CI runs macOS 26), the meeting waveform or silence reminder changes; the built helper needs system audio permission. | Unset: the test skips |
 | `VOXTNEW_MAIN_SHA` | Source revision written to latency JSON objects, for binaries built without VCS stamps. | Unset: read `vcs.revision` from the binary, or `unknown` |
 | `VOXTNEW_MAC_OUTPUT` | UID of an output device that the output device test can switch to. | Unset: the test skips |
 | `VOXTNEW_MAC_OUTPUT_DEFAULT` | `1` lets the output device test change the default output device. | Unset: not allowed |
