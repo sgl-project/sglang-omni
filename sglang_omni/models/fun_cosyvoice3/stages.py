@@ -702,35 +702,13 @@ def prepare_flow_conditioning(
     if finalize or lookahead <= 0:
         token_hidden = flow.pre_lookahead_layer(token_embedding)
     else:
-        layer = flow.pre_lookahead_layer
-        lengths = packed.combined_token_lengths
-        if len(set(int(length) for length in lengths)) <= 1:
-            token_hidden = layer(
-                token_embedding[:, :-lookahead],
-                context=token_embedding[:, -lookahead:],
-            )
-        else:
-            # note (guozhihao-224): packing left-aligns and pads to max
-            # combined length. Slice [:, -lookahead:] would read pad on
-            # shorter rows.
-            body_lens = [max(int(length) - lookahead, 0) for length in lengths]
-            max_body = max(body_lens)
-            pieces: list[torch.Tensor] = []
-            for index, length in enumerate(lengths):
-                body_len = body_lens[index]
-                hidden = layer(
-                    token_embedding[index : index + 1, :body_len],
-                    context=token_embedding[
-                        index : index + 1, int(length) - lookahead : int(length)
-                    ],
-                )
-                if hidden.shape[1] < max_body:
-                    pieces.append(
-                        F.pad(hidden, (0, 0, 0, max_body - int(hidden.shape[1])))
-                    )
-                else:
-                    pieces.append(hidden)
-            token_hidden = torch.cat(pieces, dim=0)
+        # The first convolution reads through the lookahead, the second only looks left.
+        # The true context of each shorter row is already inside its padded body.
+        token_hidden = flow.pre_lookahead_layer(
+            token_embedding[:, :-lookahead],
+            context=token_embedding[:, -lookahead:],
+        )
+        token_hidden = token_hidden.masked_fill(~packed.token_mask[:, lookahead:], 0)
 
     token_condition = (
         token_hidden.repeat_interleave(flow.token_mel_ratio, dim=1)
@@ -758,10 +736,7 @@ def prepare_flow_conditioning(
     else:
         mel_lengths = packed.total_mel_lengths
     prompt_mel = torch.zeros_like(token_condition)
-    for index, prompt_mel_frame in enumerate(packed.prompt_mel_lengths):
-        prompt_mel[index, :, :prompt_mel_frame] = packed.prompt_feat[
-            index, :prompt_mel_frame
-        ].transpose(0, 1)
+    prompt_mel[:, :, : packed.prompt_feat.shape[1]] = packed.prompt_feat.transpose(1, 2)
     noisy_mel = (
         decoder.rand_noise[:, :, :max_mel_frame]
         .to(device=token_condition.device, dtype=token_condition.dtype)
