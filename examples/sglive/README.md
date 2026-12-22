@@ -23,6 +23,9 @@ Model services (one GPU box; ports are loopback only):
 WORK_DIR=/path/to/work bash scripts/serve_models.sh   # MiniCPM-o :28900, Qwen3-ASR :28902, Qwen3.8-27B :28903
 ```
 
+The script runs with `HF_HUB_OFFLINE=1`, so download every model into `$WORK_DIR/hf` first, including the ASR draft
+model `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` that Qwen3-ASR-1.7B loads by default on CUDA.
+
 Gateway and client, from this folder, on the machine whose screen should be operated:
 
 ```bash
@@ -94,7 +97,10 @@ To run checks without model services, install `pytest` and run `python -m pytest
 * **Session memory** (`gateway/memory.py`): what was said and done in the session so far. The newest events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
 * **Status bar** (`gateway/bar.py`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `HEADED=1` gets the same bar.
 * **Emergency stop**: the STOP button, Esc, a physical key or click on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, submit, delete or pay. The browser mode also accepts a button click.
+* **Confirmation** pauses actions recognized as send, submit, delete or pay. Only a plain yes ("确认", "yes") approves; any
+  other reply declines and is not taken as a new request. The browser mode also accepts a button click.
+* **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
+  page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
 * **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `DESKTOP=1`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 

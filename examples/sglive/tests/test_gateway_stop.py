@@ -41,6 +41,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
     async def send_text(self, text: str) -> None:
         socket = AsyncMock()
+        socket.headers = {}
         socket.receive.side_effect = [
             {
                 "type": "websocket.receive",

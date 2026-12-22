@@ -17,7 +17,7 @@ import pytest
 from fastapi import WebSocket
 from gateway import executor, server
 from gateway.executor import Executor, Tabs
-from gateway.server import Gateway, local_client
+from gateway.server import Gateway, local_client, own_page
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -82,14 +82,14 @@ def test_spoken_confirmation_is_one_complete_answer(
     async def run() -> None:
         gateway = Gateway()
         gateway.tabs = Tabs([desktop])
-        monkeypatch.setattr(
-            server, "route_request", AsyncMock(return_value={"action": "ignore"})
-        )
+        route = AsyncMock(return_value={"action": "ignore"})
+        monkeypatch.setattr(server, "route_request", route)
         future = asyncio.get_running_loop().create_future()
         gateway.pending_confirm = future
         gateway.start_text(answer, 0)
         await gateway.pending
         assert future.result() is approved
+        route.assert_not_awaited()
         await gateway.http.aclose()
 
     asyncio.run(run())
@@ -198,10 +198,14 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
 def test_desktop_socket(
     peer: str, host: str, origin: str | None, allowed: bool
 ) -> None:
+    assert local_client(web_socket(peer, host, origin)) is allowed
+
+
+def web_socket(peer: str, host: str, origin: str | None) -> WebSocket:
     headers = [(b"host", host.encode())]
     if origin:
         headers.append((b"origin", origin.encode()))
-    socket = WebSocket(
+    return WebSocket(
         {
             "type": "websocket",
             "scheme": "ws",
@@ -212,7 +216,45 @@ def test_desktop_socket(
         AsyncMock(),
         AsyncMock(),
     )
-    assert local_client(socket) is allowed
+
+
+@pytest.mark.parametrize(
+    "peer,host,origin,allowed",
+    [
+        ("127.0.0.1", "localhost:8900", None, True),
+        ("127.0.0.1", "LOCALHOST:8900", "http://localhost:8900", True),
+        ("127.0.0.1", "localhost:80", "http://localhost", True),
+        ("::1", "[::1]:8900", "http://[::1]:8900", True),
+        ("192.0.2.1", "box.example:8900", "http://box.example:8900", True),
+        ("192.0.2.1", "box.example", "https://box.example", True),
+        ("127.0.0.1", "localhost:8900", "http://localhost:8901", False),
+        ("127.0.0.1", "localhost:8900", "https://evil.example", False),
+        ("127.0.0.1", "evil.example:8900", "http://evil.example:8900", False),
+        ("127.0.0.1", "localhost:8900", "null", False),
+    ],
+)
+def test_only_the_gateway_page_may_connect(
+    monkeypatch: pytest.MonkeyPatch,
+    peer: str,
+    host: str,
+    origin: str | None,
+    allowed: bool,
+) -> None:
+    async def run() -> None:
+        socket = web_socket(peer, host, origin)
+        assert own_page(socket) is allowed
+        gateway = Gateway()
+        monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "DESKTOP", False)
+        monkeypatch.setattr(server, "FRONT_WS", "")
+        socket.accept, socket.close = AsyncMock(), AsyncMock()
+        socket.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
+        await server.client_socket(socket)
+        assert socket.accept.await_count == allowed
+        assert socket.close.await_count == (not allowed)
+        await gateway.http.aclose()
+
+    asyncio.run(run())
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
