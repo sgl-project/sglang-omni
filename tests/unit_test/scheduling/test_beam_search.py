@@ -12,7 +12,6 @@ from sglang.srt.beam_search import batch_tail
 from sglang.srt.beam_search.beam_group import BeamResult
 from sglang.srt.beam_search.fork import collect_orphan_slots
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
-from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.req import ReqKvInfo
 from sglang.srt.managers.scheduler_components import prefill_admission
 from sglang.srt.managers.scheduler_components.prefill_admission import PrefillAdder
@@ -1112,18 +1111,12 @@ def admission_candidate(beam_width: int | None) -> SimpleNamespace:
     ],
 )
 def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
-    monkeypatch: pytest.MonkeyPatch,
     single_gpu_runtime: None,
     free_rows: int,
     running_widths: list[int],
     candidate_widths: list[int | None],
     admitted: int,
 ) -> None:
-    monkeypatch.setattr(
-        upstream_scheduler,
-        "get_parallel",
-        lambda: SimpleNamespace(pp_max_micro_batch_size=64),
-    )
     coordinator = make_coordinator()
     coordinator.attach_group(
         make_leader(),
@@ -1136,6 +1129,7 @@ def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
         enable_plain_fallback=False,
         session_bridge=None,
         beam_coordinator=coordinator,
+        get_admission_cap=lambda: 64,
         running_batch=running_batch,
         req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows),
     )

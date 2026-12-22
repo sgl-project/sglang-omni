@@ -62,7 +62,6 @@ SHORT_HISTORY_IDS = list(range(1, PAGE_SIZE - 3))
 @pytest.fixture
 def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
     parallel = SimpleNamespace(pp_max_micro_batch_size=64)
-    monkeypatch.setattr(omni_scheduler, "get_parallel", lambda: parallel)
     monkeypatch.setattr(upstream_scheduler, "get_parallel", lambda: parallel)
     monkeypatch.setattr(omni_scheduler, "_emit_event", lambda **kwargs: None)
     with get_context().override_server_args(page_size=PAGE_SIZE):

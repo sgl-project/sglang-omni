@@ -3348,7 +3348,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 admitted_reqs=admitted_reqs,
             )
             # note (Junnan Li): A unit whose session slot holds a request row reuses that row, so it does not count against the free rows.
-            per_batch_limit = get_parallel().pp_max_micro_batch_size - running_bs
+            per_batch_limit = self.get_admission_cap() - running_bs
             return min(
                 per_batch_limit,
                 free_request_rows

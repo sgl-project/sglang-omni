@@ -24,7 +24,6 @@ from sglang.srt.session.streaming_session import SessionSlot
 from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.scheduling import omni_scheduler
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionBridge,
@@ -55,6 +54,8 @@ class KVAllocator:
 class AdmissionScheduler:
     enable_plain_fallback = False
     get_num_allocatable_reqs = OmniScheduler.get_num_allocatable_reqs
+    get_admission_cap = upstream_scheduler.Scheduler.get_admission_cap
+    get_max_running_requests = upstream_scheduler.Scheduler.get_max_running_requests
 
     def __init__(
         self,
@@ -159,11 +160,13 @@ class AdmissionScheduler:
 
 
 @pytest.fixture(autouse=True)
-def per_batch_limit(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    parallel = SimpleNamespace(pp_max_micro_batch_size=64)
-    monkeypatch.setattr(omni_scheduler, "get_parallel", lambda: parallel)
-    monkeypatch.setattr(upstream_scheduler, "get_parallel", lambda: parallel)
-    return parallel
+def admission_limits(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    limits = SimpleNamespace(
+        pp_max_micro_batch_size=64, attn_dp_size=1, max_running_requests_cap=None
+    )
+    monkeypatch.setattr(upstream_scheduler, "get_parallel", lambda: limits)
+    monkeypatch.setattr(upstream_scheduler, "get_schedule", lambda: limits)
+    return limits
 
 
 @pytest.mark.parametrize("continuation_aware_admission", [True, False])
@@ -252,10 +255,13 @@ def test_first_units_and_plain_requests_are_limited_by_free_rows() -> None:
     assert scheduler.free_rows() == 0
 
 
-def test_session_units_stay_within_the_per_batch_limit(
-    per_batch_limit: SimpleNamespace,
+@pytest.mark.parametrize(
+    "limit_name", ["pp_max_micro_batch_size", "max_running_requests_cap"]
+)
+def test_session_units_stay_within_the_admission_cap(
+    admission_limits: SimpleNamespace, limit_name: str
 ) -> None:
-    per_batch_limit.pp_max_micro_batch_size = 6
+    setattr(admission_limits, limit_name, 6)
     scheduler = AdmissionScheduler(request_rows=9)
     for index in range(8):
         scheduler.open_session(f"session-{index}", holds_row=True)
