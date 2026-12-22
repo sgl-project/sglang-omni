@@ -8,6 +8,7 @@ import collections
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ from array import array
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import anthropic
 import httpx
@@ -44,6 +46,8 @@ EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
 EXECUTOR_MODEL = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
 VISION_MODEL = os.environ.get("VISION_MODEL", EXECUTOR_MODEL)
+# The server for VISION_MODEL when it is not the router's.
+VISION_URL = os.environ.get("VISION_BASE_URL", EXECUTOR_URL)
 ASR_URL = os.environ.get("ASR_BASE_URL", "http://127.0.0.1:28902/v1")
 ASR_MODEL = os.environ.get("ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")
 FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
@@ -54,6 +58,13 @@ START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
 FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
+# The voices the front can speak in are recordings it is conditioned on (reference_audio), not built-in speakers:
+# every PCM16 WAV in FRONT_VOICE_DIR, and FRONT_VOICE, which is also the starting voice. Unset keeps the model's own.
+FRONT_VOICE_DIR = os.environ.get("FRONT_VOICE_DIR", "")
+FRONT_VOICE = os.environ.get("FRONT_VOICE", "")
+# The front server's limits for a reference recording.
+MAX_VOICE_BYTES = 1024 * 1024
+MAX_VOICE_S = 30
 MIC_RATE = 16000
 SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 if not DESKTOP:
@@ -63,6 +74,12 @@ VAD_SILENCE_S = 0.6
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
+# While the user keeps talking, the speech so far is transcribed this often for display only; 0 turns it off.
+LIVE_CAPTION_S = float(os.environ.get("LIVE_CAPTION_S", "0"))
+# Playwright engines the gateway can launch, and attaching to a browser the user started with a remote debugging port.
+ENGINES = ("chromium", "firefox", "webkit")
+ATTACH = "cdp"
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
     re.IGNORECASE,
@@ -105,6 +122,16 @@ class Gateway:
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
         self.tabs = None
+        self.playwright = None
+        self.browser = None
+        self.launchable: list[str] = []
+        self.browser_state = {"type": "browser", "state": "disconnected"}
+        # A client that just connected gets the current frame even when the screen has not changed.
+        self.fresh_client = False
+        self.captioning: asyncio.Task | None = None
+        self.captioned_s = 0.0
+        # Counts spoken utterances, so a client can tell a later transcript of the same one from a new one.
+        self.utterance_no = 0
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
         self.pending: asyncio.Task | None = None
@@ -113,7 +140,12 @@ class Gateway:
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
         self.front = None
+        self.front_socket = None
         self.front_task = None
+        # "" is the model's own voice; the voice a session opened with is the one to return to when the front refuses another.
+        self.voices = load_voices()
+        self.voice = Path(FRONT_VOICE).stem if FRONT_VOICE else ""
+        self.voice_applied = ""
         self.front_seq = 0
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
@@ -145,7 +177,9 @@ class Gateway:
         self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
 
     async def broadcast(self, event: dict) -> None:
-        text = json.dumps(event, ensure_ascii=False, default=str)
+        text = json.dumps(
+            {**event, "ts": round(time.time() * 1000)}, ensure_ascii=False, default=str
+        )
         if event["type"] != "frame" and not DESKTOP:
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
@@ -157,6 +191,167 @@ class Gateway:
                 await client.send_text(text)
             except Exception:
                 self.clients.discard(client)
+
+    def session_event(self) -> dict:
+        return {
+            "type": "session",
+            "desktop": DESKTOP,
+            "front": bool(FRONT_WS),
+            "front_ready": self.front is not None,
+            "executor_model": EXECUTOR_MODEL,
+            "vision_model": VISION_MODEL,
+            "asr_model": ASR_MODEL,
+            "voice": self.voice,
+            "voices": self.voice_event()["voices"],
+            "voice_state": self.voice_event()["state"],
+            "browser": self.browser_state,
+            "browsers": [*self.launchable, ATTACH],
+        }
+
+    def voice_event(self, state: str | None = None) -> dict:
+        return {
+            "type": "voice",
+            "voice": self.voice,
+            "voices": ["", *self.voices],
+            "state": state
+            or (
+                "ready"
+                if self.front and self.voice == self.voice_applied
+                else "pending"
+            ),
+        }
+
+    def reference(self) -> dict:
+        wav = self.voices.get(self.voice)
+        return (
+            {
+                "reference_audio": {
+                    "media_type": "audio/wav",
+                    "data": base64.b64encode(wav).decode(),
+                }
+            }
+            if wav
+            else {}
+        )
+
+    async def select_voice(self, voice: str) -> None:
+        if voice and voice not in self.voices:
+            await self.broadcast(
+                {"type": "error", "message": f"voice: there is no voice {voice!r}"}
+            )
+            return
+        if not FRONT_WS:
+            await self.broadcast(
+                {"type": "error", "message": "voice: spoken replies are off (FRONT_WS)"}
+            )
+            return
+        self.voice = voice
+        await self.broadcast(self.voice_event("applying"))
+        # The front reads its voice only when a session opens, so the session is reopened with the new one.
+        if self.front_socket:
+            await self.front_socket.close()
+
+    async def add_voice(self, name: str, wav: bytes) -> None:
+        if problem := voice_problem(wav):
+            await self.broadcast(
+                {"type": "error", "message": f"voice: the recording {problem}"}
+            )
+            return
+        # Kept in memory only, for this gateway's lifetime.
+        voice = f"{Path(name).stem[:40] or 'recording'} (uploaded)"
+        self.voices[voice] = wav
+        await self.select_voice(voice)
+
+    async def close_browser(self, reason: str = "") -> None:
+        if self.task or self.pending:
+            await self.stop("browser")
+        closing, self.browser, self.tabs = self.browser, None, None
+        self.memory.reset()
+        self.browser_state = {
+            "type": "browser",
+            "state": "disconnected",
+            "reason": reason,
+        }
+        await self.broadcast(self.browser_state)
+        if closing:
+            # An attached browser is only let go of; a launched one is closed.
+            await closing.close()
+
+    def watch_browser(self, browser) -> None:
+        def lost(_: object) -> None:
+            if browser is self.browser:
+                asyncio.create_task(self.close_browser("the browser closed"))
+
+        browser.on("disconnected", lost)
+
+    async def open_browser(
+        self, engine: str, address: str, *, startup: bool = False
+    ) -> None:
+        """Replaces the operated browser: launches an engine on its start pages, or attaches to a running browser."""
+        previous = self.browser_state
+        attempt = {"type": "browser", "engine": engine, "address": address}
+        await self.broadcast({**attempt, "state": "connecting"})
+        if self.task or self.pending:
+            await self.stop("browser")
+        browser = None
+        try:
+            if engine == ATTACH:
+                if urlsplit(address).hostname not in LOOPBACK:
+                    raise ValueError("the debugging address must be on 127.0.0.1")
+                browser = await self.playwright.chromium.connect_over_cdp(address)
+                context = browser.contexts[0]
+                pages = context.pages or [await context.new_page()]
+                # The executor's coordinates assume this size.
+                for page in pages:
+                    await page.set_viewport_size(VIEWPORT)
+            elif engine in self.launchable:
+                debug = (
+                    [f"--remote-debugging-port={os.environ['CDP_PORT']}"]
+                    if os.environ.get("CDP_PORT") and engine == "chromium"
+                    else []
+                )
+                browser = await getattr(self.playwright, engine).launch(
+                    headless=not HEADED, args=debug
+                )
+                context = await browser.new_context(viewport=VIEWPORT)
+                pages = []
+                for url in address.split(","):
+                    pages.append(await context.new_page())
+                    await pages[-1].goto(web_url(url))
+            else:
+                raise ValueError(f"unsupported browser {engine!r}")
+        except Exception as exc:
+            if browser:
+                await browser.close()
+            if startup:
+                raise
+            await self.broadcast(
+                {"type": "error", "message": f"browser: {type(exc).__name__}: {exc}"}
+            )
+            await self.broadcast(previous)
+            return
+        closing, self.browser, self.tabs = self.browser, browser, Tabs(pages)
+        self.watch_browser(browser)
+        await pages[0].bring_to_front()
+        self.memory.reset()
+        self.fresh_client = True
+        self.browser_state = {**attempt, "state": "connected"}
+        await self.broadcast(self.browser_state)
+        if closing:
+            await closing.close()
+
+    async def navigate(self, url: str) -> None:
+        if self.tabs is None:
+            await self.broadcast(
+                {"type": "error", "message": "goto: no browser is connected"}
+            )
+            return
+        try:
+            await self.tabs.page.goto(web_url(url))
+        except Exception as exc:
+            await self.broadcast(
+                {"type": "error", "message": f"goto: {type(exc).__name__}: {exc}"}
+            )
 
     def start_bar(self) -> None:
         self.bar = BarProcess(
@@ -334,7 +529,7 @@ class Gateway:
         self.pending = None
         self.speech_end, self.last_action_t = since, None
         self.executor = executor or Executor(
-            EXECUTOR_URL,
+            VISION_URL if vision else EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
             self.tabs,
             self.on_executor_event,
@@ -353,7 +548,12 @@ class Gateway:
                 else utterance
             )
             if text and self.pending is asyncio.current_task():
-                await self.route_utterance(text, since, final)
+                await self.route_utterance(
+                    text,
+                    since,
+                    final,
+                    self.utterance_no if isinstance(utterance, bytes) else None,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -366,10 +566,20 @@ class Gateway:
                 self.release()
 
     async def route_utterance(
-        self, text: str, since: float | None, final: asyncio.Event
+        self,
+        text: str,
+        since: float | None,
+        final: asyncio.Event,
+        utterance_no: int | None = None,
     ) -> None:
         await self.broadcast(
-            {"type": "user_text", "text": text, "partial": not final.is_set()}
+            {
+                "type": "user_text",
+                "text": text,
+                "partial": not final.is_set(),
+                "utterance": utterance_no,
+                "after_speech_ms": after_ms(since),
+            }
         )
         if STOP_WORDS.search(text):
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
@@ -384,6 +594,11 @@ class Gateway:
             pending.set_result(approved)
             if approved or NO_WORDS.search(text):
                 return
+        if self.tabs is None:
+            # Without a browser there is nothing to act on; the front still answers by voice.
+            await final.wait()
+            await self.broadcast({"type": "no_browser", "text": text})
+            return
         if not await self.dictate(text, since, final):
             started = time.perf_counter()
             executor = run = None
@@ -403,7 +618,7 @@ class Gateway:
                     await self.on_executor_event(event)
 
                 executor = Executor(
-                    EXECUTOR_URL,
+                    VISION_URL,
                     VISION_MODEL,
                     self.tabs,
                     emit,
@@ -450,7 +665,12 @@ class Gateway:
                     task = self.look_task(text)
                 self.memory.record(EventKind.INSTRUCTION, text)
                 await self.broadcast(
-                    {"type": "task", "text": text, "route": route["action"]}
+                    {
+                        "type": "task",
+                        "text": text,
+                        "route": route["action"],
+                        "after_speech_ms": after_ms(since),
+                    }
                 )
                 if look:
                     if draft is not None:
@@ -578,7 +798,7 @@ class Gateway:
             }
         )
 
-    async def transcribe(self, pcm: bytes, sample: str = "asr_ms") -> str:
+    async def transcribe(self, pcm: bytes, sample: str | None = "asr_ms") -> str:
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
             wav.setnchannels(1)
@@ -586,26 +806,52 @@ class Gateway:
             wav.setframerate(MIC_RATE)
             wav.writeframes(pcm)
         started = time.perf_counter()
-        reply = await self.http.post(
-            f"{ASR_URL}/audio/transcriptions",
-            files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
-            data={"model": ASR_MODEL},
+        request = asyncio.ensure_future(
+            self.http.post(
+                f"{ASR_URL}/audio/transcriptions",
+                files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
+                data={"model": ASR_MODEL},
+            )
         )
+        request.add_done_callback(lambda done: done.cancelled() or done.exception())
+        # A superseded request runs to its end unread: aborting one in flight stalled the recognizer's next request for 16 s.
+        reply = await asyncio.shield(request)
         text = reply.raise_for_status().json().get("text", "").strip()
-        self.record(sample, (time.perf_counter() - started) * 1000)
+        if sample:
+            self.record(sample, (time.perf_counter() - started) * 1000)
         return text
+
+    async def live_caption(self, pcm: bytes) -> None:
+        try:
+            text = await self.transcribe(pcm, sample=None)
+        except httpx.HTTPError:
+            return
+        finally:
+            self.captioning = None
+        # A caption that arrives after the utterance was cut would overwrite its transcript.
+        if text and self.speech and not self.pending:
+            await self.broadcast(
+                {
+                    "type": "user_text",
+                    "text": text,
+                    "partial": True,
+                    "live": True,
+                    "utterance": self.utterance_no,
+                }
+            )
 
     async def on_mic(self, pcm: bytes) -> None:
         seconds = len(pcm) / 2 / MIC_RATE
         if self.front:
+            # The number is taken before the send yields: two clients with a microphone used to send one number twice.
+            seq, self.front_seq = self.front_seq, self.front_seq + 1
             await self.front_send(
                 {
                     "type": "input_audio_buffer.append",
                     "audio": base64.b64encode(pcm).decode(),
-                    "sglang": {"seq": self.front_seq},
+                    "sglang": {"seq": seq},
                 }
             )
-            self.front_seq += 1
         self.mic_ms += seconds * 1000
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
@@ -627,7 +873,19 @@ class Gateway:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             if starting:
+                self.captioned_s = 0.0
+                self.utterance_no += 1
                 await self.broadcast({"type": "speech_started"})
+            spoken_s = len(self.speech) * seconds
+            if (
+                LIVE_CAPTION_S
+                and not self.captioning
+                and spoken_s - self.captioned_s >= LIVE_CAPTION_S
+            ):
+                self.captioned_s = spoken_s
+                self.captioning = asyncio.create_task(
+                    self.live_caption(b"".join(self.speech))
+                )
         elif not self.speech:
             self.preroll.append(pcm)
         else:
@@ -655,6 +913,11 @@ class Gateway:
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
 
+    async def end_speech(self) -> None:
+        # A microphone switched off mid-utterance sends no silence, so the utterance stayed open and every action was held.
+        if self.speech:
+            await self.on_mic(bytes(2 * math.ceil(VAD_SILENCE_S * MIC_RATE)))
+
     async def front_send(self, event: dict) -> None:
         try:
             await self.front.send(
@@ -681,6 +944,7 @@ class Gateway:
                 continue
             try:
                 async with websockets.connect(FRONT_WS, max_size=None) as front:
+                    self.front_socket = front
                     await front.send(
                         json.dumps(
                             {
@@ -688,7 +952,7 @@ class Gateway:
                                 "event_id": "gw-cfg",
                                 "session": {
                                     "instructions": FRONT_INSTRUCTIONS,
-                                    "sglang": {"max_slice_nums": 1},
+                                    "sglang": {"max_slice_nums": 1, **self.reference()},
                                 },
                             }
                         )
@@ -697,8 +961,16 @@ class Gateway:
                         event = json.loads(raw)
                         kind = event.get("type", "")
                         if kind == "session.updated":
-                            self.front = front
+                            self.front, self.voice_applied = front, self.voice
                             await self.broadcast({"type": "front_ready"})
+                            await self.broadcast(self.voice_event("ready"))
+                        elif kind in ("response.created", "response.done"):
+                            await self.broadcast(
+                                {
+                                    "type": "front_response",
+                                    "state": kind.removeprefix("response."),
+                                }
+                            )
                         elif kind == "response.output_audio.delta":
                             await self.broadcast(
                                 {"type": "front_audio", "pcm": event["delta"]}
@@ -707,6 +979,26 @@ class Gateway:
                             await self.broadcast(
                                 {"type": "front_text", "text": event["delta"]}
                             )
+                        elif (
+                            kind == "error"
+                            and self.front is None
+                            and self.voice != self.voice_applied
+                            and event.get("error", {})
+                            .get("param", "")
+                            .startswith("session.sglang.reference_audio")
+                        ):
+                            # The front refused the reference voice it was opened with: the previous one comes back.
+                            refused, self.voice = self.voice, self.voice_applied
+                            await self.broadcast(
+                                {
+                                    **self.voice_event("failed"),
+                                    "refused": refused,
+                                    "message": event.get("error", {}).get(
+                                        "message", ""
+                                    ),
+                                }
+                            )
+                            await front.close()
                         elif kind == "error" or kind.startswith("session.c"):
                             await self.broadcast(
                                 {"type": "front_event", "event": event}
@@ -716,16 +1008,17 @@ class Gateway:
                     {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
-            self.front = None
+            self.front = self.front_socket = None
             self.front_seq = 0
             self.mic_ms = 0.0
             await asyncio.sleep(1)
 
     async def frame_loop(self) -> None:
-        last_front = 0.0
+        front_ms = front = None
+        shown = None
         while True:
             await asyncio.sleep(0.2)
-            if not self.clients:
+            if not self.clients or self.tabs is None:
                 continue
             try:
                 shot = await self.tabs.page.screenshot(
@@ -735,17 +1028,30 @@ class Gateway:
             except Exception:
                 continue
             encoded = base64.b64encode(shot).decode()
-            await self.broadcast(
-                {
-                    "type": "frame",
-                    "jpeg": encoded,
-                    "url": self.tabs.page.url,
-                    "tabs": titles,
-                    "active": self.tabs.index,
-                }
-            )
-            if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
-                last_front = time.monotonic()
+            # An unchanged screen is not sent again: the frames share the socket with the audio.
+            showing = shot, self.tabs.page.url, titles, self.tabs.index
+            if showing != shown or self.fresh_client:
+                shown, self.fresh_client = showing, False
+                await self.broadcast(
+                    {
+                        "type": "frame",
+                        "jpeg": encoded,
+                        "url": self.tabs.page.url,
+                        "tabs": titles,
+                        "active": self.tabs.index,
+                    }
+                )
+            # Frames are spaced in audio time: with the microphone off they all fell in one audio unit, and the front
+            # refused them ("unit frame count exceeds limit"). A new front session, seen by its socket or by audio time
+            # going back, gets the current frame at once.
+            if self.front is not front:
+                front, front_ms = self.front, None
+            if self.front and (
+                front_ms is None
+                or self.mic_ms < front_ms
+                or self.mic_ms - front_ms >= FRONT_FRAME_PERIOD_S * 1000
+            ):
+                front_ms = self.mic_ms
                 await self.front_send(
                     {
                         "type": "sglang.input_image.append",
@@ -753,6 +1059,49 @@ class Gateway:
                         "sglang": {"t_ms": self.mic_ms},
                     }
                 )
+
+
+def voice_problem(wav: bytes) -> str | None:
+    """Why a recording cannot be a reference voice for the front, or None when it can."""
+    if len(wav) > MAX_VOICE_BYTES:
+        return "is larger than 1 MiB"
+    try:
+        with wave.open(io.BytesIO(wav)) as recording:
+            if (
+                recording.getsampwidth() != 2
+                or not 8000 <= recording.getframerate() <= 48000
+            ):
+                return "is not 16-bit PCM WAV at 8 to 48 kHz"
+            seconds = recording.getnframes() / recording.getframerate()
+    except (wave.Error, EOFError) as exc:
+        return f"is not a WAV file ({exc})"
+    if not 0 < seconds <= MAX_VOICE_S:
+        return f"lasts {seconds:.1f} s; a voice needs more than 0 and at most 30 s"
+    return None
+
+
+def load_voices() -> dict[str, bytes]:
+    voices = {}
+    for path in sorted(Path(FRONT_VOICE_DIR).glob("*.wav")) if FRONT_VOICE_DIR else []:
+        if voice_problem(wav := path.read_bytes()) is None:
+            voices[path.stem] = wav
+    if FRONT_VOICE:
+        if problem := voice_problem(wav := Path(FRONT_VOICE).read_bytes()):
+            raise ValueError(f"FRONT_VOICE {FRONT_VOICE} {problem}")
+        voices[Path(FRONT_VOICE).stem] = wav
+    return voices
+
+
+def after_ms(since: float | None) -> int | None:
+    return None if since is None else round((time.perf_counter() - since) * 1000)
+
+
+def web_url(address: str) -> str:
+    return (
+        address
+        if "://" in address or address.startswith("about:")
+        else f"https://{address}"
+    )
 
 
 gateway = Gateway()
@@ -817,22 +1166,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await gateway.close_front()
             await gateway.http.aclose()
         return
-    playwright = await async_playwright().start()
+    playwright = gateway.playwright = await async_playwright().start()
+    # Chromium is always offered, as before: a headless-shell install has no full Chromium at executable_path.
+    gateway.launchable = ["chromium"] + [
+        engine
+        for engine in ENGINES[1:]
+        if Path(getattr(playwright, engine).executable_path).exists()
+    ]
     # A fresh Chromium with an empty profile: nothing of the user's own browser or desktop is reachable.
     # Note (Jiaxin Deng): CDP_PORT lets a demo recorder attach to this same page to capture it; off by default.
-    debug = (
-        [f"--remote-debugging-port={os.environ['CDP_PORT']}"]
-        if os.environ.get("CDP_PORT")
-        else []
-    )
-    browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
-    context = await browser.new_context(viewport=VIEWPORT)
-    pages = []
-    for url in START_URL.split(","):
-        pages.append(await context.new_page())
-        await pages[-1].goto(url)
-    gateway.tabs = Tabs(pages)
-    await pages[0].bring_to_front()
+    # An empty START_URL starts without a browser; one can be connected from the page.
+    if START_URL:
+        await gateway.open_browser("chromium", START_URL, startup=True)
     # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
     if (
         HEADED
@@ -866,6 +1211,11 @@ async def index() -> FileResponse:
     return FileResponse(ROOT / "client" / "index.html")
 
 
+@app.get("/xpu")
+async def xpu_index() -> FileResponse:
+    return FileResponse(ROOT / "client_xpu" / "index.html")
+
+
 @app.get("/metrics")
 async def metrics() -> dict:
     return gateway.summary()
@@ -882,13 +1232,15 @@ def local_client(socket: WebSocket) -> bool:
 
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    if DESKTOP and (not local_client(socket) or gateway.desktop_connected):
+    if not local_client(socket) or (DESKTOP and gateway.desktop_connected):
         await socket.close(code=1008)
         return
     gateway.desktop_connected = DESKTOP
     try:
         await socket.accept()
         gateway.clients.add(socket)
+        gateway.fresh_client = True
+        await socket.send_text(json.dumps(gateway.session_event()))
         if FRONT_WS and gateway.front_task is None:
             gateway.front_task = asyncio.create_task(gateway.front_loop())
         while True:
@@ -909,10 +1261,48 @@ async def client_socket(socket: WebSocket) -> None:
                     and not gateway.pending_confirm.done()
                 ):
                     gateway.pending_confirm.set_result(event.get("ok") is True)
+                elif event["type"] == "mic_off":
+                    await gateway.end_speech()
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
+                elif event["type"] == "reset":
+                    await gateway.stop("reset", received)
+                    gateway.memory.reset()
                 elif event["type"] == "goto" and not DESKTOP:
-                    await gateway.tabs.page.goto(event["url"])
+                    await gateway.navigate(event["url"])
+                elif event["type"] == "browser" and not DESKTOP:
+                    await gateway.open_browser(event["engine"], event["address"])
+                elif event["type"] == "browser_close" and not DESKTOP:
+                    await gateway.close_browser()
+                elif event["type"] == "voice":
+                    await gateway.select_voice(event["voice"])
+                elif event["type"] == "voice_upload":
+                    await gateway.add_voice(
+                        event["name"], base64.b64decode(event["wav"])
+                    )
+                elif (
+                    event["type"] == "voice_sample" and event["voice"] in gateway.voices
+                ):
+                    # Only to the client that asked: the recording may be someone's own voice.
+                    await socket.send_text(
+                        json.dumps(
+                            {
+                                "type": "voice_sample",
+                                "voice": event["voice"],
+                                "wav": base64.b64encode(
+                                    gateway.voices[event["voice"]]
+                                ).decode(),
+                            }
+                        )
+                    )
+                elif (
+                    event["type"] == "tab"
+                    and not DESKTOP
+                    and gateway.tabs
+                    and 0 <= event["index"] < len(gateway.tabs.pages)
+                ):
+                    gateway.tabs.index = event["index"]
+                    await gateway.tabs.page.bring_to_front()
     except WebSocketDisconnect:
         pass
     finally:

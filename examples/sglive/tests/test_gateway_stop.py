@@ -4,7 +4,7 @@ import asyncio
 import json
 import unittest
 from array import array
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from gateway import server
@@ -40,7 +40,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.gateway.http.aclose)
 
     async def send_text(self, text: str) -> None:
-        socket = AsyncMock()
+        socket = AsyncMock(
+            client=Mock(host="127.0.0.1"), headers={}, url=Mock(hostname="localhost")
+        )
         socket.receive.side_effect = [
             {
                 "type": "websocket.receive",

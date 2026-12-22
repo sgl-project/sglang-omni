@@ -1315,6 +1315,17 @@ class Executor:
                     None,
                 )
             if match is None:
+                # The model also names the field ("Track Agents"): the one option label that stands as words in it is taken.
+                named = [
+                    label
+                    for label in labels
+                    if label.strip()
+                    and re.search(
+                        rf"(?<![a-z0-9]){re.escape(label.lower())}(?![a-z0-9])", wanted
+                    )
+                ]
+                match = named[0] if len(named) == 1 else None
+            if match is None:
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
                 )

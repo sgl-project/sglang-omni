@@ -1,16 +1,40 @@
 #!/bin/bash
 # Inside the container: MiniCPM-o duplex on cards 0,1; Qwen3.8-27B TP4 on 2-5; Qwen3-ASR on 6. Loopback only.
+# SGLIVE_DEVICE=xpu: Qwen3.8-27B TP4 from card LLM_BASE_GPU (0); MiniCPM-o thinker on FRONT_GPU (4); its other stages and Qwen3-ASR on SHARED_GPU (5).
 W=${WORK_DIR:?set WORK_DIR to the folder with venv/, src/sglang-omni, models/ and hf/}; L=${LOG_DIR:-$W/logs}; V=$W/venv; REPO=$W/src/sglang-omni
 # Note (Jiaxin Deng): LLM_PYTHON may point at an sglang >= 1.0.1 env: 1.0.0 gets no prefix hits on screenshot requests,
 # and the omni venv must stay on its pinned sglang for the ASR.
 LLM_PY=${LLM_PYTHON:-$V/bin/python}
+DEVICE=${SGLIVE_DEVICE:-cuda}
 mkdir -p $L
 export HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
 cd $REPO
-( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling ) > $L/llm.log 2>&1 &
-echo $! > $L/llm.pid
-( CUDA_VISIBLE_DEVICES=6 exec $V/bin/sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25 ) > $L/asr.log 2>&1 &
-echo $! > $L/asr.pid
-( CUDA_VISIBLE_DEVICES=0,1 PYTHONPATH=$REPO exec $V/bin/python -m sglang_omni.cli serve --model-path $W/models/MiniCPM-o-4_5 --variant session --max_sessions 1 --perception.gpu 1 --talker.gpu 1 --speech.gpu 1 --enable-realtime --host 127.0.0.1 --port 28900 ) > $L/minicpmo.log 2>&1 &
-echo $! > $L/minicpmo.pid
+if [ "$DEVICE" = xpu ]; then
+  LLM=${LLM_BASE_GPU:-0}; FRONT=${FRONT_GPU:-4}; SHARED=${SHARED_GPU:-5}
+  CARDS=$($V/bin/python -c "import torch; print(torch.xpu.device_count())") || { echo "serve_models.sh: torch in $V cannot count XPU cards" >&2; exit 1; }
+  for G in $LLM $FRONT $SHARED; do
+    case $G in ''|*[!0-9]*) echo "serve_models.sh: card index '$G' is not a non-negative integer" >&2; exit 1;; esac
+    [ $G -lt $CARDS ] || { echo "serve_models.sh: card $G is not among the $CARDS visible XPU cards" >&2; exit 1; }
+  done
+  [ $((LLM + 3)) -lt $CARDS ] || { echo "serve_models.sh: Qwen3.8-27B needs cards $LLM-$((LLM + 3)), but only $CARDS XPU cards are visible" >&2; exit 1; }
+  for G in $FRONT $SHARED; do
+    [ $G -lt $LLM ] || [ $G -gt $((LLM + 3)) ] || { echo "serve_models.sh: card $G overlaps Qwen3.8-27B on cards $LLM-$((LLM + 3))" >&2; exit 1; }
+  done
+  # CUDA_VISIBLE_DEVICES does not select XPU cards, so each launcher gets its placement flags.
+  ( exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --base-gpu-id $LLM --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --cuda-graph-backend-decode full --attention-backend intel_xpu --disable-radix-cache --enable-priority-scheduling ) > $L/llm.log 2>&1 &
+  echo $! > $L/llm.pid
+  ( exec $V/bin/sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --asr.gpu $SHARED --asr.engine.disable_speculative_decoding true --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25 ) > $L/asr.log 2>&1 &
+  echo $! > $L/asr.pid
+  ( PYTHONPATH=$REPO exec $V/bin/python -m sglang_omni.cli serve --model-path $W/models/MiniCPM-o-4_5 --variant session --max_sessions 1 --thinker.gpu $FRONT --perception.gpu $SHARED --talker.gpu $SHARED --speech.gpu $SHARED --thinker.engine.attention_backend intel_xpu --talker.engine.attention_backend intel_xpu --enable-realtime --host 127.0.0.1 --port 28900 ) > $L/minicpmo.log 2>&1 &
+  echo $! > $L/minicpmo.pid
+elif [ "$DEVICE" = cuda ]; then
+  ( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling ) > $L/llm.log 2>&1 &
+  echo $! > $L/llm.pid
+  ( CUDA_VISIBLE_DEVICES=6 exec $V/bin/sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25 ) > $L/asr.log 2>&1 &
+  echo $! > $L/asr.pid
+  ( CUDA_VISIBLE_DEVICES=0,1 PYTHONPATH=$REPO exec $V/bin/python -m sglang_omni.cli serve --model-path $W/models/MiniCPM-o-4_5 --variant session --max_sessions 1 --perception.gpu 1 --talker.gpu 1 --speech.gpu 1 --enable-realtime --host 127.0.0.1 --port 28900 ) > $L/minicpmo.log 2>&1 &
+  echo $! > $L/minicpmo.pid
+else
+  echo "serve_models.sh: SGLIVE_DEVICE must be cuda or xpu, got '$DEVICE'" >&2; exit 1
+fi
 wait

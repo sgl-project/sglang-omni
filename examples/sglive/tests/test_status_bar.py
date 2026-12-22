@@ -461,6 +461,7 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     monkeypatch.setattr(server, "STATUS_BAR", is_enabled)
     monkeypatch.setattr(server, "BAR_PACKAGES", packages)
     browser = Mock(start=AsyncMock(return_value=AsyncMock()))
+    browser.start.return_value.chromium.launch.return_value.on = Mock()
     monkeypatch.setattr(server, "async_playwright", Mock(return_value=browser))
     monkeypatch.setattr(server, "Tabs", Mock())
     monkeypatch.setattr(Gateway, "frame_loop", AsyncMock())

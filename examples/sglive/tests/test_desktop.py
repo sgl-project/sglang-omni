@@ -158,7 +158,8 @@ def test_stop_cancels_finalized_asr(
         await started.wait()
         assert gateway.utterance_final.is_set()
         await gateway.stop("disconnect")
-        await asyncio.wait_for(request, 1)
+        await asyncio.wait({request}, timeout=1)
+        assert request.done()
         assert not desktop.actions and not gateway.dictating
         await gateway.http.aclose()
 
@@ -435,6 +436,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             )
             client.accept = AsyncMock()
             client.close = AsyncMock()
+            client.send_text = AsyncMock()
             client.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
             gateway.desktop_connected = True
             await server.client_socket(client)

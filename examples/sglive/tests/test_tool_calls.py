@@ -715,6 +715,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         browser_gateway.broadcast = AsyncMock()
         playwright_driver = AsyncMock()
         browser = AsyncMock()
+        browser.on = MagicMock()
         context = AsyncMock()
         browser_page = AsyncMock()
         context.new_page = AsyncMock(return_value=browser_page)
