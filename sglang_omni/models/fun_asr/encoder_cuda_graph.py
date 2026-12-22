@@ -27,10 +27,13 @@ import threading
 
 import torch
 from sglang.srt.utils import get_available_gpu_memory
+from torch._inductor.autotune_process import (  # noqa: PLC2701  # no public API ends the autotuning process
+    get_tuning_process_pool,
+)
 
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
 
-from .sglang_model import sanm_mask_from_lengths
+from .sglang_model import FunAsrNanoAudioEncoder, sanm_mask_from_lengths
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +64,38 @@ def bucket_t(t: int) -> int | None:
     return max(bucket, _T_BUCKET_STEP)
 
 
+def compile_encoder_layers(
+    audio_tower: FunAsrNanoAudioEncoder,
+) -> list[torch.nn.Module]:
+    """Fuse the identical encoder layers with Inductor, so a captured graph replays fewer kernels."""
+    layers = []
+    for layer in audio_tower.layers:
+        # note (emre570): the first layer and the two layers with a final norm would each need their own compile of every bucket.
+        if layer.in_size == layer.size and isinstance(
+            layer.final_layernorm, torch.nn.Identity
+        ):
+            layer.self_attn.stack_qkv()
+            layers.append(
+                torch.compile(
+                    layer,
+                    # note (emre570): autotuning in this process would keep about 1.7 GB of driver memory until exit.
+                    options={"max_autotune": True, "autotune_in_subproc": True},
+                    fullgraph=True,
+                    dynamic=False,
+                    # note (emre570): one more batch bucket than the table, for a maximum batch between two powers of two.
+                    recompile_limit=(len(_BATCH_BUCKETS) + 1)
+                    * (_T_BUCKET_MAX // _T_BUCKET_STEP),
+                )
+            )
+        else:
+            layers.append(layer)
+    return layers
+
+
 class FunASREncoderCudaGraphRunner:
     """Capture-once/replay per (batch, LFR-length) bucket.
 
-    Holds references to the *eager* audio_tower and multi_modal_projector;
-    capturing dynamo-compiled callables is unsupported.
+    Holds references to the eager audio_tower and multi_modal_projector. With is_encoder_compiled the captures use compiled encoder layers.
     """
 
     def __init__(
@@ -74,6 +104,7 @@ class FunASREncoderCudaGraphRunner:
         multi_modal_projector,
         *,
         graph_backend: DeviceGraphBackend,
+        is_encoder_compiled: bool = False,
         max_batch_size: int = 8,
         min_free_gb: float = 3.0,
         warmup_iters: int = 3,
@@ -81,6 +112,10 @@ class FunASREncoderCudaGraphRunner:
         self.audio_tower = audio_tower
         self.projector = multi_modal_projector
         self.graph_backend = graph_backend
+        # note (emre570): only the captures use compiled layers. The eager fallback sees every length, and each new length would compile again.
+        self.compiled_layers = (
+            compile_encoder_layers(audio_tower) if is_encoder_compiled else None
+        )
         reference = next(audio_tower.parameters())
         self.device = reference.device
         self.dtype = reference.dtype
@@ -100,7 +135,10 @@ class FunASREncoderCudaGraphRunner:
         self.event_recorded = False
 
     def forward(self, xs: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
-        enc_out = self.audio_tower(xs, mask)
+        if self.compiled_layers is None:
+            enc_out = self.audio_tower(xs, mask)
+        else:
+            enc_out = self.audio_tower(xs, mask, self.compiled_layers)
         return self.projector(enc_out, mask)
 
     def enough_free_gb(self) -> tuple[bool, float]:
@@ -133,6 +171,11 @@ class FunASREncoderCudaGraphRunner:
                 _masked_forward()
         self.device_module.current_stream().wait_stream(stream)
         self.device_module.synchronize()
+        if self.compiled_layers is not None:
+            # note (emre570): autotuning leaves its trial buffers in the allocator cache, and the free memory check does not count them as free.
+            self.device_module.empty_cache()
+        else:
+            pass
 
         if self.pool is None:
             # note (siju): one pool for every bucket. The replay lock keeps
@@ -158,6 +201,47 @@ class FunASREncoderCudaGraphRunner:
             len(self.graphs) + 1,
         )
         return graph, static_xs, static_ilens, static_out
+
+    # note (emre570): the encoder service runs in inference mode, and Dynamo guards on that mode.
+    @torch.inference_mode()
+    def precapture(self, feat_dim: int) -> None:
+        """Compile every bucket, then capture it, so no request waits for a compile."""
+        batch_buckets = sorted(
+            {
+                bucket_batch(batch_size, self.max_batch)
+                for batch_size in range(1, self.max_batch + 1)
+            }
+        )
+        buckets = [
+            (batch_bucket, t_bucket)
+            for t_bucket in range(_T_BUCKET_STEP, _T_BUCKET_MAX + 1, _T_BUCKET_STEP)
+            for batch_bucket in batch_buckets
+        ]
+        features = {
+            (batch_bucket, t_bucket): torch.zeros(
+                batch_bucket, t_bucket, feat_dim, device=self.device, dtype=self.dtype
+            )
+            for batch_bucket, t_bucket in buckets
+        }
+        try:
+            for (batch_bucket, t_bucket), bucket_features in features.items():
+                lengths = torch.full((batch_bucket,), t_bucket, device=self.device)
+                mask = sanm_mask_from_lengths(
+                    lengths, t_bucket, dtype=self.dtype, device=self.device
+                )
+                self.forward(bucket_features, mask)
+        except Exception as error:
+            logger.warning(
+                f"Fun-ASR encoder compile failed: {error}; capturing the uncompiled encoder",
+                exc_info=True,
+            )
+            self.compiled_layers = None
+        finally:
+            # note (emre570): the autotuning process holds more than 2 GB, and the capture checks for free memory.
+            get_tuning_process_pool().shutdown()
+            get_tuning_process_pool.cache_clear()
+        for (batch_bucket, t_bucket), bucket_features in features.items():
+            self.run(bucket_features, [t_bucket] * batch_bucket)
 
     @torch.no_grad()
     def run(self, xs: torch.Tensor, lengths: list[int]) -> torch.Tensor | None:

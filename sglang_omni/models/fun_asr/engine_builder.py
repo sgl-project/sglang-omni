@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -19,6 +21,7 @@ from sglang.srt.runtime_context import get_platform
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils import get_available_gpu_memory
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -33,6 +36,7 @@ from sglang_omni.models.fun_asr.tool_funcs.audio_lengths import (
     fun_asr_low_frame_rate_length,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.cuda import is_sm120_device
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
@@ -59,6 +63,10 @@ else:
 
 logger = logging.getLogger(__name__)
 
+EAGER_ENCODER_BATCH_WAIT_MS = 10
+# A 16 GB RTX 5080 starts with about 15 GB free and has room for the default pool. With 12 GB free it does not.
+SMALL_CARD_FREE_GB = 14.0
+
 
 class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     model_name = "Fun-ASR"
@@ -73,7 +81,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         mem_fraction_static: float | None,
         mm_embedding_cache_size_bytes: int,
         enable_torch_compile: bool | None,
-        enable_encoder_torch_compile: bool,
+        enable_encoder_torch_compile: bool | None,
         enable_encoder_cuda_graph: bool,
         enable_async_decode: bool,
         async_decode_min_batch_size: int,
@@ -87,7 +95,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         pre_lm_cache_max_entries: int,
         pre_lm_cache_size_bytes: int,
         pre_lm_max_batch_size: int,
-        pre_lm_max_batch_wait_ms: int,
+        pre_lm_max_batch_wait_ms: int | None,
         request_build_max_workers: int,
         request_build_max_pending: int | None,
         early_request_builds: bool | None,
@@ -153,7 +161,21 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     def uses_torch_mps(self) -> bool:
         return self.device is not None and self.device.split(":")[0] == "mps"
 
+    def resolve_encoder_compile(self) -> None:
+        if self.enable_encoder_torch_compile is None:
+            # note (emre570): on by default only on SM120, where it is measured, and inside the CUDA graphs that the encoder service captures at startup. CI sets 0 to keep the eager baseline.
+            self.enable_encoder_torch_compile = (
+                self.enable_encoder_cuda_graph
+                and self.enable_pre_lm_encoder
+                and current_platform.is_cuda()
+                and is_sm120_device()
+                and os.environ.get("SGLANG_OMNI_TORCH_COMPILE_DEFAULT", "1") != "0"
+            )
+        else:
+            pass
+
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        self.resolve_encoder_compile()
         if self.uses_torch_mps():
             overrides["enable_torch_compile"] = False
         elif self.uses_cpu() and not (
@@ -243,6 +265,27 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             )
             self.engine_context_padding = self.speculative_reserve_tokens + 1
             self.context_length += self.engine_context_padding
+
+        if (
+            self.enable_encoder_torch_compile
+            and self.enable_encoder_cuda_graph
+            and overrides.get("max_total_tokens") is None
+            and overrides.get("mem_fraction_static") is None
+            and peek_stage_kv_cache_bytes() is None
+            and get_available_gpu_memory(
+                "cuda", self.gpu_id or 0, distributed=False, empty_cache=False
+            )
+            < SMALL_CARD_FREE_GB
+        ):
+            # note (emre570): on a small card the default pool leaves no room for the encoder graphs. This limit is the most that the running requests can use.
+            page_size = overrides.get("page_size") or 1
+            pages_per_request = -(-self.context_length // page_size)
+            # note (emre570): two extra pages cover the admission page and reserve for each request, as on CPU.
+            overrides["max_total_tokens"] = (
+                overrides["max_running_requests"] * (pages_per_request + 2) * page_size
+            )
+        else:
+            pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         if self.uses_torch_mps():
@@ -445,17 +488,6 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             pass
         del generation_cuda_graph_enabled
         if self.enable_encoder_cuda_graph:
-            # Capture needs the eager forwards; a dynamo-compiled callable
-            # cannot be captured, so the graph takes precedence over encoder
-            # compile.
-            if self.enable_encoder_torch_compile:
-                logger.warning(
-                    "enable_encoder_cuda_graph supersedes "
-                    "enable_encoder_torch_compile; the encoder runs from "
-                    "captured CUDA graphs (eager capture), not dynamo"
-                )
-            else:
-                pass
             from sglang_omni.models.fun_asr.encoder_cuda_graph import (
                 FunASREncoderCudaGraphRunner,
             )
@@ -472,6 +504,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                     model.audio_tower,
                     model.multi_modal_projector,
                     graph_backend=graph_backend,
+                    is_encoder_compiled=self.enable_encoder_torch_compile,
                     max_batch_size=self.pre_lm_max_batch_size,
                 )
                 logger.info(
@@ -497,6 +530,27 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     ) -> None:
         if self.uses_torch_mps() or not self.enable_pre_lm_encoder:
             return
+        else:
+            pass
+        runner = getattr(model, "encoder_cuda_graph_runner", None)
+        has_graph_memory = runner is not None and runner.enough_free_gb()[0]
+        if not has_graph_memory:
+            logger.info(
+                "Fun-ASR encoder: no CUDA graphs, because they are off or free memory is too low; the encoder runs eager"
+            )
+        elif self.enable_encoder_torch_compile:
+            start = time.perf_counter()
+            runner.precapture(int(model.config.audio_config.input_size))
+            logger.info(
+                f"Fun-ASR encoder: {len(runner.graphs)} graphs ready in {time.perf_counter() - start:.1f} s, compiled={runner.compiled_layers is not None}"
+            )
+        else:
+            pass
+        if self.pre_lm_max_batch_wait_ms is None:
+            # note (emre570): a graph replay is one launch, so waiting for more clips costs more than it saves. The eager encoder launches every kernel from Python and gains from larger batches.
+            self.pre_lm_max_batch_wait_ms = (
+                0 if has_graph_memory else EAGER_ENCODER_BATCH_WAIT_MS
+            )
         else:
             pass
         self.audio_encoder_service = FunASRPreLMEncoderService(

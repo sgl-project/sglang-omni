@@ -10,6 +10,7 @@ import pytest
 import torch
 from sglang.srt.mem_cache import allocation_sizing
 
+import sglang_omni.models.fun_asr.encoder_cuda_graph as encoder_cuda_graph
 import sglang_omni.models.fun_asr.engine_builder as fun_asr_builder
 import sglang_omni.models.fun_asr.sglang_model as fun_asr_model
 import sglang_omni.models.fun_asr.stages as fun_asr_stages
@@ -330,6 +331,111 @@ def test_apple_profile_skips_cuda_resources_and_uses_greedy_requests(monkeypatch
         request_builders, "make_fun_asr_scheduler_adapters", lambda **kwargs: kwargs
     )
     assert builder.make_adapters(object())["greedy_only"]
+
+
+@pytest.mark.parametrize(
+    "platform,is_sm120,compile_default,requested,expected",
+    [
+        (CUDAOmniPlatform(), True, "1", None, True),
+        (CUDAOmniPlatform(), False, "1", None, False),
+        (CUDAOmniPlatform(), False, "1", True, True),
+        (CUDAOmniPlatform(), True, "0", None, False),
+        (CUDAOmniPlatform(), True, "1", False, False),
+        (XPUOmniPlatform(), False, "1", None, False),
+        (ROCMOmniPlatform(), True, "1", None, False),
+    ],
+)
+def test_encoder_compile_is_on_by_default_only_on_sm120(
+    monkeypatch, platform, is_sm120, compile_default, requested, expected
+) -> None:
+    captured = []
+    monkeypatch.setattr(
+        fun_asr_builder.FunASREngineBuilder,
+        "build",
+        lambda self, *args, **kwargs: captured.append(self),
+    )
+    monkeypatch.setattr(fun_asr_builder, "init_mm_embedding_cache", lambda size: None)
+    monkeypatch.setattr(
+        encoder_cuda_graph,
+        "FunASREncoderCudaGraphRunner",
+        lambda *args, **kwargs: SimpleNamespace(**kwargs),
+    )
+    fun_asr_stages.create_sglang_fun_asr_executor(
+        "dummy",
+        enable_encoder_cuda_graph=True,
+        enable_encoder_torch_compile=requested,
+    )
+    builder = captured[0]
+    monkeypatch.setattr(builder, "uses_torch_mps", lambda: False)
+    monkeypatch.setattr(platform, "get_device_graph_backend", lambda device: object())
+    monkeypatch.setattr(fun_asr_builder, "current_platform", platform)
+    monkeypatch.setattr(fun_asr_builder, "is_sm120_device", lambda: is_sm120)
+    monkeypatch.setenv("SGLANG_OMNI_TORCH_COMPILE_DEFAULT", compile_default)
+    monkeypatch.setattr(builder, "uses_cpu", lambda: False)
+    builder.context_length = 100
+    # The pool limit makes room for the compiled graphs, so only a small card with compile on gets it.
+    for free_gb, is_limited in ((11.8, expected), (14.9, False)):
+        monkeypatch.setattr(
+            fun_asr_builder,
+            "get_available_gpu_memory",
+            lambda *args, free_gb=free_gb, **kwargs: free_gb,
+        )
+        overrides = {"max_running_requests": 4}
+        builder.adjust_overrides(overrides)
+        assert overrides.get("max_total_tokens") == (4 * 102 if is_limited else None)
+    model = SimpleNamespace(
+        audio_tower=torch.nn.Linear(1, 1), multi_modal_projector=None
+    )
+    builder.setup_model_resources(model, object(), generation_cuda_graph_enabled=True)
+    assert model.encoder_cuda_graph_runner.is_encoder_compiled is expected
+
+
+@pytest.mark.parametrize(
+    "has_graph_memory,requested_wait,expected_wait",
+    [(True, None, 0), (False, None, 10), (False, 3, 3)],
+)
+def test_low_memory_skips_the_compile_and_keeps_the_batch_wait(
+    monkeypatch, has_graph_memory, requested_wait, expected_wait
+) -> None:
+    """Without the graphs a 0 ms wait is slower under load, and the compile has no use."""
+    captured = []
+    precaptured = []
+    monkeypatch.setattr(
+        fun_asr_builder.FunASREngineBuilder,
+        "build",
+        lambda self, *args, **kwargs: captured.append(self),
+    )
+    monkeypatch.setattr(
+        fun_asr_builder, "build_cache_namespace", lambda *args, **kwargs: "test"
+    )
+    monkeypatch.setattr(
+        fun_asr_builder,
+        "FunASRPreLMEncoderService",
+        lambda *args, **kwargs: SimpleNamespace(**kwargs),
+    )
+    fun_asr_stages.create_sglang_fun_asr_executor(
+        "dummy",
+        enable_encoder_cuda_graph=True,
+        enable_encoder_torch_compile=True,
+        pre_lm_max_batch_wait_ms=requested_wait,
+    )
+    builder = captured[0]
+    builder.checkpoint_dir = "dummy"
+    builder.feature_extractor = None
+    monkeypatch.setattr(builder, "uses_torch_mps", lambda: False)
+    runner = SimpleNamespace(
+        enough_free_gb=lambda: (has_graph_memory, 1.0),
+        precapture=precaptured.append,
+        graphs={},
+        compiled_layers=[],
+    )
+    model = SimpleNamespace(
+        encoder_cuda_graph_runner=runner,
+        config=SimpleNamespace(audio_config=SimpleNamespace(input_size=560)),
+    )
+    builder.setup_runtime_resources(model, SimpleNamespace(mm_attention_backend=None))
+    assert precaptured == ([560] if has_graph_memory else [])
+    assert builder.audio_encoder_service.max_batch_wait_ms == expected_wait
 
 
 @pytest.mark.parametrize(

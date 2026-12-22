@@ -105,13 +105,33 @@ class MultiHeadedAttentionSANM(nn.Module):
         self.v_proj = nn.Linear(in_feat, n_feat)
         self.o_proj = nn.Linear(n_feat, n_feat)
         self.attn_dropout_p = float(dropout_rate)
+        self.register_buffer("qkv_weight", None, persistent=False)
+        self.register_buffer("qkv_bias", None, persistent=False)
+
+    def stack_qkv(self) -> None:
+        """Move the q/k/v weights into one tensor for a single GEMM. The projections become views of it, so a weight update reaches both."""
+        projections = (self.q_proj, self.k_proj, self.v_proj)
+        self.qkv_weight = torch.cat(
+            [projection.weight for projection in projections]
+        ).detach()
+        self.qkv_bias = torch.cat(
+            [projection.bias for projection in projections]
+        ).detach()
+        for projection, weight, bias in zip(
+            projections, self.qkv_weight.chunk(3), self.qkv_bias.chunk(3)
+        ):
+            projection.weight.data = weight
+            projection.bias.data = bias
 
     def forward(
         self, x: torch.Tensor, mask: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         # Returns (attn_out, v) so FSMN can reuse the same value projection.
         b, t, _ = x.size()
-        q, k, v = fused_qkv_project(x, self.q_proj, self.k_proj, self.v_proj)
+        if self.qkv_weight is None:
+            q, k, v = fused_qkv_project(x, self.q_proj, self.k_proj, self.v_proj)
+        else:
+            q, k, v = F.linear(x, self.qkv_weight, self.qkv_bias).chunk(3, dim=-1)
         q_h = q.view(b, t, self.h, self.d_k).transpose(1, 2)
         k_h = k.view(b, t, self.h, self.d_k).transpose(1, 2)
         v_h = v.view(b, t, self.h, self.d_k).transpose(1, 2)
@@ -279,13 +299,16 @@ class FunAsrNanoAudioEncoder(nn.Module):
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     def forward(
-        self, xs: torch.Tensor, mask: torch.Tensor | None = None
+        self,
+        xs: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        layers: Iterable[nn.Module] | None = None,
     ) -> torch.Tensor:
         xs = xs * (
             self._output_size**0.5
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         xs = self.embed(xs)
-        for layer in self.layers:
+        for layer in self.layers if layers is None else layers:
             xs = layer(xs, mask)
         return xs
 

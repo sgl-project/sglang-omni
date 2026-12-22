@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from types import SimpleNamespace
 
+import pytest
 import torch
 import torch.nn as nn
 
@@ -14,7 +15,13 @@ from sglang_omni.models.fun_asr.encoder_cuda_graph import (
     bucket_batch,
     bucket_t,
 )
-from sglang_omni.models.fun_asr.sglang_model import FunAsrNanoForConditionalGeneration
+from sglang_omni.models.fun_asr.sglang_model import (
+    FunAsrNanoAudioEncoder,
+    FunAsrNanoForConditionalGeneration,
+    MultiHeadedAttentionSANM,
+    sanm_mask_from_lengths,
+)
+from sglang_omni.platforms import current_platform
 
 
 def test_bucket_batch_rounds_up_within_max() -> None:
@@ -60,6 +67,11 @@ class EagerProjector(nn.Module):
         return torch.arange(b * t_out * self.llm_dim, dtype=torch.float32).reshape(
             b, t_out, self.llm_dim
         )
+
+
+class PassThroughProjector(nn.Module):
+    def forward(self, encoder_output, mask):
+        return encoder_output
 
 
 def model_with(runner) -> FunAsrNanoForConditionalGeneration:
@@ -273,3 +285,105 @@ def test_a_failed_capture_restores_the_stream_it_was_entered_on(monkeypatch) -> 
     restored = log.index(("set_stream", module.entry_stream))
     assert log.index("capture:enter") < restored
     assert runner.graphs == {}
+
+
+def test_stacked_qkv_keeps_the_output_and_follows_weight_updates() -> None:
+    """A stacked copy would keep the old weights after an update in place."""
+    torch.manual_seed(0)
+    attention = MultiHeadedAttentionSANM(
+        n_head=2, in_feat=8, n_feat=8, dropout_rate=0.0
+    ).eval()
+    hidden_states = torch.randn(2, 5, 8)
+    new_weight = torch.randn(8, 8)
+    with torch.no_grad():
+        expected_output, _ = attention(hidden_states)
+        state_names = set(attention.state_dict())
+        attention.stack_qkv()
+        output, _ = attention(hidden_states)
+        assert torch.equal(output, expected_output)
+        assert set(attention.state_dict()) == state_names
+
+        attention.v_proj.weight.copy_(new_weight)
+        _, value = attention(hidden_states)
+        expected_value = attention.v_proj(hidden_states)
+    assert torch.allclose(value, expected_value, atol=1e-6)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_compiled_graphs_cover_every_bucket_and_match_eager(monkeypatch) -> None:
+    """A bucket missing after startup would make its first request wait for a compile."""
+    monkeypatch.setattr(encoder_cuda_graph, "_T_BUCKET_MAX", 64)
+    torch.manual_seed(0)
+    encoder = (
+        FunAsrNanoAudioEncoder(
+            input_size=16,
+            output_size=64,
+            attention_heads=2,
+            linear_units=128,
+            num_blocks=4,
+            tp_blocks=2,
+        )
+        .to("cuda", torch.bfloat16)
+        .eval()
+    )
+    projector = PassThroughProjector()
+    runner = FunASREncoderCudaGraphRunner(
+        encoder,
+        projector,
+        graph_backend=current_platform.get_device_graph_backend(torch.device("cuda:0")),
+        is_encoder_compiled=True,
+        max_batch_size=3,
+        min_free_gb=0.0,
+    )
+    runner.precapture(16)
+    assert set(runner.graphs) == {(1, 64), (2, 64), (3, 64)}
+
+    features = torch.randn(3, 64, 16, device="cuda", dtype=torch.bfloat16)
+    lengths = [64, 40, 7]
+    mask = sanm_mask_from_lengths(
+        torch.tensor(lengths, device="cuda"), 64, dtype=torch.bfloat16, device="cuda"
+    )
+    with torch.inference_mode():
+        expected_output = encoder(features, mask).float()
+        output = runner.run(features, lengths).float()
+    relative_error = (output - expected_output).norm() / expected_output.norm()
+    assert relative_error < 0.02
+    assert set(runner.graphs) == {(1, 64), (2, 64), (3, 64)}
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_a_failed_compile_falls_back_to_uncompiled_graphs(monkeypatch) -> None:
+    """Compile is on by default, so its failure must not stop the server from starting."""
+
+    def fail(*args) -> torch.Tensor:
+        raise RuntimeError("no compiler")
+
+    monkeypatch.setattr(encoder_cuda_graph, "_T_BUCKET_MAX", 64)
+    monkeypatch.setattr(
+        encoder_cuda_graph, "compile_encoder_layers", lambda audio_tower: [fail]
+    )
+    encoder = (
+        FunAsrNanoAudioEncoder(
+            input_size=16,
+            output_size=64,
+            attention_heads=2,
+            linear_units=128,
+            num_blocks=2,
+            tp_blocks=0,
+        )
+        .to("cuda", torch.bfloat16)
+        .eval()
+    )
+    runner = FunASREncoderCudaGraphRunner(
+        encoder,
+        PassThroughProjector(),
+        graph_backend=current_platform.get_device_graph_backend(torch.device("cuda:0")),
+        is_encoder_compiled=True,
+        max_batch_size=2,
+        min_free_gb=0.0,
+    )
+    runner.precapture(16)
+    assert runner.compiled_layers is None
+    assert set(runner.graphs) == {(1, 64), (2, 64)}
