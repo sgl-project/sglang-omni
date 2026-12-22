@@ -34,13 +34,18 @@ def frame(shade: int) -> bytes:
         ("click 250 500 Left", True, [320, 960, 320]),
     ],
 )
+@pytest.mark.parametrize("trailer", ["", "\ndone placed", "\ndone"])
 def test_hold_only_a_repeated_prefix(
-    monkeypatch: pytest.MonkeyPatch, proposal: str, enabled: bool, expected: list[float]
+    monkeypatch: pytest.MonkeyPatch,
+    proposal: str,
+    enabled: bool,
+    expected: list[float],
+    trailer: str,
 ) -> None:
     """A repeated selection and placement used to run before a model could check the placement."""
     bodies = []
     replies = iter(
-        ["click 250 500 Left\nclick 750 500 Right", proposal, "done checked"]
+        ["click 250 500 Left\nclick 750 500 Right" + trailer, proposal, "done checked"]
     )
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -79,6 +84,8 @@ def test_hold_only_a_repeated_prefix(
     monkeypatch.setattr(executor, "SETTLE_S", 0)
     monkeypatch.setattr(executor, "REVIEW_REPEAT", enabled)
     asyncio.run(run())
+    if trailer:
+        assert "NOT CONFIRMED YET" in str(bodies[1]["messages"])
     content = bodies[-1]["messages"][-1]["content"]
     if len(expected) == 2:
         assert len(content) == 4

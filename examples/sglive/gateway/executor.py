@@ -1441,6 +1441,7 @@ class Executor:
         previous_shot = None
         review = None
         review_context = None
+        unconfirmed_done = False
         review_enabled = (
             REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
         )
@@ -1538,7 +1539,8 @@ class Executor:
                     and step == 1
                     and previous_shot is not None
                     and not self.irreversible
-                    and len(self.metrics) == len(history)
+                    # A same-turn done adds a confirmation note, not an action.
+                    and len(self.metrics) + int(unconfirmed_done) == len(history)
                 ):
                     previous = [metric.action for metric in self.metrics]
                     if previous and previous[-1]["action"] == "wait":
@@ -1679,6 +1681,7 @@ class Executor:
                             history.append(
                                 "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
                             )
+                            unconfirmed_done = True
                             guessed = action.get("answer") or guessed
                             break
                         if action["action"] == "done" and not action.get("answer"):
