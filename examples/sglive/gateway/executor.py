@@ -43,6 +43,8 @@ VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
+if DUMP_DIR:
+    Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
 DUMP_COUNTER = itertools.count(1)
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP

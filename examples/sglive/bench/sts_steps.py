@@ -2,6 +2,7 @@
 
 Each model gets the screenshot (1280x800, as the executor sends it) and the executor's text, and its first action is
 judged against what a sound player does in that state. Usage: python bench/sts_steps.py RUNS MODEL...
+The state screenshots are not in the repository: capture the STATES below from the game into bench/sts/states/ first.
 """
 
 import asyncio

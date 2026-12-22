@@ -379,6 +379,7 @@ def test_the_memory_is_cleared_when_the_last_client_disconnects(
         monkeypatch.setattr(server, "gateway", gateway)
         gateway.memory.record(EventKind.INSTRUCTION, "my email is ada@example.com")
         staying, leaving, last = AsyncMock(), AsyncMock(), AsyncMock()
+        leaving.headers = last.headers = {}
         leaving.receive.side_effect = [{"type": "websocket.disconnect"}]
         last.receive.side_effect = [{"type": "websocket.disconnect"}]
         gateway.clients.add(staying)
