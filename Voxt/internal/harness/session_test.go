@@ -88,6 +88,17 @@ func TestWordsStartATurn(t *testing.T) {
 	}
 }
 
+func TestFollowUpLostAcknowledgement(t *testing.T) {
+	s := fake(t)
+	say(t, s, "work")
+	until(t, s, "started", func(now Snapshot) bool { return len(now.Said) > 0 })
+	say(t, s, "lose acknowledgement")
+	now := until(t, s, "at rest", rested)
+	if now.State != Failed || now.Reason != ReasonFollowUp || len(now.Words) != 2 || now.Result != "" {
+		t.Fatalf("unexpected retry or lost follow-up: %+v", now)
+	}
+}
+
 func TestWordsGoIntoTheTurn(t *testing.T) {
 	s := fake(t)
 	say(t, s, "work")

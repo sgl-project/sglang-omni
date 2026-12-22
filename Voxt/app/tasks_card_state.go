@@ -386,8 +386,10 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		return fix(translator.T("Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components."), "", "")
 	case harness.ReasonVersion:
 		return again(translator.T("Voxt could not save the original file. This edit was blocked."))
+	case harness.ReasonFollowUp:
+		return again(translator.T("Voxt couldn’t confirm whether the task received your follow-up. It wasn’t sent again."))
 	case harness.ReasonStop:
-		return fix(translator.T("Voxt could not confirm that all background processes stopped."), "", "")
+		return again(translator.T("Voxt could not confirm that all background processes stopped."))
 	case harness.ReasonBackup:
 		return again(translator.T("Could not back up the task folder. Check the backup limits in Settings → Tasks. The request was not sent."))
 	case harness.ReasonInstall:

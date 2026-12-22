@@ -17,6 +17,9 @@ func (item *taskItem) needsTaskSource() bool {
 // a failed click or a tool call missing its saved input is not proof that a
 // submission failed. Require new instructions rather than replaying a turn.
 func taskNeedsReview(s harness.Snapshot) bool {
+	if s.Reason == harness.ReasonFollowUp || s.Reason == harness.ReasonStop {
+		return true
+	}
 	for _, step := range s.Steps {
 		if step.NeedsReview() {
 			return true

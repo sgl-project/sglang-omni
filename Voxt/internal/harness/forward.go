@@ -38,5 +38,15 @@ func (s *Session) steer(text string) bool {
 		return false
 	}
 	got, err := s.p.plugin(3*time.Second, "steer", now.ID, text)
-	return err == nil && got.OK || s.prompt(text)
+	if err == nil && got.OK {
+		return true
+	}
+	// Only an explicit idle refusal proves the words were not queued.
+	// A lost reply after agent.steer must never replay a user action.
+	if err == nil && got.Was == "idle" && got.Error == "" {
+		return s.prompt(text)
+	}
+	s.giveUp()
+	s.fail(&turnError{ReasonFollowUp, "could not confirm follow-up delivery"})
+	return false
 }

@@ -251,3 +251,20 @@ func TestTaskRetryWithAdditionalSource(t *testing.T) {
 		t.Fatal("retried a combined request without its second source")
 	}
 }
+
+func TestTaskUnconfirmedDeliveryNeedsReview(t *testing.T) {
+	for _, reason := range []harness.Reason{harness.ReasonFollowUp, harness.ReasonStop} {
+		s := harness.Snapshot{State: harness.Failed, ID: "session", Reason: reason, Words: []string{"send report", "change recipient"}}
+		view := cardOf(s)
+		if view.CanContinue || view.Note == "" || view.Problem == nil || view.Problem.Action != taskFixContinue || view.Problem.Button != "Review before retrying" {
+			t.Fatalf("unsafe recovery for %s: %+v", reason, view.Problem)
+		}
+		a, tt, runs := newTasksApp(t)
+		item := send(t, a, tt, "send report")
+		change(a, item, func(now *harness.Snapshot) { *now = s })
+		a.continueTask(item.id)
+		if len(*runs) != 1 || len((*runs)[0].said) != 1 || a.tasks.to != item.id || a.tasksUI.draft != "" {
+			t.Fatal("replayed instructions without a confirmed outcome", reason)
+		}
+	}
+}

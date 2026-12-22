@@ -78,16 +78,17 @@ func (s State) Busy() bool { return s == Working || s == Asking || s == Stopping
 type Reason string
 
 const (
-	ReasonInstall Reason = "install" // there is no runtime to start
-	ReasonKey     Reason = "key"     // DeepSeek did not accept the key, or there is none
-	ReasonBalance Reason = "balance" // the account has no balance left
-	ReasonNetwork Reason = "network" // DeepSeek was not reached
-	ReasonBackup  Reason = "backup"  // the task folder could not be backed up
-	ReasonPath    Reason = "path"    // refused an ambiguous file target
-	ReasonVersion Reason = "version" // refused an edit because the original could not be saved
-	ReasonStop    Reason = "stop"    // some processes may still be running
-	ReasonBusy    Reason = "busy"    // DeepSeek cannot answer now
-	ReasonLength  Reason = "length"  // an answer reached its length limit: what is done stays
+	ReasonInstall  Reason = "install"   // there is no runtime to start
+	ReasonKey      Reason = "key"       // DeepSeek did not accept the key, or there is none
+	ReasonBalance  Reason = "balance"   // the account has no balance left
+	ReasonNetwork  Reason = "network"   // DeepSeek was not reached
+	ReasonBackup   Reason = "backup"    // the task folder could not be backed up
+	ReasonPath     Reason = "path"      // refused an ambiguous file target
+	ReasonVersion  Reason = "version"   // refused an edit because the original could not be saved
+	ReasonFollowUp Reason = "follow_up" // the runtime may already have accepted the words
+	ReasonStop     Reason = "stop"      // some processes may still be running
+	ReasonBusy     Reason = "busy"      // DeepSeek cannot answer now
+	ReasonLength   Reason = "length"    // an answer reached its length limit: what is done stays
 )
 
 // Snapshot describes the work since the Session was last at rest.
