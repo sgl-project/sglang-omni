@@ -123,6 +123,69 @@ public struct ProcessResult: Codable, Equatable, Sendable {
     public var promptTokens: Int?
     public var completionTokens: Int?
     public var latencyMillis: Int
+    /// MEAS-05: set by the app's local path only (the Go core never sends it); nil for every other route.
+    public var local: LocalOutcome? = nil
+}
+
+/// MEAS-05: where a local Dictation's final text came from. No text. source: adopted (every part the 4B's), rejected (a release rule
+/// refused a part), fallback (the 4B failed or was cut, or the Go core kept a part), not_called (the 4B was attached
+/// but the core needed no model), not_attached (cleanup chosen, 4B not loaded), raw_only (cleanup off).
+public struct LocalOutcome: Codable, Equatable, Sendable {
+    public var source: String
+    /// H4: why the text is not the full clean-up, for the history and the keyboard; nil when it is (or cleanup is off).
+    public var skip: CleanupSkip? = nil
+    /// Diagnostics: the 4B's state when a chosen clean-up did not run (LocalReadiness.Model.logKey); nil otherwise.
+    public var cleanup: String? = nil
+}
+
+/// H4: why a local Dictation kept (some of) the recognised text instead of the clean-up.
+public enum CleanupSkip: Codable, Equatable, Sendable {
+    /// The 4B was not loaded: recognition only.
+    case notLoaded
+    /// Builds before 12-20 held the 4B's install for Low Power Mode or heat; kept so their history still decodes.
+    case held(LocalEngines.Strain)
+    /// A release rule refused the clean-up; the recognised wording was kept.
+    case refused(Guard)
+    /// P0 LOAD: the 4B was coming back after a release and was not ready within the take's wait: recognition only.
+    case restoring
+    /// The clean-up stopped at its limit before it finished.
+    case cut
+    /// The clean-up failed or gave nothing usable.
+    case failed
+
+    /// The release rules (Dictation.insertText), by what they protect.
+    public enum Guard: String, Codable, Equatable, Sendable { case number, name, term, language, meaning, correction, omission }
+}
+
+extension CleanupSkip {
+    /// The event-log name of this reason (metadata only), e.g. "refused:number" or "held:lowPower" (the daily report reads these).
+    public var logKey: String {
+        switch self {
+        case .notLoaded: "notLoaded"
+        case .held(let s): "held:\(s.rawValue)"
+        case .restoring: "restoring"
+        case .refused(let g): "refused:\(g.rawValue)"
+        case .cut: "cut"
+        case .failed: "failed"
+        }
+    }
+}
+
+extension CleanupSkip.Guard {
+    /// The family of a refusal reason ("refused: digits changed: 12"); nil for an unusable answer (empty, no tag).
+    /// shortcut: reads Dictation.insertText's reason strings (each pinned by aRefusedCleanupNamesItsGuard); carry a
+    /// typed reason in LocalAnswer if those strings start to drift.
+    public init?(reason: String) {
+        func has(_ s: String...) -> Bool { s.contains { reason.contains($0) } }
+        if has("digits changed", "number nobody said", "value changed", "unit changed") { self = .number }
+        else if has("translated") { self = .language }
+        else if has("term changed") { self = .term }
+        else if has("name dropped") { self = .name }
+        else if has("correction reversed", "taken-back") { self = .correction }
+        else if has("question dropped", "uncertainty dropped", "negation dropped", "negation added", "exclusion dropped", "designator dropped", "hedge dropped", "person flipped") { self = .meaning }
+        else if has("too short", "sentence dropped") { self = .omission }
+        else { return nil }
+    }
 }
 
 /// A recording for a remote speech service.

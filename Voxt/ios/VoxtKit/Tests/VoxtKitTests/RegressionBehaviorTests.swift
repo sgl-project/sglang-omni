@@ -11,7 +11,7 @@ import Testing
 /// - KeyboardModel recovery from orphaned recording
 /// - SettingsStore protection against wiping settings on transient I/O errors
 /// - AppleSpeechEngine locale fallback for unsupported region pairs
-@Suite struct RegressionBehaviorTests {
+@Suite(.timeLimit(.minutes(1))) struct RegressionBehaviorTests {
     private static func makeEnv(
         recorder: AudioRecorder,
         speech: FakeSpeech,
@@ -87,9 +87,7 @@ import Testing
 
         await session.start()
         // Allow the queued onInterrupted MainActor task to run and stop the session.
-        for _ in 0..<20 where session.state == .recording || session.state == .recognizing || session.state == .composing {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
+        await eventually { !(session.state == .recording || session.state == .recognizing || session.state == .composing) }
         // Must NOT stay stuck on .recording ("Listening… tap to stop").
         #expect(session.state != .recording)
     }
@@ -107,7 +105,7 @@ import Testing
 
         await session.start()
         // Wait for at least one periodic flush so `written` advances to 4000 samples.
-        try? await Task.sleep(for: .milliseconds(45))
+        await eventually { recorder.flushed }
         // Now recorder returns fewer samples than `written` on stop() (simulating reset/corruption):
         // must NOT fatalError with "Range requires lowerBound <= upperBound".
         session.stop()
@@ -132,18 +130,14 @@ import Testing
         let cmd = DictationCommand(id: 1, action: .start, feature: .transcribe)
         try JSONEncoder().encode(cmd).write(to: dir.appendingPathComponent("command.json"), options: .atomic)
 
-        for _ in 0..<25 where session.state != .recording {
-            try? await Task.sleep(for: .milliseconds(20))
-        }
+        await eventually { session.state == .recording }
         #expect(session.state == .recording)
 
         // Write a .stop command directly without Darwin notification: heartbeat must pick it up.
         let stopCmd = DictationCommand(id: 2, action: .stop, feature: .transcribe)
         try JSONEncoder().encode(stopCmd).write(to: dir.appendingPathComponent("command.json"), options: .atomic)
 
-        for _ in 0..<30 where channel.state()?.phase != .done {
-            try? await Task.sleep(for: .milliseconds(20))
-        }
+        await eventually { channel.state()?.phase == .done }
         #expect(channel.state()?.phase == .done)
         #expect(channel.state()?.result == "done")
         #expect(speech.inputs.count == 1)
@@ -160,19 +154,21 @@ import Testing
             environment: Self.makeEnv(recorder: recorder, speech: speech),
             settings: { AppSettings() }
         )
+        let asking = Gate()
         let host = DictationHost(
             channel: channel,
             session: session,
             microphone: recorder,
             microphoneAllowed: {
-                try? await Task.sleep(for: .milliseconds(30))
+                await asking.wait()
                 return true
             },
             describe: { "\($0)" }
         )
         let activation = Task { await host.activate() }
-        try? await Task.sleep(for: .milliseconds(5))
+        await eventually { asking.isWaiting }  // activate is in the middle of asking for the microphone
         host.end()
+        asking.open()
         await activation.value
         #expect(!host.active)
         #expect(channel.state()?.phase == .off)
@@ -255,6 +251,23 @@ import Testing
         }
     }
 
+    /// P0-C: "a.wav:b.wav" plays a for the first recording and b for every one after it.
+    @Test func fileAudioRecorderPlaysOneFilePerRecordingFromAList() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-file-list-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (name, n) in [("a.wav", 800), ("b.wav", 1600)] {
+            try WAV.encode(Array(repeating: Float(0.2), count: n), sampleRate: Recording.sampleRate).write(to: dir.appendingPathComponent(name))
+        }
+        let recorder = FileAudioRecorder(paths: dir.appendingPathComponent("a.wav").path + ":" + dir.appendingPathComponent("b.wav").path)
+        var counts: [Int] = []
+        for _ in 0..<3 {
+            try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+            counts.append(recorder.stop().samples.count)
+        }
+        #expect(counts == [800, 1600, 1600])
+    }
+
     @Test func appleSpeechSplitsLongRecordingsAtQuietPausesWithoutSampleLoss() {
         let rate = Recording.sampleRate
         var samples = Array(repeating: Float(0.35), count: 100 * rate)
@@ -295,14 +308,12 @@ import Testing
         defer { host.end() }
 
         let input = FakeTextInput()
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
         keyboard.disappearGrace = .milliseconds(50)
         keyboard.appear()
         keyboard.press()
         host.handleCommand()
-        for _ in 0..<25 where session.state != .recording {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await eventually { session.state == .recording }
         #expect(session.state == .recording)
 
         // User dismisses the keyboard and never comes back.
@@ -310,9 +321,7 @@ import Testing
         // Recording remains alive briefly for quick dismiss/re-open...
         #expect(session.state == .recording)
         // ...then auto-cancels after disappearGrace and keeps the audio take in History.
-        for _ in 0..<40 where session.state == .recording {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
+        await eventually { session.state != .recording }
         #expect(session.state == .idle)
         #expect(takes.takes().count == 1)
         #expect(takes.takes().first?.status == .cancelled)
@@ -337,21 +346,42 @@ import Testing
 
         try channel.send(DictationCommand(id: 1, action: .start, feature: .transcribe))
         host.handleCommand()
-        for _ in 0..<25 where session.state != .recording {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await eventually { session.state == .recording }
         #expect(session.state == .recording)
 
         // Even if the keyboard extension was killed and never sends .cancel, host bounds recording duration.
-        for _ in 0..<40 where session.state == .recording {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
+        await eventually { session.state != .recording }
         #expect(session.state == .idle)
         #expect(takes.takes().first?.status == .cancelled)
     }
 }
 
 // MARK: - Targeted test doubles
+
+/// Holds wait() until open().
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var opened = false
+    var isWaiting: Bool { lock.withLock { waiting != nil } }
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let go = lock.withLock {
+                if !opened { waiting = continuation }
+                return opened
+            }
+            if go { continuation.resume() }
+        }
+    }
+    func open() {
+        let waiter = lock.withLock {
+            opened = true
+            defer { waiting = nil }
+            return waiting
+        }
+        waiter?.resume()
+    }
+}
 
 private final class SlowMultiStartRecorder: AudioRecorder, @unchecked Sendable {
     private let lock = NSLock()
@@ -371,11 +401,9 @@ private final class SlowMultiStartRecorder: AudioRecorder, @unchecked Sendable {
         }
     }
 
+    @MainActor
     func waitUntilPendingStarts(_ count: Int) async {
-        for _ in 0..<50 {
-            if lock.withLock({ continuations.count }) >= count { return }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await eventually { lock.withLock { continuations.count } >= count }
     }
 
     func resumeNextStart() {
@@ -411,9 +439,14 @@ private final class InterruptOnStartRecorder: AudioRecorder, @unchecked Sendable
 }
 
 private final class ShrinkingRecorder: AudioRecorder, @unchecked Sendable {
+    private let lock = NSLock()
+    private var readPast = false
+    /// A read from sample 4000 on: the session has written the first flush.
+    var flushed: Bool { lock.withLock { readPast } }
     func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws {}
     func samples(from index: Int) -> [Float] {
-        index < 4000 ? Array(repeating: 0.1, count: 4000 - index) : []
+        if index >= 4000 { lock.withLock { readPast = true } }
+        return index < 4000 ? Array(repeating: 0.1, count: 4000 - index) : []
     }
     func stop() -> Recording { Recording(samples: Array(repeating: 0.1, count: 100)) }
     func cancel() {}

@@ -20,6 +20,8 @@ public enum SpeechEngineKind: String, Codable, Sendable {
     case onDevice
     /// An OpenAI-compatible speech service (/v1/audio/transcriptions).
     case remote
+    /// Experimental: Voxt's own models on this iPhone. Only builds with VoxtLocal offer it (LocalEngines).
+    case local
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -89,6 +91,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
+        /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
+        public var localCleanup = true
     }
 
     /// The Voxt keyboard (iOS only).

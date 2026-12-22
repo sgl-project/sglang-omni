@@ -66,6 +66,9 @@ extension SessionProblem {
         switch self {
         case .microphoneDenied: return L("Voxt cannot use the microphone. Allow it in Settings → Privacy → Microphone.")
         case .microphoneBusy: return L("Another recording is already in progress.")
+        case .microphoneInUse: return L("Another app is using the microphone, such as a call. Try again when it ends.")
+        case .microphoneUnavailable: return L("The microphone could not start for now. Tap to try again.")
+        case .microphoneNeedsApp: return L("The microphone can only restart with Voxt open. Tap to open Voxt.")
         case .speechNotAuthorized: return L("Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition.")
         case .noSpeech: return L("No speech was heard.")
         case .notOffline(let locale): return L("This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.", locale)
@@ -83,6 +86,60 @@ extension SessionProblem {
         case .emptyAnswer: return L("The language model returned an empty answer.")
         case .noSource: return L("Type or paste the text first.")
         case .other(let detail): return detail
+        case .localModels(let p): return p.message
+        case .cleanupSkipped(let s): return s.message
+        }
+    }
+}
+
+extension SessionProblem {
+    /// H4: its message already says what was kept.
+    var isCleanupSkip: Bool { if case .cleanupSkipped = self { true } else { false } }
+}
+
+extension CleanupSkip {
+    /// H4: one short reason beside a local result that is not the full clean-up (history and keyboard).
+    var message: String {
+        switch self {
+        case .notLoaded: L("Recognition only: the cleanup model was not loaded.")
+        case .held(.lowPower): L("Recognition only: cleanup waits while Low Power Mode is on.")
+        case .held(.hot): L("Recognition only: cleanup waits while the iPhone is hot.")
+        case .restoring: L("Recognition only: the cleanup was still coming back.")
+        case .cut: L("Kept your wording: the cleanup took too long.")
+        case .failed: L("Kept your wording: the cleanup failed.")
+        case .refused(.number): L("Kept your wording: a number changed.")
+        case .refused(.name): L("Kept your wording: a name was dropped.")
+        case .refused(.term): L("Kept your wording: a term changed.")
+        case .refused(.language): L("Kept your wording: it was translated.")
+        case .refused(.meaning): L("Kept your wording: the meaning changed.")
+        case .refused(.correction): L("Kept your wording: a correction was undone.")
+        case .refused(.omission): L("Kept your wording: words were left out.")
+        }
+    }
+}
+
+extension PackageProblem {
+    /// What to do, for the settings page and the keyboard.
+    var message: String {
+        switch self {
+        case .manifestCorrupt: L("The model list (manifest.json) is damaged. Copy it again together with the models.")
+        case .missing: L("The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app.")
+        case .incomplete: L("The models were not copied completely. Copy them again and wait until the copy finishes.")
+        case .versionMismatch: L("The models do not match this version of Voxt. Delete the old model folders, then copy this version's models.")
+        case .loadFailed: L("The models could not be loaded. Try again; if it keeps failing, copy the models again.")
+        case .noSpace: L("Not enough free storage to prepare the speech model. Free up space, then try again.")
+        }
+    }
+
+    /// A model's row on the settings page.
+    var label: String {
+        switch self {
+        case .manifestCorrupt: L("manifest.json damaged")
+        case .missing: L("missing")
+        case .incomplete: L("copy incomplete")
+        case .versionMismatch: L("another version")
+        case .loadFailed: L("failed to load")
+        case .noSpace: L("not enough storage")
         }
     }
 }

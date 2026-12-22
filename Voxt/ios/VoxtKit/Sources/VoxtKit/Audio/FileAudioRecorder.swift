@@ -4,20 +4,34 @@ import Foundation
 /// for UI and integration tests driven by `VOXT_TEST_AUDIO_FILE` without touching
 /// physical microphone hardware.
 public final class FileAudioRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
-    private let url: URL
+    private var url: URL
     private let lock = NSLock()
     private var samples: [Float] = []
     private var active = false
+
+    /// Files for the recordings after the first, one per start; the last one then repeats. Two dictations in a row get
+    /// two different sentences this way (VOXT_TEST_AUDIO_FILE="a.wav:b.wav").
+    private var then: [URL] = []
+    private var starts = 0
 
     public init(url: URL) {
         self.url = url
     }
 
-    public func hold(onLost: @escaping @Sendable () -> Void) async throws {}
+    /// VOXT_TEST_AUDIO_FILE: one path, or several joined by ":" for one recording each.
+    public convenience init(paths: String) {
+        let urls = paths.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        self.init(url: urls[0])
+        then = Array(urls.dropFirst())
+    }
+
+    public func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {}
 
     public func release() {}
 
     public func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws {
+        if starts > 0, !then.isEmpty { url = then[min(starts, then.count) - 1] }
+        starts += 1
         let loaded = try Self.loadPCM16MonoWAV(from: url)
         try lock.withLock {
             if active { throw RecorderError.busy }

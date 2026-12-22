@@ -1,0 +1,92 @@
+#if canImport(VoxtLocal)
+import Testing
+@testable import VoxtKit
+@testable import VoxtLocal
+
+/// F2 (QUAL-01/02): the release refuses a clean-up that changes a value or translates or swaps a term, unless a spoken
+/// correction chose the new value; ordinary clean-up (fillers, punctuation, numerals, spaced letters) still goes through.
+struct ReleaseGuardTests {
+    static func why(_ input: String, _ answer: String, known: String = "") -> String? {
+        let (text, why) = Dictation.insertText("<output>\(answer)</output>", input: input, keepMeaning: true, known: known)
+        #expect((text == nil) == (why != nil))
+        return why
+    }
+
+    @Test(arguments: [
+        ("明天下午三点开会。", "明天下午四点开会。", "number nobody said: 4"),
+        ("明天下午三点开会。", "明天下午4点开会。", "number nobody said: 4"),
+        ("报告周三交。", "报告周四交。", "number nobody said: 4"),
+        ("转化率提高了百分之十五。", "转化率提高了50%。", "value changed: 50%"),
+        ("转化率提高了15%。", "转化率提高了50%。", "number nobody said: 50"),
+        ("这个修复会进 v2.1 版本。", "这个修复会进 v2.2 版本。", "value changed: 2.2"),
+        ("这段路跑了五公里。", "这段路跑了5英里。", "unit changed: 英里"),
+        ("上午十点开会。", "下午10点开会。", "unit changed: 下午"),
+        ("这个接口用 POST 请求。", "这个接口用 PUT 请求。", "term changed: PUT"),
+        ("部署K八S集群", "部署K8T集群。", "term translated: K8T"),
+        ("set a timer for ten minutes", "Set a timer for 10 hours.", "unit changed: 小时"),
+        // A price read as two numbers, its point moved off the seam: the amount is ten times larger.
+        ("the fee should be nineteen ninety-five", "The fee should be 199.5.", "value changed: 199.5"),
+    ])
+    func valueChangesAreRefused(_ input: String, _ answer: String, _ want: String) {
+        #expect(Self.why(input, answer) == want)
+    }
+
+    @Test func aSwapBetweenTwoGlossaryTermsIsRefused() {
+        #expect(Self.why("这个接口用 POST 请求。", "这个接口用 PUT 请求。", known: "术语表：\n- POST\n- PUT") == "term changed: PUT")
+        #expect(Self.why("delete接口先别上线。", "GitHub接口先别上线。", known: "术语表：\n- GitHub\n- DELETE") == "term changed: GitHub")
+    }
+
+    @Test(arguments: [
+        ("这个 deadline 是周五。", "这个截止日期是周五。", "term translated: deadline"),
+        ("这个接口用 POST 提交。", "这个接口用发送提交。", "term translated: post"),
+        ("先发一个 POST 请求。", "先发送一个请求。", "term translated: post"),
+        ("截止日期是周五。", "deadline 是周五。", "term translated: deadline"),
+    ])
+    func translatedTermsAreRefused(_ input: String, _ answer: String, _ want: String) {
+        #expect(Self.why(input, answer) == want)
+    }
+
+    @Test(arguments: [
+        // corrections the existing cue logic recognises license the new value
+        ("下午三点，不，改成四点开会。", "下午四点开会。"),
+        ("增长了百分之十五，不对，百分之二十。", "增长了20%。"),
+        ("版本是2.1，不对，2.2。", "版本是2.2。"),
+        ("用 Redis，不对，用 Memcached 做缓存。", "用 Memcached 做缓存。"),
+        // ordinary clean-up
+        ("嗯，那个，明天下午三点，呃，开会。", "明天下午3点开会。"),
+        ("百分之七十的用户都在用。", "70%的用户都在用。"),
+        ("下午两点半在三楼开会。", "14:30在3楼开会。"),
+        ("这个两千五百块钱。", "这个2500块钱。"),
+        ("今天跑了五公里。", "今天跑了5公里。"),
+        ("把 v2.1 发出去", "把 v2.1 发出去。"),
+        ("the fee should be nineteen ninety-five", "The fee should be 19.95."),
+        ("a charge for sixty-four fifteen", "A charge for 64.15."),
+        ("我们用 a p i 调一下", "我们用 API 调一下。"),
+        ("代码在 git hub 上", "代码在 GitHub 上。"),
+        ("返回的是 jason 格式", "返回的是 JSON 格式。"),
+        ("先用 post 再 put", "先用 POST 再 PUT。"),
+        ("嗯 OK，那我们开始吧", "好，那我们开始吧。"),
+        ("我们一起看一下这个 bug", "我们一起看一下这个 bug。"),
+        ("um so we should ship it on friday", "We should ship it on Friday."),
+        ("Please send the PDF to the team by Friday", "Please send the PDF to the team by Friday."),
+        // f2v: spoken digits inside a term or code, and a unit after a number spelled in English
+        ("我们用 DeepSeek V三 跑一下", "我们用 DeepSeek V3 跑一下。"),
+        ("把 L two 正则项加进去", "把 L2 正则项加进去。"),
+        ("部署K八S集群", "部署K8S集群。"),
+        ("单号P五三二七六一八二四三零六九", "单号P5327618243069。"),
+        ("set a timer for ten minutes", "Set a timer for 10 minutes."),
+        ("it cost about twelve dollars", "It cost about 12 dollars."),
+    ])
+    func ordinaryCleanupGoesThrough(_ input: String, _ answer: String) {
+        #expect(Self.why(input, answer) == nil)
+    }
+
+    /// The glossary reaches the guard through the system prompt: a misheard term it fixes is kept.
+    @Test func aGlossaryTermTheAnswerRestoresIsKept() {
+        let a = LocalAnswer(text: "<output>提一个 PR。</output>", finishReason: "stop")
+        let user = "<input>\n提一个批阿\n</input>"
+        #expect(LocalCleanupModel.release(a, user: user, keepMeaning: true, system: "术语表：\n- PR").error == nil)
+        #expect(LocalCleanupModel.release(a, user: user, keepMeaning: true).error == "refused: term translated: PR")
+    }
+}
+#endif

@@ -27,7 +27,7 @@ func TestTranscribeUsesChinesePromptForChineseDictationOnEnglishDevice(t *testin
 		Text:         "嗯，第一点我们明天开会，不对，后天开会，第二点把周报发给小李。",
 		MainLanguage: "en",
 		Feature:      Feature{Cleanup: true, Structure: true},
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("transcribe failed: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestTranscribeTraditionalChineseDoesNotForceSimplified(t *testing.T) {
 		Text:         "嗯，這個方案不錯，但是介面需要微調。",
 		MainLanguage: "en",
 		Feature:      Feature{Cleanup: true, Structure: true},
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("transcribe failed: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestTranscribeSharedStructureRulesRespectFlagAndUserRulesOrder(t *testing.T
 			Text:         text,
 			MainLanguage: mainLang,
 			Feature:      Feature{Cleanup: true, Structure: structure, Prompt: rules},
-		}); err != nil {
+		}, false); err != nil {
 			t.Fatalf("transcribe failed: %v", err)
 		}
 		return sys
@@ -127,7 +127,7 @@ func TestTranscribeStructureRulesAreCacheStableAcrossInputLengths(t *testing.T) 
 			Text:         sample,
 			MainLanguage: "zh",
 			Feature:      Feature{Cleanup: true, Structure: true},
-		}); err != nil {
+		}, false); err != nil {
 			t.Fatalf("transcribe failed: %v", err)
 		}
 	}

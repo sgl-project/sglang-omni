@@ -6,7 +6,7 @@ import Testing
 @testable import VoxtUI
 
 /// Live streaming ASR, automatic batch fallback, connection warmup, and live keyboard partial tests.
-@Suite("Streaming ASR & Warmup")
+@Suite("Streaming ASR & Warmup", .timeLimit(.minutes(1)))
 struct StreamingAndScenarioTests {
     @Test func pcm16EncoderProducesLittleEndianSignedSamples() {
         let samples: [Float] = [-1.5, -1.0, 0.0, 0.5, 1.0, 1.5]
@@ -58,6 +58,27 @@ struct StreamingAndScenarioTests {
         #expect(streamSession.appendedSamples > 0)
         #expect(streamSession.finished)
         #expect(speechEngine.batchCalls == 0)
+    }
+
+    @MainActor
+    /// M2: a stop before the live stream is set up sends the whole recording to the other path.
+    @Test func stopBeforeTheStreamIsReady() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-stream-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recorder = FakeRecorder()
+        recorder.seconds = 1.0
+        let stream = FakeStreamingSession(finalText: "from the stream")
+        let engine = FakeStreamingEngine(streamSession: stream, batchText: "from the whole recording")
+        engine.holdsStart = true
+        var env = SessionEnvironment(core: StreamingTrackingCore(answer: "Done."), recorder: recorder, keys: MemoryKeyStore(),
+                                     history: HistoryStore(directory: dir), speech: { _, _ in engine }, microphoneAllowed: { true })
+        env.streamInterval = .milliseconds(30)
+        let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
+        await session.start()
+        session.stop()  // at once: the stream is still being set up
+        engine.finishStart()
+        #expect(await Self.waitUntil { session.state == .done || Self.isFailed(session.state) })
+        #expect(session.speech == "from the whole recording" && engine.batchCalls == 1 && !stream.finished)
     }
 
     @MainActor
@@ -164,9 +185,9 @@ struct StreamingAndScenarioTests {
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        try await Task.sleep(for: .milliseconds(60))
+        await eventually { streamSession.appendedSamples > 0 }  // the live stream is up
         session.cancel()
-        try await Task.sleep(for: .milliseconds(40))
+        await eventually { session.state == .idle && streamSession.cancelled }
 
         #expect(session.state == .idle)
         #expect(streamSession.cancelled)
@@ -212,7 +233,7 @@ struct StreamingAndScenarioTests {
         defer { host.end() }
 
         let input = FakePartialTextInput()
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
         keyboard.appear()
         keyboard.press()
         host.handleCommand()
@@ -261,7 +282,7 @@ struct StreamingAndScenarioTests {
         defer { host.end() }
 
         let input = FakePartialTextInput()
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
         keyboard.appear()
         keyboard.press()
         host.handleCommand()
@@ -273,8 +294,8 @@ struct StreamingAndScenarioTests {
         host.handleCommand()
         #expect(await Self.waitUntil { channel.state()?.phase == .ready && channel.state()?.partial == nil })
 
-        // 2. Idle expiry calls end() and keeps partial nil on disk.
-        #expect(await Self.waitUntil { !host.active && channel.state()?.phase == .off })
+        // 2. Idle lets the microphone go and keeps partial nil on disk.
+        #expect(await Self.waitUntil { channel.state()?.phase == .idle })
         #expect(channel.state()?.partial == nil)
         #expect(channel.state()?.result == "")
     }
@@ -300,12 +321,9 @@ struct StreamingAndScenarioTests {
     }
 
     @MainActor
-    private static func waitUntil(timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(15))
-        }
+    // No deadline: a busy machine only makes it slower; the suite's time limit bounds a run where it never holds.
+    private static func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {
+        await eventually { condition() }
         return condition()
     }
 }
@@ -372,6 +390,9 @@ private final class FakeStreamingEngine: StreamingSpeechEngine, @unchecked Senda
     private let batchText: String
     private let batchError: Error?
     private(set) var batchCalls = 0
+    /// When set, startStreaming waits until finishStart(): the stream is not ready until the test says so.
+    var holdsStart = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     init(streamSession: FakeStreamingSession, batchText: String, batchError: Error? = nil) {
         self.streamSession = streamSession
@@ -380,7 +401,23 @@ private final class FakeStreamingEngine: StreamingSpeechEngine, @unchecked Senda
     }
 
     func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
-        streamSession
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock {
+                if holdsStart { waiting.append(continuation) }
+                return !holdsStart
+            }
+            if ready { continuation.resume() }
+        }
+        return streamSession
+    }
+
+    func finishStart() {
+        let ready = lock.withLock {
+            holdsStart = false
+            defer { waiting = [] }
+            return waiting
+        }
+        ready.forEach { $0.resume() }
     }
 
     func transcribe(_ input: SpeechInput) async throws -> String {

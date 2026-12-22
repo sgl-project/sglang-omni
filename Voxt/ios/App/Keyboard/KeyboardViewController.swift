@@ -137,7 +137,7 @@ private final class ProxyInput: TextInput {
     }
 
     var isReadyForInput: Bool { proxy != nil }
-    var documentIdentifier: UUID? { proxy?.documentIdentifier }
+    var documentIdentifier: UUID? { proxyDocumentIdentifier(proxy) }
     var documentContextBeforeInput: String? { proxy?.documentContextBeforeInput }
     var documentContextAfterInput: String? { proxy?.documentContextAfterInput }
     var selectedText: String? { proxy?.selectedText }
