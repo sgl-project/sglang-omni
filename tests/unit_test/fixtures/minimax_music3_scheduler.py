@@ -14,7 +14,6 @@ import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
-from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
 from sglang.srt.managers.scheduler_components.prefill_admission import AddReqResult
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
@@ -30,7 +29,10 @@ from sglang.srt.mem_cache.radix_cache import RadixCache
 from sglang.srt.runtime_context import get_context, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.models.minimax_music3.scheduler import MiniMaxMusic3Scheduler
+from sglang_omni.models.minimax_music3.scheduler import (
+    MiniMaxMusic3SchedulePlanner,
+    MiniMaxMusic3Scheduler,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
 
@@ -84,9 +86,8 @@ def scheduler(
             )
         )
         model_scheduler.schedule_policy = "fcfs"
-        model_scheduler.policy = SchedulePolicy(
-            "fcfs", model_scheduler.tree_cache, False, False, False
-        )
+        model_scheduler.enable_priority_scheduling = False
+        model_scheduler.schedule_low_priority_values_first = False
         monkeypatch.setattr(OmniScheduler, "__init__", lambda self, **kwargs: None)
         MiniMaxMusic3Scheduler.__init__(model_scheduler)
         model_scheduler.session_bridge = None
@@ -119,7 +120,6 @@ def scheduler(
         model_scheduler.previous_pending_decode = None
         model_scheduler.async_pending = None
         model_scheduler.result_queue = deque()
-        model_scheduler.enable_priority_scheduling = False
         model_scheduler.max_queued_requests = None
         model_scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
         model_scheduler.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
@@ -136,6 +136,11 @@ def scheduler(
             model_scheduler, "get_num_allocatable_reqs", lambda count: 32
         )
         yield model_scheduler
+
+
+def order_queue_by_priority(scheduler: MiniMaxMusic3Scheduler) -> None:
+    scheduler.enable_priority_scheduling = True
+    scheduler.schedule_planner = MiniMaxMusic3SchedulePlanner(scheduler)
 
 
 def paired_requests(prompt_lengths: list[int], max_new_tokens: int) -> list[Req]:
@@ -156,8 +161,8 @@ def admit_prefill(
 ) -> NextBatchPlan:
     """Run real ordering and admission without model execution or device batches."""
     scheduler.waiting_queue.reorder(
-        scheduler.policy.calc_priority(
-            scheduler.waiting_queue, running_batch, bootstrap_queue=[]
+        scheduler.schedule_planner.calc_priority(
+            scheduler.waiting_queue, running_batch.reqs, bootstrap_queue=[]
         )
     )
     adder = scheduler.get_prefill_adder_class()(

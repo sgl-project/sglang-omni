@@ -27,6 +27,7 @@ from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from tests.unit_test.fixtures.minimax_music3_scheduler import (
     admit_prefill,
+    order_queue_by_priority,
     paired_requests,
 )
 
@@ -105,7 +106,7 @@ def test_serial_offload_owns_the_pair_selected_after_sorting(
         lambda: coordinator,
     )
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    scheduler.policy.enable_priority_scheduling = True
+    order_queue_by_priority(scheduler)
     requests = paired_requests([128, 128], 10)
     for index, request in enumerate(requests):
         request.priority = index // 2
@@ -125,7 +126,7 @@ def test_sorted_pairs_wait_for_running_kv_then_resume(
 ) -> None:
     """Sorting must preserve full decode reservations and the deferred queue."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    scheduler.policy.enable_priority_scheduling = True
+    order_queue_by_priority(scheduler)
     running_requests = paired_requests([697], 9001)
     allocated_pages = []
     for request, request_id in zip(running_requests, ("running", "running-cfg")):
@@ -173,7 +174,9 @@ def test_prefill_exception_restores_queue_budget_and_releases_new_owner(
         scheduler: MiniMaxMusic3Scheduler, running_batch: ScheduleBatch
     ) -> NextBatchPlan:
         scheduler.waiting_queue.reorder(
-            scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+            scheduler.schedule_planner.calc_priority(
+                scheduler.waiting_queue, running_batch.reqs
+            )
         )
         assert coordinator.owner_request_id == requests[0].rid
         raise RuntimeError("Prefill interrupted")

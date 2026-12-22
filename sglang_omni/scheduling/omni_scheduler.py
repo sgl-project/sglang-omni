@@ -45,6 +45,7 @@ from sglang.srt.managers.overlap_utils import resolve_forward_inputs
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch, retract_all
+from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
 from sglang.srt.managers.scheduler import (
     TEST_RETRACT,
     TEST_RETRACT_NO_PREFILL_BS,
@@ -868,15 +869,19 @@ class OmniScheduler(Generic[RequestDataT]):
         self.processed_tokens_counter = 0
 
         # Schedule policy
-        from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
-
         self.schedule_policy = server_args.schedule_policy
-        self.policy = SchedulePolicy(
+        self.schedule_planner = SchedulePlanner(
             self.schedule_policy,
             self.tree_cache,
             get_memory().enable_hierarchical_cache,
             server_args.enable_priority_scheduling,
             server_args.schedule_low_priority_values_first,
+            shortest_prefill_aging_factor=get_schedule().shortest_prefill_aging_factor,
+            uniboost_gamma=get_schedule().uniboost_gamma,
+            enable_uniboost_gamma_ada=get_schedule().enable_uniboost_gamma_ada,
+            uniboost_rank_invariant=get_parallel().tp_size > 1
+            or get_parallel().pp_size > 1,
+            uniboost_step_clock=lambda: self.forward_ct,
         )
         self.enable_priority_scheduling = server_args.enable_priority_scheduling
         self.try_preemption = server_args.enable_priority_scheduling
@@ -1386,8 +1391,8 @@ class OmniScheduler(Generic[RequestDataT]):
             spec_algorithm=self.spec_algorithm,
             get_running_batch=lambda: self.running_batch,
             get_waiting_queue=lambda: self.waiting_queue,
-            waiting_queue_prefix_matched=lambda: self.policy.waiting_queue_prefix_matched(
-                self.waiting_queue
+            waiting_queue_prefix_matched=lambda: (
+                self.schedule_planner.waiting_queue_prefix_matched(self.waiting_queue)
             ),
             get_recent_cache_hit_rate=lambda: self.metrics_reporter.recent_cache_hit_rate,
             get_stats=lambda: self.metrics_reporter.stats,
@@ -1430,6 +1435,7 @@ class OmniScheduler(Generic[RequestDataT]):
             send_abort_output=self.send_abort_output,
             stream_output=self.output_streamer.stream_output,
         )
+        self.maybe_wire_uniboost_gamma_ada()
         self.deferred_responses = DeferredResponses(
             output_streamer=self.output_streamer,
             request_retirer=self.request_retirer,

@@ -5889,6 +5889,9 @@ def construct_omni_scheduler(
         enable_prefill_weight_versions=False,
         prefill_decode_interval=prefill_decode_interval,
         prefill_decode_interval_min_bs=0,
+        shortest_prefill_aging_factor=0.0,
+        uniboost_gamma=10.0,
+        enable_uniboost_gamma_ada=False,
     )
 
     class StrictParallelContext:
@@ -6270,6 +6273,9 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         enable_prefill_weight_versions=False,
         prefill_decode_interval=0,
         prefill_decode_interval_min_bs=0,
+        shortest_prefill_aging_factor=0.0,
+        uniboost_gamma=10.0,
+        enable_uniboost_gamma_ada=False,
     )
     monkeypatch.setattr(
         "sglang.srt.managers.scheduler_components.new_token_ratio_tracker.get_schedule",

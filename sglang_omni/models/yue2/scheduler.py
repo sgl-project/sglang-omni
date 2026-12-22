@@ -10,14 +10,14 @@ from dataclasses import dataclass
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
-from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
+from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
 from sglang.srt.managers.scheduler_components.prefill_admission import (
     CLIP_MAX_NEW_TOKENS,
     AddReqResult,
     PrefillAdder,
 )
 from sglang.srt.managers.scheduler_components.request_list import move
-from sglang.srt.runtime_context import get_schedule
+from sglang.srt.runtime_context import get_memory, get_schedule
 from typing_extensions import Unpack
 
 from sglang_omni.models.yue2.model_runner import rewind_sampling
@@ -138,35 +138,34 @@ class Yue2PrefillAdder(PrefillAdder):
         req.lock = None
 
 
-class Yue2SchedulePolicy(SchedulePolicy):
+class Yue2SchedulePlanner(SchedulePlanner):
     """Order the waiting queue by the configured policy, keeping each CFG pair together."""
 
     def __init__(self, scheduler: Yue2Scheduler) -> None:
-        policy = scheduler.policy
         super().__init__(
             scheduler.schedule_policy,
-            policy.tree_cache,
-            policy.enable_hierarchical_cache,
-            policy.enable_priority_scheduling,
-            policy.schedule_low_priority_values_first,
+            scheduler.tree_cache,
+            get_memory().enable_hierarchical_cache,
+            scheduler.enable_priority_scheduling,
+            scheduler.schedule_low_priority_values_first,
         )
         self.scheduler: Yue2Scheduler = scheduler
 
     def calc_priority(
         self,
         waiting: Iterable[Req],
-        running_batch: ScheduleBatch | None = None,
+        running_reqs: list[Req] | None = None,
         processed_tokens: int = 0,
         bootstrap_queue: Iterable[Req] = (),
     ) -> list[Req]:
         ordered = super().calc_priority(
-            waiting, running_batch, processed_tokens, bootstrap_queue
+            waiting, running_reqs, processed_tokens, bootstrap_queue
         )
         # note (ruiling): a policy such as random places each row alone, and the prefill row cap then admits rows of different requests.
         rows = paired_queue(ordered)
         selection = PREFILL_SELECTION.get(None)
-        if running_batch is not None and selection is not None:
-            self.scheduler.select_prefill_rows(rows, running_batch, selection)
+        if running_reqs is not None and selection is not None:
+            self.scheduler.select_prefill_rows(rows, running_reqs, selection)
         else:
             pass
         return rows
@@ -180,7 +179,7 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
         self, **kwargs: Unpack[OmniSchedulerArguments[Yue2ARRequestData]]
     ) -> None:
         super().__init__(**kwargs)
-        self.policy = Yue2SchedulePolicy(self)
+        self.schedule_planner = Yue2SchedulePlanner(self)
 
     def enqueue_built_request(
         self,
@@ -306,11 +305,11 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
     def select_prefill_rows(
         self,
         rows: list[Req],
-        running_batch: ScheduleBatch,
+        running_reqs: list[Req],
         selection: PrefillSelection,
     ) -> None:
         """Admit only the leading whole CFG pairs of the ordered queue in this pass."""
-        limit = self.admission_limit(rows, running_batch)
+        limit = self.admission_limit(rows, running_reqs)
         token_budget = self.max_prefill_tokens
         if limit >= 2 and admission_width(rows, 0) == 2:
             leading_pair_tokens = prefill_token_count(rows[0]) + prefill_token_count(
@@ -325,9 +324,9 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
             pass
         selection.admitted_rows = limit
 
-    def admission_limit(self, queue: list[Req], running_batch: ScheduleBatch) -> int:
+    def admission_limit(self, queue: list[Req], running_reqs: list[Req]) -> int:
         """How many leading queue entries the adder may see, never splitting a CFG pair."""
-        allocatable = int(self.get_num_allocatable_reqs(len(running_batch.reqs)))
+        allocatable = int(self.get_num_allocatable_reqs(len(running_reqs)))
         budget = int(self.max_prefill_tokens)
         index = tokens = 0
         while index < len(queue):

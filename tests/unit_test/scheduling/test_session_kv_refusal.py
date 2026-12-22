@@ -12,7 +12,7 @@ from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.managers.req_types import FINISH_LENGTH
 from sglang.srt.managers.schedule_batch import ScheduleBatch
-from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
+from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
 from sglang.srt.managers.scheduler_components.dp_attn import SchedulerDPAttnAdapter
 from sglang.srt.managers.scheduler_components.new_token_ratio_tracker import (
     NewTokenRatioTracker,
@@ -107,7 +107,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         session_scheduler.token_to_kv_pool_allocator = allocator
         session_scheduler.tree_cache = tree_cache
         session_scheduler.session_controller = SessionController(tree_cache)
-        session_scheduler.policy = SchedulePolicy(
+        session_scheduler.schedule_planner = SchedulePlanner(
             "fcfs", tree_cache, False, False, False
         )
         session_scheduler.max_running_requests = 4

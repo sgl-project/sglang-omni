@@ -18,7 +18,6 @@ import pytest
 import torch
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.managers.req import Req
-from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.mem_cache.prefill_budget import PrefillBudget
 from sglang.srt.model_executor.cuda_graph_config import Backend
 from sglang.srt.runtime_context import get_context
@@ -642,20 +641,19 @@ def test_capacity_query_does_not_claim_or_change_ar_ownership(
         )
         for request_id in ("first", "first-uncond", "second", "second-uncond")
     ]
-    running_batch = ScheduleBatch.__new__(ScheduleBatch)
-    running_batch.reqs = []
+    running_reqs: list[Req] = []
 
     with get_context().override_server_args(prefill_max_requests=None):
-        assert scheduler.pair_admission_limit(queue, running_batch) == 4
+        assert scheduler.pair_admission_limit(queue, running_reqs) == 4
         assert coordinator.owner_request_id is None
         assert coordinator.try_acquire_ar("first")
-        assert scheduler.pair_admission_limit(queue[2:], running_batch) == 2
+        assert scheduler.pair_admission_limit(queue[2:], running_reqs) == 2
         assert coordinator.owner_request_id == "first"
         coordinator.begin_dit_handoff("first")
-        assert scheduler.pair_admission_limit(queue[2:], running_batch) == 2
+        assert scheduler.pair_admission_limit(queue[2:], running_reqs) == 2
         assert coordinator.owner_request_id == "first"
         coordinator.end_dit_handoff("first")
-        assert scheduler.pair_admission_limit(queue[2:], running_batch) == 2
+        assert scheduler.pair_admission_limit(queue[2:], running_reqs) == 2
         assert coordinator.owner_request_id is None
 
 
