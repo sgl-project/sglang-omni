@@ -329,13 +329,11 @@ def test_fish_s2pro_setup_vq_decode_allocates_sampling_state() -> None:
 def test_fish_s2pro_decode_codebooks_keeps_eos_out_of_audio_embedding(
     monkeypatch,
 ) -> None:
-    # multinomial_with_seed is a GPU-only Triton kernel; this CPU test only
-    # exercises EOS handling, and all rows are unseeded, so stub it out.
     def fake_multinomial_with_seed(logprobs, seeds, pos):
         del seeds, pos
         assert torch.all(logprobs <= 0)
         assert torch.isneginf(logprobs).any()
-        return logprobs.argmax(-1, keepdim=True)
+        return logprobs.argmax(-1)
 
     decode_codebooks = S2ProSGLangTextModel.decode_codebooks.__wrapped__
     monkeypatch.setitem(
@@ -411,7 +409,7 @@ def test_fish_s2pro_decode_codebooks_keeps_eos_out_of_audio_embedding(
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="multinomial_with_seed needs CUDA"
+    not torch.cuda.is_available(), reason="requires CUDA for the distribution test"
 )
 def test_fish_s2pro_seeded_sampler_preserves_probability_distribution() -> None:
     batch = 20_000
@@ -882,7 +880,7 @@ def test_fish_async_device_state_matches_sync_after_history_wrap(
         monkeypatch.setitem(
             S2ProSGLangTextModel.decode_codebooks.__wrapped__.__globals__,
             "multinomial_with_seed",
-            lambda logprobs, seeds, pos: logprobs.argmax(-1, keepdim=True),
+            lambda logprobs, seeds, pos: logprobs.argmax(-1),
         )
     else:
         pass
