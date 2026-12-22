@@ -13,9 +13,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-import sglang.srt.managers.scheduler as sglang_scheduler_module
 import torch
-from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.disaggregation.mode import (
+    DisaggregationMode,
+    current_disaggregation_mode,
+)
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.managers.schedule_batch import ScheduleBatch
@@ -44,14 +46,19 @@ from sglang.srt.mem_cache.memory_pool import (
 )
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
-from sglang.srt.runtime_context import get_context
+from sglang.srt.runtime_context import get_context, get_disagg
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.comm import KVPageTransfer
 from sglang_omni.scheduling import pd_utils
 from sglang_omni.scheduling.message import OutgoingMessage
-from sglang_omni.scheduling.omni_scheduler import NoOpGrammarManager, OmniScheduler
+from sglang_omni.scheduling.omni_scheduler import (
+    NoOpGrammarManager,
+    OmniScheduler,
+    UpstreamAbortSender,
+)
 from sglang_omni.scheduling.pd_scheduler import (
     OmniDecodeScheduler,
     OmniPrefillScheduler,
@@ -148,6 +155,18 @@ def kv_release_server_args() -> Iterator[None]:
         speculative_algorithm=None, strip_thinking_cache=False
     ):
         yield
+
+
+@pytest.fixture(params=[False, True], ids=["sync", "async"])
+def is_async_decode_stage(request: pytest.FixtureRequest) -> Iterator[bool]:
+    with get_context().override_server_args(
+        speculative_algorithm=None,
+        strip_thinking_cache=False,
+        disable_overlap_schedule=not request.param,
+        disaggregation_mode="decode",
+        disaggregation_decode_retraction_backup="none",
+    ):
+        yield request.param
 
 
 def bind_request_retirer(scheduler: OmniScheduler) -> None:
@@ -464,8 +483,9 @@ def decode_scheduler():
     return scheduler
 
 
-@pytest.mark.usefixtures("kv_release_server_args")
-def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
+def test_decode_kv_remains_live_across_ownership_transitions(
+    monkeypatch: pytest.MonkeyPatch, is_async_decode_stage: bool
+) -> None:
     monkeypatch.setattr(
         _Upstream,
         "is_fully_idle",
@@ -525,12 +545,18 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
     scheduler.dp_attn_adapter = SimpleNamespace(
         maybe_prepare_mlp_sync_batch=lambda batch: batch
     )
+    scheduler.sampling_params_pool = SamplingParamsPool(3, 128, torch.device("cpu"))
+    if is_async_decode_stage:
+        scheduler.device_module = torch.get_device_module("cpu")
+        scheduler.running = False
+        scheduler.event_loop_async_decode()
+    else:
+        pass
     streamed = []
     scheduler.batch_result_processor = SimpleNamespace(
         process_batch_result_prebuilt=partial(
             SchedulerBatchResultProcessor.process_batch_result_prebuilt,
             SimpleNamespace(
-                disaggregation_mode=DisaggregationMode.DECODE,
                 token_to_kv_pool_allocator=allocator,
                 request_retirer=scheduler.request_retirer,
                 output_streamer=SimpleNamespace(
@@ -623,6 +649,54 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
         if len(request_list)
     ] == []
     assert scheduler.is_fully_idle() is True
+
+    message = replace(
+        make_message(),
+        request_id="request-3",
+        transfer_id="transfer-3",
+        metadata={
+            "decode_continuation": replace(
+                continuation, request_id="request-3", transfer_id="transfer-3"
+            ).encode()
+        },
+    )
+    scheduler.pd_receiver.commit(message, scheduler.pd_receiver.reserve(message))
+    scheduler.drain_decode_admissions()
+    batch = scheduler.get_new_prebuilt_batch(scheduler.running_batch)
+    with get_disagg().override(disaggregation_decode_first_token_stream="admission"):
+        scheduler.batch_result_processor.process_batch_result_prebuilt(batch)
+    assert [req.rid for req in streamed] == ["request-2", "request-3"]
+    assert not batch.reqs[0].finished()
+
+
+@pytest.mark.parametrize(
+    "emit_transferred_token, first_token_stream",
+    [(True, "admission"), (False, "first_decode")],
+)
+@pytest.mark.usefixtures("kv_release_server_args")
+def test_decode_publishes_its_role_before_the_scheduler_is_built(
+    monkeypatch: pytest.MonkeyPatch,
+    emit_transferred_token: bool,
+    first_token_stream: str,
+) -> None:
+    class SchedulerBuilt(Exception):
+        pass
+
+    def build_scheduler(scheduler: OmniScheduler) -> None:
+        assert current_disaggregation_mode() is DisaggregationMode.DECODE
+        disagg = get_disagg()
+        assert disagg.disaggregation_decode_retraction_backup == "none"
+        assert disagg.disaggregation_decode_first_token_stream == first_token_stream
+        raise SchedulerBuilt
+
+    monkeypatch.setattr(OmniScheduler, "__init__", build_scheduler)
+    with pytest.raises(SchedulerBuilt):
+        OmniDecodeScheduler(
+            stage_name="decode",
+            state_restorer=lambda request, payload, resume: None,
+            resume_schema="test-v1",
+            emit_transferred_token=emit_transferred_token,
+        )
 
 
 def test_decode_flush_drains_releases_and_gates_new_reservations(monkeypatch):
@@ -859,37 +933,56 @@ def test_missing_binding_releases_before_comm_takes_ownership():
     asyncio.run(run())
 
 
-def test_memory_pressure_fails_one_request_without_upstream_rebootstrap(
-    monkeypatch: pytest.MonkeyPatch,
-):
+@pytest.mark.usefixtures("is_async_decode_stage")
+def test_memory_pressure_fails_one_request_without_upstream_rebootstrap() -> None:
     scheduler = decode_scheduler()
-    scheduler.disaggregation_mode = DisaggregationMode.DECODE
+    bind_real_kv_pools(scheduler)
+    bind_request_lists(scheduler)
+    allocator = scheduler.token_to_kv_pool_allocator
+    abort_sender = UpstreamAbortSender(scheduler)
+    scheduler.request_retirer.send_abort_output = abort_sender.send_output
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)
     scheduler.enable_skip_finishing_decode = False
-    scheduler.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(),
-        token_to_kv_pool_allocator=SimpleNamespace(state_slots=None),
-    )
-    bind_request_retirer(scheduler)
     scheduler.metrics_reporter = SimpleNamespace(enable_metrics=False)
-    scheduler.server_args = SimpleNamespace()
     scheduler.abort = Mock()
     scheduler.emit_request_error = Mock()
+    requests = []
+    for request_id in ("kept", "full"):
+        slots = allocator.alloc(3)
+        requests.append(
+            req_from_continuation(
+                replace(make_continuation(), request_id=request_id),
+                ReservedKV(slots=slots, page_indices=tuple(slots.tolist()), seq_len=3),
+                req_to_token_pool=scheduler.req_to_token_pool,
+                state_restorer=lambda request, payload, resume: None,
+            )
+        )
+
+    def filter_batch(
+        *,
+        reqs_to_exclude: list[Req] | None = None,
+        keep_indices: list[int] | None = None,
+    ) -> None:
+        if keep_indices is not None:
+            batch.reqs = [batch.reqs[index] for index in keep_indices]
+        else:
+            assert reqs_to_exclude == []
+
     batch = SimpleNamespace(
-        batch_size=lambda: 1,
-        filter_batch=lambda *, reqs_to_exclude: None,
-        is_empty=lambda: False,
-        check_decode_mem=lambda: False,
+        reqs=requests,
+        batch_size=lambda: len(batch.reqs),
+        filter_batch=filter_batch,
+        is_empty=lambda: not batch.reqs,
+        check_decode_mem=lambda selected_indices=None: allocator.available_size() > 2,
         prepare_for_decode=Mock(),
     )
-    monkeypatch.setattr(
-        sglang_scheduler_module,
-        "retract_decode",
-        lambda *, batch, request_retirer: ([SimpleNamespace(rid="full")], 0.5, []),
-    )
     scheduler.update_running_batch(batch)
-    scheduler.abort.assert_called_once_with("full")
-    assert "cannot resume" in str(scheduler.emit_request_error.call_args.args[1])
+    assert [request.rid for request in batch.reqs] == ["kept"]
+    assert allocator.available_size() == 5
+    assert scheduler.abort.call_args.args == ("full",)
+    request_id, error = scheduler.emit_request_error.call_args.args
+    assert request_id == "full"
+    assert "Retry later" in str(error)
     batch.prepare_for_decode.assert_called_once()
 
 
