@@ -13,11 +13,16 @@ import Testing
 @Suite struct CoreAIDecoderTests {
     static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/tiny-coreai")
 
+    /// Held by each test that loads `folder`: a cache entry in use cannot be deleted.
+    static let loading = NSLock()
+
     struct Expected: Decodable { let ids: [Int], next: [Int], margin: [Double] }
 
     #if canImport(CoreAI)
     @Test func theTokensArePyTorchsHoweverTheRowsAreSplit() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
+        Self.loading.lock()
+        defer { Self.loading.unlock() }
         let want = try JSONDecoder().decode(Expected.self, from: Data(contentsOf: Self.folder.appendingPathComponent("expected.json")))
         let embed = try Data(contentsOf: Self.folder.appendingPathComponent("embed.f16"))
         var shares: [Double] = []
@@ -43,6 +48,8 @@ import Testing
     /// iOS can drop a compiled model and keep its cache entry. An emptied entry stands in for that.
     @Test func aBrokenCacheEntryIsCompiledAgain() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
+        Self.loading.lock()
+        defer { Self.loading.unlock() }
         let fm = FileManager.default
         // Core AI's own folder, not an API: if its layout changes, the #require below says so.
         let cache = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false).appendingPathComponent("coreai-cache")
@@ -112,6 +119,8 @@ extension LocalEnginesTests {
     /// The loader's own path reports the share: the packages load, then the missing tokenizer ends this load.
     @Test func loadingThe4BReportsItsShare() {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
+        CoreAIDecoderTests.loading.lock()
+        defer { CoreAIDecoderTests.loading.unlock() }
         let before = LocalEngines.readiness
         defer { LocalEngines.update { $0 = before } }
         LocalEngines.update { $0.cleanup = .installing(nil) }
