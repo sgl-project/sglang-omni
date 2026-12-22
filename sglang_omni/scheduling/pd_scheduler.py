@@ -520,8 +520,13 @@ class OmniDecodeScheduler(PDKVLifecycle):
                 )
             except Exception as error:
                 logger.exception(f"PD first-token stream failed for {request.rid}")
+                was_finished = request.finished()
                 request.finish_outside_step(FINISH_ABORT(str(error)))
-                self.release_request_kv_cache(request)
+                if was_finished:
+                    # note (ratish): a request that finished on this token is released after the stream.
+                    pass
+                else:
+                    self.release_request_kv_cache(request)
                 self.emit_model_path_end_once(request.rid, status="error")
                 self.close_completed_request(request)
                 self.emit_request_error(request.rid, error)
