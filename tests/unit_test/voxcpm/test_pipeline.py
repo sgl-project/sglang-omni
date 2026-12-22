@@ -6,11 +6,13 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from transformers import AutoConfig
 
 from sglang_omni.client.client import Client
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.config.schema import EngineStageConfig
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.models.voxcpm2.config import VoxCPM2PipelineConfig
 from sglang_omni.models.voxcpm.config import VoxCPMPipelineConfig
@@ -500,3 +502,30 @@ def test_speech_protocol_accepts_voxcpm_parameters(guidance: float) -> None:
     assert generation["inference_timesteps"] == 12
     assert generation["min_len"] == 2
     assert generation["streaming_prefix_len"] == 3
+
+
+def test_voxcpm_stage_uses_engine_stage_config_and_bounds_kv_capacity() -> None:
+    config = VoxCPM2PipelineConfig(model_path="openbmb/VoxCPM2")
+    tts_stage = next(stage for stage in config.stages if stage.name == "tts_engine")
+    builder = VoxCPMEngineBuilder(variant="voxcpm2")
+    builder.context_length = 4096
+    unbounded = SimpleNamespace(
+        max_total_tokens=None,
+        max_running_requests=8,
+        cuda_graph_config=SimpleNamespace(decode=SimpleNamespace(max_bs=8, bs=[1, 8])),
+        model_override_args={},
+    )
+    explicit = SimpleNamespace(
+        max_total_tokens=16384,
+        max_running_requests=8,
+        cuda_graph_config=SimpleNamespace(decode=SimpleNamespace(max_bs=8, bs=[1, 8])),
+        model_override_args={},
+    )
+
+    builder.validate_before_infrastructure(unbounded)
+    builder.validate_before_infrastructure(explicit)
+
+    assert isinstance(tts_stage, EngineStageConfig)
+    assert VoxCPM2PipelineConfig.stage_config_types["tts_engine"] is EngineStageConfig
+    assert resolved_view(unbounded).max_total_tokens == 8 * 4096 + 8
+    assert resolved_view(explicit).max_total_tokens == 16384

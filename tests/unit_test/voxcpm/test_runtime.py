@@ -9,6 +9,7 @@ from array import array
 from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import MagicMock, Mock
 
 import librosa
@@ -137,7 +138,7 @@ def test_whole_utterance_preserves_stream_and_trims_history(
     builder = engine_builder.VoxCPMEngineBuilder(variant=variant)
     builder.tokenizer = tokenizer
     builder.vae = vae
-    builder.runner = SimpleNamespace(reset_request=reset)
+    builder.runner = SimpleNamespace(reset_request=reset, flush_audio_queue=Mock())
     build, finish = builder.make_adapters(model)
     history = torch.tensor([[0.1], [0.2]])
     request = build(
@@ -425,7 +426,9 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> VoxCPMModelRunner:
     model.vae.decoder_chunk_size = 1
     model.vae.out_sample_rate = 16000
     model.patch_size = 1
-    model.state_pool.capacity = 4
+    model.state_pool = VoxCPMRequestStatePool(
+        4, 4, 1, 1, device=torch.device("cpu"), dtype=torch.float32
+    )
     return VoxCPMModelRunner(worker, SGLangOutputProcessor())
 
 
@@ -1240,6 +1243,8 @@ def test_device_stop_respects_minimum_above_effective_budget(
                 state=SimpleNamespace(
                     generation_kwargs={
                         "seed": 7,
+                        "temperature": 1.0,
+                        "cfg_value": 2.0,
                         "min_len": minimum,
                         "max_new_tokens": 16,
                     }
@@ -1253,6 +1258,7 @@ def test_device_stop_respects_minimum_above_effective_budget(
     result = SimpleNamespace(
         logits_output=SimpleNamespace(hidden_states=torch.ones(3, 4))
     )
+    runner.before_prefill(Mock(), Mock(), requests)
     runner.generate_step(result, requests)
     assert result.next_token_ids.tolist() == [2, 101, 101]
 
@@ -1468,3 +1474,48 @@ def test_runner_buffers_three_vae_patches_and_flushes_on_stop(
     assert [patch.item() for patch in data.generated_latents] == [1, 2, 3, 4]
     assert data.stop_step == 3
     assert data.finish_kind == "stop"
+
+
+def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
+    tmp_path: Path,
+) -> None:
+    reference_cache = engine_io.ReferenceLatentCache()
+    wav_path = tmp_path / "reference.wav"
+    waveform = np.linspace(-0.25, 0.25, 320, dtype=np.float32)
+    soundfile.write(wav_path, waveform, 16000)
+    encode_calls = 0
+
+    class CountingAudioVAE:
+        sample_rate = 16000
+        encoder_chunk_size = 160
+
+        def encode(self, audio: torch.Tensor, sample_rate: int) -> torch.Tensor:
+            nonlocal encode_calls
+            assert sample_rate == 16000
+            encode_calls += 1
+            frames = audio.shape[-1] // self.encoder_chunk_size
+            return torch.full((1, 4, frames), float(encode_calls))
+
+    vae = CountingAudioVAE()
+
+    def encode(padding_mode: Literal["left", "right"]) -> torch.Tensor:
+        patches, _ = engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode=padding_mode,
+            variant="voxcpm2",
+        )
+        return patches
+
+    first_left = encode("left")
+    second_left = encode("left")
+    first_right = encode("right")
+    assert encode_calls == 2, "cached reference audio must skip repeat VAE encoding"
+    torch.testing.assert_close(second_left, first_left)
+    assert not torch.equal(
+        first_right, first_left
+    ), "distinct padding modes must not share cached reference latents"

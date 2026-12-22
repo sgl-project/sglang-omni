@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import torch
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.runtime_context import get_exec
 from sglang.srt.server_args import ServerArgs
 from transformers import PretrainedConfig
@@ -38,6 +39,7 @@ from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.json import JsonValue
+from sglang_omni.vendor.sglang.server_args import override_server_args
 
 
 def config_value(
@@ -106,6 +108,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         self.vae: AudioVAE | AudioVAEV2 | None = None
         self.runner: VoxCPMModelRunner | None = None
         self.decrypted_config_file: str | None = None
+        self.has_audio_vae_arena = False
 
     def resolve_checkpoint(self, model_path: str) -> str:
         checkpoint_directory = Path(super().resolve_checkpoint(model_path)).resolve()
@@ -203,6 +206,29 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         overrides["enable_torch_compile"] = False
         overrides["tp_size"] = 1
 
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        resolved_server_args = resolved_view(server_args)
+        if resolved_server_args.max_total_tokens is None:
+            decode_graph_config = resolved_server_args.cuda_graph_config.decode
+            graph_batch_size = max(
+                [
+                    resolved_server_args.max_running_requests,
+                    decode_graph_config.max_bs or 0,
+                    *(decode_graph_config.bs or []),
+                ]
+            )
+            # note (0xtoward): without radix cache only active requests and one graph padding row hold KV.
+            override_server_args(
+                server_args,
+                "voxcpm-reachable-kv-capacity",
+                max_total_tokens=(
+                    resolved_server_args.max_running_requests * self.context_length
+                    + graph_batch_size
+                ),
+            )
+        else:
+            pass
+
     def setup_model(
         self,
         *,
@@ -222,7 +248,6 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             if self.variant == "voxcpm2"
             else AudioVAE(config=vae_config)
         )
-        # The causal vocoder is numerically sensitive and official weights are fp32.
         self.vae.to(device=device, dtype=torch.float32).eval()
         model.load_audiovae(self.vae, checkpoint_dir, strict=True)
         assert model.model.vae_streaming_decoder is not None
@@ -231,6 +256,13 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             "zero_context" if self.variant == "voxcpm2" else "window"
         )
         if device.startswith("cuda"):
+            model.model.prepare_for_inference(compile_local=True)
+            self.vae.optimize_for_inference(cast_decoder_bf16=self.variant == "voxcpm2")
+            if self.variant == "voxcpm2":
+                model.model.attach_audio_vae_arena()
+                self.has_audio_vae_arena = True
+            else:
+                pass
             decoder_frames = int(model.model.patch_size)
             with torch.inference_mode():
                 self.vae.decode(
@@ -277,8 +309,12 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             vae=self.vae,
             variant=self.variant,
             reset_request=self.runner.reset_request,
-            decode_whole_utterance=os.environ.get("SGLANG_VOXCPM_WHOLE_UTTERANCE", "1")
-            == "1",
+            decode_whole_utterance=(
+                False
+                if self.has_audio_vae_arena
+                else os.environ.get("SGLANG_VOXCPM_WHOLE_UTTERANCE", "1") == "1"
+            ),
+            flush_audio=self.runner.flush_audio_queue,
         )
 
     def make_abort_callback(self) -> ResetRequest:

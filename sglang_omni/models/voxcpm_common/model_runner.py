@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import threading
@@ -17,10 +18,32 @@ from sglang.srt.model_executor.forward_context import ForwardContext, forward_co
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.voxcpm_common.engine_io import VoxCPMSGLangRequestData
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from sglang_omni.utils.audio_payload import audio_waveform_payload
+
+logger = logging.getLogger(__name__)
+
+AUDIO_RING_SLOT_COUNT = 4
+
+
+@dataclass(kw_only=True)
+class PendingRequestEmit:
+    request_id: str
+    request_data: VoxCPMSGLangRequestData
+    step_count: int
+    is_streaming: bool
+
+
+@dataclass(kw_only=True)
+class PendingAudioBatch:
+    ring_slot_index: int
+    request_count: int
+    vae_done_event: torch.Event
+    request_entries: list[PendingRequestEmit]
+    sample_rate: int
 
 
 @dataclass
@@ -54,6 +77,53 @@ class VoxCPMModelRunner(ModelRunner):
             raise RuntimeError("VoxCPM runner requires an attached streaming AudioVAE")
         else:
             pass
+        capacity = int(self.model.model.state_pool.capacity)
+        device = self.model.model.state_pool.feedback.device
+        use_pin_memory = device.type == "cuda"
+        self.rows_host = torch.empty(
+            capacity, dtype=torch.long, pin_memory=use_pin_memory
+        )
+        self.rows_device = torch.empty(capacity, dtype=torch.long, device=device)
+        audio_sample_count = int(self.model.model.patch_size) * int(
+            self.vae.decoder_chunk_size
+        )
+        self.ring_slot_index = 0
+        self.ring_audio_host = [
+            torch.empty(
+                (capacity, audio_sample_count),
+                dtype=torch.int16,
+                pin_memory=use_pin_memory,
+            )
+            for _ in range(AUDIO_RING_SLOT_COUNT)
+        ]
+        self.ring_stopped_host = [
+            torch.empty(capacity, dtype=torch.bool, pin_memory=use_pin_memory)
+            for _ in range(AUDIO_RING_SLOT_COUNT)
+        ]
+        self.ring_reached_limit_host = [
+            torch.empty(capacity, dtype=torch.bool, pin_memory=use_pin_memory)
+            for _ in range(AUDIO_RING_SLOT_COUNT)
+        ]
+        self.ring_host_free = [threading.Event() for _ in range(AUDIO_RING_SLOT_COUNT)]
+        for host_free_event in self.ring_host_free:
+            host_free_event.set()
+        if device.type != "cpu":
+            device_module = torch.get_device_module(device)
+            self.ring_vae_done: list[torch.Event] = [
+                device_module.Event() for _ in range(AUDIO_RING_SLOT_COUNT)
+            ]
+            self.diff_done_event: torch.Event | None = device_module.Event()
+            self.vae_inputs_copied_event: torch.Event | None = device_module.Event()
+        else:
+            self.ring_vae_done = []
+            self.diff_done_event = None
+            self.vae_inputs_copied_event = None
+        self.has_pending_vae_step = False
+        self.emit_queue: Queue[PendingAudioBatch | threading.Event] = Queue()
+        self.emit_thread = threading.Thread(
+            target=self.emit_audio_loop, name="voxcpm-audio-emitter", daemon=True
+        )
+        self.emit_thread.start()
 
     def set_stream_outbox(
         self,
@@ -74,6 +144,52 @@ class VoxCPMModelRunner(ModelRunner):
         self.model.reset_request(request_id)
         del runtime
 
+    def emit_audio_loop(self) -> None:
+        while True:
+            queued_item = self.emit_queue.get()
+            if isinstance(queued_item, threading.Event):
+                queued_item.set()
+                continue
+            else:
+                pass
+            try:
+                queued_item.vae_done_event.synchronize()
+                slot_index = queued_item.ring_slot_index
+                count = queued_item.request_count
+                audio_matrix = self.ring_audio_host[slot_index][:count].numpy()
+                stopped_flags = self.ring_stopped_host[slot_index][:count].tolist()
+                limit_flags = self.ring_reached_limit_host[slot_index][:count].tolist()
+                for index, entry in enumerate(queued_item.request_entries):
+                    pcm_bytes = audio_matrix[index].tobytes()
+                    entry.request_data.step_count_done = entry.step_count
+                    if stopped_flags[index]:
+                        entry.request_data.stop_step = entry.step_count - 1
+                        entry.request_data.finish_kind = "stop"
+                    elif limit_flags[index]:
+                        entry.request_data.finish_kind = "length"
+                    else:
+                        pass
+                    entry.request_data.generated_pcm16.append(pcm_bytes)
+                    if entry.is_streaming:
+                        self.emit_pcm16(
+                            entry.request_id, pcm_bytes, queued_item.sample_rate
+                        )
+                    else:
+                        pass
+            except Exception:
+                logger.exception("VoxCPM background audio emitter failed")
+            finally:
+                self.ring_host_free[queued_item.ring_slot_index].set()
+
+    def flush_audio_queue(self) -> None:
+        barrier = threading.Event()
+        self.emit_queue.put(barrier)
+        barrier.wait()
+
+    def on_request_retracted(self, request_id: str) -> None:
+        self.flush_audio_queue()
+        self.reset_request(request_id)
+
     def before_prefill(
         self,
         forward_batch: ForwardBatch,
@@ -81,9 +197,14 @@ class VoxCPMModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> None:
         del forward_batch, schedule_batch
-        rows = []
-        temperatures = []
-        cfg_values = []
+        rows: list[int] = []
+        temperatures: list[float] = []
+        cfg_values: list[float] = []
+        min_lengths: list[int] = []
+        max_new_tokens: list[int] = []
+        continue_token_ids: list[int] = []
+        stop_token_ids: list[int] = []
+        initial_steps: list[int] = []
         for sched_req in requests:
             if sched_req.request_id not in self.request_states:
                 row = int(self.model.acquire_row(sched_req.request_id))
@@ -96,17 +217,45 @@ class VoxCPMModelRunner(ModelRunner):
             rows.append(row)
             temperatures.append(float(values["temperature"]))
             cfg_values.append(float(values["cfg_value"]))
+            min_lengths.append(
+                min(int(values["min_len"]), int(values["max_new_tokens"]))
+            )
+            max_new_tokens.append(int(values["max_new_tokens"]))
+            continue_token_ids.append(int(sched_req.data.continue_token_id))
+            stop_token_ids.append(int(sched_req.data.stop_token_id))
+            initial_steps.append(
+                max(
+                    int(sched_req.data.generation_steps),
+                    int(self.request_states[sched_req.request_id].launched_steps),
+                )
+            )
         if rows:
             pool = self.model.model.state_pool
+            device = pool.feedback.device
             pool.configure(
                 rows,
                 temperature=torch.tensor(
-                    temperatures,
-                    device=pool.feedback.device,
-                    dtype=pool.temperature.dtype,
+                    temperatures, device=device, dtype=pool.temperature.dtype
                 ),
                 cfg_value=torch.tensor(
-                    cfg_values, device=pool.feedback.device, dtype=pool.cfg_value.dtype
+                    cfg_values, device=device, dtype=pool.cfg_value.dtype
+                ),
+                min_lengths=torch.tensor(
+                    min_lengths, device=device, dtype=pool.min_lengths.dtype
+                ),
+                max_new_tokens=torch.tensor(
+                    max_new_tokens, device=device, dtype=pool.max_new_tokens.dtype
+                ),
+                continue_token_ids=torch.tensor(
+                    continue_token_ids,
+                    device=device,
+                    dtype=pool.continue_token_ids.dtype,
+                ),
+                stop_token_ids=torch.tensor(
+                    stop_token_ids, device=device, dtype=pool.stop_token_ids.dtype
+                ),
+                steps=torch.tensor(
+                    initial_steps, device=device, dtype=pool.steps.dtype
                 ),
             )
         else:
@@ -212,14 +361,14 @@ class VoxCPMModelRunner(ModelRunner):
         *,
         is_lookahead: bool = False,
     ) -> None:
-        del schedule_batch
-        rows = torch.tensor(
-            [self.request_states[req.request_id].row for req in requests],
-            dtype=torch.long,
-            device=forward_batch.input_ids.device,
-        )
-        forward_batch.input_ids[: len(requests)].copy_(rows)
-        forward_batch.input_ids = forward_batch.input_ids[: len(requests)]
+        del schedule_batch, is_lookahead
+        request_count = len(requests)
+        for index, req in enumerate(requests):
+            self.rows_host[index] = self.request_states[req.request_id].row
+        rows = self.rows_device[:request_count]
+        rows.copy_(self.rows_host[:request_count], non_blocking=True)
+        forward_batch.input_ids[:request_count].copy_(rows)
+        forward_batch.input_ids = forward_batch.input_ids[:request_count]
         forward_batch.voxcpm_rows = rows
 
     def post_prefill(
@@ -252,6 +401,181 @@ class VoxCPMModelRunner(ModelRunner):
             pass
         return set()
 
+    def can_use_async_graphs(self, requests: list[SchedulerRequest]) -> bool:
+        core_model = self.model.model
+        diff_graphs = core_model.diffusion_step_graphs
+        vae_graphs = core_model.audio_vae_graphs
+        if (
+            not diff_graphs
+            or vae_graphs is None
+            or self.vae_decode_patch_count > 1
+            or len(requests) > max(diff_graphs)
+        ):
+            return False
+        else:
+            pass
+        return not any(request.data.decode_whole_utterance for request in requests)
+
+    def collect_step_async(
+        self,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        core_model = self.model.model
+        diff_graphs = core_model.diffusion_step_graphs
+        vae_graphs = core_model.audio_vae_graphs
+        assert (
+            vae_graphs is not None
+            and self.diff_done_event is not None
+            and self.vae_inputs_copied_event is not None
+        )
+        request_count = len(requests)
+        hidden = result.logits_output.hidden_states
+        if hidden.ndim == 3:
+            hidden = hidden[:, -1]
+        else:
+            pass
+        hidden = hidden[:request_count]
+        rows_gpu = getattr(forward_batch, "voxcpm_rows", None)
+        if rows_gpu is None or rows_gpu.numel() != request_count:
+            for index, sched_req in enumerate(requests):
+                self.rows_host[index] = self.request_states[sched_req.request_id].row
+            rows_gpu = self.rows_device[:request_count]
+            rows_gpu.copy_(self.rows_host[:request_count], non_blocking=True)
+        else:
+            pass
+
+        bucket = min(size for size in diff_graphs if size >= request_count)
+        diff_entry = diff_graphs[bucket]
+        vae_entry = vae_graphs.entry_for(request_count)
+        padding_row = int(core_model.state_pool.padding_row)
+        device = hidden.device
+        device_module = torch.get_device_module(device)
+        main_stream = device_module.current_stream(device)
+        if self.has_pending_vae_step:
+            main_stream.wait_event(self.vae_inputs_copied_event)
+        else:
+            pass
+
+        diff_entry.hidden_states[:request_count].copy_(hidden)
+        diff_entry.rows[:request_count].copy_(rows_gpu)
+        if request_count < bucket:
+            diff_entry.hidden_states[request_count:].zero_()
+            diff_entry.rows[request_count:].fill_(padding_row)
+        else:
+            pass
+
+        default_steps = core_model.feat_decoder.inference_timesteps
+        use_diffusion_graph = True
+        request_entries: list[PendingRequestEmit] = []
+        for sched_req in requests:
+            values = sched_req.data.state.generation_kwargs
+            runtime = self.request_states[sched_req.request_id]
+            step_count = (
+                max(int(runtime.launched_steps), int(sched_req.data.generation_steps))
+                + 1
+            )
+            runtime.launched_steps = step_count
+            if values["inference_timesteps"] != default_steps:
+                use_diffusion_graph = False
+            else:
+                pass
+            request_entries.append(
+                PendingRequestEmit(
+                    request_id=sched_req.request_id,
+                    request_data=sched_req.data,
+                    step_count=step_count,
+                    is_streaming=bool(sched_req.data.is_streaming),
+                )
+            )
+
+        self.fill_noise(diff_entry.z_noise, requests)
+        if use_diffusion_graph:
+            diff_entry.graph.replay()
+        else:
+            # note (koppx): Mixed solver steps must keep the same VAE history and PCM queue across batches.
+            pool = core_model.state_pool
+            generated = self.generate_grouped(
+                hidden=hidden,
+                rows=rows_gpu,
+                temperatures=pool.temperature.index_select(0, rows_gpu),
+                cfg_values=pool.cfg_value.index_select(0, rows_gpu),
+                noise=diff_entry.z_noise[:request_count],
+                requests=requests,
+            )
+            diff_entry.latents_bct[:request_count].copy_(
+                generated["latents"].transpose(1, 2)
+            )
+            next_tokens, stopped, reached_limit = pool.stop_decisions(
+                rows_gpu, generated["stop_flag"]
+            )
+            diff_entry.next_token_ids[:request_count].copy_(next_tokens)
+            diff_entry.stopped[:request_count].copy_(stopped)
+            diff_entry.reached_limit[:request_count].copy_(reached_limit)
+        self.diff_done_event.record(main_stream)
+        next_token_ids = diff_entry.next_token_ids[:request_count]
+        self.stage_token_ids(result, next_token_ids)
+
+        slot_index = self.ring_slot_index
+        self.ring_slot_index = (slot_index + 1) % AUDIO_RING_SLOT_COUNT
+        self.ring_host_free[slot_index].wait()
+        self.ring_host_free[slot_index].clear()
+        vae_done_event = self.ring_vae_done[slot_index]
+
+        with device_module.stream(vae_graphs.stream):
+            vae_graphs.stream.wait_event(self.diff_done_event)
+            vae_entry.latents_bct.copy_(diff_entry.latents_bct)
+            vae_entry.slot_indices.copy_(diff_entry.rows)
+            self.ring_stopped_host[slot_index][:request_count].copy_(
+                diff_entry.stopped[:request_count], non_blocking=True
+            )
+            self.ring_reached_limit_host[slot_index][:request_count].copy_(
+                diff_entry.reached_limit[:request_count], non_blocking=True
+            )
+            self.vae_inputs_copied_event.record(vae_graphs.stream)
+            vae_entry.graph.replay()
+            self.ring_audio_host[slot_index][:request_count].copy_(
+                vae_entry.pcm16_samples[:request_count], non_blocking=True
+            )
+            vae_done_event.record(vae_graphs.stream)
+        self.has_pending_vae_step = True
+
+        self.emit_queue.put(
+            PendingAudioBatch(
+                ring_slot_index=slot_index,
+                request_count=request_count,
+                vae_done_event=vae_done_event,
+                request_entries=request_entries,
+                sample_rate=int(self.vae.out_sample_rate),
+            )
+        )
+        result.next_token_ids = next_token_ids
+        schedule_batch.output_ids = next_token_ids
+
+    def emit_pcm16(self, request_id: str, pcm_bytes: bytes, sample_rate: int) -> None:
+        if self.stream_outbox is None:
+            return
+        else:
+            pass
+        message = OutgoingMessage(
+            request_id=request_id,
+            type="stream",
+            target=None,
+            data={
+                "audio_data": pcm_bytes,
+                "sample_rate": sample_rate,
+                "modality": "audio",
+            },
+            metadata={"modality": "audio"},
+        )
+        with self.request_admission_lock:
+            if request_id in self.aborted_request_ids:
+                return
+            else:
+                self.stream_outbox.put_nowait(message)
+
     def collect_step(
         self,
         result: GenerationBatchResult,
@@ -260,6 +584,11 @@ class VoxCPMModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> None:
         if not requests:
+            return
+        else:
+            pass
+        if self.can_use_async_graphs(requests):
+            self.collect_step_async(result, forward_batch, schedule_batch, requests)
             return
         else:
             pass
@@ -275,6 +604,21 @@ class VoxCPMModelRunner(ModelRunner):
             requests=requests,
         )
         schedule_batch.output_ids = result.next_token_ids
+
+    def fill_noise(self, noise: torch.Tensor, requests: list[SchedulerRequest]) -> None:
+        for index, request in enumerate(requests):
+            values = request.data.state.generation_kwargs
+            runtime = self.request_states[request.request_id]
+            if runtime.noise_generator is None:
+                if values.get("seed") is None:
+                    values["seed"] = secrets.randbits(32)
+                else:
+                    pass
+                runtime.noise_generator = torch.Generator(device=noise.device)
+                runtime.noise_generator.manual_seed(int(values["seed"]))
+            else:
+                pass
+            noise[index].normal_(generator=runtime.noise_generator)
 
     def generate_step(
         self,
@@ -309,8 +653,7 @@ class VoxCPMModelRunner(ModelRunner):
             device=device,
         )
         step_counts = []
-        for index, sched_req in enumerate(requests):
-            values = sched_req.data.state.generation_kwargs
+        for sched_req in requests:
             runtime = self.request_states[sched_req.request_id]
             step_count = (
                 max(int(runtime.launched_steps), int(sched_req.data.generation_steps))
@@ -318,16 +661,7 @@ class VoxCPMModelRunner(ModelRunner):
             )
             runtime.launched_steps = step_count
             step_counts.append(step_count)
-            if runtime.noise_generator is None:
-                if values.get("seed") is None:
-                    values["seed"] = secrets.randbits(32)
-                else:
-                    pass
-                runtime.noise_generator = torch.Generator(device=device)
-                runtime.noise_generator.manual_seed(int(values["seed"]))
-            else:
-                pass
-            noise[index].normal_(generator=runtime.noise_generator)
+        self.fill_noise(noise, requests)
         generated = self.generate_grouped(
             hidden=hidden,
             rows=rows,

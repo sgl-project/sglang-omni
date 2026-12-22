@@ -20,7 +20,7 @@ sgl-omni serve --config examples/configs/voxcpm.yaml --host 127.0.0.1 --port 800
 sgl-omni serve --config examples/configs/voxcpm2.yaml --host 127.0.0.1 --port 8000
 ```
 
-Run one server at a time. To pin a checkpoint, set model_path in a copy of the configuration to the local snapshot directory. Full prefill CUDA Graph and torch.compile are not supported. Custom CFM step counts use eager execution when they differ from the captured default.
+Run one server at a time. To pin a checkpoint, set model_path in a copy of the configuration to the local snapshot directory. The CUDA engine compiles the local encoder and diffusion decoder at startup. Full prefill CUDA Graph and engine-wide torch.compile are not supported. Custom CFM step counts use eager execution when they differ from the captured default.
 
 ## Speech requests
 
@@ -49,7 +49,7 @@ For VoxCPM2 dual conditioning, add `"reference_mode": "ref_continuation"` to the
 
 `streaming_prefix_len` controls decoder history, not playback buffering. A value of 1 disables reference history in the decoder. VoxCPM2 always starts streaming without decoder history. The reference still conditions generation.
 
-Non-streaming requests decode all generated latents at completion. For long requests on memory-constrained servers, set `SGLANG_VOXCPM_WHOLE_UTTERANCE=0` before startup to decode incrementally. This can change the waveform. For short references, the 1.x offline decoder may trim more than the actual reference length, removing the start of generated speech.
+On CUDA, VoxCPM2 decodes incrementally for both streaming and non-streaming requests. VoxCPM 1.x decodes non-streaming requests at completion by default. For long requests on memory-constrained servers, set `SGLANG_VOXCPM_WHOLE_UTTERANCE=0` before startup to decode incrementally. This can change the waveform. For short references, the 1.x offline decoder may trim more than the actual reference length, removing the start of generated speech.
 
 For streaming, request raw PCM and consume chunks in arrival order. The concatenated body is signed 16-bit little-endian mono audio at the model's output sample rate, not a WAV file with a container header.
 

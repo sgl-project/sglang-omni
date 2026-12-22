@@ -13,9 +13,12 @@ from torch import nn
 
 from sglang_omni.models.voxcpm_common import core, model
 from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE, AudioVAEV2
+from sglang_omni.models.voxcpm_common.audio_vae_arena import AudioVAEStateArena
 from sglang_omni.models.voxcpm_common.core import (
     CausalMiniCPMAttention,
     MiniCPMLongRoPE,
+    UnifiedCFM,
+    VoxCPMLocDiT,
 )
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.weights import load_voxcpm_weights
@@ -787,3 +790,120 @@ def test_audio_vae_sample_rates_come_from_model_config() -> None:
     higher_rate_audio = v2.decode(latents, sr_cond=torch.tensor([32000, 48000]))
     torch.testing.assert_close(default_audio[0], higher_rate_audio[0])
     assert not torch.equal(default_audio[1], higher_rate_audio[1])
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_packed_local_dit_and_hoisted_cfm_match_eager(version: str) -> None:
+    torch.manual_seed(11)
+    config = {
+        "hidden_size": 16,
+        "intermediate_size": 32,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "num_hidden_layers": 2,
+        "rms_norm_eps": 1e-6,
+        "max_position_embeddings": 64,
+    }
+    feature_dim = 8
+    patch_size = 2 if version == "v1" else 4
+    estimator = VoxCPMLocDiT(config, feature_dim, version=version).eval()
+    cfm = UnifiedCFM(
+        estimator,
+        feat_dim=feature_dim,
+        patch_size=patch_size,
+        inference_timesteps=4,
+        mean_mode=version == "v2",
+        version=version,
+    ).eval()
+    mu_width = 16 if version == "v1" else 32
+    mu = torch.randn(2, mu_width)
+    conditioning = torch.randn(2, feature_dim, patch_size)
+    temperature = torch.tensor([0.8, 1.0])
+    cfg_value = torch.tensor([1.5, 2.0])
+    noise = torch.randn(2, feature_dim, patch_size)
+
+    with torch.no_grad():
+        eager_output = cfm(mu, conditioning, temperature, cfg_value, noise)
+        cfm.prepare_for_inference(compile_decoder=False)
+        packed_output = cfm(mu, conditioning, temperature, cfg_value, noise)
+
+    assert estimator.decoder.is_packed, "local DiT decoder must run packed projections"
+    assert cfm.use_hoisted_schedule, "CFM solver must run the hoisted schedule path"
+    torch.testing.assert_close(packed_output, eager_output, atol=1e-4, rtol=1e-4)
+
+
+def test_state_pool_advance_step_computes_stop_and_spare_row_tokens() -> None:
+    pool = VoxCPMRequestStatePool(
+        capacity=3,
+        hidden_size=4,
+        patch_size=2,
+        feat_dim=3,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+    rows = torch.tensor([2, 0, 1, pool.padding_row], dtype=torch.long)
+    pool.configure(
+        torch.tensor([0, 1, 2], dtype=torch.long),
+        min_lengths=torch.tensor([2, 0, 0], dtype=torch.long),
+        max_new_tokens=torch.tensor([10, 1, 10], dtype=torch.long),
+        continue_token_ids=torch.tensor([101, 101, 101], dtype=torch.long),
+        stop_token_ids=torch.tensor([2, 2, 2], dtype=torch.long),
+        steps=torch.tensor([0, 0, 1], dtype=torch.long),
+    )
+    feedback = torch.randn(4, 4)
+    latents = torch.randn(4, 2, 3)
+    stop_flag = torch.tensor([1, 1, 0, 0], dtype=torch.long)
+
+    next_tokens, stopped, reached_limit = pool.advance_step(
+        rows, feedback=feedback, latents=latents, stop_flag=stop_flag
+    )
+
+    assert next_tokens.tolist() == [2, 101, 2, 0]
+    assert stopped.tolist() == [True, False, False, False]
+    assert reached_limit.tolist() == [False, False, True, False]
+    assert pool.steps[[0, 1, 2]].tolist() == [1, 1, 2]
+
+
+def test_audio_vae_arena_matches_full_causal_decode_across_permuted_slots() -> None:
+    torch.manual_seed(17)
+    vae = AudioVAEV2(
+        config={
+            "encoder_dim": 16,
+            "encoder_rates": [2],
+            "latent_dim": 4,
+            "decoder_dim": 32,
+            "decoder_rates": [2, 2],
+            "sr_bin_boundaries": [20000, 40000],
+            "cond_type": "scale_bias_init",
+            "sample_rate": 16000,
+            "out_sample_rate": 48000,
+        }
+    ).eval()
+    vae.optimize_for_inference(cast_decoder_bf16=False)
+    arena = AudioVAEStateArena(vae, slot_count=4)
+    full_latents = torch.randn(3, 4, 6)
+
+    with torch.inference_mode():
+        reference = vae.decode(full_latents)
+        step_one = arena.decode_step(
+            full_latents[[2, 0, 1], :, 0:2], torch.tensor([2, 0, 1], dtype=torch.long)
+        )
+        step_two = arena.decode_step(
+            full_latents[[1, 2, 0], :, 2:4], torch.tensor([1, 2, 0], dtype=torch.long)
+        )
+        step_three = arena.decode_step(
+            torch.cat((full_latents[[0, 1], :, 4:6], torch.zeros(1, 4, 2)), dim=0),
+            torch.tensor([0, 1, arena.spare_slot], dtype=torch.long),
+        )
+        arena.reset_slot(2)
+        reused = arena.decode_step(
+            full_latents[2:3, :, 0:2], torch.tensor([2], dtype=torch.long)
+        )
+
+    assert vae.decoder.is_sample_rate_folded, "decoder sample-rate affine must fold"
+    assert not any(hasattr(module, "weight_g") for module in vae.modules())
+    stitched_zero = torch.cat((step_one[1:2], step_two[2:3], step_three[0:1]), dim=-1)
+    stitched_one = torch.cat((step_one[2:3], step_two[0:1], step_three[1:2]), dim=-1)
+    torch.testing.assert_close(stitched_zero, reference[0:1], atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(stitched_one, reference[1:2], atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(reused, step_one[0:1], atol=1e-5, rtol=1e-5)

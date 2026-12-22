@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -16,9 +17,20 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from torch import nn
 from transformers import PretrainedConfig
 
+from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE
+from sglang_omni.models.voxcpm_common.audio_vae_arena import (
+    AudioVAEGraphRunner,
+    AudioVAEStateArena,
+)
+from sglang_omni.models.voxcpm_common.kernels import (
+    HAS_TRITON,
+    apply_fused_causal_rotary_embedding,
+)
 from sglang_omni.models.voxcpm_common.payload_types import DEFAULT_V1_PREFIX_PATCHES
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.utils.json import JsonValue
 from sglang_omni.vendor.sglang.layers import (
     MergedColumnParallelLinear,
@@ -26,6 +38,7 @@ from sglang_omni.vendor.sglang.layers import (
     RadixAttention,
     RMSNorm,
     RowParallelLinear,
+    SiluAndMul,
     VocabParallelEmbedding,
 )
 
@@ -121,10 +134,43 @@ class MiniCPMLongRoPE(nn.Module):
         self.register_buffer(
             "sin_cached", (emb.sin() * amplitude).to(cache_dtype), persistent=False
         )
+        self.register_buffer("cos_fp32", None, persistent=False)
+        self.register_buffer("sin_fp32", None, persistent=False)
+
+    def prepare_fused_cache(self) -> None:
+        if (self.dim & (self.dim - 1)) != 0:
+            return
+        else:
+            pass
+        self.register_buffer(
+            "cos_fp32", self.cos_cached.detach().float().contiguous(), persistent=False
+        )
+        self.register_buffer(
+            "sin_fp32", self.sin_cached.detach().float().contiguous(), persistent=False
+        )
 
     def forward(
         self, positions: torch.Tensor, query: torch.Tensor, key: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        if (
+            HAS_TRITON
+            and query.is_cuda
+            and positions.numel() > 0
+            and self.cos_fp32 is not None
+            and self.sin_fp32 is not None
+        ):
+            return apply_fused_causal_rotary_embedding(
+                positions,
+                query,
+                key,
+                self.cos_fp32,
+                self.sin_fp32,
+                num_heads=query.shape[-1] // self.dim,
+                num_kv_heads=key.shape[-1] // self.dim,
+                head_dim=self.dim,
+            )
+        else:
+            pass
         if (
             positions.device.type == "cpu"
             and positions.numel()
@@ -257,11 +303,16 @@ class CausalMiniCPMMLP(nn.Module):
             quant_config=quant_config,
             prefix=f"{prefix}.down_proj",
         )
+        self.act_fn = SiluAndMul()
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         gate_up, _ = self.gate_up_proj(hidden_states)
-        gate, up = gate_up.chunk(2, dim=-1)
-        output, _ = self.down_proj(F.silu(gate) * up)
+        if gate_up.is_cuda:
+            activated = self.act_fn(gate_up)
+        else:
+            gate, up = gate_up.chunk(2, dim=-1)
+            activated = F.silu(gate) * up
+        output, _ = self.down_proj(activated)
         return output
 
 
@@ -290,23 +341,55 @@ class CausalMiniCPMLayer(nn.Module):
         self.mlp = CausalMiniCPMMLP(
             config, prefix=f"{prefix}.mlp", quant_config=quant_config
         )
-        self.input_layernorm = LocalRMSNorm(hidden, eps=eps)
-        self.post_attention_layernorm = LocalRMSNorm(hidden, eps=eps)
+        self.input_layernorm: nn.Module = LocalRMSNorm(hidden, eps=eps)
+        self.post_attention_layernorm: nn.Module = LocalRMSNorm(hidden, eps=eps)
+        self.uses_fused_residual_norm = False
+
+    def fuse_for_inference(self) -> None:
+        if self.self_attn.rotary_emb is not None:
+            self.self_attn.rotary_emb.prepare_fused_cache()
+        else:
+            pass
+        if isinstance(self.input_layernorm, LocalRMSNorm):
+            self.input_layernorm = make_fused_rms_norm(self.input_layernorm)
+        else:
+            pass
+        if isinstance(self.post_attention_layernorm, LocalRMSNorm):
+            self.post_attention_layernorm = make_fused_rms_norm(
+                self.post_attention_layernorm
+            )
+        else:
+            pass
+        self.uses_fused_residual_norm = True
 
     def forward(
         self,
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-    ) -> torch.Tensor:
-        residual = hidden_states
-        hidden_states = self.input_layernorm(hidden_states)
-        hidden_states = residual + self.self_attn(
-            positions, hidden_states, forward_batch
-        )
-        residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
-        return residual + self.mlp(hidden_states)
+        residual: torch.Tensor | None = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        if self.uses_fused_residual_norm:
+            if residual is None:
+                residual = hidden_states
+                hidden_states = self.input_layernorm(hidden_states)
+            else:
+                hidden_states, residual = self.input_layernorm(hidden_states, residual)
+            hidden_states = self.self_attn(positions, hidden_states, forward_batch)
+            hidden_states, residual = self.post_attention_layernorm(
+                hidden_states, residual
+            )
+            hidden_states = self.mlp(hidden_states)
+            return hidden_states, residual
+        else:
+            residual_local = hidden_states
+            hidden_states = self.input_layernorm(hidden_states)
+            hidden_states = residual_local + self.self_attn(
+                positions, hidden_states, forward_batch
+            )
+            residual_local = hidden_states
+            hidden_states = self.post_attention_layernorm(hidden_states)
+            return residual_local + self.mlp(hidden_states)
 
 
 class CausalMiniCPMModel(nn.Module):
@@ -347,9 +430,20 @@ class CausalMiniCPMModel(nn.Module):
             )
             for index in range(int(cfg_get(config, "num_hidden_layers")))
         )
-        self.norm = LocalRMSNorm(
+        self.norm: nn.Module = LocalRMSNorm(
             hidden, eps=float(cfg_get(config, "rms_norm_eps", 1e-6))
         )
+        self.uses_fused_residual_norm = False
+
+    def fuse_for_inference(self) -> None:
+        for layer in self.layers:
+            assert isinstance(layer, CausalMiniCPMLayer)
+            layer.fuse_for_inference()
+        if isinstance(self.norm, LocalRMSNorm):
+            self.norm = make_fused_rms_norm(self.norm)
+        else:
+            pass
+        self.uses_fused_residual_norm = True
 
     def forward(
         self,
@@ -358,9 +452,26 @@ class CausalMiniCPMModel(nn.Module):
         forward_batch: ForwardBatch,
     ) -> torch.Tensor:
         hidden_states = input_embeds
-        for layer in self.layers:
-            hidden_states = layer(positions, hidden_states, forward_batch)
-        return self.norm(hidden_states)
+        if self.uses_fused_residual_norm:
+            residual: torch.Tensor | None = None
+            for layer in self.layers:
+                hidden_states, residual = layer(
+                    positions, hidden_states, forward_batch, residual
+                )
+            hidden_states, _ = self.norm(hidden_states, residual)
+            return hidden_states
+        else:
+            for layer in self.layers:
+                hidden_states = layer(positions, hidden_states, forward_batch)
+            return self.norm(hidden_states)
+
+
+def make_fused_rms_norm(norm: LocalRMSNorm) -> RMSNorm:
+    fused = RMSNorm(norm.weight.numel(), eps=float(norm.variance_epsilon)).to(
+        device=norm.weight.device, dtype=norm.weight.dtype
+    )
+    fused.weight.data.copy_(norm.weight.data)
+    return fused
 
 
 class LocalRMSNorm(nn.Module):
@@ -404,11 +515,38 @@ class LocalMiniCPMModel(nn.Module):
             for _ in range(int(cfg_get(config, "num_hidden_layers")))
         )
         self.norm = LocalRMSNorm(hidden, eps=eps)
+        self.is_packed = False
+
+    def pack_projections(self) -> None:
+        if self.is_packed:
+            return
+        else:
+            pass
+        for layer in self.layers:
+            assert isinstance(layer, LocalLayer)
+            layer.pack_projections()
+        self.is_packed = True
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        for layer in self.layers:
-            hidden_states = layer(hidden_states)
-        return self.norm(hidden_states)
+        if self.is_packed:
+            residual: torch.Tensor | None = None
+            for layer in self.layers:
+                hidden_states, residual = layer.forward_packed(hidden_states, residual)
+            assert residual is not None
+            hidden_states = hidden_states + residual
+            return F.rms_norm(
+                hidden_states,
+                (hidden_states.shape[-1],),
+                self.norm.weight,
+                self.norm.variance_epsilon,
+            )
+        else:
+            for layer in self.layers:
+                hidden_states = layer(hidden_states)
+            return self.norm(hidden_states)
+
+
+LOCAL_ROPE_CACHE_LENGTH = 64
 
 
 class LocalAttention(nn.Module):
@@ -428,14 +566,121 @@ class LocalAttention(nn.Module):
         else:
             pass
         self.heads, self.kv_heads, self.head_dim = heads, kv_heads, head_dim
-        self.q_proj = nn.Linear(hidden, heads * head_dim, bias=False)
-        self.k_proj = nn.Linear(hidden, kv_heads * head_dim, bias=False)
-        self.v_proj = nn.Linear(hidden, kv_heads * head_dim, bias=False)
+        self.q_size = heads * head_dim
+        self.kv_size = kv_heads * head_dim
+        self.q_proj: nn.Linear | None = nn.Linear(hidden, heads * head_dim, bias=False)
+        self.k_proj: nn.Linear | None = nn.Linear(
+            hidden, kv_heads * head_dim, bias=False
+        )
+        self.v_proj: nn.Linear | None = nn.Linear(
+            hidden, kv_heads * head_dim, bias=False
+        )
+        self.qkv_proj: nn.Linear | None = None
         self.o_proj = nn.Linear(heads * head_dim, hidden, bias=False)
         self.rotary_emb = MiniCPMLongRoPE(config, version=version)
+        self.register_buffer("cos_local", None, persistent=False)
+        self.register_buffer("sin_local", None, persistent=False)
+
+    def pack_projections(self) -> None:
+        if self.qkv_proj is not None:
+            return
+        else:
+            pass
+        assert (
+            self.q_proj is not None
+            and self.k_proj is not None
+            and self.v_proj is not None
+        )
+        device = self.q_proj.weight.device
+        dtype = self.q_proj.weight.dtype
+        packed = nn.Linear(
+            self.q_proj.in_features,
+            self.q_size + 2 * self.kv_size,
+            bias=False,
+            device=device,
+            dtype=dtype,
+        )
+        with torch.no_grad():
+            packed.weight.copy_(
+                torch.cat(
+                    (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0
+                )
+            )
+        self.qkv_proj = packed
+        self.q_proj = None
+        self.k_proj = None
+        self.v_proj = None
+        cache_length = min(
+            LOCAL_ROPE_CACHE_LENGTH, int(self.rotary_emb.cos_cached.shape[0])
+        )
+        self.register_buffer(
+            "cos_local",
+            self.rotary_emb.cos_cached[:cache_length]
+            .detach()
+            .to(device=device, dtype=dtype)
+            .unsqueeze(0)
+            .unsqueeze(0)
+            .contiguous(),
+            persistent=False,
+        )
+        self.register_buffer(
+            "sin_local",
+            self.rotary_emb.sin_cached[:cache_length]
+            .detach()
+            .to(device=device, dtype=dtype)
+            .unsqueeze(0)
+            .unsqueeze(0)
+            .contiguous(),
+            persistent=False,
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         batch, length, _ = x.shape
+        if (
+            self.qkv_proj is not None
+            and self.cos_local is not None
+            and self.sin_local is not None
+        ):
+            qkv = self.qkv_proj(x)
+            query, key, value = qkv.split(
+                (self.q_size, self.kv_size, self.kv_size), dim=-1
+            )
+            query = query.view(batch, length, self.heads, self.head_dim).transpose(1, 2)
+            key = key.view(batch, length, self.kv_heads, self.head_dim).transpose(1, 2)
+            value = value.view(batch, length, self.kv_heads, self.head_dim).transpose(
+                1, 2
+            )
+            if length <= self.cos_local.shape[2]:
+                cos = self.cos_local[:, :, :length, :]
+                sin = self.sin_local[:, :, :length, :]
+            else:
+                cos = (
+                    self.rotary_emb.cos_cached[:length]
+                    .to(device=x.device, dtype=x.dtype)
+                    .unsqueeze(0)
+                    .unsqueeze(0)
+                )
+                sin = (
+                    self.rotary_emb.sin_cached[:length]
+                    .to(device=x.device, dtype=x.dtype)
+                    .unsqueeze(0)
+                    .unsqueeze(0)
+                )
+            query_first, query_second = query.chunk(2, dim=-1)
+            query = query * cos + torch.cat((-query_second, query_first), dim=-1) * sin
+            key_first, key_second = key.chunk(2, dim=-1)
+            key = key * cos + torch.cat((-key_second, key_first), dim=-1) * sin
+            attended = F.scaled_dot_product_attention(
+                query, key, value, enable_gqa=self.kv_heads != self.heads
+            )
+            return self.o_proj(attended.transpose(1, 2).reshape(batch, length, -1))
+        else:
+            pass
+        assert (
+            self.q_proj is not None
+            and self.k_proj is not None
+            and self.v_proj is not None
+        )
         query = self.q_proj(x)
         key = self.k_proj(x)
         value = self.v_proj(x)
@@ -486,15 +731,67 @@ class LocalLayer(nn.Module):
         self.mlp.gate_proj = nn.Linear(hidden, intermediate, bias=False)
         self.mlp.up_proj = nn.Linear(hidden, intermediate, bias=False)
         self.mlp.down_proj = nn.Linear(intermediate, hidden, bias=False)
+        self.gate_up_proj: nn.Linear | None = None
         self.input_layernorm = LocalRMSNorm(hidden, eps=eps)
         self.post_attention_layernorm = LocalRMSNorm(hidden, eps=eps)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.self_attn(self.input_layernorm(x))
-        normed = self.post_attention_layernorm(x)
-        return x + self.mlp.down_proj(
-            F.silu(self.mlp.gate_proj(normed)) * self.mlp.up_proj(normed)
+    def pack_projections(self) -> None:
+        self.self_attn.pack_projections()
+        if self.gate_up_proj is not None:
+            return
+        else:
+            pass
+        gate_proj = self.mlp.gate_proj
+        up_proj = self.mlp.up_proj
+        assert isinstance(gate_proj, nn.Linear) and isinstance(up_proj, nn.Linear)
+        packed = nn.Linear(
+            gate_proj.in_features,
+            gate_proj.out_features + up_proj.out_features,
+            bias=False,
+            device=gate_proj.weight.device,
+            dtype=gate_proj.weight.dtype,
         )
+        with torch.no_grad():
+            packed.weight.copy_(torch.cat((gate_proj.weight, up_proj.weight), dim=0))
+        self.gate_up_proj = packed
+        self.mlp.gate_proj = None
+        self.mlp.up_proj = None
+
+    def forward_packed(
+        self, hidden_states: torch.Tensor, residual: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        assert self.gate_up_proj is not None
+        if residual is None:
+            residual = hidden_states
+        else:
+            residual = residual + hidden_states
+        normed = F.rms_norm(
+            residual,
+            (residual.shape[-1],),
+            self.input_layernorm.weight,
+            self.input_layernorm.variance_epsilon,
+        )
+        hidden_states = self.self_attn(normed)
+        residual = residual + hidden_states
+        normed = F.rms_norm(
+            residual,
+            (residual.shape[-1],),
+            self.post_attention_layernorm.weight,
+            self.post_attention_layernorm.variance_epsilon,
+        )
+        gate, up = self.gate_up_proj(normed).chunk(2, dim=-1)
+        return self.mlp.down_proj(F.silu(gate) * up), residual
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.gate_up_proj is not None:
+            hidden_states, residual = self.forward_packed(x, None)
+            return residual + hidden_states
+        else:
+            x = x + self.self_attn(self.input_layernorm(x))
+            normed = self.post_attention_layernorm(x)
+            return x + self.mlp.down_proj(
+                F.silu(self.mlp.gate_proj(normed)) * self.mlp.up_proj(normed)
+            )
 
 
 class VoxCPMLocEnc(nn.Module):
@@ -636,6 +933,68 @@ class UnifiedCFM(nn.Module):
         self.inference_timesteps = inference_timesteps
         self.mean_mode = mean_mode
         self.version = version
+        self.cached_schedules: dict[int, tuple[list[float], torch.Tensor]] = {}
+        self.use_hoisted_schedule = False
+
+    @torch.no_grad()
+    def build_solver_schedule(
+        self, solver_steps: int, *, device: torch.device, dtype: torch.dtype
+    ) -> tuple[list[float], torch.Tensor]:
+        t_span = torch.linspace(1, 0, solver_steps + 1, device=device, dtype=dtype)
+        t_span = t_span + (torch.cos(torch.pi / 2 * t_span) - 1 + t_span)
+        zero_steps = max(1, int(len(t_span) * 0.04))
+        step_deltas: list[float] = []
+        time_embeddings: list[torch.Tensor] = []
+        time_current = t_span[0]
+        dt_current = t_span[0] - t_span[1]
+        for step in range(1, len(t_span)):
+            step_deltas.append(float(dt_current.item()))
+            if step > zero_steps:
+                time_input = time_current.reshape(1)
+                dt_input = (
+                    dt_current.reshape(1)
+                    if self.mean_mode
+                    else torch.zeros_like(time_input)
+                )
+                embedded = self.estimator.time_mlp(
+                    self.estimator.time_embeddings(time_input).to(dtype)
+                )
+                embedded = embedded + self.estimator.delta_time_mlp(
+                    self.estimator.time_embeddings(dt_input).to(dtype)
+                )
+                time_embeddings.append(embedded)
+            else:
+                time_embeddings.append(
+                    torch.zeros(
+                        (1, self.estimator.in_proj.out_features),
+                        device=device,
+                        dtype=dtype,
+                    )
+                )
+            time_current = time_current - dt_current
+            if step < len(t_span) - 1:
+                dt_current = time_current - t_span[step + 1]
+            else:
+                pass
+        return step_deltas, torch.cat(time_embeddings, dim=0).contiguous()
+
+    def prepare_for_inference(self, *, compile_decoder: bool = False) -> None:
+        self.estimator.decoder.pack_projections()
+        if compile_decoder:
+            self.estimator.decoder = torch.compile(
+                self.estimator.decoder, backend="inductor", mode="default"
+            )
+        else:
+            pass
+        parameter = next(self.estimator.parameters())
+        self.cached_schedules = {
+            self.inference_timesteps: self.build_solver_schedule(
+                self.inference_timesteps,
+                device=parameter.device,
+                dtype=parameter.dtype,
+            )
+        }
+        self.use_hoisted_schedule = True
 
     @staticmethod
     def validate_solver_steps(steps: int) -> None:
@@ -645,6 +1004,81 @@ class UnifiedCFM(nn.Module):
             raise ValueError("inference_timesteps plus one must fit in int64")
         else:
             pass
+
+    def forward_hoisted(
+        self,
+        mu: torch.Tensor,
+        cond: torch.Tensor,
+        temperature: torch.Tensor,
+        cfg_value: torch.Tensor,
+        z_noise: torch.Tensor | None,
+        solver_steps: int,
+    ) -> torch.Tensor:
+        batch = mu.shape[0]
+        noise = (
+            torch.randn(
+                batch,
+                self.feat_dim,
+                self.patch_size,
+                device=mu.device,
+                dtype=mu.dtype,
+            )
+            if z_noise is None
+            else z_noise
+        )
+        x = (noise * temperature[:, None, None]).to(noise.dtype)
+        schedule = self.cached_schedules.get(solver_steps)
+        if schedule is None:
+            schedule = self.build_solver_schedule(
+                solver_steps, device=mu.device, dtype=mu.dtype
+            )
+            if len(self.cached_schedules) < 16:
+                self.cached_schedules[solver_steps] = schedule
+            else:
+                pass
+        else:
+            pass
+        step_deltas, time_embeddings = schedule
+        zero_steps = max(1, int((solver_steps + 1) * 0.04))
+        cond_single = self.estimator.cond_proj(cond.transpose(1, 2).contiguous())
+        cond_paired = torch.cat((cond_single, cond_single), dim=0)
+        hidden_dim = cond_single.shape[-1]
+        mu_paired = torch.cat((mu, torch.zeros_like(mu)), dim=0).view(
+            2 * batch, -1, hidden_dim
+        )
+        cfg_scale = cfg_value[:, None, None]
+        is_v1 = self.estimator.version == "v1"
+        output_start = (1 if is_v1 else mu_paired.shape[1] + 1) + cond_paired.shape[1]
+        for step_index in range(solver_steps):
+            if step_index + 1 > zero_steps:
+                x_paired = torch.cat((x, x), dim=0)
+                x_hidden = self.estimator.in_proj(x_paired.transpose(1, 2).contiguous())
+                time_hidden = (
+                    time_embeddings[step_index]
+                    .view(1, 1, hidden_dim)
+                    .expand(2 * batch, 1, hidden_dim)
+                )
+                if is_v1:
+                    prefix = mu_paired + time_hidden
+                else:
+                    prefix = torch.cat((mu_paired, time_hidden), dim=1)
+                decoder_input = torch.cat((prefix, cond_paired, x_hidden), dim=1)
+                decoder_output = self.estimator.decoder(decoder_input)
+                projected = self.estimator.out_proj(
+                    decoder_output[:, output_start:]
+                ).transpose(1, 2)
+                positive, negative = projected.chunk(2, dim=0)
+                pos_flat, neg_flat = positive.flatten(1), negative.flatten(1)
+                optimal = (pos_flat * neg_flat).sum(1) / (
+                    neg_flat.square().sum(1) + 1e-8
+                )
+                baseline = negative * optimal[:, None, None]
+                guidance = cfg_scale * (positive - baseline)
+                velocity = baseline + guidance.to(positive.dtype)
+                x = x - step_deltas[step_index] * velocity
+            else:
+                pass
+        return x
 
     def forward(
         self,
@@ -662,6 +1096,12 @@ class UnifiedCFM(nn.Module):
             else inference_timesteps
         )
         self.validate_solver_steps(solver_steps)
+        if self.use_hoisted_schedule and isinstance(self.estimator, VoxCPMLocDiT):
+            return self.forward_hoisted(
+                mu, cond, temperature, cfg_value, z_noise, solver_steps
+            )
+        else:
+            pass
         batch = mu.shape[0]
         noise = (
             torch.randn(
@@ -715,8 +1155,24 @@ class UnifiedCFM(nn.Module):
         return x
 
 
+@dataclass(kw_only=True)
+class DiffusionGraphEntry:
+    graph: ReplayableGraph
+    hidden_states: torch.Tensor
+    rows: torch.Tensor
+    z_noise: torch.Tensor
+    latents_bct: torch.Tensor
+    next_token_ids: torch.Tensor
+    stopped: torch.Tensor
+    reached_limit: torch.Tensor
+
+
 class VoxCPMCore(nn.Module):
     """Shared generation core; wrappers provide the SGLang public forward."""
+
+    audio_vae_arena: AudioVAEStateArena | None = None
+    audio_vae_graphs: AudioVAEGraphRunner | None = None
+    diffusion_step_graphs: dict[int, DiffusionGraphEntry] | None = None
 
     def __init__(
         self,
@@ -830,11 +1286,46 @@ class VoxCPMCore(nn.Module):
             device=weight.device,
             dtype=weight.dtype,
         )
-        self.vae: nn.Module | None = None
+        self.vae: AudioVAE | None = None
         self.vae_streaming_decoder: BatchedStreamingVAEDecoder | None = None
+        self.audio_vae_arena: AudioVAEStateArena | None = None
+        self.audio_vae_graphs: AudioVAEGraphRunner | None = None
+        self.diffusion_step_graphs: dict[int, DiffusionGraphEntry] = {}
+
+    def prepare_for_inference(self, *, compile_local: bool = False) -> None:
+        """Fuse causal LM norms/RoPE, pack local projections, and precompute CFM schedules."""
+        self.base_lm.fuse_for_inference()
+        self.residual_lm.fuse_for_inference()
+        self.feat_encoder.encoder.pack_projections()
+        if compile_local:
+            self.feat_encoder.encoder = torch.compile(
+                self.feat_encoder.encoder, backend="inductor", mode="default"
+            )
+        else:
+            pass
+        self.feat_decoder.prepare_for_inference(compile_decoder=compile_local)
+        logger.info(
+            f"VoxCPM inference optimizations ready (compile_local={compile_local})"
+        )
+
+    def attach_audio_vae_arena(self) -> None:
+        if self.vae is None:
+            raise RuntimeError("AudioVAE must be attached before creating state arena")
+        else:
+            pass
+        self.audio_vae_arena = AudioVAEStateArena(
+            self.vae, slot_count=int(self.state_pool.num_rows)
+        )
 
     def acquire(self, rid: str) -> int:
-        return self.state_pool.acquire(rid)
+        row = self.state_pool.acquire(rid)
+        if self.audio_vae_graphs is not None:
+            self.audio_vae_graphs.reset_slot(row)
+        elif self.audio_vae_arena is not None:
+            self.audio_vae_arena.reset_slot(row)
+        else:
+            pass
+        return row
 
     acquire_row = acquire
 
@@ -848,6 +1339,15 @@ class VoxCPMCore(nn.Module):
                 and row in decoder.initialized_stream_ids
             ):
                 decoder.release(row)
+            else:
+                pass
+            if row is not None:
+                if self.audio_vae_graphs is not None:
+                    self.audio_vae_graphs.reset_slot(row)
+                elif self.audio_vae_arena is not None:
+                    self.audio_vae_arena.reset_slot(row)
+                else:
+                    pass
             else:
                 pass
             self.state_pool.reset(rid)
@@ -1112,96 +1612,186 @@ class VoxCPMCore(nn.Module):
 
     @torch.no_grad()
     def init_diffusion_graphs(self, batch_sizes: list[int]) -> None:
-        if self.state_pool.feedback.device.type != "cuda":
+        device = self.state_pool.feedback.device
+        backend = current_platform.get_device_graph_backend(device)
+        if backend is None:
             return
         else:
             pass
-        buckets = sorted({int(bs) for bs in batch_sizes if int(bs) > 0})
+        buckets = sorted({int(size) for size in batch_sizes if int(size) > 0})
         if not buckets:
             return
         else:
             pass
-        device = self.state_pool.feedback.device
         dtype = self.state_pool.feedback.dtype
         steps = int(self.feat_decoder.inference_timesteps)
+        device_module = torch.get_device_module(device)
+        diff_pool = backend.graph_pool_handle()
+        capture_stream = device_module.Stream(device=device)
+        self.diffusion_step_graphs = {}
         self.diffusion_graphs: dict[
             int,
             tuple[
-                torch.cuda.CUDAGraph,
+                ReplayableGraph,
                 dict[str, torch.Tensor],
                 torch.Tensor,
                 torch.Tensor,
                 torch.Tensor,
             ],
         ] = {}
-        graph_pool = None
+        padding_row = int(self.state_pool.padding_row)
         for bucket in reversed(buckets):
-            inputs = {
-                "hidden_states": torch.zeros(
+            if self.audio_vae_arena is not None:
+                hidden_buffer = torch.zeros(
                     bucket, 2 * self.hidden_size, device=device, dtype=dtype
-                ),
-                "cond": torch.zeros(
+                )
+                rows_buffer = torch.full(
+                    (bucket,), padding_row, device=device, dtype=torch.long
+                )
+                noise_buffer = torch.zeros(
                     bucket,
                     self.feat_dim,
                     self.patch_size,
                     device=device,
                     dtype=dtype,
-                ),
-                "temperature": torch.ones(bucket, device=device, dtype=torch.float32),
-                "cfg_value": torch.ones(bucket, device=device, dtype=torch.float32),
-                "z_noise": torch.zeros(
-                    bucket,
-                    self.feat_dim,
-                    self.patch_size,
-                    device=device,
-                    dtype=dtype,
-                ),
-            }
-            output_buffers = (
-                torch.empty(
-                    bucket,
-                    self.patch_size,
-                    self.feat_dim,
-                    device=device,
-                    dtype=dtype,
-                ),
-                torch.empty(bucket, device=device, dtype=torch.long),
-                torch.empty(bucket, self.hidden_size, device=device, dtype=dtype),
-            )
-            warmup_stream = torch.cuda.Stream()
-            warmup_stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(warmup_stream):
-                for _ in range(2):
-                    self.run_diffusion(
-                        **inputs,
+                )
+                out_latents_bct = torch.empty(
+                    bucket, self.feat_dim, self.patch_size, device=device, dtype=dtype
+                )
+                out_next_token_ids = torch.empty(
+                    bucket, device=device, dtype=torch.long
+                )
+                out_stopped = torch.empty(bucket, device=device, dtype=torch.bool)
+                out_reached_limit = torch.empty(bucket, device=device, dtype=torch.bool)
+
+                def run_step(
+                    hidden_in: torch.Tensor = hidden_buffer,
+                    rows_in: torch.Tensor = rows_buffer,
+                    noise_in: torch.Tensor = noise_buffer,
+                    latents_out: torch.Tensor = out_latents_bct,
+                    next_tokens_out: torch.Tensor = out_next_token_ids,
+                    stopped_out: torch.Tensor = out_stopped,
+                    limit_out: torch.Tensor = out_reached_limit,
+                ) -> None:
+                    conditioning = self.state_pool.latents.index_select(
+                        0, rows_in
+                    ).transpose(1, 2)
+                    temperature = self.state_pool.temperature.index_select(0, rows_in)
+                    cfg_value = self.state_pool.cfg_value.index_select(0, rows_in)
+                    latents, stop_flag, feedback = self.run_diffusion(
+                        hidden_in,
+                        conditioning,
+                        temperature=temperature,
+                        cfg_value=cfg_value,
+                        z_noise=noise_in,
                         inference_timesteps=steps,
                     )
-            torch.cuda.current_stream().wait_stream(warmup_stream)
-            torch.cuda.synchronize()
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=graph_pool):
-                generated = self.run_diffusion(
-                    **inputs,
-                    inference_timesteps=steps,
+                    next_tokens, stopped, reached_limit = self.state_pool.advance_step(
+                        rows_in,
+                        feedback=feedback,
+                        latents=latents,
+                        stop_flag=stop_flag,
+                    )
+                    latents_out.copy_(latents.transpose(1, 2))
+                    next_tokens_out.copy_(next_tokens)
+                    stopped_out.copy_(stopped)
+                    limit_out.copy_(reached_limit)
+
+                capture_stream.wait_stream(device_module.current_stream(device))
+                with device_module.stream(capture_stream):
+                    for _ in range(3):
+                        run_step()
+                capture_stream.synchronize()
+                self.state_pool.zero_rows(torch.tensor([padding_row], device=device))
+                with backend.capture(
+                    pool=diff_pool, stream=capture_stream, thread_local_errors=True
+                ) as graph:
+                    run_step()
+                capture_stream.synchronize()
+                self.state_pool.zero_rows(torch.tensor([padding_row], device=device))
+                self.diffusion_step_graphs[bucket] = DiffusionGraphEntry(
+                    graph=graph,
+                    hidden_states=hidden_buffer,
+                    rows=rows_buffer,
+                    z_noise=noise_buffer,
+                    latents_bct=out_latents_bct,
+                    next_token_ids=out_next_token_ids,
+                    stopped=out_stopped,
+                    reached_limit=out_reached_limit,
                 )
-                for output_buffer, output in zip(output_buffers, generated):
-                    output_buffer.copy_(output)
-            if graph_pool is None:
-                graph_pool = graph.pool()
             else:
-                pass
-            self.diffusion_graphs[bucket] = (graph, inputs, *output_buffers)
-        self.diffusion_graph_pool = graph_pool
+                inputs = {
+                    "hidden_states": torch.zeros(
+                        bucket, 2 * self.hidden_size, device=device, dtype=dtype
+                    ),
+                    "cond": torch.zeros(
+                        bucket,
+                        self.feat_dim,
+                        self.patch_size,
+                        device=device,
+                        dtype=dtype,
+                    ),
+                    "temperature": torch.ones(
+                        bucket, device=device, dtype=torch.float32
+                    ),
+                    "cfg_value": torch.ones(bucket, device=device, dtype=torch.float32),
+                    "z_noise": torch.zeros(
+                        bucket,
+                        self.feat_dim,
+                        self.patch_size,
+                        device=device,
+                        dtype=dtype,
+                    ),
+                }
+                output_buffers = (
+                    torch.empty(
+                        bucket,
+                        self.patch_size,
+                        self.feat_dim,
+                        device=device,
+                        dtype=dtype,
+                    ),
+                    torch.empty(bucket, device=device, dtype=torch.long),
+                    torch.empty(bucket, self.hidden_size, device=device, dtype=dtype),
+                )
+                capture_stream.wait_stream(device_module.current_stream(device))
+                with device_module.stream(capture_stream):
+                    for _ in range(2):
+                        self.run_diffusion(**inputs, inference_timesteps=steps)
+                capture_stream.synchronize()
+                with backend.capture(
+                    pool=diff_pool, stream=capture_stream, thread_local_errors=True
+                ) as graph:
+                    generated = self.run_diffusion(**inputs, inference_timesteps=steps)
+                    for output_buffer, output in zip(output_buffers, generated):
+                        output_buffer.copy_(output)
+                capture_stream.synchronize()
+                self.diffusion_graphs[bucket] = (graph, inputs, *output_buffers)
+        self.diffusion_graph_pool = diff_pool
+        if self.audio_vae_arena is not None and self.vae is not None:
+            self.audio_vae_graphs = AudioVAEGraphRunner(
+                self.audio_vae_arena,
+                batch_sizes=buckets,
+                latent_dim=self.feat_dim,
+                patch_size=self.patch_size,
+                audio_sample_count=int(self.patch_size)
+                * int(self.vae.decoder_chunk_size),
+                backend=backend,
+            )
+        else:
+            pass
         logger.info(
-            "VoxCPM diffusion CUDA graphs captured for bs=%s steps=%d",
-            buckets,
-            steps,
+            f"VoxCPM diffusion graphs captured for bs={buckets} steps={steps} "
+            f"async_vae={self.audio_vae_graphs is not None}"
         )
 
     @property
     def diffusion_graph_max_bs(self) -> int:
-        graphs = getattr(self, "diffusion_graphs", None)
-        return max(graphs) if graphs else 0
+        if self.diffusion_step_graphs:
+            return max(self.diffusion_step_graphs)
+        else:
+            graphs = getattr(self, "diffusion_graphs", None)
+            return max(graphs) if graphs else 0
 
     @torch.no_grad()
     def generate_batch_graphed(

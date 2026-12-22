@@ -39,6 +39,16 @@ class VoxCPMRequestStatePool:
         self.cfg_value = torch.ones(self.num_rows, device=device, dtype=torch.float32)
         self.stop_flag = torch.zeros(self.num_rows, device=device, dtype=torch.long)
         self.steps = torch.zeros(self.num_rows, device=device, dtype=torch.long)
+        self.min_lengths = torch.zeros(self.num_rows, device=device, dtype=torch.long)
+        self.max_new_tokens = torch.full(
+            (self.num_rows,), 4096, device=device, dtype=torch.long
+        )
+        self.continue_token_ids = torch.zeros(
+            self.num_rows, device=device, dtype=torch.long
+        )
+        self.stop_token_ids = torch.zeros(
+            self.num_rows, device=device, dtype=torch.long
+        )
         self.request_rows: dict[str, int] = {}
         self.free_rows = list(range(capacity - 1, -1, -1))
         self.row_lock = threading.RLock()
@@ -95,12 +105,22 @@ class VoxCPMRequestStatePool:
         *,
         temperature: torch.Tensor | float | None = None,
         cfg_value: torch.Tensor | float | None = None,
+        min_lengths: torch.Tensor | int | None = None,
+        max_new_tokens: torch.Tensor | int | None = None,
+        continue_token_ids: torch.Tensor | int | None = None,
+        stop_token_ids: torch.Tensor | int | None = None,
+        steps: torch.Tensor | int | None = None,
     ) -> None:
         rows = self.rows_tensor(rows)
         self.check_rows(rows)
         for target, value in (
             (self.temperature, temperature),
             (self.cfg_value, cfg_value),
+            (self.min_lengths, min_lengths),
+            (self.max_new_tokens, max_new_tokens),
+            (self.continue_token_ids, continue_token_ids),
+            (self.stop_token_ids, stop_token_ids),
+            (self.steps, steps),
         ):
             if value is None:
                 continue
@@ -150,6 +170,44 @@ class VoxCPMRequestStatePool:
         self.stop_flag.index_copy_(0, rows, stop_flag.reshape(-1).to(self.stop_flag))
         self.steps.index_add_(0, rows, torch.ones_like(rows, dtype=self.steps.dtype))
 
+    def advance_step(
+        self,
+        rows: torch.Tensor,
+        *,
+        feedback: torch.Tensor,
+        latents: torch.Tensor,
+        stop_flag: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Commit one graphed step and compute stop decisions directly on device."""
+        self.feedback.index_copy_(0, rows, feedback)
+        self.latents.index_copy_(0, rows, latents)
+        self.stop_flag.index_copy_(0, rows, stop_flag)
+        next_steps = self.steps.index_select(0, rows) + 1
+        self.steps.index_copy_(0, rows, next_steps)
+        return self.stop_decisions(rows, stop_flag, next_steps)
+
+    def stop_decisions(
+        self,
+        rows: torch.Tensor,
+        stop_flag: torch.Tensor,
+        next_steps: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if next_steps is None:
+            next_steps = self.steps.index_select(0, rows)
+        else:
+            pass
+        min_lengths = self.min_lengths.index_select(0, rows)
+        max_tokens = self.max_new_tokens.index_select(0, rows)
+        stopped = (stop_flag != 0) & ((next_steps - 1) > min_lengths)
+        reached_limit = next_steps >= max_tokens
+        finished = stopped | reached_limit | (rows == self.padding_row)
+        next_token_ids = torch.where(
+            finished,
+            self.stop_token_ids.index_select(0, rows),
+            self.continue_token_ids.index_select(0, rows),
+        )
+        return next_token_ids, stopped, reached_limit
+
     def rows_tensor(self, rows: torch.Tensor | Iterable[int]) -> torch.Tensor:
         if isinstance(rows, torch.Tensor):
             return rows.to(device=self.feedback.device, dtype=torch.long).reshape(-1)
@@ -181,3 +239,7 @@ class VoxCPMRequestStatePool:
         self.cfg_value.index_fill_(0, rows, 1)
         self.stop_flag.index_fill_(0, rows, 0)
         self.steps.index_fill_(0, rows, 0)
+        self.min_lengths.index_fill_(0, rows, 0)
+        self.max_new_tokens.index_fill_(0, rows, 4096)
+        self.continue_token_ids.index_fill_(0, rows, 0)
+        self.stop_token_ids.index_fill_(0, rows, 0)

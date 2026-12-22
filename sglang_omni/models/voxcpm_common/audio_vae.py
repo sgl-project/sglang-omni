@@ -8,9 +8,10 @@ import math
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch.nn.utils import weight_norm
+from torch.nn.utils import remove_weight_norm, weight_norm
 from transformers import PretrainedConfig
 
+from sglang_omni.models.voxcpm_common.kernels import HAS_TRITON, apply_fused_snake1d
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
 from sglang_omni.utils.json import JsonValue
 
@@ -56,10 +57,25 @@ class CausalConv1d(nn.Conv1d):
         self.causal_padding_samples = padding
         self.causal_output_padding_samples = output_padding
 
+    @property
+    def history_frames(self) -> int:
+        return self.causal_padding_samples * 2 - self.causal_output_padding_samples
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        padding = self.causal_padding_samples * 2 - self.causal_output_padding_samples
+        padding = self.history_frames
         padded = F.pad(x, (padding, 0))
         return super().forward(padded)
+
+    def forward_step(
+        self, hidden_states: torch.Tensor, history: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        padding = self.history_frames
+        if padding == 0:
+            return nn.Conv1d.forward(self, hidden_states), history
+        else:
+            combined = torch.cat((history, hidden_states), dim=-1)
+            output = nn.Conv1d.forward(self, combined)
+            return output, combined[..., -padding:]
 
 
 class CausalTransposeConv1d(nn.ConvTranspose1d):
@@ -87,10 +103,34 @@ class CausalTransposeConv1d(nn.ConvTranspose1d):
         self.causal_padding_samples = padding
         self.causal_output_padding_samples = output_padding
 
+    @property
+    def trim_frames(self) -> int:
+        return self.causal_padding_samples * 2 - self.causal_output_padding_samples
+
+    @property
+    def context_frames(self) -> int:
+        return (self.kernel_size[0] - 1) * self.dilation[0] // self.stride[0]
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        trim = self.causal_padding_samples * 2 - self.causal_output_padding_samples
+        trim = self.trim_frames
         output = super().forward(x)
         return output[..., :-trim] if trim else output
+
+    def forward_step(
+        self, hidden_states: torch.Tensor, history: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        context = self.context_frames
+        trim = self.trim_frames
+        if context == 0:
+            output = nn.ConvTranspose1d.forward(self, hidden_states)
+            trimmed = output[..., :-trim] if trim else output
+            return trimmed, history
+        else:
+            combined = torch.cat((history, hidden_states), dim=-1)
+            output = nn.ConvTranspose1d.forward(self, combined)
+            left = context * self.stride[0]
+            sliced = output[..., left:-trim] if trim else output[..., left:]
+            return sliced, combined[..., -context:]
 
 
 def weight_normalized_conv(
@@ -156,9 +196,28 @@ class Snake1d(nn.Module):
     def __init__(self, channels: int) -> None:
         super().__init__()
         self.alpha = nn.Parameter(torch.ones(1, channels, 1))
+        self.register_buffer("alpha_flat", None, persistent=False)
+        self.register_buffer("reciprocal_alpha_flat", None, persistent=False)
+
+    def fuse_parameters(self) -> None:
+        alpha_flat = self.alpha.detach().float().reshape(-1).contiguous()
+        reciprocal_alpha = (alpha_flat + 1e-9).reciprocal().contiguous()
+        self.register_buffer("alpha_flat", alpha_flat, persistent=False)
+        self.register_buffer(
+            "reciprocal_alpha_flat", reciprocal_alpha, persistent=False
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return snake(x, self.alpha)
+        if (
+            HAS_TRITON
+            and self.alpha_flat is not None
+            and self.reciprocal_alpha_flat is not None
+            and x.is_cuda
+            and x.ndim == 3
+        ):
+            return apply_fused_snake1d(x, self.alpha_flat, self.reciprocal_alpha_flat)
+        else:
+            return snake(x, self.alpha)
 
 
 class CausalResidualUnit(nn.Module):
@@ -180,6 +239,34 @@ class CausalResidualUnit(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x + self.block(x)
+
+    def state_shapes(self) -> list[tuple[int, int]]:
+        shapes: list[tuple[int, int]] = []
+        for layer in self.block:
+            if isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                shapes.append((layer.in_channels, layer.history_frames))
+            else:
+                pass
+        return shapes
+
+    def forward_step(
+        self,
+        hidden_states: torch.Tensor,
+        history_slices: list[torch.Tensor],
+        cursor: int,
+    ) -> tuple[torch.Tensor, list[torch.Tensor], int]:
+        residual = hidden_states
+        next_histories: list[torch.Tensor] = []
+        for layer in self.block:
+            if isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                hidden_states, updated = layer.forward_step(
+                    hidden_states, history_slices[cursor]
+                )
+                next_histories.append(updated)
+                cursor += 1
+            else:
+                hidden_states = layer(hidden_states)
+        return residual + hidden_states, next_histories, cursor
 
 
 class CausalEncoderBlock(nn.Module):
@@ -290,6 +377,48 @@ class CausalDecoderBlock(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.block(x)
 
+    def state_shapes(self) -> list[tuple[int, int]]:
+        shapes: list[tuple[int, int]] = []
+        for layer in self.block:
+            if isinstance(layer, CausalTransposeConv1d) and layer.context_frames > 0:
+                shapes.append((layer.in_channels, layer.context_frames))
+            elif isinstance(layer, CausalResidualUnit):
+                shapes.extend(layer.state_shapes())
+            elif isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                shapes.append((layer.in_channels, layer.history_frames))
+            else:
+                pass
+        return shapes
+
+    def forward_step(
+        self,
+        hidden_states: torch.Tensor,
+        history_slices: list[torch.Tensor],
+        cursor: int,
+    ) -> tuple[torch.Tensor, list[torch.Tensor], int]:
+        next_histories: list[torch.Tensor] = []
+        for layer in self.block:
+            if isinstance(layer, CausalTransposeConv1d) and layer.context_frames > 0:
+                hidden_states, updated = layer.forward_step(
+                    hidden_states, history_slices[cursor]
+                )
+                next_histories.append(updated)
+                cursor += 1
+            elif isinstance(layer, CausalResidualUnit):
+                hidden_states, child_histories, cursor = layer.forward_step(
+                    hidden_states, history_slices, cursor
+                )
+                next_histories.extend(child_histories)
+            elif isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                hidden_states, updated = layer.forward_step(
+                    hidden_states, history_slices[cursor]
+                )
+                next_histories.append(updated)
+                cursor += 1
+            else:
+                hidden_states = layer(hidden_states)
+        return hidden_states, next_histories, cursor
+
 
 class SampleRateConditionLayer(nn.Module):
     def __init__(
@@ -332,8 +461,34 @@ class SampleRateConditionLayer(nn.Module):
             if out_layer
             else nn.Identity()
         )
+        self.register_buffer("folded_scale", None, persistent=False)
+        self.register_buffer("folded_bias", None, persistent=False)
 
-    def forward(self, x: torch.Tensor, condition: torch.Tensor) -> torch.Tensor:
+    def fold_sample_rate_bin(self, sample_rate_bin: int) -> None:
+        if self.cond_type not in {"scale_bias", "scale_bias_init"}:
+            return
+        else:
+            pass
+        scale = (
+            self.scale_embed.weight[sample_rate_bin]
+            .detach()
+            .view(1, -1, 1)
+            .contiguous()
+        )
+        bias = (
+            self.bias_embed.weight[sample_rate_bin].detach().view(1, -1, 1).contiguous()
+        )
+        self.register_buffer("folded_scale", scale, persistent=False)
+        self.register_buffer("folded_bias", bias, persistent=False)
+
+    def forward(
+        self, x: torch.Tensor, condition: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        if self.folded_scale is not None and self.folded_bias is not None:
+            return self.out_layer(x * self.folded_scale + self.folded_bias)
+        else:
+            pass
+        assert condition is not None
         if self.cond_type in {"scale_bias", "scale_bias_init"}:
             x = x * self.scale_embed(condition).unsqueeze(-1) + self.bias_embed(
                 condition
@@ -425,6 +580,44 @@ class CausalDecoder(nn.Module):
                 ]
             )
 
+        self.is_sample_rate_folded = False
+
+    def fold_sample_rate(self, sample_rate: int) -> None:
+        if self.sr_bin_boundaries is None or self.sr_cond_model is None:
+            return
+        else:
+            pass
+        sample_rate_tensor = torch.tensor(
+            [sample_rate], dtype=torch.int32, device=self.sr_bin_boundaries.device
+        )
+        sample_rate_bin = int(
+            torch.bucketize(sample_rate_tensor, self.sr_bin_boundaries).item()
+        )
+        all_folded = True
+        for conditioner in self.sr_cond_model:
+            if conditioner is None:
+                continue
+            else:
+                conditioner.fold_sample_rate_bin(sample_rate_bin)
+                if conditioner.folded_scale is None:
+                    all_folded = False
+                else:
+                    pass
+        self.is_sample_rate_folded = all_folded
+
+    def state_shapes(self) -> list[tuple[int, int]]:
+        shapes: list[tuple[int, int]] = []
+        for layer in self.model:
+            if isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                shapes.append((layer.in_channels, layer.history_frames))
+            elif isinstance(layer, CausalTransposeConv1d) and layer.context_frames > 0:
+                shapes.append((layer.in_channels, layer.context_frames))
+            elif isinstance(layer, CausalDecoderBlock):
+                shapes.extend(layer.state_shapes())
+            else:
+                pass
+        return shapes
+
     def forward(
         self, x: torch.Tensor, sr_cond: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -432,8 +625,11 @@ class CausalDecoder(nn.Module):
             return self.model(x)
         else:
             pass
-        assert sr_cond is not None
-        sample_rate_bins = torch.bucketize(sr_cond, self.sr_bin_boundaries)
+        if self.is_sample_rate_folded:
+            sample_rate_bins: torch.Tensor | None = None
+        else:
+            assert sr_cond is not None
+            sample_rate_bins = torch.bucketize(sr_cond, self.sr_bin_boundaries)
         for layer, conditioner in zip(self.model, self.sr_cond_model):
             if conditioner is not None:
                 x = conditioner(x, sample_rate_bins)
@@ -441,6 +637,46 @@ class CausalDecoder(nn.Module):
                 pass
             x = layer(x)
         return x
+
+    def forward_step(
+        self,
+        hidden_states: torch.Tensor,
+        history_slices: list[torch.Tensor],
+        sample_rate_bins: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        next_histories: list[torch.Tensor] = []
+        cursor = 0
+        conditioners = (
+            self.sr_cond_model
+            if self.sr_cond_model is not None
+            else [None] * len(self.model)
+        )
+        for layer, conditioner in zip(self.model, conditioners, strict=True):
+            if conditioner is not None:
+                hidden_states = conditioner(hidden_states, sample_rate_bins)
+            else:
+                pass
+            if isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                hidden_states, updated = layer.forward_step(
+                    hidden_states, history_slices[cursor]
+                )
+                next_histories.append(updated)
+                cursor += 1
+            elif isinstance(layer, CausalTransposeConv1d) and layer.context_frames > 0:
+                hidden_states, updated = layer.forward_step(
+                    hidden_states, history_slices[cursor]
+                )
+                next_histories.append(updated)
+                cursor += 1
+            elif isinstance(layer, CausalDecoderBlock):
+                hidden_states, child_histories, cursor = layer.forward_step(
+                    hidden_states, history_slices, cursor
+                )
+                next_histories.extend(child_histories)
+            else:
+                hidden_states = layer(hidden_states)
+        assert cursor == len(history_slices)
+        return hidden_states, next_histories
 
 
 class AudioVAE(nn.Module):
@@ -525,9 +761,29 @@ class AudioVAE(nn.Module):
             pass
         return self.encoder(self.preprocess(audio, sample_rate))["mu"]
 
+    def optimize_for_inference(self, *, cast_decoder_bf16: bool = False) -> None:
+        """Fold weight_norm and constant sample-rate affine layers, and fuse Snake1d."""
+        for module in self.modules():
+            if hasattr(module, "weight_g"):
+                remove_weight_norm(module)
+            else:
+                pass
+        self.decoder.fold_sample_rate(self.out_sample_rate)
+        if cast_decoder_bf16:
+            # note (0xtoward): keep the encoder in FP32 so reference latents preserve speaker similarity.
+            self.decoder.to(dtype=torch.bfloat16)
+        else:
+            pass
+        for module in self.modules():
+            if isinstance(module, Snake1d):
+                module.fuse_parameters()
+            else:
+                pass
+
     @torch.inference_mode()
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
-        return self.decoder(latents)
+        decoder_dtype = next(self.decoder.parameters()).dtype
+        return self.decoder(latents.to(dtype=decoder_dtype))
 
     def streaming_decoder(self) -> BatchedStreamingVAEDecoder:
         return BatchedStreamingVAEDecoder(self, CausalConv1d, CausalTransposeConv1d)
@@ -617,7 +873,12 @@ class AudioVAEV2(AudioVAE):
     def decode(
         self, latents: torch.Tensor, sr_cond: torch.Tensor | None = None
     ) -> torch.Tensor:
-        if sr_cond is None and self.sr_bin_boundaries is not None:
+        decoder_dtype = next(self.decoder.parameters()).dtype
+        if (
+            not self.decoder.is_sample_rate_folded
+            and sr_cond is None
+            and self.sr_bin_boundaries is not None
+        ):
             sr_cond = torch.full(
                 (latents.size(0),),
                 self.out_sample_rate,
@@ -626,7 +887,7 @@ class AudioVAEV2(AudioVAE):
             )
         else:
             pass
-        return self.decoder(latents, sr_cond)
+        return self.decoder(latents.to(dtype=decoder_dtype), sr_cond)
 
 
 def create_audio_vae(
