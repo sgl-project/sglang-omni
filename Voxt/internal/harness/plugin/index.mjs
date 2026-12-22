@@ -52,9 +52,10 @@ export function guard(ctx, backup, enabled) {
 }
 
 export function apply(ctx, { socket: path, computer }) {
+  let endBrowser;
   if (computer) ctx.inject(['tools'], async scope => {
     try {
-      await (await import('./computer.mjs')).connect(scope, computer);
+      endBrowser = await (await import('./computer.mjs')).connect(scope, computer);
     } catch {
       console.error('Optional computer tool unavailable');
     }
@@ -144,9 +145,16 @@ export function apply(ctx, { socket: path, computer }) {
       agent.steer(Object.freeze({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }));
       return { ok: true, was };
     }
-    if (method === 'cancel') return cancel(agent);
+    if (method === 'cancel') {
+      endBrowser?.();
+      return cancel(agent);
+    }
     const agents = family(agent);
-    return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs: running(agents).map((job) => job.id) };
+    const jobs = running(agents).map((job) => job.id);
+    // The SDK stays warm across turns. Do not leave the private browser playing
+    // media or registered as a user-started service when the task is idle.
+    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) endBrowser?.();
+    return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs };
   };
 
   ctx.on('agent/created', ({ agent }) => {

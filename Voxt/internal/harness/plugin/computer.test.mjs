@@ -16,7 +16,6 @@ async function stub(t, body) {
 test('only fixed control actions; field contents stay literal', async () => {
     const app = 'com.apple.Safari';
     const value = '"); throw Error("unexpected"); //';
-    const code = program({ app, action: 'fill', value, element: 'e1' });
     let stored = '';
     const target = {
         getAccessibilityTree: () =>
@@ -26,6 +25,7 @@ test('only fixed control actions; field contents stay literal', async () => {
             stored = input;
         },
     };
+    const code = program({ app, action: 'fill', value, element: 'e1' }, { app, tree: target.getAccessibilityTree() });
     await runFill(code, target);
     assert.equal(stored, value);
     assert.throws(() => program({ app: '/tmp/app', action: 'read' }));
@@ -86,7 +86,7 @@ async function runFill(code, target) {
 }
 
 test('refuse unfocused fields and detect silently ignored writes', async () => {
-    const code = program({ app: 'com.apple.Safari', action: 'fill', value: 'Tuesday', element: '13' });
+    const app = 'com.apple.Safari';
     let focused = false;
     let writes = 0;
     const target = {
@@ -95,9 +95,40 @@ test('refuse unfocused fields and detect silently ignored writes', async () => {
         performAction: (...args) => assert.deepEqual(args, ['13', 'AXTextArea.AXFocused.Set', true]),
         setValue: () => writes++,
     };
+    const code = program({ app, action: 'fill', value: 'Tuesday', element: '13' }, { app, tree: target.getAccessibilityTree() });
     await assert.rejects(runFill(code, target), /did not receive focus/);
     assert.equal(writes, 0);
     focused = true;
     await assert.rejects(runFill(code, target), /Could not verify/);
     assert.equal(writes, 1);
+});
+
+test('bind invocation to the last app, window and control, including after approval', async () => {
+    const app = 'com.apple.Safari';
+    const args = { app, action: 'invoke', element: '7' };
+    const tree = '- [0] AXWindow "Compose"\n  - [7] AXButton "Preview"';
+    assert.throws(() => program(args), /Read this app/);
+    assert.throws(() => program(args, { app: 'com.apple.mail', tree }), /Read this app/);
+    const code = program(args, { app, tree });
+    let calls = 0;
+    const check = (actual) => runFill(code, { getAccessibilityTree: () => actual, invoke: () => calls++ });
+    for (const [from, to] of [['Compose', 'Other'], ['Preview', 'Send'], ['AXButton', 'AXLink'], ['7', '8']])
+        await assert.rejects(check(tree.replace(from, to)), /Read the app again/);
+    assert.equal(calls, 0);
+    await check(tree);
+    assert.equal(calls, 1);
+});
+
+test('refuse a replacement field that reuses the same ID while acquiring focus', async () => {
+    const app = 'com.apple.mail';
+    const tree = '- [7] AXTextField valueWritable=true "To" value=""';
+    const code = program({ app, action: 'fill', element: '7', value: 'test' }, { app, tree });
+    let current = tree;
+    let writes = 0;
+    await assert.rejects(runFill(code, {
+        getAccessibilityTree: () => current,
+        performAction: () => { current = tree.replace('To', 'Body').replace('valueWritable', 'focused valueWritable'); },
+        setValue: () => writes++,
+    }), /Control changed/);
+    assert.equal(writes, 0);
 });

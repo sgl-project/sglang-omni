@@ -36,3 +36,24 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     assert.equal(decisions[0].callId, 'offline');
     assert.equal(decisions[0].toolName, 'voxt_browser');
 });
+
+test('ending a task closes its private browser exactly once and invalidates the old page', async () => {
+    let tool, closed = 0;
+    const end = registerBrowser(
+        {
+            effect() {},
+            tools: { register(t) { tool = t; } },
+            waterfall: async () => 'allowed-once',
+        },
+        (x) => x,
+        (x) => x,
+        async () => ({ run: async () => 'Opened', close: () => closed++ }),
+    );
+    const exec = { agent: { session: { header: {} } }, callId: 'open', signal: new AbortController().signal };
+    const args = { url: 'https://example.invalid/', action: 'open', description: 'Open the test page' };
+    assert.equal(await tool.execute(args, exec), 'Opened');
+    end();
+    end();
+    assert.equal(closed, 1);
+    await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
+});

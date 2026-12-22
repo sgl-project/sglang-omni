@@ -90,6 +90,8 @@ Tasks: Stop, and Continue	L	TestTasksPageStops	the real runtime is not driven
 Tasks: stop one background service and keep talking	L	TestTasksLeftRunning	the real runtime is not driven
 Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime is not driven
 Tasks: with Ask first on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: computer access is opt-in and missing Mac permissions are checked together	L	TestTaskComputerSetupSkipsGranted	Mac permission dialogs require a real helper and manual confirmation
+Tasks: approve individual background browser actions	L	TestTaskBrowserApproval	window focus and browser cleanup need a real Chrome session
 Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
 Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field
 Tasks: conversations are kept between starts	L	TestTasksAreKept	none
