@@ -1253,7 +1253,7 @@ class Executor:
                     await self.page.mouse.up()
         elif kind == "type":
             if not DESKTOP:
-                await self.page.keyboard.press("Control+a")
+                await self.page.keyboard.press("ControlOrMeta+a")
             await self.enter_text(action["text"])
         elif kind == "append":
             await self.page.keyboard.press("Control+End")
