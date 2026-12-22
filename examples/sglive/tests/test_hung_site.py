@@ -1,0 +1,151 @@
+"""A site that never answers must not keep the browser from the next step or the next request."""
+
+import asyncio
+import time
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
+
+import pytest
+from gateway import executor, server
+from gateway.executor import Executor, Tabs
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page, async_playwright
+
+
+@asynccontextmanager
+async def browsing(monkeypatch: pytest.MonkeyPatch):
+    """A gateway on /old, and start(lines), which runs a request whose model turns are these lines."""
+
+    async def serve(reader, writer) -> None:
+        path = (await reader.readline()).split()[1].decode()
+        if path == "/hung":
+            await asyncio.sleep(60)
+        elif path == "/slow":
+            await asyncio.sleep(1)
+        else:
+            pass
+        body = f'<title>{path}</title><a href="/hung" style="display:block;height:300px">Next</a>'
+        head = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n"
+        writer.write((head + body).encode())
+        writer.close()
+
+    async def deltas(self, client, image: str, text: str):
+        yield next(self.lines, "done ok") + "\n"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor, "STYLE", "line")
+    web = await asyncio.start_server(serve, "127.0.0.1", 0)
+    base = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}"
+    async with async_playwright() as playwright:
+        try:
+            browser = await playwright.chromium.launch()
+        except Exception as exc:
+            pytest.skip(f"no Chromium for Playwright: {exc}")
+        page = await browser.new_page(viewport=executor.VIEWPORT)
+        await page.goto(f"{base}/old")
+        gateway = server.Gateway()
+        gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
+
+        def start(*lines: str) -> asyncio.Task:
+            confirm = AsyncMock(return_value=True)
+            gateway.executor = Executor(
+                "", "local", gateway.tabs, gateway.broadcast, confirm
+            )
+            gateway.executor.lines = iter(lines)
+            gateway.executor.may_act.set()
+            gateway.task = asyncio.create_task(gateway.executor.run("request"))
+            return gateway.task
+
+        yield base, page, gateway, start
+        await gateway.http.aclose()
+        await browser.close()
+
+
+def test_after_a_stop_the_next_request_can_act(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, gateway, start):
+            start(f"goto {base}/hung")
+            await asyncio.sleep(0.5)
+            started = time.perf_counter()
+            await gateway.stop("user")
+            assert time.perf_counter() - started < 1
+            await asyncio.wait_for(start(f"goto {base}/other"), timeout=5)
+            assert page.url == f"{base}/other"
+
+    asyncio.run(run())
+
+
+def test_a_goto_that_timed_out_is_a_failed_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    goto = Page.goto
+
+    async def quick(self, url: str, **kwargs):
+        return await goto(self, url, **{**kwargs, "timeout": 500})
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, _, start):
+            monkeypatch.setattr(Page, "goto", quick)
+            task = start(f"goto {base}/hung", f"goto {base}/other")
+            await asyncio.wait_for(task, timeout=5)
+            assert page.url == f"{base}/other"
+
+    asyncio.run(run())
+
+
+def test_a_hung_link_leaves_the_old_page_usable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    screenshot = Page.screenshot
+
+    async def quick(self, **kwargs) -> bytes:
+        if "timeout" in kwargs:
+            kwargs["timeout"] = 100
+        else:
+            pass
+        return await screenshot(self, **kwargs)
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, _, start):
+            monkeypatch.setattr(Page, "screenshot", quick)
+            task = start("click 100 100 Next", f"goto {base}/other")
+            await asyncio.wait_for(task, timeout=10)
+            assert page.url == f"{base}/other"
+
+    asyncio.run(run())
+
+
+def test_a_follow_up_request_keeps_the_page_that_is_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, gateway, start):
+            start(f"goto {base}/slow")
+            await asyncio.sleep(0.3)
+            await gateway.stop("superseded")
+            await asyncio.wait_for(start("done ok"), timeout=5)
+            assert page.url == f"{base}/slow"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cause", ["stop", "bad address"])
+def test_a_page_that_answers_keeps_its_own_requests(
+    monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    async def run() -> None:
+        async with browsing(monkeypatch) as (_, page, gateway, start):
+            await start("done ok")
+            await page.evaluate(
+                "() => {fetch('/slow').then(() => document.title = 'saved', () => document.title = 'lost')}"
+            )
+            if cause == "stop":
+                await gateway.stop("disconnect")
+            else:
+                with pytest.raises(PlaywrightError):
+                    await gateway.executor.execute({"action": "goto", "url": "nowhere"})
+            await page.wait_for_function("document.title !== '/old'", timeout=5000)
+            assert await page.title() == "saved"
+
+    asyncio.run(run())

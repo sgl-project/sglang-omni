@@ -259,6 +259,9 @@ class Gateway:
         for task in interrupted:
             task.cancel()
         await asyncio.gather(*interrupted, return_exceptions=True)
+        # A follow-up request may be about the page that is still opening.
+        if reason != "superseded" and self.executor and not DESKTOP:
+            await self.executor.stop_loading()
         if active in interrupted:
             self.record(
                 "interrupt_to_stop_ms",

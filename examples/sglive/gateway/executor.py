@@ -710,6 +710,29 @@ class Executor:
     def page(self) -> Page:
         return self.tabs.page
 
+    async def stop_loading(self) -> None:
+        """The browser's own stop button. While a site does not answer, screenshots and page.evaluate wait for it."""
+        page = self.page
+        try:
+            await asyncio.wait_for(page.evaluate("1"), timeout=0.25)
+            # The page can be used, and stopping would cancel its own requests, such as a save.
+            return
+        except asyncio.TimeoutError:
+            pass
+        except PlaywrightError:
+            return
+
+        async def send() -> None:
+            session = await page.context.new_cdp_session(page)
+            try:
+                await session.send("Page.stopLoading")
+            finally:
+                await session.detach()
+
+        await asyncio.wait(
+            [asyncio.gather(send(), return_exceptions=True)], timeout=0.25
+        )
+
     async def screenshot(self) -> bytes:
         if MACOS:
             return await self.page.screenshot()
@@ -720,6 +743,7 @@ class Executor:
                 return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
             except PlaywrightError:
                 await asyncio.sleep(0.2)
+        await self.stop_loading()
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def ask_tools_model(
@@ -1167,9 +1191,17 @@ class Executor:
     async def execute(self, action: dict) -> None:
         kind = action["action"]
         if kind == "goto":
-            await self.page.goto(
-                action["url"], wait_until="domcontentloaded", timeout=15000
-            )
+            before = self.page.url
+            try:
+                await self.page.goto(
+                    action["url"], wait_until="domcontentloaded", timeout=15000
+                )
+            except PlaywrightError:
+                if self.page.url == before:
+                    await self.stop_loading()
+                else:
+                    pass
+                raise
         elif kind == "click":
             await self.page.mouse.click(*self.pixel(action))
         elif kind == "double_click":
