@@ -43,8 +43,8 @@ const $ = (id) => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
-// A working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
-const SILENT_AFTER_S = 3;
+// note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
+const SILENT_AFTER_SECONDS = 3;
 let marks = [], playCtx = null, playAt = 0, confirmationId;
 $("screen").onload = () => {
   const { naturalWidth: width, naturalHeight: height } = $("screen");
@@ -150,27 +150,27 @@ function useSpeaker() {
 }
 
 async function listDevices() {
-  // A page opened over plain http from another machine has no mediaDevices.
+  // note (Haoling Pu): a page opened over plain http from another machine has no mediaDevices.
   const devices = await navigator.mediaDevices?.enumerateDevices() ?? [];
-  const show = (select, kind, chosen) => {
+  const show = (select, kind, selectedDeviceId) => {
     select.replaceChildren(...devices.filter((device) => device.kind === kind).map((device) => new Option(device.label, device.deviceId)));
-    select.value = chosen;
+    select.value = selectedDeviceId;
   };
   show($("microphone"), "audioinput", micStream?.getAudioTracks()[0].getSettings().deviceId);
   show($("speaker"), "audiooutput", localStorage.speaker || "default");
   $("speakerRow").hidden = !("setSinkId" in AudioContext.prototype);
-  // Without the microphone permission the browser hides the names.
+  // note (Haoling Pu): without the microphone permission the browser hides the names.
   $("devices").hidden = !devices.some((device) => device.label);
 }
 
-async function listen(wanted) {
+async function listen(wantedDeviceId) {
   $("micError").textContent = "";
   mic.disabled = $("microphone").disabled = true;
-  const open = (exact) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const open = (deviceId) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
   let stream;
   try {
-    // OverconstrainedError: the wanted microphone is unplugged, so the browser picks one.
-    stream = await open(wanted).catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error));
+    // note (Haoling Pu): OverconstrainedError means the wanted microphone is unplugged, so the browser picks one.
+    stream = await open(wantedDeviceId).catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error));
     navigator.mediaDevices.ondevicechange = listDevices;
     closeMic();
     mic.disabled = $("microphone").disabled = true;
@@ -198,12 +198,12 @@ async function listen(wanted) {
     node.port.onmessage = (e) => {
       if (ws.readyState !== WebSocket.OPEN) return;
       ws.send(e.data.pcm);
-      $("silent").hidden = e.data.silentSeconds < SILENT_AFTER_S;
+      $("silent").hidden = e.data.silentSeconds < SILENT_AFTER_SECONDS;
     };
     micCtx.createMediaStreamSource(stream).connect(node);
     mic.textContent = "🎤 正在听";
   } catch (error) {
-    // If another microphone does not open, the one in use keeps running.
+    // note (Haoling Pu): if another microphone does not open, the one in use keeps running.
     if (stream || !micCtx) closeMic();
     $("micError").textContent = `麦克风打不开：${error.name} ${error.message}`;
   }
@@ -213,10 +213,10 @@ async function listen(wanted) {
 
 mic.onclick = () => listen(localStorage.microphone);
 $("microphone").onchange = async () => {
-  const chosen = $("microphone").value;
-  await listen(chosen);
-  // One that did not open, for example because another program uses it, must not be asked for first on the next visit.
-  if (micStream?.getAudioTracks()[0].getSettings().deviceId === chosen) localStorage.microphone = chosen;
+  const chosenDeviceId = $("microphone").value;
+  await listen(chosenDeviceId);
+  // note (Haoling Pu): one that did not open, for example because another program uses it, must not be asked for first on the next visit.
+  if (micStream?.getAudioTracks()[0].getSettings().deviceId === chosenDeviceId) localStorage.microphone = chosenDeviceId;
 };
 $("speaker").onchange = () => { localStorage.speaker = $("speaker").value; useSpeaker(); };
 </script>
