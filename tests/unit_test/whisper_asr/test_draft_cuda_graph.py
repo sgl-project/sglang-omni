@@ -13,6 +13,7 @@ from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
+from sglang.srt.sampling.logit_bias import LogitBiasRows
 from sglang.srt.sampling.sampling_params import TOP_K_ALL
 from torch import nn
 from transformers import WhisperConfig
@@ -179,6 +180,13 @@ def suppression_bias(
     return logit_bias
 
 
+def bias_rows(logit_bias: torch.Tensor) -> LogitBiasRows:
+    rows, token_ids = logit_bias.nonzero(as_tuple=True)
+    return LogitBiasRows(
+        rows=rows, token_ids=token_ids, values=logit_bias[rows, token_ids]
+    )
+
+
 def round_batch(
     rows: list[int],
     encoder_lengths: list[int],
@@ -212,7 +220,7 @@ def round_batch(
             for request in range(num_requests)
         ],
         sampling_info=SimpleNamespace(
-            logit_bias=logit_bias,
+            logit_bias=None if logit_bias is None else bias_rows(logit_bias),
             is_all_greedy=is_greedy,
             top_ks=torch.full((num_requests,), 1 if is_greedy else TOP_K_ALL),
             temperatures=torch.ones(num_requests, 1),
@@ -396,7 +404,7 @@ def test_a_request_without_timestamps_drafts_by_plain_argmax_in_a_row_a_timestam
     pool = runner.token_to_kv_pool
     batch = round_batch([1, 2, 3], [5, 8, 3], [4, 9, 2], "cpu")
     first_draft_token_ids = torch.tensor([1, 2, 3])
-    logit_bias = suppression_bias(3, "cpu", timestamp_requests=(0, 1, 2))
+    logit_bias = bias_rows(suppression_bias(3, "cpu", timestamp_requests=(0, 1, 2)))
     start = pool.snapshot()
     plain_graph = DraftDecodeGraph(runner, NUM_DECODE_STEPS, 4)
     plain_graph.load_inputs(batch, first_draft_token_ids, logit_bias)

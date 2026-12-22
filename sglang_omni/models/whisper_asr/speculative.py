@@ -429,8 +429,10 @@ class ChainSampler:
     def scores(self, logits: torch.Tensor) -> torch.Tensor:
         """Bias the draft or verify logits; logits is [batch, vocab] or [batch, rows, vocab]."""
         if self.logit_bias is not None:
-            bias = self.logit_bias if logits.dim() == 2 else self.logit_bias[:, None, :]
-            return logits + bias
+            scores = logits.clone()
+            rows_per_request = 1 if logits.dim() == 2 else logits.shape[1]
+            self.logit_bias.apply(scores.view(-1, scores.shape[-1]), rows_per_request)
+            return scores
         elif self.timestamp_rows is not None:
             return logits.clone()
         else:
