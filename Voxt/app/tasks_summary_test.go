@@ -16,9 +16,9 @@ func TestTaskSummaryCopy(t *testing.T) {
 	var copied string
 	a.copyText = func(s string) error { copied = s; return nil }
 	for raw, want := range map[string]string{
-		text + ".":                            lead + "See changes.\n\n" + url,
-		text:                                  lead + "See changes\n\n" + url,
-		lead + url:                            lead + url,
+		text + ".":                            lead + "See changes.",
+		text:                                  lead + "See changes",
+		lead + url:                            "Build complete.\n\n- Unit tests passed.\n- Review pending.",
 		lead + "See " + url + " for details.": lead + "See " + url + " for details.",
 	} {
 		item.snap.Result = raw

@@ -18,11 +18,18 @@ var publicVideoQuery = regexp.MustCompile(`^v=[a-zA-Z0-9_-]{11}$`)
 
 func plainBrowserURL(u *url.URL) bool {
 	h := strings.ToLower(u.Hostname())
-	if !publicBrowserHost.MatchString(h) || u.Port() != "" || u.Fragment != "" || u.ForceQuery {
+	if !publicBrowserHost.MatchString(h) || u.Host != u.Hostname() || u.Fragment != "" || u.ForceQuery {
 		return false
 	}
 	for _, suffix := range []string{".local", ".internal", ".localhost", ".lan", ".home", ".home.arpa", ".corp"} {
 		if strings.HasSuffix(h, suffix) {
+			return false
+		}
+	}
+	// Account actions and shared secrets can also be encoded in the path.
+	for _, segment := range strings.Split(strings.ToLower(u.Path), "/") {
+		switch segment {
+		case "reset", "reset-password", "password-reset", "verify", "magic-link", "invite", "oauth", "token", "login", "signin", "authorize":
 			return false
 		}
 	}

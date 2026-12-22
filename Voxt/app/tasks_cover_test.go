@@ -20,7 +20,7 @@ func TestTaskVideoReadPreview(t *testing.T) {
 			t.Fatal("only a live video read may fetch the cover")
 		}
 		a := taskAnswerWithVideo(s)
-		if a.copyText() != s.Result+"\n\n"+url || a.pasteText() != s.Result {
+		if a.copyText() != s.Result || a.pasteText() != s.Result {
 			t.Fatal("unexpected video copy or insert")
 		}
 		if a.Give != s.Result || a.Result == nil || a.Result.Previews[0].URL != url || a.Result.Previews[0].Title != "Me at the zoo" {
@@ -59,14 +59,33 @@ func TestTaskCoverRevocation(t *testing.T) {
 	step := harness.Step{Tool: "voxt_browser", Input: `{"action":"read","url":"` + raw + `"}`, Done: true}
 	s := harness.Snapshot{Result: "summary", Steps: []harness.Step{step}}
 	a := taskAnswerWithVideo(s)
-	if a.copyText() != "summary\n\nhttps://www.youtube.com/watch?v=jNQXAC9IVRw" || a.Result.Previews[0].URL != raw {
+	if a.copyText() != "summary" || a.Result.Previews[0].URL != raw {
 		t.Fatal(a.copyText())
 	}
 	step.Denied = true
+	step.Done = false // Denial is visible before the tool result.
 	s.Steps = append(s.Steps, step)
 	for _, s.Result = range []string{"summary", raw} {
 		if len(approvedTaskCovers(s)) != 0 {
 			t.Fatal("revoked cover")
 		}
+	}
+}
+
+func TestTaskCoverConsentPerVideo(t *testing.T) {
+	const one = "https://youtu.be/jNQXAC9IVRw"
+	const two = "https://www.bilibili.com/video/BV17x411w7KC/"
+	read := func(url string) harness.Step {
+		return harness.Step{Tool: "voxt_browser", Done: true, Input: `{"action":"read","url":"` + url + `"}`}
+	}
+	denied := read("https://www.youtube.com/watch?v=jNQXAC9IVRw&t=1")
+	denied.Denied = true
+	s := harness.Snapshot{Result: one + "\n" + two, Steps: []harness.Step{read(one), read(two), denied}}
+	if ids := approvedTaskCovers(s); len(ids) != 1 || ids[0] != "bilibili:BV17x411w7KC" {
+		t.Fatal(ids)
+	}
+	s.Steps = append(s.Steps, read(one))
+	if ids := approvedTaskCovers(s); len(ids) != 2 {
+		t.Fatal(ids)
 	}
 }
