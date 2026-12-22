@@ -4134,6 +4134,45 @@ def test_crash_propagates_while_deferred_copies_drain(
     assert scheduler.outbox.empty()
 
 
+def test_copy_finishing_during_scheduler_failure_keeps_error_trace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy that finished during crash cleanup reported an abort instead of the scheduler error."""
+    scheduler = object.__new__(OmniScheduler)
+    init_sync_request_build_state(scheduler)
+    scheduler.enable_async_decode = False
+    scheduler.should_run_top_priority_stream = False
+    scheduler.prefill_start_done = {"pending"}
+    scheduler.aborted_request_ids = set()
+    scheduler.max_running_requests = 1
+    scheduler.outbox = Queue()
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = None
+    scheduler.async_d2h_worker = None
+    end_trace = Mock()
+    monkeypatch.setattr(omni_scheduler_module, "_emit_model_path_end", end_trace)
+
+    def fail_loop() -> None:
+        assert scheduler.reserve_request_result("pending", 8)
+        raise RuntimeError("scheduler failed")
+
+    def finish_during_shutdown() -> None:
+        results.submit(scheduler.complete_request_result, "pending", None).result(
+            timeout=5
+        )
+
+    scheduler.event_loop_normal = fail_loop
+    scheduler.shutdown_request_build_executor = finish_during_shutdown
+    with ThreadPoolExecutor(max_workers=1) as results:
+        scheduler.result_executor = results
+        with pytest.raises(RuntimeError, match="scheduler failed"):
+            scheduler.start()
+    end_trace.assert_called_once()
+    assert end_trace.call_args.kwargs["status"] == "error"
+    assert not scheduler.pending_results
+    assert scheduler.outbox.empty()
+
+
 @pytest.mark.parametrize("status", ["success", "error", "aborted"])
 def test_deferred_result_keeps_scheduler_trace_stage(
     status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -4601,7 +4601,14 @@ class OmniScheduler(Generic[RequestDataT]):
                     pass
             finally:
                 self.emit_remaining_model_path_ends(status=model_path_status)
-                self.running = False
+                with self.request_admission_lock:
+                    # note (zhumengzhiren): A worker observing shutdown would otherwise mark a failed result as aborted.
+                    self.running = False
+                    if model_path_status == "error":
+                        for job in (self.pending_results or {}).values():
+                            job.cancel(status="error")
+                    else:
+                        pass
                 try:
                     try:
                         self.shutdown_request_build_executor()
@@ -4664,12 +4671,6 @@ class OmniScheduler(Generic[RequestDataT]):
             executor = self.result_executor
             self.result_executor = None
         if executor is not None:
-            if scheduler_failed:
-                with self.request_admission_lock:
-                    for job in (self.pending_results or {}).values():
-                        job.cancel(status="error")
-            else:
-                pass
             # note (zhumengzhiren): Let the stage report a crash immediately. Queued tasks still own their buffers and must wait for the copies before discarding them.
             executor.shutdown(wait=not scheduler_failed)
         else:
