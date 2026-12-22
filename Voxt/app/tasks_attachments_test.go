@@ -87,4 +87,18 @@ func TestTaskAttachmentStaysWithDraft(t *testing.T) {
 	if !strings.Contains(taskContext(a.tasks.selection), "private text") {
 		t.Fatal("file lost on return")
 	}
+	a.collapseTaskDraft()
+	// Reopen through the task list rather than the follow-up action.
+	a.panelShowTask(first.id)
+	if !a.panel.draft || a.tasks.to != first.id || !strings.Contains(taskContext(a.tasks.selection), "private text") {
+		t.Fatal("restored files must reopen the original task editor before typing")
+	}
+	a.panelShowTask(second.id)
+	if a.panel.current != second.id || a.tasks.selection.files != nil || first.waitingDraft == nil {
+		t.Fatal("restored files blocked switching or followed the next task")
+	}
+	a.panelShowTask(first.id)
+	if a.tasks.to != first.id || !strings.Contains(taskContext(a.tasks.selection), "private text") {
+		t.Fatal("file lost on second return")
+	}
 }

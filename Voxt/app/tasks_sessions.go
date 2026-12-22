@@ -91,7 +91,9 @@ func (a *app) panelShowTask(id string) {
 	if !a.tasks.sending && !a.switchTaskDraft(id) {
 		return
 	}
-	draft := p.draft && a.tasks.to == id || !a.tasks.sending && a.tasksUI.draft != ""
+	// Restoring a parked file may precede both extraction and the first
+	// keystroke. Keep its destination even when the text field is empty.
+	draft := p.draft && a.tasks.to == id || !a.tasks.sending && (a.tasksUI.draft != "" || a.tasks.selection.files != nil)
 	if !a.tasks.sending {
 		if id != a.tasks.to {
 			a.tasks.problem = nil

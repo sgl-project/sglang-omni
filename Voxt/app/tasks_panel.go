@@ -145,7 +145,7 @@ func (a *app) syncCapsule() {
 		}
 		return
 	}
-	if a.tasksUI.draft != "" {
+	if a.tasksUI.draft != "" || a.tasks.selection.files != nil {
 		p.current = a.tasks.to
 		return
 	}
@@ -221,7 +221,7 @@ func (a *app) reopenTaskPanel() {
 	}
 	if id := a.panel.current; a.task(id) != nil {
 		a.panelShowTask(id)
-	} else if a.tasksUI.draft != "" {
+	} else if a.tasksUI.draft != "" || a.tasks.selection.files != nil {
 		a.panel.selected = true
 		a.panelDraft()
 	} else if items := a.panelTasks(); len(items) > 0 {
