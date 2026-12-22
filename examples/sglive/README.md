@@ -53,6 +53,8 @@ Environment:
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with the same `CDP_PORT` as the gateway's, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
+To compare executors on a task with one right answer at every step, start the gateway with `CDP_PORT=9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
+
 ## Desktop setup
 
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.
