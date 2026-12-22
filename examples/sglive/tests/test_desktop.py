@@ -719,6 +719,47 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_controls_with_the_same_name_are_numbered_top_to_bottom(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The prompt lists only #N, role and name, so two "Call mom" links must come in the order the screen shows."""
+    tree = {
+        "window": {"AXRole": "AXWindow", "AXChildren": ["top", "bottom"]},
+        # The top row wraps its link in a span, so a breadth-first walk reaches the bottom link first.
+        "top": {"AXRole": "AXGroup", "AXChildren": ["span"]},
+        "span": {"AXRole": "AXGroup", "AXChildren": ["link1"]},
+        "link1": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 98, 125, 116),
+        },
+        "bottom": {"AXRole": "AXGroup", "AXChildren": ["link2"]},
+        "link2": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 138, 125, 156),
+        },
+    }
+    for node in tree.values():
+        node.setdefault("AXEnabled", True)
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: (
+            "window"
+            if (element, name) == ("app", "AXFocusedWindow")
+            else tree.get(element, {}).get(name)
+        ),
+    )
+    monkeypatch.setattr(ax, "bounds", lambda element: tree[element].get("rect"))
+    links = [
+        c["element"] for c in ax.controls(1, (0, 0, 800, 600)) if c["role"] == "link"
+    ]
+    assert links == ["link1", "link2"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
     "point,actions,pressed",
     [

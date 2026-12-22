@@ -161,7 +161,18 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        return found + outside[: MAX_CONTROLS - len(found)]
+        found += outside[: MAX_CONTROLS - len(found)]
+        # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
+        slots: dict[str, list[int]] = {}
+        for index, control in enumerate(found):
+            slots.setdefault(control["name"], []).append(index)
+        for indices in slots.values():
+            ordered = sorted(
+                (found[i] for i in indices), key=lambda c: (c["rect"][1], c["rect"][0])
+            )
+            for i, control in zip(indices, ordered):
+                found[i] = control
+        return found
 
 
 def hit(x: float, y: float) -> AXUIElementRef | None:
