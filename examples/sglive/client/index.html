@@ -50,7 +50,8 @@ $("screen").onload = () => {
 
 function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
 function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
-function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
+function stopPlayback() { if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
+function stopAll() { ws.send(JSON.stringify({ type: "stop" })); stopPlayback(); }
 
 function draw() {
   overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
@@ -110,7 +111,7 @@ ws.onmessage = (message) => {
     $("confirmText").textContent = (e.action.again ? "这一步已经做过一次，" : "") + (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
   }
   if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
-  if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
+  if (e.type === "stopped") { stopPlayback(); $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
   if (e.type === "done") { $("task").textContent = "— (完成)"; log("done: " + e.answer); if (e.answer) caption(e.answer, "front"); }
   if (e.type === "error") log(e.message, "err");
   if (e.type === "front_ready") $("status").textContent = "前台模型就绪";
