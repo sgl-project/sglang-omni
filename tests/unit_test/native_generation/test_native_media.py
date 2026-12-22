@@ -300,18 +300,14 @@ def test_native_requests_follow_the_server_media_policy(
         ),
         # Native joins upload names below its upload directory.
         (
-            "/v1/actions/generations",
-            {"data": {"id": "../r1"}, "files": {"image_reference": ("a.png", b"x")}},
-            True,
-        ),
-        (
             "/v1/images/edits",
             {"data": {"prompt": "a"}, "files": {"image": ("../../a.png", b"x")}},
             True,
         ),
+        # Native keeps a request id out of the names it saves action uploads under.
         (
             "/v1/actions/generations",
-            {"data": {"id": "r1"}, "files": {"image_reference": ("a.png", b"x")}},
+            {"data": {"id": "../r1"}, "files": {"image_reference": ("a.png", b"x")}},
             False,
         ),
     ]
