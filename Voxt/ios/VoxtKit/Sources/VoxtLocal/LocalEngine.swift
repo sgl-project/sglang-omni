@@ -1,6 +1,5 @@
 import Foundation
 import VoxtKit
-import llama
 
 // Experimental, off by default (built only with VOXT_LOCAL=1, see
 // Package.swift): Qwen3-ASR and the Qwen3-4B clean-up on this device, in
@@ -51,7 +50,7 @@ public final class LocalModels: @unchecked Sendable {
     /// Every part the final clean-up would send for this transcript (for relay.parts), or nil.
     public var earlyParts: (@Sendable (String) async -> [[CoreMessage]]?)?
     // On the queue: the recording now, the recording the KV was last filled for, the newest early answer.
-    private var recording = 0, cleanedFor = -1, earlyTokens: [llama_token] = []
+    private var recording = 0, cleanedFor = -1, earlyTokens: [Int32] = []
     // relay.parts: answers kept for this recording, by exact messages.
     private var kept: [String: LlamaClean.Result] = [:]
     /// asr: the Core ML ASR folder; clean: the Core ML 4B folder; vocab: the 4B's GGUF (its tokenizer and template).
@@ -178,7 +177,7 @@ public final class LocalModels: @unchecked Sendable {
         defer { clean.sameRecording = false; clean.earlyDraft = [] }
         let r = try clean.clean(system: m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled)
         cleanedFor = recording
-        if early { earlyTokens = LlamaClean.tokenize(clean.vocab, r.text, special: false) }
+        if early { earlyTokens = clean.tokenizer.encode(r.text, special: false) }
         return r
     }
 }
