@@ -506,7 +506,11 @@ def test_the_end_of_speech_is_announced() -> None:
     assert asyncio.run(run()) == ["speech_started", "speech_stopped"]
 
 
-def speech_events(levels: list[int]) -> list[str]:
+def speech_events(
+    levels: list[int], interrupt: str = "", after: tuple[int, ...] = ()
+) -> list[str]:
+    """What the page is told about speech; with an interrupt, only what follows it."""
+
     async def run() -> list[str]:
         gateway = Gateway()
         await gateway.http.aclose()
@@ -514,20 +518,54 @@ def speech_events(levels: list[int]) -> list[str]:
         gateway.handle_utterance = AsyncMock()
         for level in levels:
             await gateway.on_mic(array("h", [level] * 2048).tobytes())
-        return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
+        if interrupt == "stop":
+            gateway.broadcast.reset_mock()
+            await gateway.stop("button")
+        elif interrupt == "typed":
+            gateway.broadcast.reset_mock()
+            gateway.start_text("open the form", 0.0)
+        else:
+            pass
+        for level in after:
+            await gateway.on_mic(array("h", [level] * 2048).tobytes())
+        types = [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
+        return [kind for kind in types if kind.startswith("speech_")]
 
     return asyncio.run(run())
 
 
+# Chunk levels of 16 background talkers after the browser's noise suppression.
+TALKERS = [570, 780, 509, 619, 760, 1596, 1143, 1069, 671, 421]
+TALKERS += [640, 494, 559, 576, 723, 998, 855, 635, 1037, 682]
+
+
 def test_a_request_spoken_among_talking_people_ends() -> None:
     """People talking nearby kept the utterance open: the request was not sent and the agent stayed paused."""
-    # Chunk levels of 16 background talkers after the browser's noise suppression.
-    talkers = [570, 780, 509, 619, 760, 1596, 1143, 1069, 671, 421]
-    talkers += [640, 494, 559, 576, 723, 998, 855, 635, 1037, 682]
-    before = speech_events(talkers * 5)
+    before = speech_events(TALKERS * 6)
     assert before[-1] == "speech_stopped"
-    events = speech_events(talkers * 5 + [6000] * 8 + talkers)
+    request = [6000] + [2000] * 6 + [6000]
+    events = speech_events(TALKERS * 6 + request + TALKERS)
     assert events[len(before) :] == ["speech_started", "speech_stopped"]
+
+
+def test_quiet_speech_over_a_fan_is_heard_to_its_end() -> None:
+    """A fan below VAD_RMS must not raise the level that a quiet request of 10 s has to reach."""
+    fan = [250] * 100
+    assert speech_events(fan + [900] + fan) == ["speech_started", "speech_stopped"]
+    ten_seconds = ([700] * 6 + [250]) * 12
+    assert speech_events(fan + ten_seconds) == ["speech_started"]
+    assert speech_events(fan + ten_seconds + fan) == [
+        "speech_started",
+        "speech_stopped",
+    ]
+
+
+@pytest.mark.parametrize("interrupt", ["stop", "typed"])
+def test_an_interrupt_keeps_talkers_out_and_the_user_in(interrupt: str) -> None:
+    """Speech that is cut off must not count as noise for the next words, and people talking must not become speech."""
+    own_speech = [2500, 1800, 900, 2600, 1200, 700, 550] * 20
+    assert speech_events(own_speech, interrupt, (900,)) == ["speech_started"]
+    assert speech_events(TALKERS * 10, interrupt, tuple(TALKERS)) == []
 
 
 def test_a_long_dictation_stays_one_utterance() -> None:

@@ -68,11 +68,11 @@ MIC_RATE = 16000
 SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
-# A microphone chunk at least this loud is speech in a quiet room.
+# A microphone chunk at least this loud is speech, unless the room has been loud without a pause.
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
-# Note (Haoling Pu): people talking nearby pass VAD_RMS after the browser's noise suppression, and the utterance then never ended. So speech must also stand out from the noise, taken as the level of the quietest chunks of the last 8 s: a talker pauses that often, so their own voice does not count as noise. The ratios come from recordings with 8 to 20 background talkers; starting takes the higher one because a bystander's remark must not become a request.
-NOISE_WINDOW_CHUNKS = 62
-NOISE_QUIETEST_CHUNKS = 4
+# Note (Haoling Pu): people talking nearby stay above VAD_RMS, and the utterance then never ended. After 12 s without a pause that would end it, speech must also stand out from the quietest chunks of those 12 s, which fall between the user's own words. The ratios come from recordings with 8 to 20 background talkers.
+NOISE_WINDOW_CHUNKS = 94
+NOISE_QUIETEST_CHUNKS = 6
 SPEECH_START_TO_NOISE = 8
 SPEECH_END_TO_NOISE = 3
 VAD_SILENCE_S = 0.6
@@ -139,9 +139,12 @@ class Gateway:
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
+        # Levels of the chunks since the last pause, or since STOP or a typed command cut off the user's speech, and how
+        # long the microphone has been below VAD_RMS.
         self.chunk_levels: collections.deque[float] = collections.deque(
-            [0.0] * NOISE_WINDOW_CHUNKS, maxlen=NOISE_WINDOW_CHUNKS
+            maxlen=NOISE_WINDOW_CHUNKS
         )
+        self.quiet_s = 0.0
         self.speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = SessionMemory(
@@ -273,6 +276,10 @@ class Gateway:
         else:
             pending, self.pending = self.pending, None
             self.utterance_final = None
+            if self.speech:
+                self.chunk_levels.clear()
+            else:
+                pass
             self.speech.clear()
             self.preroll.clear()
             self.silence_s = 0.0
@@ -341,6 +348,10 @@ class Gateway:
     def start_text(self, text: str, received: float) -> None:
         self.cancel_pending = False
         self.hold()
+        if self.speech:
+            self.chunk_levels.clear()
+        else:
+            pass
         self.speech.clear()
         self.preroll.clear()
         self.silence_s = 0.0
@@ -646,10 +657,17 @@ class Gateway:
         seconds = len(pcm) / 2 / MIC_RATE
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
-        self.chunk_levels.append(rms)
-        noise_rms = sorted(self.chunk_levels)[NOISE_QUIETEST_CHUNKS - 1]
-        ratio = SPEECH_END_TO_NOISE if self.speech else SPEECH_START_TO_NOISE
-        is_speech = rms >= max(VAD_RMS, ratio * noise_rms)
+        self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
+        if self.quiet_s >= VAD_SILENCE_S:
+            self.chunk_levels.clear()
+        else:
+            self.chunk_levels.append(rms)
+        if len(self.chunk_levels) == NOISE_WINDOW_CHUNKS:
+            noise_rms = sorted(self.chunk_levels)[NOISE_QUIETEST_CHUNKS - 1]
+            ratio = SPEECH_END_TO_NOISE if self.speech else SPEECH_START_TO_NOISE
+            is_speech = rms >= max(VAD_RMS, ratio * noise_rms)
+        else:
+            is_speech = rms >= VAD_RMS
         self.cancel_pending = self.cancel_pending and not is_speech
         if self.front:
             await self.front_send(
