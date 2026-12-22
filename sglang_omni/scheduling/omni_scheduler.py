@@ -4693,24 +4693,18 @@ class OmniScheduler(Generic[RequestDataT]):
         executor.shutdown(wait=False, cancel_futures=True)
         self.request_build_executor = None
 
-    def abort(
-        self,
-        request_id: str,
-        *,
-        defer_running_cleanup: bool = True,
-        batch_to_abort: ScheduleBatch | None = None,
-    ) -> None:
-        bridge = self.session_bridge
+    def handle_abort_before_row_cleanup(self, request_id: str) -> bool:
+        """Return True when local request-row cancellation must be skipped."""
         with self.request_admission_lock:
             if self.pending_results and request_id in self.pending_results:
                 self.pending_results[request_id].cancel()
-                return
+                return True
             elif self.scheduler_thread_id != threading.get_ident() and (
                 self.enable_overlap or self.scheduler_thread_id is not None
             ):
+                # note (Richard Wang): every TP rank must drop a request in the same pass.
+                # note (Shuo_O): TP1 can hold requests outside every queue during selection.
                 if self.is_entry_rank:
-                    # note (Richard Wang): every TP rank must drop a request in the same pass.
-                    # note (Shuo_O): TP1 can hold requests outside every queue during selection.
                     # note (zhumengzhiren): Block replay now, but leave decode cleanup to the same broadcast step on every rank.
                     if self.queued_result_aborts is None:
                         self.queued_result_aborts = set()
@@ -4720,11 +4714,25 @@ class OmniScheduler(Generic[RequestDataT]):
                     self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
                 else:
                     pass
-                return
+                return True
             elif self.queued_result_aborts:
                 self.queued_result_aborts.discard(request_id)
             else:
                 pass
+            return False
+
+    def abort(
+        self,
+        request_id: str,
+        *,
+        defer_running_cleanup: bool = True,
+        batch_to_abort: ScheduleBatch | None = None,
+    ) -> None:
+        if self.handle_abort_before_row_cleanup(request_id):
+            return
+        else:
+            pass
+        bridge = self.session_bridge
         if bridge is not None:
             if (
                 request_id != bridge.cancelling_request_id
