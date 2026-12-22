@@ -23,6 +23,9 @@ Model services (one GPU box; ports are loopback only):
 WORK_DIR=/path/to/work bash scripts/serve_models.sh   # MiniCPM-o :28900, Qwen3-ASR :28902, Qwen3.8-27B :28903
 ```
 
+The script runs with `HF_HUB_OFFLINE=1`, so download every model into `$WORK_DIR/hf` first, including the ASR draft
+model `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` that Qwen3-ASR-1.7B loads by default on CUDA.
+
 Gateway and client, from this folder, on the machine whose screen should be operated:
 
 ```bash
@@ -52,6 +55,8 @@ Environment:
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with the same `CDP_PORT` as the gateway's, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
+
+To compare executors on a task with one right answer at every step, start the gateway with `CDP_PORT=9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
 
 ## Desktop setup
 
@@ -94,7 +99,10 @@ To run checks without model services, install `pytest` and run `python -m pytest
 * **Session memory** (`gateway/memory.py`): what was said and done in the session so far. The newest events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
 * **Status bar** (`gateway/bar.py`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `HEADED=1` gets the same bar.
 * **Emergency stop**: the STOP button, Esc, a physical key or click on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, submit, delete or pay. The browser mode also accepts a button click.
+* **Confirmation** pauses actions recognized as send, submit, delete or pay. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
+  other reply declines and is not taken as a new request. The browser mode also accepts a button click.
+* **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
+  page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
 * **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `DESKTOP=1`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 

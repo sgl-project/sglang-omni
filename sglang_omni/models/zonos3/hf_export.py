@@ -8,6 +8,8 @@ from collections.abc import Iterable, Iterator
 
 import torch
 
+from sglang_omni.models.zonos3.nvfp4 import plain_expert_weights
+
 EXPORT_PREFIXES = ("model.", "lm_head.", "text_lm_head.")
 TOP_LEVEL = {
     "model.depth_queries": "block_attnres_queries",
@@ -58,10 +60,11 @@ def is_export_name(name: str) -> bool:
 
 def training_weights(
     weights: Iterable[tuple[str, torch.Tensor]],
+    device: torch.device,
 ) -> Iterator[tuple[str, torch.Tensor]]:
     """The export's tensors under their training names; a joined tensor is yielded once both halves arrived."""
     halves: dict[str, dict[int, torch.Tensor]] = {}
-    for name, tensor in weights:
+    for name, tensor in plain_expert_weights(weights, device):
         match = LAYER.fullmatch(name)
         if not is_export_name(name):
             yield name, tensor
