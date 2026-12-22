@@ -34,7 +34,7 @@ public final class DictationHost: ObservableObject {
     /// A take is in progress anywhere in the app (the loader's `LocalEngines.dictating`, set by the one AppModel); a
     /// test's host answers for itself, since app models of tests running beside it set that global too.
     var appDictating: @MainActor () -> Bool = { LocalEngines.dictating?() == true }
-    private let beatLife: TimeInterval = 6
+    var beatLife: TimeInterval = 6
     var idleTimeout: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
     /// How soon a 4B memory backoff must end for an appearance to restore the 4B then: the host never learns that the
