@@ -13,6 +13,7 @@ import torch
 from flashinfer.sampling import get_sampling_module
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.penalties import apply_scaling_penalties
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 
@@ -122,7 +123,9 @@ def test_cosyvoice3_torch_mps_seed_avoids_float64_sampler(
 ) -> None:
     from contextlib import nullcontext
 
-    sampling_info = SimpleNamespace(sampling_seeds=None, is_all_greedy=True)
+    sampling_info = SimpleNamespace(
+        sampling_seeds=None, facts=SamplingFacts(all_greedy=True)
+    )
     sampled_with = []
 
     class Runner(FunCosyVoice3ModelRunner):
@@ -204,7 +207,7 @@ def test_cosyvoice3_torch_mps_ras_redraws_recent_speech_token(
 ) -> None:
     runner = object.__new__(FunCosyVoice3ModelRunner)
     runner.cosyvoice3_recent_tokens = {"req": [4, 7, 9]}
-    sampling_info = SimpleNamespace(is_all_greedy=False)
+    sampling_info = SimpleNamespace(facts=SamplingFacts())
     logits_output = SimpleNamespace(
         next_token_logits=torch.tensor(
             [[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]]
@@ -241,7 +244,7 @@ def test_cosyvoice3_torch_mps_ras_redraws_recent_speech_token(
 def test_cosyvoice3_torch_mps_ras_keeps_non_repeated_token() -> None:
     runner = object.__new__(FunCosyVoice3ModelRunner)
     runner.cosyvoice3_recent_tokens = {"req": [4, 7, 9]}
-    sampling_info = SimpleNamespace(is_all_greedy=False)
+    sampling_info = SimpleNamespace(facts=SamplingFacts())
     logits_output = SimpleNamespace(
         next_token_logits=torch.ones((1, VOCAB_SIZE), dtype=torch.float32),
         next_token_logprobs=None,

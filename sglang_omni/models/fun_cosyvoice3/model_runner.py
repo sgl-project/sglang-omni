@@ -275,7 +275,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         token_ids = next_token_ids.reshape(-1)
         token_id = int(token_ids[0].item())
 
-        if not sampling_info.is_all_greedy and token_id < VOCAB_SIZE:
+        if not sampling_info.facts.all_greedy and token_id < VOCAB_SIZE:
             if token_id in recent[-COSYVOICE3_RAS_WINDOW_SIZE:]:
                 probs = logits_output.next_token_logits
                 if probs is None or probs.ndim != 2:

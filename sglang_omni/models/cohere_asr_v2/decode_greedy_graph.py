@@ -160,26 +160,14 @@ def greedy_ids_match_sampler(
     """
     sampling_info = forward_batch.sampling_info
     observer = sglang_runner.sampling_observer
-    penalizer = sampling_info.penalizer_orchestrator
     if (
-        not sampling_info.is_all_greedy
+        not sampling_info.facts.all_greedy
         or forward_batch.return_logprob
         or forward_batch.spec_info is not None
         or forward_batch.ngram_embedding_info is not None
-        or sampling_info.logit_bias is not None
-        or sampling_info.grammars
-        or sampling_info.grammar_mask is not None
-        or sampling_info.has_custom_logit_processor
-        or (penalizer is not None and penalizer.is_required)
-        or sampling_info.acc_additive_penalties is not None
-        or sampling_info.acc_scaling_penalties is not None
+        or sampling_info.facts.edits_logits
         or sampling_info.sampling_mask_batch_indices is not None
-        or sampling_info.sampling_seed is not None
-        or sampling_info.rows_with_seed is not None
-        or (
-            sglang_runner.watermark_state is not None
-            and sampling_info.has_watermark_candidates
-        )
+        or sampling_info.sampling_seeds is not None
         or (observer is not None and observer.is_active(sampling_info))
         or sglang_runner.canary_manager is not None
         or sglang_runner.uocr_greedy_graph is not None

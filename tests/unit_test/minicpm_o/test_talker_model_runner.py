@@ -13,7 +13,7 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
-from sglang.srt.sampling.sampling_params import TOP_K_ALL, SamplingParams
+from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.base import rank_shared_unseeded_sampling_seed
@@ -204,6 +204,8 @@ def build_batch_sampling_info(
 ) -> SamplingBatchInfo:
     """The flags SGLang derives for a batch of these requests."""
     return SamplingBatchInfo(
+        vocab_size=VOCAB_SIZE,
+        device=device.type,
         temperatures=torch.tensor(
             [[params.temperature] for params in sampling_params], device=device
         ),
@@ -218,22 +220,12 @@ def build_batch_sampling_info(
         min_ps=torch.tensor(
             [params.min_p for params in sampling_params], device=device
         ),
-        is_all_greedy=all(params.top_k <= 1 for params in sampling_params),
-        is_any_greedy=any(params.top_k <= 1 for params in sampling_params),
-        need_top_p_sampling=any(params.top_p != 1.0 for params in sampling_params),
-        need_top_k_sampling=any(
-            params.top_k != TOP_K_ALL for params in sampling_params
+        facts=SamplingFacts.from_top_ks(
+            min(params.top_k for params in sampling_params),
+            max(params.top_k for params in sampling_params),
+            need_top_p=any(params.top_p != 1.0 for params in sampling_params),
+            need_min_p=False,
         ),
-        need_min_p_sampling=False,
-        vocab_size=VOCAB_SIZE,
-        grammars=[],
-        penalizer_orchestrator=None,
-        has_custom_logit_processor=False,
-        custom_params=None,
-        custom_logit_processor=None,
-        sampling_seeds=None,
-        device=device.type,
-        logit_bias=None,
     )
 
 
@@ -263,9 +255,6 @@ def test_device_history_matches_host_penalty_and_min_new_tokens() -> None:
     sampling_info = SimpleNamespace(
         sampling_seeds=None,
         facts=SamplingFacts(),
-        need_min_p_sampling=False,
-        need_top_p_sampling=False,
-        need_top_k_sampling=False,
         temperatures=torch.ones(len(requests), 1),
         top_ps=torch.ones(len(requests)),
         top_ks=torch.full((len(requests),), VOCAB_SIZE),

@@ -11,7 +11,7 @@ import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.runtime_context import get_exec
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 
 from sglang_omni.model_runner.base import (
     ModelRunner,
@@ -154,24 +154,18 @@ class TalkerSlotState:
         self, rows: torch.Tensor, *, is_unfiltered: bool = False
     ) -> SamplingBatchInfo:
         return SamplingBatchInfo(
+            vocab_size=self.vocab,
+            device=self.seeds.device.type,
             temperatures=self.temperatures[rows],
             top_ps=self.top_ps[rows],
             top_ks=self.top_ks[rows],
             min_ps=self.min_ps[rows],
-            is_all_greedy=False,
-            is_any_greedy=False,
-            need_top_p_sampling=not is_unfiltered,
-            need_top_k_sampling=not is_unfiltered,
-            need_min_p_sampling=False,
-            vocab_size=self.vocab,
-            grammars=[],
-            penalizer_orchestrator=None,
-            has_custom_logit_processor=False,
-            custom_params=None,
-            custom_logit_processor=None,
-            sampling_seed=self.seeds[rows],
-            device=self.seeds.device.type,
-            logit_bias=None,
+            sampling_seeds=self.seeds[rows],
+            facts=SamplingFacts(
+                need_top_p=not is_unfiltered,
+                need_top_k=not is_unfiltered,
+                seeded=True,
+            ),
         )
 
     def apply(self, logits: torch.Tensor, rows: torch.Tensor) -> None:
@@ -466,7 +460,7 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
             )
         elif self.samples_in_graph(len(requests), sampling_info):
             is_unfiltered = not (
-                sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling
+                sampling_info.facts.need_top_k or sampling_info.facts.need_top_p
             )
             return self.sample_graphs.sample(
                 logits,
@@ -523,11 +517,11 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
         return (
             self.sample_graphs is not None
             and self.sample_graphs.fits(batch_size)
-            and not sampling_info.is_all_greedy
+            and not sampling_info.facts.all_greedy
             and not (
-                sampling_info.need_min_p_sampling
+                sampling_info.facts.need_min_p
                 or sampling_info.grammars
-                or sampling_info.has_custom_logit_processor
+                or sampling_info.facts.custom_logit_processor
                 or sampling_info.logit_bias is not None
             )
         )
