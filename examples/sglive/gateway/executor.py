@@ -105,12 +105,17 @@ IGNORED = "ignored"
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
-# Let the model write down what it reads on a page before it leaves the page; browser mode, line style.
-NOTES = os.environ.get("EXECUTOR_NOTES", "0") == "1" and STYLE == "line" and not DESKTOP
-NOTE_LINES = """
+# Let the model write down what it reads on a page, or in a window on the desktop, before it leaves it; line style.
+NOTES = os.environ.get("EXECUTOR_NOTES", "0") == "1" and STYLE == "line"
+NOTE_PLACE, NOTE_LEAVING = (
+    ("window", "an open, or a click or key")
+    if DESKTOP
+    else ("page", "a tab, goto or any other action")
+)
+NOTE_LINES = f"""
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
-                     screenshot: once you leave a page, what it said is gone. So before a tab, goto or any other action
-                     that leaves a page, in the same reply, note the exact facts on it (names, numbers, rules) that the
+                     screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
+                     that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
                      request needs later. Do not note what is already under Notes."""
 # The notes on a dense page and the switch after them do not fit in 300.
 LINE_MAX_TOKENS = 600 if NOTES else 300
@@ -523,6 +528,11 @@ FOCUSED_FIELD_JS = (
 # 0/5 in text mode); "screen did not change" alone did not tell it why.
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
+)
+
+# With notes on, the model repeated a click that missed an icon in the Dock until the request ended as stuck.
+OPEN_NOTE = (
+    "; to switch to another application, write open NAME instead of clicking its icon"
 )
 
 
@@ -1398,6 +1408,8 @@ class Executor:
             and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
         ):
             note += FIELD_NOTE
+        elif note and DESKTOP and NOTES:
+            note += OPEN_NOTE
         return note
 
     async def settle(
@@ -1432,6 +1444,7 @@ class Executor:
         clicked_at = None
         outcome = ""
         guessed = ""
+        noted_page = ""
         if self.http is not None:
             client_context = nullcontext(self.http)
         else:
@@ -1522,11 +1535,24 @@ class Executor:
                     )
                     return None
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
+                left_page = noted_page
                 noted_page = (
-                    f"tab {self.tabs.index + 1}: {await self.page.title() or self.page.url}"
+                    f"{'' if DESKTOP else f'tab {self.tabs.index + 1}: '}{await self.page.title() or self.page.url}"
                     if NOTES
                     else ""
                 )
+                if (
+                    DESKTOP
+                    and left_page not in ("", noted_page)
+                    and left_page not in self.notes
+                    and left_page not in self.reminded
+                ):
+                    # A click or a shortcut that switches windows is only seen afterwards, too late to hold it.
+                    self.reminded.add(left_page)
+                    history.append(
+                        f"left [{left_page}]   NOT NOTED: if the request needs facts from it, go back and note them "
+                        "in the same reply as the action that leaves it again"
+                    )
                 started = time.perf_counter()
                 prefilled = (
                     await self.prefill.claim(
@@ -1609,19 +1635,22 @@ class Executor:
                             # The three spaces keep an unchanged screen from being blamed on the action before the note.
                             history.append("note   saved under Notes")
                             continue
-                        # A goto that opens the request leaves nothing worth a note.
+                        # A goto or an open that starts the request leaves nothing worth a note.
                         if (
                             NOTES
                             and (
                                 action["action"] == "tab"
-                                or (action["action"] == "goto" and step > 0)
+                                or (
+                                    action["action"] in ("goto", "open_app")
+                                    and step > 0
+                                )
                             )
                             and noted_page not in self.notes
                             and noted_page not in self.reminded
                         ):
                             self.reminded.add(noted_page)
                             history.append(
-                                f"{line}   HELD ONCE: you have no note from this page. Note what the request needs from it, "
+                                f"{line}   HELD ONCE: you have no note from this {NOTE_PLACE}. Note what the request needs from it, "
                                 "then repeat the action; if it has nothing you need, just repeat the action"
                             )
                             results.append(history[-1])
