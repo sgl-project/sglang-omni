@@ -33,7 +33,7 @@ from sglang_omni.models.zonos3.prompt import (
     REFERENCE_CODE_CACHE_MAX_ITEMS,
     Zonos3ReferenceCodeHook,
     Zonos3ReferenceLatentHook,
-    clip_codes,
+    encode_clip,
     number_parameter,
 )
 from sglang_omni.models.zonos3.request_builders import REQUEST_ERROR_PREFIX
@@ -58,7 +58,6 @@ ChatTask = Literal[
     "continue_text",
 ]
 PREPROCESSING_STAGE = "preprocessing"
-# A clip's latents are 4 KiB a frame in float32: ten minutes of input audio are 35 MiB.
 CLIP_LATENT_CACHE_BYTES = 512 * 1024 * 1024
 # Text is read greedily unless the request sets a temperature.
 DEFAULT_TEXT_TEMPERATURE = 0.0
@@ -225,17 +224,15 @@ class Zonos3ChatPreprocessor:
     ) -> None:
         self.vocabulary = vocabulary
         self.config = config
-        # Codec codes: the audio spans a request brings (a history turn's speech, audio to continue), and the context clips of a checkpoint without a wave encoder.
         self.code_service = ReferenceEncodeService(
             Zonos3ReferenceCodeHook(reference_encoder),
             max_items=REFERENCE_CODE_CACHE_MAX_ITEMS,
             log_prefix="Zonos3 clip code cache",
         )
-        # note (gabrielclark3330): context clips (voice references, transcription and chat input) of a checkpoint trained with its own wave encoder are that encoder's latents.
         if wave_encoder is None:
-            self.clip_service = self.code_service
+            self.context_service = self.code_service
         else:
-            self.clip_service = ReferenceEncodeService(
+            self.context_service = ReferenceEncodeService(
                 Zonos3ReferenceLatentHook(wave_encoder),
                 max_items=REFERENCE_CODE_CACHE_MAX_ITEMS,
                 max_bytes=CLIP_LATENT_CACHE_BYTES,
@@ -258,10 +255,7 @@ class Zonos3ChatPreprocessor:
     def clip_frames(
         self, clip: object, *, max_frames: int, is_span: bool = False
     ) -> torch.Tensor:
-        """A clip given as an object with audio or vq_codes, or as encoded audio bytes, as the model reads it.
-
-        A context clip is codes [frames, codebooks], or latents [frames, latent] when the checkpoint has a wave encoder. A span (is_span) is always codes: its frames enter the prompt as audio rows.
-        """
+        """Return frame-major context features or the codec codes of a generated audio span."""
         if isinstance(clip, bytes | bytearray | memoryview):
             clip = {"audio": bytes(clip)}
         elif not isinstance(clip, Mapping):
@@ -272,10 +266,12 @@ class Zonos3ChatPreprocessor:
         else:
             pass
         return (
-            clip_codes(
+            encode_clip(
                 clip,
                 config=self.config,
-                reference_service=self.code_service if is_span else self.clip_service,
+                reference_service=(
+                    self.code_service if is_span else self.context_service
+                ),
                 max_frames=max_frames,
             )
             .t()
@@ -519,7 +515,7 @@ class Zonos3ChatPreprocessor:
         else:
             pass
         builder.add_text(system_ids)
-        for speaker_number, (transcript, codes) in self.speaker_references(
+        for speaker_number, (transcript, frames) in self.speaker_references(
             references, tts_params
         ).items():
             reference_ids = [vocabulary.speaker(speaker_number)]
@@ -528,7 +524,7 @@ class Zonos3ChatPreprocessor:
             else:
                 pass
             builder.add_text(reference_ids + [vocabulary.control("audio")])
-            builder.add_context(codes, self.config.speech_reference_frames_per_row)
+            builder.add_context(frames, self.config.speech_reference_frames_per_row)
         descriptions = [str(item) for item in list_option(options, "descriptions")]
         instructions = text_option(tts_params, "instructions")
         if instructions:
@@ -673,10 +669,7 @@ class Zonos3ChatPreprocessor:
     def speaker_references(
         self, references: list[object], tts_params: Mapping[str, object]
     ) -> dict[int, tuple[str | None, torch.Tensor]]:
-        """Each speaker's transcript (or None) and codes [frames, codebooks], speakers in order of first appearance.
-
-        A reference without a speaker number is speaker k for the k-th reference. Clips that share a speaker number become one reference, as training joins the spans of one speaker into one context segment: their codes in order, and their transcripts joined when every clip has one.
-        """
+        """Join each speaker's context clips in order, keeping transcripts only when all clips have one."""
         clips_by_speaker: dict[int, list[Mapping[str, object]]] = {}
         for reference_index, reference in enumerate(references, start=1):
             reference = mapping_item(reference, "references")
@@ -692,7 +685,7 @@ class Zonos3ChatPreprocessor:
         voice_version = tts_params.get("uploaded_voice_created_at")
         for speaker_number, clips in clips_by_speaker.items():
             reference_key: SpeakerCacheKey | None = None
-            cached_codes: torch.Tensor | None = None
+            cached_frames: torch.Tensor | None = None
             audio_path = clips[0].get("audio_path")
             # note (zhaochenyang20): Only the speech service resolves a single uploaded voice. Ad hoc references and supplied codes must not reuse that voice's entry.
             if (
@@ -709,33 +702,34 @@ class Zonos3ChatPreprocessor:
                     model_type="zonos3_chat",
                     voice_name=voice_name,
                     voice_version=voice_version,
-                    artifact_kind=f"reference_codes:{self.encoder_instance_id}:{audio_digest}",
+                    artifact_kind=f"reference_frames:{self.encoder_instance_id}:{audio_digest}",
                 )
                 artifact = self.speaker_cache.get(reference_key)
-                cached_codes = artifact if isinstance(artifact, torch.Tensor) else None
+                cached_frames = artifact if isinstance(artifact, torch.Tensor) else None
             else:
                 pass
-            if cached_codes is not None:
-                codes = [self.clip_service.hook.load_artifact(cached_codes)]
+            if cached_frames is not None:
+                frames = [self.context_service.hook.load_artifact(cached_frames)]
             else:
-                codes = [
+                frames = [
                     self.clip_frames(clip, max_frames=self.max_reference_frames)
                     for clip in clips
                 ]
                 if reference_key is not None:
                     self.speaker_cache.put(
-                        reference_key, self.clip_service.hook.store_artifact(codes[0])
+                        reference_key,
+                        self.context_service.hook.store_artifact(frames[0]),
                     )
                 else:
                     pass
             # note (Gabriel Clark): an encoded clip's last frame covers the padding after its final sample and reads as the audio ending (see continue_audio); training's joined spans are cut from longer recordings, so a clip followed by another loses that frame.
-            codes = [clip_codes[:-1] for clip_codes in codes[:-1]] + codes[-1:]
+            frames = [clip[:-1] for clip in frames[:-1]] + frames[-1:]
             transcripts = [(text_option(clip, "text") or "").strip() for clip in clips]
             speaker_references[speaker_number] = (
                 " ".join(transcripts) if all(transcripts) else None,
-                codes[0] if reference_key is not None else torch.cat(codes),
+                frames[0] if reference_key is not None else torch.cat(frames),
             )
-        total_frames = sum(codes.shape[0] for _, codes in speaker_references.values())
+        total_frames = sum(frames.shape[0] for _, frames in speaker_references.values())
         if total_frames > self.reference_budget_frames:
             raise ValueError(
                 f"{REQUEST_ERROR_PREFIX} the voice references hold "

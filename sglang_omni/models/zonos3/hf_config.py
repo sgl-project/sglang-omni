@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import atexit
 import json
-import math
 import os
 import shutil
 import tempfile
@@ -13,13 +12,9 @@ from pathlib import Path
 from typing import Literal
 
 from huggingface_hub import snapshot_download, try_to_load_from_cache
-from safetensors import safe_open
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
 
-from sglang_omni.models.zonos3.nvfp4 import (
-    EXPERT_NAME_FRAGMENT,
-    NVFP4_LOADED_BYTE_CHANGES,
-)
+from sglang_omni.models.zonos3.nvfp4 import expert_size_delta_bytes, expert_suffix
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.hf import ZONOS3_LAYOUT_MARKERS
 
@@ -106,7 +101,6 @@ class Zonos3Config(Qwen3_5MoeTextConfig):
         self.has_split_linear_gates = has_split_linear_gates
         self.context_frames_per_row = context_frames_per_row
         self.speech_reference_frames_per_row = speech_reference_frames_per_row
-        # note (gabrielclark3330): transcription and chat input audio; the second decay trains it at 4 frames a row (refcomp_x_asr) while a row still holds up to context_frames_per_row, and a checkpoint without the field reads it at the row width.
         self.input_audio_frames_per_row = (
             input_audio_frames_per_row or context_frames_per_row
         )
@@ -116,7 +110,6 @@ class Zonos3Config(Qwen3_5MoeTextConfig):
         self.context_encoder_head_dim = context_encoder_head_dim
         self.context_encoder_intermediate_size = context_encoder_intermediate_size
         self.context_dequantizer_file = context_dequantizer_file
-        # A checkpoint trained with its own wave encoder reads every context clip as that encoder's latents; codes through the dequantizer are then not what it was trained on.
         self.wave_encoder_file = wave_encoder_file
         self.chat_format = chat_format
         self.condition_bucket_counts = condition_bucket_counts or []
@@ -157,6 +150,8 @@ def zonos3_config_from_params(params: dict[str, object]) -> Zonos3Config:
         raise NotImplementedError(
             f"chat_format {model['chat_format']!r} is not supported"
         )
+    elif model.get("wave_encoder") and not model.get("chat_format"):
+        raise ValueError("Zonos3 wave encoder requires the chat layout")
     elif int(model.get("refcomp_x") or 0) > 0 and (
         model.get("refcomp_encoder") != "transformer"
     ):
@@ -299,18 +294,7 @@ def checkpoint_weight_bytes(weight_directory: Path) -> int | None:
     """Return the weight size as loaded, or None when an unsized index precedes the local shards."""
     checkpoint_path = Path(checkpoint_file(str(weight_directory)))
     if checkpoint_path.suffix == ".safetensors":
-        # Experts stored in NVFP4 load as bf16, which changes the bytes of each stored tensor.
-        weight_bytes = checkpoint_path.stat().st_size
-        with safe_open(checkpoint_path, framework="pt") as weights_file:
-            for name in weights_file.keys():
-                for suffix, byte_change in NVFP4_LOADED_BYTE_CHANGES.items():
-                    if name.endswith(suffix) and EXPERT_NAME_FRAGMENT in name:
-                        weight_bytes += byte_change * math.prod(
-                            weights_file.get_slice(name).get_shape()
-                        )
-                    else:
-                        pass
-        return weight_bytes
+        return checkpoint_path.stat().st_size + expert_size_delta_bytes(checkpoint_path)
     elif checkpoint_path.name != CHECKPOINT_INDEX_NAME:
         return checkpoint_path.stat().st_size
     else:
@@ -319,21 +303,27 @@ def checkpoint_weight_bytes(weight_directory: Path) -> int | None:
         raise ValueError(f"Invalid checkpoint index in {checkpoint_path}")
     else:
         index_metadata = checkpoint_index.get("metadata")
+    weight_map = checkpoint_index.get("weight_map")
+    has_packed_experts = isinstance(weight_map, dict) and any(
+        expert_suffix(name) for name in weight_map
+    )
     if isinstance(index_metadata, dict) and "total_size" in index_metadata:
         total_bytes = index_metadata["total_size"]
         if type(total_bytes) is not int or total_bytes <= 0:
             raise ValueError(f"Invalid metadata.total_size in {checkpoint_path}")
-        else:
+        elif not has_packed_experts:
             return total_bytes
+        else:
+            pass
     else:
-        shard_names = checkpoint_shards(checkpoint_path)
-    try:
-        return sum(
-            (weight_directory / shard_name).stat().st_size for shard_name in shard_names
-        )
-    except FileNotFoundError:
-        # note (zhaochenyang20): The Hub can return only the index during discovery. The resolver still needs to apply explicit placement.
+        total_bytes = None
+    # note (zhaochenyang20): An index only reports stored bytes. Without the shards we cannot safely choose a single GPU for packed experts.
+    shards = [weight_directory / name for name in checkpoint_shards(checkpoint_path)]
+    if not all(shard.is_file() for shard in shards):
         return None
+    else:
+        stored_bytes = total_bytes or sum(shard.stat().st_size for shard in shards)
+        return stored_bytes + sum(expert_size_delta_bytes(shard) for shard in shards)
 
 
 def load_params(model_directory: str) -> dict[str, object]:

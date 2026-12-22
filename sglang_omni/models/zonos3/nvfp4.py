@@ -1,32 +1,43 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read expert weights a checkpoint stores in NVFP4 as the bf16 weights they stand for.
-
-A stored matrix is three tensors under the plain tensor's name plus a suffix: packed e2m1 codes (two a byte, the even column in the low four bits), one e4m3 scale per 16 columns of a row, and one fp32 scale per expert.
-"""
+"""Load Zonos3 NVFP4 experts as BF16 and account for their expanded size."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 import torch
+from safetensors import safe_open
 
 PACKED_SUFFIX = "_packed"
 BLOCK_SCALE_SUFFIX = "_block_scale"
 GLOBAL_SCALE_SUFFIX = "_global_scale"
-NVFP4_SUFFIXES = (PACKED_SUFFIX, BLOCK_SCALE_SUFFIX, GLOBAL_SCALE_SUFFIX)
-EXPERT_NAME_FRAGMENT = ".experts."
-# Bytes the loaded bf16 matrix adds for each element of a stored tensor: a packed byte holds two weights of two bytes, and the scales are dropped.
-NVFP4_LOADED_BYTE_CHANGES = {
-    PACKED_SUFFIX: 3,
-    BLOCK_SCALE_SUFFIX: -1,
-    GLOBAL_SCALE_SUFFIX: -4,
-}
-# Columns that share one block scale.
-GROUP_SIZE = 16
-# The eight magnitudes of e2m1; a code's low three bits index them and bit 3 is the sign.
+# note (gabrielclark3330): Each packed byte expands into two BF16 weights. Neither scale tensor survives loading.
+LOADED_BYTE_DELTA = {PACKED_SUFFIX: 3, BLOCK_SCALE_SUFFIX: -1, GLOBAL_SCALE_SUFFIX: -4}
+COLUMNS_PER_BLOCK = 16
+EXPERTS_PER_CHUNK = 16
 E2M1_MAGNITUDES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
-# Experts converted at a time, which bounds the memory of the conversion.
-EXPERTS_PER_STEP = 16
+
+
+def expert_suffix(name: str) -> str | None:
+    if ".experts." in name:
+        return next(
+            (suffix for suffix in LOADED_BYTE_DELTA if name.endswith(suffix)), None
+        )
+    else:
+        return None
+
+
+def expert_size_delta_bytes(path: Path) -> int:
+    """Read only the safetensors header during GPU placement."""
+    with safe_open(path, framework="pt") as checkpoint:
+        return sum(
+            LOADED_BYTE_DELTA[suffix]
+            * math.prod(checkpoint.get_slice(name).get_shape())
+            for name in checkpoint.keys()
+            if (suffix := expert_suffix(name)) is not None
+        )
 
 
 def dequantize_nvfp4(
@@ -35,53 +46,68 @@ def dequantize_nvfp4(
     global_scale: torch.Tensor,
     device: torch.device,
 ) -> torch.Tensor:
-    """The bf16 [experts, rows, columns] weight of packed [experts, rows, columns / 2], block_scale [experts, rows, columns / 16] and global_scale [experts], computed on device and returned on the CPU."""
-    magnitudes = torch.tensor(E2M1_MAGNITUDES, device=device)
-    weights: list[torch.Tensor] = []
-    for start in range(0, packed.shape[0], EXPERTS_PER_STEP):
-        stop = start + EXPERTS_PER_STEP
-        bytes_of_step = packed[start:stop].to(device)
-        codes = torch.stack((bytes_of_step & 15, bytes_of_step >> 4), dim=-1).flatten(
-            -2
+    """Decode low nibble first, with one E4M3 scale per block and one FP32 scale per expert."""
+    expert_count, row_count, packed_columns = packed.shape
+    column_count = packed_columns * 2
+    if (
+        column_count % COLUMNS_PER_BLOCK
+        or block_scale.shape
+        != (expert_count, row_count, column_count // COLUMNS_PER_BLOCK)
+        or global_scale.shape != (expert_count,)
+    ):
+        raise ValueError(
+            f"Incompatible NVFP4 tensor shapes: {packed.shape}, {block_scale.shape}, {global_scale.shape}"
         )
-        magnitude = magnitudes[(codes & 7).long()]
-        values = torch.where((codes & 8) != 0, -magnitude, magnitude)
-        scale = (
-            block_scale[start:stop].to(device).float()
-            * global_scale[start:stop].to(device).float()[:, None, None]
+    else:
+        magnitudes = torch.tensor(E2M1_MAGNITUDES, dtype=torch.float32, device=device)
+    values = torch.cat((magnitudes, -magnitudes))
+    weights = torch.empty(
+        (expert_count, row_count, column_count), device=device, dtype=torch.bfloat16
+    )
+    for start in range(0, expert_count, EXPERTS_PER_CHUNK):
+        chunk = slice(start, start + EXPERTS_PER_CHUNK)
+        packed_bytes = packed[chunk].to(device)
+        codes = torch.stack((packed_bytes & 15, packed_bytes >> 4), dim=-1)
+        blocks = values[codes.int()].reshape(
+            *packed_bytes.shape[:2], -1, COLUMNS_PER_BLOCK
         )
-        weight = values.unflatten(-1, (-1, GROUP_SIZE)) * scale[..., None]
-        weights.append(weight.flatten(-2).to(torch.bfloat16).cpu())
-    return torch.cat(weights)
+        scales = (
+            block_scale[chunk].to(device=device, dtype=torch.float32)
+            * global_scale[chunk].to(device=device, dtype=torch.float32)[:, None, None]
+        )
+        weights[chunk].copy_((blocks * scales[..., None]).flatten(-2))
+    return weights
 
 
 def plain_expert_weights(
     weights: Iterable[tuple[str, torch.Tensor]], device: torch.device
 ) -> Iterator[tuple[str, torch.Tensor]]:
-    """The checkpoint's tensors with every NVFP4 expert matrix as one bf16 tensor under its plain name, yielded once its three tensors arrived."""
-    parts: dict[str, dict[str, torch.Tensor]] = {}
+    """Reassemble interleaved expert tensors before translating export names."""
+    pending: dict[str, dict[str, torch.Tensor]] = {}
     for name, tensor in weights:
-        suffix = next(
-            (suffix for suffix in NVFP4_SUFFIXES if name.endswith(suffix)), None
-        )
-        if suffix is None or EXPERT_NAME_FRAGMENT not in name:
+        suffix = expert_suffix(name)
+        if suffix is None:
             yield name, tensor
-            continue
         else:
-            pass
-        plain_name = name.removesuffix(suffix)
-        parts.setdefault(plain_name, {})[suffix] = tensor
-        if len(parts[plain_name]) == len(NVFP4_SUFFIXES):
-            matrix = parts.pop(plain_name)
-            yield plain_name, dequantize_nvfp4(
-                matrix[PACKED_SUFFIX],
-                matrix[BLOCK_SCALE_SUFFIX],
-                matrix[GLOBAL_SCALE_SUFFIX],
-                device,
-            )
-        else:
-            pass
-    if parts:
-        raise ValueError(f"checkpoint is missing NVFP4 tensors of {sorted(parts)}")
+            matrix_name = name.removesuffix(suffix)
+            parts = pending.setdefault(matrix_name, {})
+            parts[suffix] = tensor
+            if len(parts) < len(LOADED_BYTE_DELTA):
+                continue
+            else:
+                pending.pop(matrix_name)
+                yield matrix_name, dequantize_nvfp4(
+                    parts[PACKED_SUFFIX],
+                    parts[BLOCK_SCALE_SUFFIX],
+                    parts[GLOBAL_SCALE_SUFFIX],
+                    device,
+                )
+    if pending:
+        missing = sorted(
+            name + suffix
+            for name, parts in pending.items()
+            for suffix in LOADED_BYTE_DELTA.keys() - parts.keys()
+        )
+        raise ValueError(f"checkpoint is missing NVFP4 tensors: {missing}")
     else:
         pass

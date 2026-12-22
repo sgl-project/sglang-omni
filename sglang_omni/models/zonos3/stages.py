@@ -47,7 +47,7 @@ def create_preprocessing_executor(
     silence_prefill_frames: int,
     max_concurrency: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    """Requests to prompt rows; reference and input audio is encoded with the codec on the GPU."""
+    """Build the prompt preprocessor with the encoders required by the checkpoint."""
     snapshot_directory = serving_checkpoint(model_path)
     model_directory = language_model_directory(snapshot_directory)
     params = load_params(model_directory)
@@ -56,26 +56,22 @@ def create_preprocessing_executor(
     assert isinstance(model_params, dict)
     tokenizer_spec = model_params["text_tokenizer_spec"]
     assert isinstance(tokenizer_spec, dict)
+    encoder_device = resolve_concrete_device(device, gpu_id)
     reference_encoder = Zonos3CodecEncoder.from_model_directory(
-        snapshot_directory, resolve_concrete_device(device, gpu_id)
+        snapshot_directory, encoder_device
     )
     if reference_encoder.input_conv.weight.is_cuda:
         reference_encoder.capture_encode_graphs()
     else:
         pass
-    if config.wave_encoder_file and config.chat_format is None:
-        raise ValueError(
-            "a checkpoint with a wave encoder is served in the chat layout only"
-        )
-    elif config.wave_encoder_file:
-        # note (gabrielclark3330): the second decay trains the model on this encoder's latents; the codec encoder above stays for the audio spans of a request.
-        wave_encoder = load_wave_encoder(
-            os.path.join(model_directory, config.wave_encoder_file),
-            resolve_concrete_device(device, gpu_id),
-        )
-    else:
-        wave_encoder = None
     if config.chat_format is not None:
+        wave_encoder = (
+            load_wave_encoder(
+                os.path.join(model_directory, config.wave_encoder_file), encoder_device
+            )
+            if config.wave_encoder_file
+            else None
+        )
         return SimpleScheduler(
             Zonos3ChatPreprocessor(
                 vocabulary=chat_vocabulary(model_directory),
