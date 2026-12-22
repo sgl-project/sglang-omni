@@ -231,7 +231,7 @@ func (c meetingCardWindow) minFace() (int, int) {
 		}
 		return width, layout.CardHeadH + 2*captionPadY
 	}
-	return meetingOvWidths[0], meetingOvChrome + cardResizeBodyMin
+	return max(meetingOvWidths[0], meetingOvHeadW(c.meetOvView)), meetingOvChrome + cardResizeBodyMin
 }
 func (c meetingCardWindow) sizeKey() string {
 	if c.meetSnap.Presenting {

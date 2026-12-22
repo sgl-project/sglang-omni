@@ -548,8 +548,23 @@ void TestTimingLines() {
 
 } // namespace
 
+// A silent track with a few notification chimes came back as tags counting
+// up to the token budget.
+void TestTagsOnly() {
+  Require(moss::IsTagsOnly("[0.00][S01][0.20][0.20][S02][0.40][0.40][S03][0."),
+          "tags counting up, the last one cut, are tags only");
+  Require(moss::IsTagsOnly(".20][S178][35.60]\n[35.60][S179][17"),
+          "a tail that starts inside a tag is tags only");
+  Require(!moss::IsTagsOnly("[0.00][S01]Sounds good.[1.20]"),
+          "a segment with words is a transcript");
+  Require(!moss::IsTagsOnly("[0.00][S01]好的[1.20]"),
+          "a segment with words in another script is a transcript");
+  Require(!moss::IsTagsOnly(""), "no text is not a loop");
+}
+
 int main() {
   try {
+    TestTagsOnly();
     TestFirstPreviewGate();
     TestShortStopPreemptsPreview();
     TestFullWindowSchedulesFinal();

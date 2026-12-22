@@ -1,0 +1,264 @@
+"""Confirmation of keyboard presses that send, and of a second send, on a local page."""
+
+import asyncio
+
+import httpx
+import pytest
+from gateway import executor
+from gateway.executor import Executor, Tabs
+from playwright.async_api import async_playwright
+
+MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
+<input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def reject(*args, **kwargs) -> None:
+        pytest.fail("Unit tests must not contact model services")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+
+
+def run_on_page(html: str, check) -> None:
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=executor.VIEWPORT)
+            await page.set_content(html)
+            try:
+                await check(page)
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "enter"},
+        {"action": "key", "key": "Enter"},
+        {"action": "key", "key": "Space"},
+    ],
+)
+def test_key_on_focused_send_asks_first(action: dict) -> None:
+    async def check(page) -> None:
+        await page.focus("#send")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed(dict(action), None)
+        assert await page.title() == ""
+
+    run_on_page(MAIL, check)
+
+
+def test_enter_after_clicking_send_is_flagged() -> None:
+    async def check(page) -> None:
+        asked: list[dict] = []
+
+        async def confirm(action: dict) -> bool:
+            asked.append(action)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        box = await page.locator("#send").bounding_box()
+        click = {
+            "action": "click",
+            "element": "Send message",
+            "x": round(
+                (box["x"] + box["width"] / 2) / executor.VIEWPORT["width"] * 1000
+            ),
+            "y": round(
+                (box["y"] + box["height"] / 2) / executor.VIEWPORT["height"] * 1000
+            ),
+        }
+        assert await runner.allowed(dict(click), None)
+        await page.focus("#send")
+        assert await runner.allowed({"action": "enter"}, None)
+        assert [action.get("again", False) for action in asked] == [False, True]
+
+    run_on_page(MAIL, check)
+
+
+def test_windows_enter_on_focused_send_asks_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Desktop:
+        def foreground(self) -> int:
+            return 1
+
+        async def focused_label(self) -> str:
+            return "Send"
+
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    monkeypatch.setattr(executor, "MACOS", False)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([Desktop()]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": "enter"}, 1)
+        assert await runner.allowed({"action": "key", "key": "ArrowLeft"}, 1)
+
+    asyncio.run(run())
+
+
+async def no_events(event: dict) -> None:
+    pass
+
+
+async def decline(action: dict) -> bool:
+    return False
+
+
+@pytest.mark.parametrize("key", ["Enter", "Space"])
+def test_keys_in_a_message_box_are_text(key: str) -> None:
+    async def check(page) -> None:
+        await page.focus("textarea")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": key}, None)
+
+    run_on_page(
+        '<form method="post"><textarea></textarea><button>Send</button></form>', check
+    )
+
+
+def test_repeat_is_judged_by_the_control_pressed() -> None:
+    async def check(page) -> None:
+        asked: list[dict] = []
+
+        async def confirm(action: dict) -> bool:
+            asked.append(action)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        for selector in ("#send", "#send", "#delete"):
+            await page.focus(selector)
+            assert await runner.allowed({"action": "key", "key": "Enter"}, None)
+        assert [action.get("again", False) for action in asked] == [False, True, False]
+
+    run_on_page(MAIL + "<button id=delete>Delete</button>", check)
+
+
+def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = ["click 500 500 Send\ndone the mail is sent\n", "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        async def approve(action: dict) -> bool:
+            return True
+
+        runner = Executor("", "local", Tabs([page]), no_events, approve)
+        runner.may_act.set()
+        assert await runner.run("send it") == "the mail is sent"
+
+    run_on_page('<button style="position:fixed;inset:0">Send</button>', check)
+
+
+def test_send_that_changed_nothing_is_not_marked_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    texts: list[str] = []
+    replies = ["click 500 500 Send\n", "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        async def approve(action: dict) -> bool:
+            return True
+
+        runner = Executor("", "local", Tabs([page]), no_events, approve)
+        runner.may_act.set()
+        await runner.run("send it")
+        assert "NO EFFECT" in texts[1] and "cannot be undone" not in texts[1]
+        assert runner.irreversible == []
+
+    run_on_page('<button disabled style="position:fixed;inset:0">Send</button>', check)
+
+
+def test_enter_on_a_focused_submit_button_of_a_post_form_asks_first() -> None:
+    async def check(page) -> None:
+        await page.focus("button")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": "Enter"}, None)
+
+    run_on_page('<form method="post"><input><button>Continue</button></form>', check)
+
+
+def test_a_clicked_field_value_is_never_its_label() -> None:
+    async def check(page) -> None:
+        box = await page.locator("input").bounding_box()
+        click = {
+            "action": "click",
+            "x": round((box["x"] + 5) / executor.VIEWPORT["width"] * 1000),
+            "y": round((box["y"] + 5) / executor.VIEWPORT["height"] * 1000),
+        }
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed(click, None)
+        assert "hunter2" not in str(click)
+
+    run_on_page('<input type=password value="send hunter2" style="width:400px">', check)
+
+
+def test_a_send_that_only_adds_a_line_still_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Live run: Tab, Enter sent the mail, the screenshot looked the same, and the model clicked Send a second time.
+    asked: list[dict] = []
+    replies = ["key Enter\n", "click 500 500 Send\n", "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        async def confirm(action: dict) -> bool:
+            asked.append(action)
+            return True
+
+        await page.focus("button")
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await runner.run("send it")
+        assert [action.get("again", False) for action in asked] == [False, True]
+
+    run_on_page(
+        '<button style="position:fixed;inset:0" onclick="this.after(\'sent\')">Send</button>',
+        check,
+    )
+
+
+def test_enter_with_a_disabled_send_is_not_marked_sent() -> None:
+    async def check(page) -> None:
+        async def approve(action: dict) -> bool:
+            return True
+
+        await page.focus("input")
+        runner = Executor("", "", Tabs([page]), no_events, approve)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "key", "key": "Enter"}, None)
+        assert runner.irreversible == []
+
+    run_on_page(
+        '<form method="post"><input><button disabled>Send</button></form>', check
+    )

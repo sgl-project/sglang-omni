@@ -265,7 +265,7 @@ func BuildFollowUpRequest(mainLanguage string, summary *Summary, transcriptConte
 }
 
 // AnswerFollowUp sends question against transcript context and returns the assistant reply text.
-func AnswerFollowUp(ctx context.Context, chat SummaryChat, mainLanguage, transcript string, summary *Summary, history []ChatMessage, question string) (string, error) {
+func AnswerFollowUp(ctx context.Context, chat SummaryChat, mainLanguage, transcript string, summary *Summary, history []ChatMessage, question string, onDelta func(string)) (string, error) {
 	if chat == nil {
 		return "", fmt.Errorf("meeting: no language model")
 	}
@@ -279,6 +279,7 @@ func AnswerFollowUp(ctx context.Context, chat SummaryChat, mainLanguage, transcr
 	}
 	contextText := RelevantFollowUpContext(transcript, question)
 	req := BuildFollowUpRequest(mainLanguage, summary, contextText, history, question)
+	req.OnDelta = onDelta
 	resp, err := chat.Chat(ctx, req)
 	if err != nil {
 		return "", err

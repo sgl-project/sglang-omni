@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from sglang_omni.config.schema import FactoryArgs
@@ -22,6 +24,7 @@ LOOKAHEAD_FRAMES = 2
 LOOKAHEAD_MS = LOOKAHEAD_FRAMES * 1000 / FPS
 DEFAULT_VIDEO_SIZE = 512
 DEFAULT_CHUNK_MS = 200.0
+IdleMode = Literal["hold", "loop"]
 
 
 def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> float:
@@ -31,6 +34,7 @@ def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> fl
 
 class SpeechVideoFactoryArgs(FactoryArgs):
     avatar_dir: str | None = None
+    idle_mode: IdleMode = "hold"
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
     input_sample_rate_hz: int | None = Field(default=None, gt=0)
     width: int | None = Field(default=None, ge=16)
@@ -91,6 +95,7 @@ def speech_video_stage() -> SpeechVideoStageConfig:
 
 __all__ = [
     "SPEECH_VIDEO_STAGE",
+    "IdleMode",
     "SpeechVideoFactoryArgs",
     "SpeechVideoStageConfig",
     "speech_video_stage",

@@ -89,6 +89,25 @@ if current_platform.is_cuda():
         row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
         column = tl.arange(0, COLUMNS)
         base = batch * frames * CHANNELS
+        offset = base + row[:, None] * CHANNELS + column[None, :]
+        inside = (row[:, None] < frames) & (column[None, :] < CHANNELS)
+        if USE_VALID_LENGTHS:
+            valid_len = tl.load(valid_lengths + batch)
+            # note (XXXXRT666): The generator masks the residual before the first block. A tile wholly past the row's end stays zero through every block.
+            if tl.program_id(0) * ROWS >= valid_len:
+                if total is not None:
+                    tl.store(total + offset, 0.0, mask=inside)
+                else:
+                    pass
+                if activation is not None:
+                    tl.store(activation + offset, 0.0, mask=inside)
+                else:
+                    pass
+                return
+            else:
+                pass
+        else:
+            pass
         sums = tl.full((ROWS, COLUMNS), 0.0, tl.float32)
         half_taps: tl.constexpr = TAPS // 2
         total_k: tl.constexpr = TAPS * CHANNELS
@@ -154,10 +173,8 @@ if current_platform.is_cuda():
                     other=0.0,
                 )
                 sums = tl.dot(values, weights, sums)
-        offset = base + row[:, None] * CHANNELS + column[None, :]
-        inside = (row[:, None] < frames) & (column[None, :] < CHANNELS)
         if USE_VALID_LENGTHS:
-            keep = row < tl.load(valid_lengths + batch)
+            keep = row < valid_len
         else:
             keep = (
                 tl.load(mask + batch * mask_pitch + row, mask=row < frames, other=0.0)
@@ -298,6 +315,11 @@ if current_platform.is_cuda():
         column = tl.arange(0, COLUMNS)
         column_valid = column < CHANNELS
         valid_len = tl.load(valid_lengths + batch)
+        if tl.program_id(0) * ROWS >= valid_len:
+            tl.store(output + batch * valid_frames + row, 0.0, mask=row < valid_frames)
+            return
+        else:
+            pass
         input_base = batch * padded_frames * CHANNELS
         accumulator = tl.zeros((ROWS,), dtype=tl.float32)
         for tap in tl.static_range(0, TAPS):
@@ -658,19 +680,25 @@ def fused_residual_block(
 
 @dataclass(kw_only=True)
 class WaveformGraph:
-    """Single-sentence replay buffers. Each result must outlive the next replay."""
+    """One frame bucket for a fixed batch size. Results must outlive the next replay."""
 
     graph: torch.cuda.CUDAGraph
     latent: torch.Tensor
     timbre_bias: torch.Tensor | None
-    length: torch.Tensor
+    lengths: torch.Tensor
     waveform: torch.Tensor
 
     def replay(
-        self, latent: torch.Tensor, timbre_bias: torch.Tensor | None
+        self,
+        latent: torch.Tensor,
+        timbre_bias: torch.Tensor | None,
+        frame_lengths: torch.Tensor | None,
     ) -> torch.Tensor:
         frames = latent.shape[-1]
-        self.length.fill_(frames)
+        if frame_lengths is None:
+            self.lengths.fill_(frames)
+        else:
+            self.lengths.copy_(frame_lengths)
         self.latent[..., :frames].copy_(latent)
         self.latent[..., frames:].zero_()
         if self.timbre_bias is not None:

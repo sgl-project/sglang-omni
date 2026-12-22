@@ -6,10 +6,12 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -57,6 +59,7 @@ from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
     NEOMoELLMConfig,
 )
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
+from sglang_omni.vendor.sensenova_u1.modeling_qwen3 import Qwen3MLP
 from tests.unit_test.fixtures.sensenova import (
     single_device_server_args,
     tiny_sensenova_model,
@@ -338,7 +341,14 @@ def startup_server_args(
             "cuda",
             2,
             {"component_residency": {"model": "layerwise-offload"}},
-            "CUDA with tp_size=1",
+            "CUDA or Ascend NPU with tp_size=1",
+        ),
+        ("npu", 2, {}, None),
+        (
+            "npu",
+            2,
+            {"component_residency": {"model": "layerwise-offload"}},
+            "CUDA or Ascend NPU with tp_size=1",
         ),
         ("cuda", 4, {}, None),
         ("cuda", 8, {}, None),
@@ -354,7 +364,7 @@ def startup_server_args(
 def test_native_parallel_startup_options(
     released_checkpoint_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
-    device_type: Literal["cuda", "xpu"],
+    device_type: Literal["cuda", "npu", "xpu"],
     num_gpus: int,
     overrides: dict[str, StartupOptionValue],
     error: str | None,
@@ -362,6 +372,7 @@ def test_native_parallel_startup_options(
     """Startup validation enforces SenseNova TP topology, batching, offload and platform rules."""
     monkeypatch.setattr(current_platform, "is_xpu", lambda: device_type == "xpu")
     monkeypatch.setattr(current_platform, "is_cuda", lambda: device_type == "cuda")
+    monkeypatch.setattr(current_platform, "is_npu", lambda: device_type == "npu")
     config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
@@ -451,21 +462,29 @@ def test_offload_default_is_reset_but_explicit_request_is_rejected(
 
 
 @pytest.mark.parametrize(
-    ("residency_mode", "expected_device_type", "expected_component_uses"),
+    (
+        "device_type",
+        "residency_mode",
+        "expected_device_type",
+        "expected_component_uses",
+    ),
     [
-        ("resident", "meta", []),
-        ("layerwise-offload", "cpu", [ComponentUse("generation", "model")]),
+        ("cuda", "resident", "meta", []),
+        ("cuda", "layerwise-offload", "cpu", [ComponentUse("generation", "model")]),
+        ("npu", "layerwise-offload", "cpu", [ComponentUse("generation", "model")]),
     ],
 )
 def test_decoder_residency_controls_model_loading_and_stage_use(
-    residency_mode: str,
+    device_type: Literal["cuda", "npu"],
+    residency_mode: Literal["resident", "layerwise-offload"],
     expected_device_type: str,
     expected_component_uses: list[ComponentUse],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Offloaded decoder weights load on the host before stage setup."""
-    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: device_type == "cuda")
+    monkeypatch.setattr(current_platform, "is_npu", lambda: device_type == "npu")
     tiny_sensenova_model(num_hidden_layers=2).save_pretrained(tmp_path)
     tiny_sensenova_tokenizer().save_pretrained(tmp_path)
     server_args = ServerArgs(
@@ -498,7 +517,7 @@ def test_decoder_residency_controls_model_loading_and_stage_use(
     [
         ("tokenizer", "layerwise-offload", "cuda"),
         ("model", "component-offload", "cuda"),
-        ("model", "layerwise-offload", "npu"),
+        ("tokenizer", "layerwise-offload", "npu"),
         ("model", "layerwise-offload", "xpu"),
     ],
 )
@@ -519,24 +538,26 @@ def test_unsupported_residency_rejected(
         pipeline_config.SenseNovaU1PipelineConfig().validate_server_args(server_args)
 
 
-@pytest.mark.accelerator
-def test_layerwise_offload_preserves_generation(tmp_path: Path) -> None:
-    if not current_platform.is_cuda():
-        pytest.skip("SenseNova layerwise offload requires CUDA")
+def build_layerwise_offload_model(tmp_path: Path) -> tuple[NEOChatModel, ServerArgs]:
+    if current_platform.is_cuda():
+        dtype = torch.float16
+    elif current_platform.is_npu():
+        dtype = torch.bfloat16
     else:
-        pass
-    model = tiny_sensenova_model(num_hidden_layers=3).half()
-    tokenizer = tiny_sensenova_tokenizer()
+        pytest.skip("SenseNova layerwise offload requires CUDA or Ascend NPU")
+    # note (Wes): The 8B head dimension satisfies Ascend fused attention's 16-element alignment.
+    model = tiny_sensenova_model(num_hidden_layers=3, head_dim=128).to(dtype=dtype)
     model.save_pretrained(tmp_path)
     server_args = ServerArgs(
         model_path=str(tmp_path),
         pipeline_config=pipeline_config.SenseNovaU1PipelineConfig(),
         component_residency=["model=layerwise-offload"],
     )
-    generation_options = dict(image_size=(64, 64), num_steps=2, cfg_scale=4, seed=42)
-    resident_image = model.to(current_platform.device_type).t2i_generate(
-        tokenizer, "a red apple", **generation_options
-    )
+    return model, server_args
+
+
+@contextmanager
+def layerwise_offload(model: NEOChatModel, server_args: ServerArgs) -> Iterator[None]:
     model.cpu()
     assert configure_layerwise_offload_modules({"model": model}, server_args) == [
         "model"
@@ -545,8 +566,46 @@ def test_layerwise_offload_preserves_generation(tmp_path: Path) -> None:
     residency_state = ResidencyState()
     offload_strategy = LayerwiseOffloadStrategy()
     offload_strategy.prepare_for_use(model, component_use, residency_state)
-    offloaded_image = model.t2i_generate(tokenizer, "a red apple", **generation_options)
-    offload_strategy.finish_use(model, component_use, residency_state)
+    try:
+        yield
+    finally:
+        offload_strategy.finish_use(model, component_use, residency_state)
+
+
+@contextmanager
+def check_npu_weight_packing(model: NEOChatModel) -> Iterator[None]:
+    if not current_platform.is_npu() or not hasattr(torch.ops.npu, "npu_swiglu"):
+        yield
+    else:
+        layers = model.language_model.model.layers
+        with patch.object(
+            Qwen3MLP,
+            "_pack_npu_gate_up_weights",  # noqa: leading-underscore  # vendor
+            autospec=True,
+            side_effect=Qwen3MLP._pack_npu_gate_up_weights,  # noqa: leading-underscore  # vendor
+        ) as pack_weights:
+            yield
+        pack_weights.assert_any_call(layers[0].mlp)
+        pack_weights.assert_any_call(layers[0].mlp_mot_gen)
+        assert all(
+            mlp._npu_gate_up_weight is None  # noqa: leading-underscore  # vendor
+            for layer in layers
+            for mlp in (layer.mlp, layer.mlp_mot_gen)
+        )
+
+
+@pytest.mark.accelerator
+def test_layerwise_offload_preserves_generation(tmp_path: Path) -> None:
+    model, server_args = build_layerwise_offload_model(tmp_path)
+    tokenizer = tiny_sensenova_tokenizer()
+    generation_options = dict(image_size=(64, 64), num_steps=2, cfg_scale=4, seed=42)
+    resident_image = model.to(current_platform.device_type).t2i_generate(
+        tokenizer, "a red apple", **generation_options
+    )
+    with layerwise_offload(model, server_args), check_npu_weight_packing(model):
+        offloaded_image = model.t2i_generate(
+            tokenizer, "a red apple", **generation_options
+        )
     torch.testing.assert_close(offloaded_image, resident_image, rtol=0, atol=0)
 
 
@@ -559,10 +618,7 @@ def test_layerwise_offload_preserves_edit(
     The reservation parses layer indices from the manager's weight names, so a
     name format the parser misreads would fail every offloaded edit request.
     """
-    if not current_platform.is_cuda():
-        pytest.skip("SenseNova layerwise offload requires CUDA")
-    else:
-        pass
+    model, server_args = build_layerwise_offload_model(tmp_path)
     monkeypatch.setattr(
         stage_base,
         "get_global_server_args",
@@ -576,14 +632,7 @@ def test_layerwise_offload_preserves_edit(
         "estimate_additional_layer_weight_bytes",
         estimate_additional_layer_weight_bytes,
     )
-    model = tiny_sensenova_model(num_hidden_layers=3).half()
     tokenizer = tiny_sensenova_tokenizer()
-    model.save_pretrained(tmp_path)
-    server_args = ServerArgs(
-        model_path=str(tmp_path),
-        pipeline_config=pipeline_config.SenseNovaU1PipelineConfig(),
-        component_residency=["model=layerwise-offload"],
-    )
 
     def edit_image() -> torch.Tensor:
         sampling = SenseNovaU1SamplingParams(
@@ -605,17 +654,9 @@ def test_layerwise_offload_preserves_edit(
 
     model.to(current_platform.device_type)
     resident_image = edit_image()
-    model.cpu()
     estimate_additional_layer_weight_bytes.assert_not_called()
-    assert configure_layerwise_offload_modules({"model": model}, server_args) == [
-        "model"
-    ]
-    component_use = ComponentUse("generation", "model")
-    residency_state = ResidencyState()
-    offload_strategy = LayerwiseOffloadStrategy()
-    offload_strategy.prepare_for_use(model, component_use, residency_state)
-    offloaded_image = edit_image()
-    offload_strategy.finish_use(model, component_use, residency_state)
+    with layerwise_offload(model, server_args), check_npu_weight_packing(model):
+        offloaded_image = edit_image()
     estimate_additional_layer_weight_bytes.assert_called_once()
     torch.testing.assert_close(offloaded_image, resident_image, rtol=0, atol=0)
 

@@ -59,6 +59,8 @@ type meetingSummaryDraft struct {
 type meetingWork struct {
 	Doing string    `json:"doing"` // "finishing" the recording or writing its "summary"
 	Since time.Time `json:"since,omitzero"`
+	// Percent: how far the final pass is, shown from 1.
+	Percent int `json:"percent,omitempty"`
 }
 
 // meetingTextPart is a run of summary text; Speaker is set on a name.
@@ -102,6 +104,7 @@ type meetingDetailViewState struct {
 	Error              string                    `json:"error"`
 	Correcting         bool                      `json:"correcting"`
 	Working            *meetingWork              `json:"working,omitempty"`
+	DraftAnswer        string                    `json:"draft_answer,omitempty"`
 	Answering          bool                      `json:"answering"`
 	CanUseLLM          bool                      `json:"can_use_llm"`
 	ShowMore           bool                      `json:"show_more"`
@@ -162,9 +165,11 @@ type meetingDetailStateInput struct {
 	MeetingActive bool
 	// FinishingSince: when this meeting began finishing, while it does.
 	FinishingSince time.Time
-	AudioReady     bool
-	MTDInstalled   bool // MOSS labels remote speakers after the meeting.
-	ReadingFont    string
+	// FinishingPercent: how far its final pass is, 0 to 100.
+	FinishingPercent int
+	AudioReady       bool
+	MTDInstalled     bool // MOSS labels remote speakers after the meeting.
+	ReadingFont      string
 	// OnNeuralEngine: meetings use the Neural Engine. Reprocess uses it too,
 	// and Reprocess with the speech model is offered (meeting_ane.go).
 	OnNeuralEngine bool
@@ -241,7 +246,8 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		CanReprocess:   stored.Status == store.MeetingDone && stored.Audio != "",
 		CanCorrect:     stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
 		CanRevealAudio: stored.Audio != "",
-		CanContinue:    stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing,
+		// Not while the pass runs: the row above the button says so.
+		CanContinue:    (stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing) && input.FinishingSince.IsZero(),
 		DeleteDisabled: input.MeetingActive && stored.Status == store.MeetingRecording,
 		HasTranscript:  len(input.Segments) > 0,
 		ReadingFont:    input.ReadingFont,
@@ -253,7 +259,7 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 	// The menu shows only with something in it.
 	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
 	if !input.FinishingSince.IsZero() {
-		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince}
+		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince, Percent: input.FinishingPercent}
 	}
 	if input.Playback.Position > 0 || input.Playback.Playing {
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)

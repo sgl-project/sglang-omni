@@ -176,6 +176,7 @@ def synthesizers(
         *,
         device: torch.device,
         dtype: torch.dtype,
+        max_batch_size: int,
     ) -> RecordingSynthesizer:
         return recording_synthesizer
 
@@ -562,6 +563,38 @@ def test_native_pcm_trims_on_the_same_frame_as_float_audio() -> None:
         pcm.tobytes()
         == encode_audio(expected, response_format="pcm", sample_rate=48000).audio_bytes
     )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="NVIDIA waveform transfer",
+)
+def test_one_host_copy_serves_a_mixed_batch_and_keeps_earlier_pcm() -> None:
+    requests = []
+    for index, accept_pcm16 in enumerate((True, False, True)):
+        payload = vocoder_payload([1] * 10, "v2ProPlus")
+        payload.request.metadata["accept_pcm16"] = accept_pcm16
+        request = stages.VocoderRequest(payload, torch.device("cuda"))
+        samples = torch.zeros(12800 + 7 * index, device="cuda", dtype=torch.float16)
+        samples[6400 + 320 * index :] = 0.75 - 0.5 * index
+        request.rows[0].waveform = samples
+        requests.append(request)
+    expected = [request.result(32000).data for request in requests]
+    host_copy = stages.HostAudioCopy()
+    batched = stages.waveform_payloads(
+        requests, [request.take_waveforms() for request in requests], 32000, host_copy
+    )
+    for request in requests:
+        request.rows[0].waveform = torch.ones_like(request.rows[0].waveform)
+    stages.waveform_payloads(
+        requests, [request.take_waveforms() for request in requests], 32000, host_copy
+    )
+    for audio, reference in zip(batched, expected, strict=True):
+        if "audio_data" in reference:
+            assert audio["audio_data"].tobytes() == reference["audio_data"].tobytes()
+        else:
+            assert audio["audio_waveform"] == reference["audio_waveform"]
 
 
 @pytest.mark.accelerator

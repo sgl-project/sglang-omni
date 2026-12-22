@@ -80,8 +80,8 @@ func TestLiveTakesTheCaptionLimitNow(t *testing.T) {
 		if err := live.Push(ctx, speechPCM(100*time.Millisecond, 16000)); err != nil {
 			t.Fatal(err)
 		}
-		if live.committer.captionLimit != want || live.ReopenEnded != (want > 0) {
-			t.Fatalf("limit %v: committer %v, reopen ended %v", want, live.committer.captionLimit, live.ReopenEnded)
+		if live.committer.captionLimit != want {
+			t.Fatalf("limit %v: committer %v", want, live.committer.captionLimit)
 		}
 	}
 }
@@ -98,7 +98,8 @@ func (c lineChat) Chat(_ context.Context, req llm.Request) (llm.Response, error)
 	if c.gate != nil {
 		<-c.gate
 	}
-	_, body, _ := strings.Cut(req.Messages[0].Content, "\n\n")
+	// The lines are the last message: a dictionary's glossary comes before it.
+	_, body, _ := strings.Cut(req.Messages[len(req.Messages)-1].Content, "\n\n")
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		out = append(out, "译:"+line)

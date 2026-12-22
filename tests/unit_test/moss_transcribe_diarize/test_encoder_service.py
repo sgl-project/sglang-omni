@@ -64,6 +64,7 @@ def test_encoder_service_uses_model_device_module(
         "get_device_module",
         lambda device: device_module,
     )
+    monkeypatch.setattr(encoder_service, "has_device_streams", lambda device: True)
     monkeypatch.setattr(threading.Thread, "start", lambda thread: None)
 
     service = BatchedAudioEncoderService(model)

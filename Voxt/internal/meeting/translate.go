@@ -118,6 +118,8 @@ type LiveTranslator struct {
 	// OnDone gets each translation with the generation it was asked in
 	// (Gen): a reply from before a Reset or a new target is stale.
 	OnDone func(gen uint64, segIdx int, translation string)
+	// Terms reads the dictionary's terms for a batch's glossary; nil: none.
+	Terms func(ctx context.Context) []compose.Term
 
 	mu    sync.Mutex
 	queue TranslationQueue
@@ -252,8 +254,19 @@ func byTarget(batch []Segment, target, main string) []targetGroup {
 }
 
 func (t *LiveTranslator) translate(chat TranslationChat, gen uint64, target string, segs []Segment) {
-	prompt := TranslateBatchPrompt(target, segs)
-	resp, err := chat.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
+	ctx := context.Background()
+	messages := []llm.Message{{Role: llm.User, Content: TranslateBatchPrompt(target, segs)}}
+	if t.Terms != nil {
+		var text strings.Builder
+		for _, seg := range segs {
+			text.WriteString(seg.Text + "\n")
+		}
+		// A system message: the user message stays the lines to translate.
+		if g := liveGlossary(t.Terms(ctx), text.String()); g != "" {
+			messages = slices.Insert(messages, 0, llm.Message{Role: llm.System, Content: g})
+		}
+	}
+	resp, err := chat.Chat(ctx, llm.Request{Messages: messages})
 	if err != nil || t.OnDone == nil {
 		return
 	}
