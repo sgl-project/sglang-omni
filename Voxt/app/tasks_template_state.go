@@ -10,6 +10,7 @@ import (
 // Only enhance complete replies. Never drop unrecognized lines or invent fields.
 type taskResult struct {
 	Kind     string
+	Summary  string
 	Mail     *taskMailDraft
 	Items    []taskResultItem
 	Previews []*taskSourcePreview
@@ -37,7 +38,10 @@ func parseTaskResult(text string) *taskResult {
 		if links >= 2 {
 			return taskSourceList(text)
 		}
-		return singleTaskSource(text)
+		if one := singleTaskSource(text); one != nil {
+			return one
+		}
+		return taskSummarySource(text)
 	}
 	// Keep other multi-source answers (logs, status reports, etc.) intact.
 	if links > 1 && kind != "search" {

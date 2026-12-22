@@ -16,6 +16,9 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 			taskMailCard(c.Key("mail"), result.Mail, color, actions)
 			return
 		}
+		if result.Summary != "" {
+			ui.Text(c, result.Summary).FontSize(15).TextColor(color).Selectable().MinWidth(0)
+		}
 		if len(result.Previews) == 1 {
 			taskSourceCard(c.Key("web-preview"), result.Previews[0], actions, k, 0)
 			return

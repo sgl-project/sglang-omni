@@ -17,6 +17,9 @@ func (a taskAnswerViewState) pasteText() string {
 	if a.Result != nil && a.Result.Mail != nil {
 		return a.Result.Mail.Body
 	}
+	if a.Result != nil && a.Result.Kind == "summary" && a.Result.Summary != a.Give {
+		return a.Result.Summary + "\n\n" + a.Result.Previews[0].URL
+	}
 	return a.Give
 }
 

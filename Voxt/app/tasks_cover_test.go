@@ -20,6 +20,9 @@ func TestTaskVideoReadPreview(t *testing.T) {
 			t.Fatal("only a live video read may fetch the cover")
 		}
 		a := taskAnswerWithVideo(s)
+		if a.copyText() != s.Result+"\n\n"+url || a.pasteText() != s.Result {
+			t.Fatal("unexpected video copy or insert")
+		}
 		if a.Give != s.Result || a.Result == nil || a.Result.Previews[0].URL != url || a.Result.Previews[0].Title != "Me at the zoo" {
 			t.Fatalf("%+v", a)
 		}

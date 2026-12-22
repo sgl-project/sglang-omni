@@ -17,7 +17,7 @@ import (
 
 var taskVideoAddress = regexp.MustCompile(`https?://[^[:space:]<>()，。！？、]+`)
 
-// Keep Copy and Insert unchanged. Only supplement short replies after a
+// Only supplement short replies after a
 // successful read of one video. Never infer a link from untrusted prose.
 func taskAnswerWithVideo(s harness.Snapshot) taskAnswerViewState {
 	a := taskAnswer(s.Result)

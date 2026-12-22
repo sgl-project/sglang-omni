@@ -508,7 +508,7 @@ func (a *app) copyTaskAnswer(id string) {
 	if item == nil {
 		return
 	}
-	if text := taskAnswer(item.snap.Result).pasteText(); text != "" {
+	if text := taskAnswerWithVideo(item.snap).copyText(); text != "" {
 		a.copyFeatureText(text)
 		a.tasksUI.copied = id
 		a.later(1500*time.Millisecond, func() {
