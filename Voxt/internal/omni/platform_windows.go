@@ -15,6 +15,11 @@ import (
 // on CUDA compiles the quantized matmuls with NVRTC: 100 s on a desktop CPU.
 const DefaultStartTimeout = 10 * time.Minute
 
+// WarmOnInstall: a speech model starts loading once its download ends, so
+// that the cold load's compile (DefaultStartTimeout) is not at its first
+// session.
+const WarmOnInstall = true
+
 // platformEnv keeps MLX's compiled CUDA kernels in Voxt's cache folder,
 // unless env names a folder for them: their default, %TEMP%\mlx, is what
 // Storage Sense and Disk Cleanup empty, and each first load after that

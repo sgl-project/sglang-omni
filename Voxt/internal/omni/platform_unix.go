@@ -8,6 +8,10 @@ import "time"
 // first load compiles Metal kernels.
 const DefaultStartTimeout = 180 * time.Second
 
+// WarmOnInstall: no; a model loads at its first use, as before the Windows
+// runtime.
+const WarmOnInstall = false
+
 // platformEnv is what the servers' environment env gets on this platform:
 // nothing.
 func platformEnv(env []string, binary string) []string { return nil }

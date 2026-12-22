@@ -100,10 +100,10 @@ func (a *app) modelsChanged() {
 		}
 		speech = speech || m.Kind == models.ASR || m.Kind == models.Draft || m.Kind == models.VAD
 	}
-	if speech && !a.meetingActive() && !a.sess.State.Live() {
-		// A first load compiles the GPU kernels (minutes with CUDA): it
-		// starts when the download ends, but does not retire the model of a
-		// meeting or session going on.
+	if speech && omniWarmOnInstall && !a.meetingActive() && !a.sess.State.Live() {
+		// A first load compiles the GPU kernels (minutes with CUDA, Windows
+		// only): it starts when the download ends, but does not retire the
+		// model of a meeting or session going on.
 		a.warmSpeech()
 	}
 	if status := a.modelStatus[models.SpeakerDiarization]; a.enableSpeakersOnInstall && !status.Downloading {

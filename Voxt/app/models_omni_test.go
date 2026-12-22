@@ -433,9 +433,11 @@ func TestWarmSpeech(t *testing.T) {
 	}
 }
 
-// TestOmniWarmOnInstall: the Transcribe speech model starts loading once
-// its download ends, not at its first session.
+// TestOmniWarmOnInstall: where omni.WarmOnInstall (Windows), the
+// Transcribe speech model starts loading once its download ends, not at its
+// first session; elsewhere a download loads nothing.
 func TestOmniWarmOnInstall(t *testing.T) {
+	t.Cleanup(func() { omniWarmOnInstall = omni.WarmOnInstall })
 	fakeOmni(t, omnitest.Opts{})
 	events := omniEvents(t)
 	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRFast}})
@@ -468,6 +470,15 @@ func TestOmniWarmOnInstall(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	a.meetSnap.State = meeting.StateIdle
+	omniWarmOnInstall = false // macOS: the first use loads it
+	a.modelStatus = map[string]models.Status{}
+	a.modelsChanged()
+	select {
+	case ev := <-events:
+		t.Fatalf("without WarmOnInstall: %+v", ev)
+	case <-time.After(300 * time.Millisecond):
+	}
+	omniWarmOnInstall = true
 	a.modelStatus = map[string]models.Status{}
 	a.modelsChanged()
 	waitLoaded("the download's end")

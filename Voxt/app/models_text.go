@@ -19,6 +19,9 @@ import (
 // omniRuns is omni.Runs (the tests show every model).
 var omniRuns = omni.Runs
 
+// omniWarmOnInstall is omni.WarmOnInstall (the tests set it).
+var omniWarmOnInstall = omni.WarmOnInstall
+
 func modelShown(m models.Model, status models.Status) bool {
 	switch {
 	case m.NeuralEngine(): // listed in Settings → Experimental
