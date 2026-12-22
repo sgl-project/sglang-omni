@@ -87,6 +87,14 @@ PLACEMENT_OWNED_FACTORY_KWARGS = frozenset(
     {"gpu_id", "total_gpu_memory_fraction", "process_total_gpu_memory_fraction"}
 )
 MAX_SPEECH_INPUT_CHARS: int = 4096
+WORKER_ENV_DEFAULTS: dict[str, str] = {
+    # note (ratish): the ring reserves the whole draft window for every running request, tens of GiB on the ASR drafts.
+    "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING": "0",
+    # note (ratish): the second NCCL backend registers a graph segment that two graphs share twice.
+    "TORCH_DIST_USE_NCCL2": "0",
+    # note (ratish): the graph captures expect one cuBLAS workspace per stream, not scratch memory from every matrix product.
+    "TORCH_CUBLAS_WORKSPACE_CACHE": "1",
+}
 
 
 def parse_memory_bytes(field_name: str, value: int | str | None) -> int | None:
@@ -1089,15 +1097,17 @@ class PipelineConfig(BaseModel):
         stage = self.stage_named(stage_name)
         env_defaults = {**self.resolved_env_defaults(), **stage.env}
         process = stage_process_name(stage)
-        if not any(
-            "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING" in process_stage.env
+        process_env = {
+            name
             for process_stage in self.stages
             if stage_process_name(process_stage) == process
-        ):
-            # note (ratish): the ring reserves the whole draft window for every running request, tens of GiB on the ASR drafts.
-            env_defaults.setdefault("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", "0")
-        else:
-            pass
+            for name in process_stage.env
+        }
+        for name, value in WORKER_ENV_DEFAULTS.items():
+            if name not in process_env:
+                env_defaults.setdefault(name, value)
+            else:
+                pass
         if stage.allow_child_processes and "OMP_NUM_THREADS" not in env_defaults:
             from sglang_omni.utils.cpu import native_worker_intraop_threads
 
