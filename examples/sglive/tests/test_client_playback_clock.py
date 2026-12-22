@@ -91,10 +91,16 @@ class FakeAudioContext {
   async setSinkId(id) {
     this.sinks.push(id);
   }
-  createScriptProcessor() {
-    this.processor = { connect() {} };
-    return this.processor;
-  }
+  audioWorklet = {
+    addModule: async (source) => {
+      this.lockedWhileOpening = getElement("mic").disabled && getElement("microphone").disabled;
+      vm.runInNewContext(source, {
+        sampleRate: this.sampleRate,
+        AudioWorkletProcessor: class {},
+        registerProcessor: (name, Processor) => { this.processor = new Processor(); },
+      });
+    },
+  };
   createMediaStreamSource() {
     return { connect() {} };
   }
@@ -245,6 +251,14 @@ const plugged = ["default", "usb", "busy"];
 let allowed = false;
 const requested = [];
 const tracks = [];
+sandbox.Blob = class { constructor(parts) { this.source = parts.join(""); } };
+sandbox.URL = { createObjectURL: (blob) => blob.source };
+sandbox.AudioWorkletNode = class {
+  constructor(context) {
+    this.port = {};
+    context.processor.port = { postMessage: (data) => this.port.onmessage({ data }) };
+  }
+};
 sandbox.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
 sandbox.navigator = { mediaDevices: {
   enumerateDevices: async () => plugged.flatMap((deviceId) => ["audioinput", "audiooutput"].map((kind) => ({ kind, deviceId, label: deviceId }))),
@@ -262,9 +276,7 @@ sandbox.navigator = { mediaDevices: {
 
 const hear = (sample, seconds) => {
   const { processor } = contexts.filter((context) => context.processor).at(-1);
-  for (let heard = 0; heard < seconds; heard += 0.128) {
-    processor.onaudioprocess({ inputBuffer: { duration: 0.128, getChannelData: () => new Float32Array(2048).fill(sample) } });
-  }
+  for (let heard = 0; heard < seconds; heard += 0.128) processor.process([[new Float32Array(2048).fill(sample)]]);
   return getElement("silent").hidden ? null : getElement("silent").textContent;
 };
 sandbox.WebSocket.prototype.send = () => {};
@@ -281,7 +293,7 @@ sandbox.WebSocket.prototype.send = () => {};
   out.denied = getElement("micError").textContent;
   allowed = true;
   await getElement("mic").onclick();
-  out.allowed = getElement("micError").textContent;
+  out.allowed = [getElement("micError").textContent, contexts.at(-1).lockedWhileOpening, getElement("microphone").disabled];
   out.quietRoom = hear(1 / 32768, 10);
   out.briefSilence = hear(0, 2);
   out.dead = hear(0, 4);
@@ -313,7 +325,7 @@ sandbox.WebSocket.prototype.send = () => {};
   await getElement("mic").onclick();
   hear(0, 4);
   activeWs.readyState = 3;
-  activeWs.onclose();
+  activeWs.onclose({ code: 1006 });
   out.afterDisconnect = [tracks.at(-1).stopped, getElement("microphone").disabled, getElement("silent").hidden];
   console.log(JSON.stringify(out));
 })();
@@ -339,21 +351,18 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertIn("TypeError", result["plainHttp"][0])
         self.assertFalse(result["plainHttp"][1])
         self.assertIn("NotAllowedError", result["denied"])
-        self.assertEqual(result["allowed"], "")
+        self.assertEqual(result["allowed"], ["", True, False])
         self.assertIsNone(result["quietRoom"])
         self.assertIsNone(result["briefSilence"])
         self.assertIn("「default」", result["dead"])
         self.assertEqual(result["afterSwitch"], [None, "usb", [True, False]])
-        # A microphone that does not open is not saved, and the one in use keeps running.
         self.assertIn("NotReadableError", result["busy"][0])
         self.assertEqual(result["busy"][1:], ["usb", "usb", False])
-        # Every reply after a stop gets a new AudioContext, which must go to the chosen speaker too.
+        # note (Haoling Pu): every reply after a stop gets a new AudioContext, which must go to the chosen speaker too.
         self.assertEqual(result["sinks"], [["usb"], ["usb"]])
-        # The saved microphone was unplugged: it is asked for, then the browser's default is opened.
         self.assertEqual(
             result["afterUnplug"], [[None, "usb", "busy", "usb", None], "default"]
         )
-        # A microphone that opened but could not be used is released, and the button works again.
         self.assertIn("no source", result["halfOpened"][0])
         self.assertEqual(result["halfOpened"][1:], [True, False])
         self.assertEqual(result["afterDisconnect"], [True, True, True])

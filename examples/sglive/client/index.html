@@ -102,9 +102,10 @@ function closeMic() {
   $("silent").hidden = true;
   mic.textContent = "🎤 开始对话";
 }
-ws.onclose = () => {
+// In desktop mode the gateway takes one page at a time and closes the others with code 4001.
+ws.onclose = (e) => {
   closeMic();
-  $("status").textContent = "连接已关闭";
+  $("status").textContent = e.code === 4001 ? "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉" : "连接已关闭";
 };
 ws.onopen = () => { mic.disabled = false; $("status").textContent = "已连接"; };
 ws.onmessage = (message) => {
@@ -172,21 +173,34 @@ async function listen(wanted) {
     stream = await open(wanted).catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error));
     navigator.mediaDevices.ondevicechange = listDevices;
     closeMic();
+    mic.disabled = $("microphone").disabled = true;
     micStream = stream;
     if (ws.readyState !== WebSocket.OPEN) return closeMic();
     micCtx = new AudioContext({ sampleRate: 16000 });
-    const node = micCtx.createScriptProcessor(2048, 1, 1);
-    let silentS = 0;
+    // The audio thread collects the samples: a ScriptProcessor ran on the page's thread and dropped audio whenever the
+    // computer was busy, which lost whole words.
+    const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; this.silentSamples = 0; }
+      process(inputs) {
+        const f = inputs[0][0];
+        if (f) for (let i = 0; i < f.length; i++) {
+          this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
+          this.silentSamples = f[i] === 0 ? this.silentSamples + 1 : 0;
+          if (this.filled === this.buffer.length) { this.port.postMessage({ pcm: this.buffer.buffer, silentSeconds: this.silentSamples / sampleRate }, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+        }
+        return true;
+      }
+    });`;
+    await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "text/javascript" })));
+    if (ws.readyState !== WebSocket.OPEN) return closeMic();
+    const node = new AudioWorkletNode(micCtx, "mic");
     $("silent").textContent = `「${stream.getAudioTracks()[0].label}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`;
-    node.onaudioprocess = (e) => {
-      const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-      for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-      if (ws.readyState === WebSocket.OPEN) ws.send(pcm.buffer);
-      silentS = f.some((sample) => sample !== 0) ? 0 : silentS + e.inputBuffer.duration;
-      $("silent").hidden = silentS < SILENT_AFTER_S;
+    node.port.onmessage = (e) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(e.data.pcm);
+      $("silent").hidden = e.data.silentSeconds < SILENT_AFTER_S;
     };
-    micCtx.createMediaStreamSource(stream).connect(node); node.connect(micCtx.destination);
-    mic.disabled = true;
+    micCtx.createMediaStreamSource(stream).connect(node);
     mic.textContent = "🎤 正在听";
   } catch (error) {
     // If another microphone does not open, the one in use keeps running.

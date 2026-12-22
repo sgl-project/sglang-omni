@@ -112,6 +112,7 @@ IGNORED = "ignored"
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
+REASONING_TOKENS = int(os.environ.get("REASONING_TOKENS", "2000"))
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
@@ -119,12 +120,19 @@ KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
-# Prefill screenshots taken while a step settles, so the next step whose screenshot is one of them only decodes.
+# Prefill a screenshot taken while a step settles, so the next step only decodes when its screenshot is the same.
 PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
-PREFILL_PERIOD_S = 0.125
-# Note (Jiaxin Deng): one step decoding plus two frames prefilling, as in the Skydive replica; an older frame
-# that is still prefilling is cancelled so that a newer one never waits behind it.
-PREFILL_INFLIGHT = 2
+# Note (Jiaxin Deng): one early frame a settle. A second one is still prefilling when the step starts and slows it
+# down whenever the screen has changed again.
+PREFILL_AT_S = 0.125
+LOADS_TIMEOUT_S = 0.2
+# Note (Jiaxin Deng): a request between two chunks of its prefill is in none of the request counts, only in the tokens.
+LOAD_COUNTS = (
+    "num_running_reqs",
+    "num_waiting_reqs",
+    "num_unreceived_reqs",
+    "num_total_tokens",
+)
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -192,9 +200,9 @@ DRAG_END_XY = {
 }
 
 
-def executor_headers() -> dict[str, str]:
+def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
-    key = os.environ.get("EXECUTOR_API_KEY", "").strip()
+    key = os.environ.get(key_variable, "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
@@ -330,10 +338,11 @@ def request_key(body: dict) -> bytes:
 
 @dataclass
 class FramePrefill:
-    """Sends screenshots ahead of the step that will read them, newest first, at most PREFILL_INFLIGHT at a time."""
+    """Sends a screenshot ahead of the step that will read it, when the server has nothing else to do."""
 
     base_url: str
     client: httpx.AsyncClient
+    key_variable: str = "EXECUTOR_API_KEY"
     inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
     warmed: collections.deque = field(
         default_factory=lambda: collections.deque(maxlen=4)
@@ -344,19 +353,33 @@ class FramePrefill:
         key = request_key(body)
         if key in self.inflight or key in self.warmed:
             return
-        while len(self.inflight) >= PREFILL_INFLIGHT:
-            self.inflight.pop(next(iter(self.inflight))).cancel()
-        self.sent += 1
         self.inflight[key] = asyncio.create_task(self.send(key, body))
+
+    async def busy(self) -> bool:
+        """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
+        reply = await self.client.get(
+            f"{self.base_url}/loads",
+            headers=executor_headers(self.key_variable),
+            timeout=LOADS_TIMEOUT_S,
+        )
+        try:
+            loads = reply.json()["loads"] if reply.is_success else []
+            return any(load.get(count) for load in loads for count in LOAD_COUNTS)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
 
     async def send(self, key: bytes, body: dict) -> None:
         try:
+            # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
+            if await self.busy():
+                return
+            self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with self.client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
                 json={**body, "max_tokens": 1},
-                headers=executor_headers(),
+                headers=executor_headers(self.key_variable),
             ) as reply:
                 reply.raise_for_status()
                 async for _ in reply.aiter_lines():
@@ -940,10 +963,24 @@ class Executor:
     load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
+    key_variable: str = "EXECUTOR_API_KEY"
+    # A reasoning model's effort level; its thinking comes out of the same max_tokens budget.
+    reasoning: str | None = None
+    # The thinking behind the current step's tool calls.
+    thinking: str = ""
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
             self.claude = anthropic.AsyncAnthropic()
+
+    def request(self, body: dict) -> dict:
+        if self.reasoning:
+            body.pop("chat_template_kwargs", None)
+            body.update(
+                reasoning_effort=self.reasoning,
+                max_tokens=body["max_tokens"] + REASONING_TOKENS,
+            )
+        return body
 
     @property
     def page(self) -> Page:
@@ -1057,13 +1094,13 @@ class Executor:
             "stream": True,
             "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
-        content, yielded = "", 0
+        content, yielded, self.thinking = "", 0, ""
         pending: dict[int, ToolCall] = {}
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=body,
-            headers=executor_headers(),
+            json=self.request(body),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -1080,6 +1117,7 @@ class Executor:
                 else:
                     choice = choices[0]
                     delta = choice.get("delta") or {}
+                    self.thinking += delta.get("reasoning_content") or ""
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
@@ -1206,9 +1244,8 @@ class Executor:
 
     async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        return line_body(
-            self.model, data_url(shot), await self.step_text(task, history)
-        )
+        text = await self.step_text(task, history)
+        return self.request(line_body(self.model, data_url(shot), text))
 
     async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
@@ -1263,8 +1300,8 @@ class Executor:
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=line_body(self.model, image, text),
-            headers=executor_headers(),
+            json=self.request(line_body(self.model, image, text)),
+            headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -1778,7 +1815,7 @@ class Executor:
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
         if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
-            self.prefill = FramePrefill(self.base_url, client)
+            self.prefill = FramePrefill(self.base_url, client, self.key_variable)
         try:
             yield
         finally:
@@ -1811,23 +1848,20 @@ class Executor:
         previous_shot: ScreenSample | None,
         clicked_at: tuple[int, int] | None,
     ) -> None:
-        """Waits SETTLE_S after a pointer action or browser submission, prefilling frames meanwhile."""
+        """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
         deadline = time.perf_counter() + SETTLE_S
-        while (left := deadline - time.perf_counter()) > 0:
-            await asyncio.sleep(min(PREFILL_PERIOD_S, left) if self.prefill else left)
-            # A frame taken just before the step's own screenshot would not finish prefilling ahead of it.
-            if self.prefill and deadline - time.perf_counter() > PREFILL_PERIOD_S / 2:
-                shot = await self.screenshot()
-                sample = (
-                    previous_shot.next_sample(shot)
-                    if previous_shot is not None
-                    else ScreenSample(shot)
-                )
-                note = await self.screen_note(
-                    sample, previous_shot, history, clicked_at
-                )
-                seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
-                self.prefill.warm(await self.step_request(task, seen, shot))
+        if self.prefill:
+            await asyncio.sleep(PREFILL_AT_S)
+            shot = await self.screenshot()
+            sample = (
+                previous_shot.next_sample(shot)
+                if previous_shot is not None
+                else ScreenSample(shot)
+            )
+            note = await self.screen_note(sample, previous_shot, history, clicked_at)
+            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+            self.prefill.warm(await self.step_request(task, seen, shot))
+        await asyncio.sleep(max(0, deadline - time.perf_counter()))
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
@@ -2217,9 +2251,15 @@ class Executor:
                     return None
                 if isinstance(calls[0], dict):
                     executed = calls[: len(results)]
-                    self.messages.append(
-                        {"role": "assistant", "content": None, "tool_calls": executed}
-                    )
+                    reply = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": executed,
+                    }
+                    if self.reasoning:
+                        # Note (Jiaxin Deng): DeepSeek's API answers 400 when the thinking behind a tool call is not sent back.
+                        reply["reasoning_content"] = self.thinking
+                    self.messages.append(reply)
                     self.messages.extend(
                         {"role": "tool", "tool_call_id": call["id"], "content": result}
                         for call, result in zip(executed, results)
