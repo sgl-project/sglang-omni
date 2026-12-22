@@ -5,7 +5,7 @@ Zyphra's Zonos3 models generate **44.1 kHz** speech through the OpenAI-compatibl
 | Model | Serves | GPUs |
 |---|---|---|
 | [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) | Speech synthesis and voice cloning | One GPU |
-| [ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) | Speech and sound generation, transcription, translation and audio chat | 115 GB of bf16 weights: two H100s or one H200 |
+| [ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) | Speech and sound generation, transcription, translation and audio chat | Two H100s or one H200 for BF16 inference |
 
 The quick start below uses Mini. For Small, see [ZONOS3-Small](#zonos3-small).
 
@@ -95,8 +95,10 @@ Text, reference audio, and the generation budget must fit the server's default 8
 ## ZONOS3-Small
 
 ```bash
-sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000
+CUDA_VISIBLE_DEVICES=0,1 sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000
 ```
+
+The released checkpoint stores expert weights in NVFP4. SGLang-Omni expands them to BF16 during loading. Allow about 114 GiB for the weights alone, plus memory for the encoders, vocoder, CUDA graphs and runtime state. The command above exposes two GPUs. Check the [health endpoint](#start-the-server-and-check-readiness) before sending requests.
 
 The server picks the GPU layout from the visible devices:
 
@@ -104,7 +106,17 @@ The server picks the GPU layout from the visible devices:
 - **One H200:** all three stages share GPU 0 (TP=1).
 - To run on a single GPU with enough memory, expose only that device before starting the server. If you override tensor parallelism, set the engine device list and process placement together.
 
-Small also loads the `Zyphra/ZONOS3-Mini` autoencoder, so the server must reach it locally or through Hugging Face.
+The [released Small checkpoint](https://huggingface.co/Zyphra/ZONOS3-Small/tree/42c2fedc4a5e3905054f16fa429c058b45470124) includes its own `autoencoder/`. For a local copy, point `--model-path` at the directory containing `lm/`, `autoencoder/` and `registries/`. Keep `wave_encoder.safetensors` beside `params.json` in `lm/zonos3/`. Older exports with a `serving/` directory and no bundled autoencoder also need access to the Mini autoencoder.
+
+### Audio inputs
+
+Send audio for voice cloning, transcription, translation, captioning and audio chat. Small uses the wave encoder named in `params.json` to encode each clip at its original amplitude. It produces 15 frames per second. Supplying `vq_codes` for these inputs returns a request error.
+
+| Input | How Small uses the audio |
+|---|---|
+| Voice reference | Two wave encoder frames per prompt row (`refcomp_x_tts`) |
+| Transcription, translation, captioning or audio chat | Four wave encoder frames per prompt row (`refcomp_x_asr`) |
+| Earlier speech in `history` or a clip for `continue_audio` | Codec audio tokens. These spans also accept `vq_codes` |
 
 ### Speech synthesis
 
@@ -121,14 +133,18 @@ Without `max_new_tokens`, the server estimates a budget from the text: 4 seconds
 Text tasks return text through `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/chat/completions` and `/generate`. The shared [ASR](../basic_usage/asr.md), [audio translation](../basic_usage/audio_translations.md) and [omni](../basic_usage/omni.md) guides show the request formats.
 
 ```bash
-curl -X POST http://localhost:8000/v1/audio/transcriptions \
+curl -fS -X POST http://localhost:8000/v1/audio/transcriptions \
   -F model=Zyphra/ZONOS3-Small \
   -F file=@tests/data/query_to_cars.wav
 ```
 
+If you launch from a local directory, use the model ID reported by `GET /v1/models` in place of `Zyphra/ZONOS3-Small`.
+
 `/v1/audio/translations` translates into English. For another language, send the clip to `/v1/chat/completions` with `"stage_params": {"preprocessing": {"task": "translate", "target_language": "French"}}`.
 
 `/v1/chat/completions` serves every task and defaults to `chat`. For audio chat, put the clip in an `input_audio` content part of the user message. For a task other than `chat` or `caption`, the last message carries the input text and its first `input_audio` part is the clip. Voice references go in `stage_params.preprocessing.references` as `{"data": <base64>, "media_type": "audio/wav", "text": <optional transcript>}`.
+
+For an audio description, set `"stage_params": {"preprocessing": {"task": "caption"}}` and add a text part such as `{"type": "text", "text": "Describe the sounds and speech in this recording."}` after the audio part. With audio alone, the model can answer a question in the recording instead of describing what it hears.
 
 With `"stream": true` and `"modalities": ["text", "audio"]`, text arrives as `delta.content` and audio as `delta.audio.data` chunks in the requested `audio.format` (`pcm` is 16-bit 44.1 kHz mono):
 
@@ -163,7 +179,7 @@ Small-specific options go in `stage_params.preprocessing`:
 
 ### Text-only serving with a DFlash draft
 
-A DFlash2 draft speeds up greedy text generation. The server downloads the pinned draft when you opt in:
+A DFlash2 draft supports greedy text generation. The server downloads the pinned draft when you opt in:
 
 ```bash
 sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000 \
@@ -214,6 +230,8 @@ Throughput by concurrency on the same H100 setup: one pass per level, except con
 The original runs did not record an immutable checkpoint revision. Treat these figures as historical measurements for Mini.
 
 ### ZONOS3-Small with a DFlash draft
+
+The measurements below are historical. They do not establish performance on the released NVFP4 checkpoint with its own wave encoder.
 
 The DFlash2 draft [wilsonzheng0327/Zonos3-Small-DFlash2-draft](https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft) with CUDA graphs and `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine's limit (4 on one H200 by default, 12 on two H100s), extra requests wait in the queue. Each cell is output tokens per second with the draft, and in parentheses the speedup over the same GPUs without one:
 
