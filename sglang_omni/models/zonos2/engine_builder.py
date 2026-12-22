@@ -227,6 +227,15 @@ class Zonos2EngineBuilder(TtsEngineBuilder["Zonos2SGLangRequestData"]):
         return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if (
+            overrides.get("quantization") == "fp8"
+            and not current_platform.supports_fp8_moe()
+        ):
+            raise ValueError(
+                f"ZONOS2 fp8 is not supported on {current_platform.device_type}"
+            )
+        else:
+            pass
         self.cuda_graph_bs = cuda_graph_buckets(int(overrides["cuda_graph_max_bs"]))
         overrides["cuda_graph_bs"] = self.cuda_graph_bs
         if (
