@@ -185,8 +185,8 @@ def test_cohere2_realtime_rejects_an_unknown_transcript_mode(
 
 @pytest.mark.parametrize(
     "fields",
-    [{"chunk_duration": "36"}, {"min_chunk_duration": "1e15"}],
-    ids=["long-chunk", "padding"],
+    [{"chunk_duration": "36"}, {"language": "xx"}],
+    ids=["long-chunk", "language"],
 )
 def test_invalid_request_before_decode(
     cohere2_server: ModelServer, fields: dict[str, str]

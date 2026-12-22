@@ -28,9 +28,6 @@ struct Cohere2Options {
   float temperature = 0.0f;
   // Longer audio is cut into chunks of at most this, as CutChunks cuts them.
   float chunk_duration_seconds = kModelWindowSeconds;
-  // Note (khazic): of several chunks, one shorter than this is padded with
-  // silence.
-  float min_chunk_duration_seconds = 1.0f;
   // A chunk whose last 24 tokens use at most 3 ids stops, cut back to the
   // first copy of the repeating unit.
   bool stop_on_token_loop = true;
@@ -52,16 +49,15 @@ CutChunks(const std::vector<float> &samples, size_t max_chunk_samples);
 
 class Cohere2Transcriber {
 public:
-  // Reads the checkpoint and tokenizer.json; the model's weights in dtype,
-  // its encoder layers in encoder_bits when not 0 (Cohere2Model).
+  // Reads the checkpoint and tokenizer.json; the model's weights in dtype.
   explicit Cohere2Transcriber(const std::filesystem::path &model_directory,
-                              mlx::core::Dtype dtype = mlx::core::float16,
-                              int encoder_bits = 0);
+                              mlx::core::Dtype dtype = mlx::core::float16);
 
   omni_common::TranscriptionResult
   Transcribe(const std::vector<float> &samples, const Cohere2Options &options,
              const std::atomic<bool> &cancel) const;
 
+private:
   // [decoder start, <|startofcontext|>, <|startoftranscript|>, <|pnc|>,
   // <|verbatim|> or <|clean|>, <|language|> or <|unklang|>], as the official
   // chat template writes it (always <|pnc|>); throws
@@ -70,10 +66,6 @@ public:
   // Text of generated ids: special tokens dropped, ▁ as a space, byte
   // fallback pieces as their bytes, surrounding spaces stripped.
   std::string DecodeText(const std::vector<int> &token_ids) const;
-
-  const Cohere2Model &model() const { return model_; }
-
-private:
   int TokenId(const std::string &content) const;
 
   Cohere2Model model_;

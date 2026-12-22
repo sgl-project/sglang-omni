@@ -42,15 +42,11 @@ public:
   // Reads config.json and model.safetensors of CohereLabs/cohere-transcribe-
   // 2.0. The weights run in dtype (float16 by default; bfloat16 as stored for
   // parity checks); the decoder's layers and the tied token embedding are
-  // quantized to 8 bits at load unless load-time quantization is off, and
-  // with encoder_bits the encoder layers' linear weights too (less memory,
-  // no faster: the encoder is compute-bound).
+  // quantized to 8 bits at load unless load-time quantization is off.
   explicit Cohere2Model(const std::filesystem::path &model_directory,
-                        mlx::core::Dtype dtype = mlx::core::float16,
-                        int encoder_bits = 0);
+                        mlx::core::Dtype dtype = mlx::core::float16);
 
   const Cohere2Config &config() const { return config_; }
-  mlx::core::Dtype dtype() const { return dtype_; }
 
   // 16 kHz samples to the decoder's memory, the encoder output through the
   // encoder bridge [1, frames, decoder_width].
@@ -71,10 +67,6 @@ private:
   // Features to the subsampled sequence [1, frames, encoder_width].
   mlx::core::array Subsample(const mlx::core::array &features) const;
   mlx::core::array EncoderLayer(const mlx::core::array &x, int layer) const;
-  // The encoder's final RMSNorm.
-  mlx::core::array EncoderOutput(const mlx::core::array &x) const;
-  // The encoder output projected to the decoder width.
-  mlx::core::array Bridge(const mlx::core::array &encoded) const;
   mlx::core::array EncoderAttention(const mlx::core::array &x,
                                     const std::string &prefix) const;
   mlx::core::array FeedForward(const mlx::core::array &x,

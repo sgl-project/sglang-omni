@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "cohere2/cohere2_model.h"
 
-#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
-#include "common/audio.h"
 #include "common/fastconformer.h"
 #include "common/layers.h"
 #include "common/nemo_features.h"
@@ -143,26 +141,17 @@ omni_common::WeightMap LoadWeights(const std::filesystem::path &model_directory,
 } // namespace
 
 Cohere2Model::Cohere2Model(const std::filesystem::path &model_directory,
-                           mx::Dtype dtype, int encoder_bits)
+                           mx::Dtype dtype)
     : config_(ReadConfig(model_directory)), dtype_(dtype),
       features_(FrontEnd(config_.mel_bin_count)),
       checkpoint_(omni_common::QuantizedCheckpoint(
           LoadWeights(model_directory, dtype), nlohmann::json::object(),
-          kQuantizationGroupSize, [encoder_bits](const std::string &name) {
-            if (name.starts_with(kDecoder + "layers.") ||
-                name == kDecoder + "embedding.token_embedding.weight") {
-              return kQuantizationBits;
-            } else if (name.starts_with("encoder.layers.")) {
-              return encoder_bits;
-            } else {
-              return 0;
-            }
-          })) {
-  if (encoder_bits != 0 && encoder_bits != 8) {
-    throw std::invalid_argument("encoder bits must be 0 or 8");
-  } else {
-  }
-}
+          kQuantizationGroupSize, [](const std::string &name) {
+            return name.starts_with(kDecoder + "layers.") ||
+                           name == kDecoder + "embedding.token_embedding.weight"
+                       ? kQuantizationBits
+                       : 0;
+          })) {}
 
 mx::array Cohere2Model::Features(const std::vector<float> &input) const {
   std::vector<float> samples = input;
@@ -272,20 +261,14 @@ mx::array Cohere2Model::EncoderLayer(const mx::array &x, int layer) const {
                                prefix + ".feed_forward2")));
 }
 
-mx::array Cohere2Model::EncoderOutput(const mx::array &x) const {
-  return checkpoint_.RmsNorm(x, "encoder.final_norm", config_.rms_norm_epsilon);
-}
-
-mx::array Cohere2Model::Bridge(const mx::array &encoded) const {
-  return checkpoint_.Linear(encoded, kDecoder + "encoder_bridge");
-}
-
 mx::array Cohere2Model::Encode(const std::vector<float> &samples) const {
   mx::array x = Subsample(Features(samples));
   for (int layer = 0; layer < config_.encoder_layer_count; ++layer) {
     x = EncoderLayer(x, layer);
   }
-  return Bridge(EncoderOutput(x));
+  return checkpoint_.Linear(
+      checkpoint_.RmsNorm(x, "encoder.final_norm", config_.rms_norm_epsilon),
+      kDecoder + "encoder_bridge");
 }
 
 mx::array Cohere2Model::Decode(const mx::array &token_ids, int start_position,

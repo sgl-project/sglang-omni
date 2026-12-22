@@ -31,9 +31,8 @@ constexpr std::string_view kWordBoundary = "\xE2\x96\x81";
 } // namespace
 
 Cohere2Transcriber::Cohere2Transcriber(
-    const std::filesystem::path &model_directory, mx::Dtype dtype,
-    int encoder_bits)
-    : model_(model_directory, dtype, encoder_bits) {
+    const std::filesystem::path &model_directory, mx::Dtype dtype)
+    : model_(model_directory, dtype) {
   const nlohmann::json tokenizer =
       omni_common::ReadJson(model_directory / "tokenizer.json");
   const nlohmann::json &vocabulary = tokenizer.at("model").at("vocab");
@@ -160,11 +159,6 @@ void Cohere2Options::Validate() const {
              chunk_duration_seconds > kModelWindowSeconds) {
     throw std::invalid_argument(
         "chunk_duration must be between 2 and 35 seconds");
-  } else if (!std::isfinite(min_chunk_duration_seconds) ||
-             min_chunk_duration_seconds < 0 ||
-             min_chunk_duration_seconds > chunk_duration_seconds) {
-    throw std::invalid_argument(
-        "min_chunk_duration must be between 0 and chunk_duration");
   } else {
   }
 }
@@ -189,8 +183,6 @@ Cohere2Transcriber::Transcribe(const std::vector<float> &samples,
   const std::vector<std::pair<size_t, size_t>> chunks =
       CutChunks(samples, static_cast<size_t>(options.chunk_duration_seconds *
                                              sample_rate));
-  const size_t min_chunk_samples = static_cast<size_t>(
-      std::max(0.0f, options.min_chunk_duration_seconds) * sample_rate);
   // Note (luwux): a chunk with no sample above the silence peak is not
   // decoded, since Cohere Transcribe 2 Nano writes a phrase for silence.
   std::vector<std::pair<size_t, size_t>> audible;
@@ -208,7 +200,6 @@ Cohere2Transcriber::Transcribe(const std::vector<float> &samples,
                             : std::nullopt,
       .temperature = options.temperature,
       .stop_on_token_loop = options.stop_on_token_loop,
-      .min_chunk_samples = chunks.size() > 1 ? min_chunk_samples : 0,
   };
   const omni_common::ChunkModel chunk_model = {
       .encode =

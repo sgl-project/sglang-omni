@@ -16,17 +16,13 @@ struct ServerSettings {
   int first_decode_ms = 100;
   int decode_interval_ms = 1000;
   double max_segment_seconds = 30.0;
-  // The encoder layers' bits (0: float16), Cohere2Model's encoder_bits.
-  int encoder_bits = 0;
 };
 
 class Cohere2ModelService : public asr_service::ServedModel {
 public:
   Cohere2ModelService(const std::filesystem::path &model_directory,
                       const ServerSettings &settings)
-      : transcriber_(model_directory, mlx::core::float16,
-                     settings.encoder_bits),
-        settings_(settings),
+      : transcriber_(model_directory), settings_(settings),
         realtime_settings_(cohere2_transcribe::MakeRealtimeSettings(
             settings.first_decode_ms, settings.decode_interval_ms,
             settings.max_segment_seconds)) {}
@@ -52,9 +48,6 @@ public:
     options.chunk_duration_seconds =
         asr_service::NumberField(form, "chunk_duration")
             .value_or(options.chunk_duration_seconds);
-    options.min_chunk_duration_seconds =
-        asr_service::NumberField(form, "min_chunk_duration")
-            .value_or(options.min_chunk_duration_seconds);
     options.Validate();
     return [this, samples = std::move(samples),
             options = std::move(options)](const std::atomic<bool> &cancel) {
@@ -118,12 +111,7 @@ int main(int argc, char **argv) {
   numeric_flag("--first-decode-ms", settings.first_decode_ms);
   numeric_flag("--decode-interval-ms", settings.decode_interval_ms);
   numeric_flag("--max-segment-seconds", settings.max_segment_seconds);
-  numeric_flag("--encoder-bits", settings.encoder_bits);
   kind.check_flags = [&]() {
-    if (settings.encoder_bits != 0 && settings.encoder_bits != 8) {
-      throw std::invalid_argument("--encoder-bits must be 0 or 8");
-    } else {
-    }
     cohere2_transcribe::MakeRealtimeSettings(settings.first_decode_ms,
                                              settings.decode_interval_ms,
                                              settings.max_segment_seconds);
