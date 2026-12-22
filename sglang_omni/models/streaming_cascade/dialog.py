@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import Field
 
 from sglang_omni.models.streaming_cascade.base import (
+    CJK_CHARACTER,
     AssistantToolCall,
     ChatMessage,
     ComponentConfig,
@@ -94,7 +95,6 @@ def heard_prefix(
 # note (Haoling Pu): a short utterance or a noise ("嗯。", "Okay.") is often recognized in the wrong language, so it neither changes the session language nor leads the reply into its language.
 MIN_LANGUAGE_WORDS = 3
 MIN_LANGUAGE_CJK_CHARS = 3
-CJK_CHAR = re.compile("[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
 SHORT_UTTERANCE_NOTE = "Reply in {language}, the language of this conversation; the user's last message is too short to tell their language."
 # note (Haoling Pu): a cut reply shown as is reads to the model as how it answers, and after a few interruptions it replies with fragments (#3063).
 CUT_REPLY_NOTE = "A reply of yours that ends with … was cut off when the user interrupted it; answer the latest message in full."
@@ -316,7 +316,7 @@ class SpokenTextReader:
 class DialogConfig(ComponentConfig):
     """Conversation history; one messages chunk per answered utterance.
 
-    speech_tool names the tool the generator speaks through; without it the synthesizer reads the generator's text. max_inferences_per_utterance bounds how many times the model is prompted for one utterance, so calls that keep being refused or failing cannot go on forever.
+    speech_tool names the tool the generator speaks through; without it the synthesizer reads the generator's text. max_inferences_per_utterance bounds how many times the model is prompted for one utterance, so calls that keep being refused or failing cannot go on forever. prefill_history sends the committed conversation to a prefix-caching chat service when the utterance ends, while the recognizer transcribes it.
     """
 
     kind: Literal["dialog"] = "dialog"
@@ -325,6 +325,7 @@ class DialogConfig(ComponentConfig):
     max_history_chars: int = Field(default=MAX_HISTORY_CHARS, gt=0)
     max_text_chars: int = Field(default=16000, gt=0)
     speech_tool: str | None = None
+    prefill_history: bool = False
     max_inferences_per_utterance: int = Field(default=4, gt=0)
 
 
@@ -630,6 +631,18 @@ class Dialog(StreamComponent):
                     pass
         elif control_type(chunk) in (SPEECH_STOPPED, COMMIT):
             self.is_user_speaking = False
+            if self.config.prefill_history and self.reply is None and not self.waiting:
+                self.emit(
+                    messages_chunk(
+                        prompt_messages(without_images(self.messages)),
+                        turn=None,
+                        tool_choice=(
+                            SPEECH_TOOL_CHOICE if self.config.speech_tool else None
+                        ),
+                    )
+                )
+            else:
+                pass
         elif (
             control_type(chunk) == REPLY_DELIVERED
             and self.truncatable is not None
@@ -1216,7 +1229,7 @@ class Dialog(StreamComponent):
             pass
         history = [*without_images(history[:-1]), history[-1]]
         is_clear = (
-            len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
+            len(CJK_CHARACTER.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
             or len(text.split()) >= MIN_LANGUAGE_WORDS
         )
         remembered_language = (

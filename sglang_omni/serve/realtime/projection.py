@@ -1,10 +1,12 @@
 """Wire projections; computation emits raw PCM and concrete event values."""
 
 import base64
+from dataclasses import asdict
 from typing import Literal
 
 from typing_extensions import TypedDict
 
+from sglang_omni.proto.streams import ReplyTraceStage
 from sglang_omni.serve.realtime.control import (
     Accepted,
     Cleared,
@@ -32,6 +34,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseScreen,
     ResponseStarted,
     ResponseStatus,
+    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
@@ -139,11 +142,20 @@ class ServerEvent(TypedDict, total=False):
     consumed_ms: float
     padding_ms: float
     tail_policy: TailPolicy
+    text_start: int
     text_end: int
     audio_ms: float
     call_id: str
     name: str
     arguments: str
+    stage: ReplyTraceStage
+    server_ms: float
+    span_text_end: int
+    audible_start_ms: float
+    audible_end_ms: float
+    leading_quiet_ms: float
+    trailing_quiet_ms: float
+    inserted_pause_ms: float
     modality: str
     format: str
     t_start_ms: float
@@ -242,7 +254,7 @@ def project_output(
             arguments=event.arguments,
         )
     elif isinstance(event, ResponseProgress):
-        return dict(
+        server_event = dict(
             type="sglang.response.progress",
             response_id=event.response_id,
             item_id=event.item_id,
@@ -251,6 +263,31 @@ def project_output(
             text_end=event.text_end,
             audio_ms=event.audio_ms,
             **({"aligned": True} if event.aligned else {}),
+        )
+        if (
+            event.aligned
+            and event.text_start is not None
+            and event.audio_start_ms is not None
+            and 0 <= event.text_start < event.text_end
+            and 0 <= event.audio_start_ms < event.audio_ms
+        ):
+            server_event.update(
+                text_start=event.text_start, audio_start_ms=event.audio_start_ms
+            )
+            if (
+                event.span_text_end is not None
+                and event.span_text_end >= event.text_end
+            ):
+                server_event["span_text_end"] = event.span_text_end
+            else:
+                pass
+        else:
+            pass
+        return server_event
+    elif isinstance(event, ResponseTrace):
+        return dict(
+            type="sglang.response.trace",
+            **{key: value for key, value in asdict(event).items() if value is not None},
         )
     elif isinstance(event, ResponseScreen):
         return dict(

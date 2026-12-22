@@ -480,6 +480,8 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 
 (inkling-2-mini-on-one-gpu)=
 
+Set `session_nodes.dialog.prefill_history: true` to prefill committed text history while ASR finishes. Set `first_cjk_span_max_chars` or `max_cjk_span_chars` on the speech synthesizer to split long Han, Kana or Hangul spans at word boundaries.
+
 `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` is the same cascade on one H100 80 GB, for a demo that one or a few people use at a time. It keeps the default sequential policy and starts `asr` → `tts` → `chat` after the forced-alignment worker. Each `--mem-fraction-static` is a share of the memory still free when its service starts, so the speech models get the memory they have on the second GPU of the two-GPU profile; the chat model starts last and takes 0.70 of what is left. Start the worker with `--device cuda:0` and wait for its `/health` before starting the cascade with this profile:
 
 | Service | Two GPUs, as shipped | One H100 |
