@@ -37,21 +37,12 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 				row.Children(func() {
 					if video {
 						bitmap, loading := actions.taskLocalCover(task.ID, path)
-						taskVideoFace(c.Key("thumb"), bitmap, k, false)
+						taskVideoFace(c.Key("thumb"), bitmap, k, false, loading, func() { actions.loadTaskLocalCover(task.ID, path) })
 						ui.Column(c).MinWidth(0).Grow(1).Gap(4).Children(func() {
 							name := path[strings.LastIndex(path, "/")+1:]
 							ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(k.Text).SingleLine().Ellipsis("…").MinWidth(0)
 							ui.Text(c, task.videos[path]).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(task.videos[path])
-							ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-								ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2)
-								if bitmap == nil {
-									if loading {
-										ui.Text(c, i18n.T("Loading thumbnail…")).FontSize(11).TextColor(k.Text2)
-									} else if ghostButton(c.Key("thumb-load"), i18n.T("Load thumbnail")).Clicked() {
-										actions.loadTaskLocalCover(task.ID, path)
-									}
-								}
-							})
+							ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2)
 						})
 						if iconButtonSized(c.Key("copy-video"), icons.Copy, i18n.T("Copy path"), 26, 15).Clicked() {
 							actions.copyTaskFilePath(task.ID, path, false)

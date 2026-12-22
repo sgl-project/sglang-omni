@@ -182,11 +182,11 @@ var newTaskCoverBitmap = ui.NewBitmap
 // The cache lookup is memory-only. Only the dedicated button contacts
 // the video host. Selecting the rest of the card opens the original link.
 func taskWebVideoThumbnail(c *ui.Context, id string, actions tasksActions, k *tokens, compact bool) {
-	bitmap, _ := actions.taskVideoCover(id)
-	taskVideoFace(c, bitmap, k, compact)
+	bitmap, loading := actions.taskVideoCover(id)
+	taskVideoFace(c, bitmap, k, compact, loading, func() { actions.loadTaskVideoCover(id) })
 }
 
-func taskVideoFace(c *ui.Context, bitmap *taskCoverBitmap, k *tokens, compact bool) {
+func taskVideoFace(c *ui.Context, bitmap *taskCoverBitmap, k *tokens, compact, loading bool, load func()) {
 	face := ui.Box(c).Background(k.NavSelected).Radius(8).Center().Shrink(0)
 	size := float32(28)
 	if compact {
@@ -196,9 +196,29 @@ func taskVideoFace(c *ui.Context, bitmap *taskCoverBitmap, k *tokens, compact bo
 		face.Size(104, 60)
 	}
 	face.Children(func() {
-		if bitmap != nil {
-			ui.Image(c.Key("cover"), bitmap).Absolute().Fill().Fit(ui.Cover).Radius(8)
+		if bitmap == nil {
+			label := i18n.T("Load thumbnail")
+			if loading {
+				label = i18n.T("Loading thumbnail…")
+			}
+			button := ui.ButtonBase(c.Key("thumb-load")).Absolute().Fill().Center().Label(label).Tooltip(label).Radius(8).Disabled(loading)
+			if button.Hovered() {
+				button.Background(k.Hover)
+			}
+			if button.Clicked() && !loading {
+				load()
+			}
+			button.Children(func() {
+				ui.Column(c).Center().Gap(3).Children(func() {
+					ui.Icon(c, icons.Play.Bold).Size(17, 17).TextColor(k.AccentInk)
+					if !compact {
+						ui.Text(c, label).FontSize(10).TextColor(k.Text2).SingleLine().Ellipsis("…").MaxWidth(98)
+					}
+				})
+			})
+			return
 		}
+		ui.Image(c.Key("cover"), bitmap).Absolute().Fill().Fit(ui.Cover).Radius(8)
 		ui.Box(c.Key("play")).Size(size, size).Center().Radius(size / 2).Background(k.Ink.Alpha(.88)).Children(func() {
 			ui.Icon(c, icons.Play.Bold).Size(size/2, size/2).TextColor(k.OnInk)
 		})
@@ -225,13 +245,6 @@ func taskVideoCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k 
 			})
 			if p.Summary != "" {
 				ui.Text(c, p.Summary).FontSize(12).TextColor(k.Text2).MinWidth(0)
-			}
-			if bitmap, loading := actions.taskVideoCover(p.VideoID); bitmap == nil {
-				if loading {
-					ui.Text(c, i18n.T("Loading thumbnail…")).FontSize(12).TextColor(k.Text2)
-				} else if ghostButton(c.Key("load-thumbnail"), i18n.T("Load thumbnail")).Clicked() {
-					actions.loadTaskVideoCover(p.VideoID)
-				}
 			}
 		})
 	})
