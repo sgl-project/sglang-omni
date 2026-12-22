@@ -7,6 +7,7 @@ import httpx
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 PAGE = """<ul><li style="padding:8px 8px 8px 100px"><a href="javascript:void(0)" onclick="document.title='pricing'">Pricing</a></li></ul>
@@ -359,14 +360,62 @@ SPINNER = """<div style="width:30px;height:30px;margin:auto;border:4px solid #88
 animation:turn .6s linear infinite"></div><style>@keyframes turn{to{transform:rotate(360deg)}}</style>"""
 
 
-def test_a_click_on_a_control_that_never_stops_moving_gets_through(
+def gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes a request that ends because the screen keeps changing answer "gave up"."""
+    original = Executor.run
+
+    async def run(self, task: str) -> str:
+        try:
+            return await original(self, task)
+        except PlaywrightError as exc:
+            assert "keeps changing" in str(exc)
+            return "gave up"
+
+    monkeypatch.setattr(Executor, "run", run)
+
+
+def test_a_click_on_a_control_that_never_stops_moving_is_given_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The pixels alone cannot tell a spinner from another button, so the click is never done on a guess.
     async def check(page, runner, answer, texts) -> None:
-        assert await page.evaluate("window.clicks || 0") >= 1
+        assert answer == "gave up" and len(texts) == executor.SKIPS_IN_A_ROW
+        assert await page.evaluate("window.clicks || 0") == 0
 
+    gives_up(monkeypatch)
     content = BUTTON.format(label=SPINNER)
-    run_script(monkeypatch, ["click 500 500 Save\n"] * 4, check, content, reply_s=0.1)
+    run_script(monkeypatch, ["click 500 500 Save\n"] * 5, check, content, reply_s=0.1)
+
+
+@pytest.mark.parametrize("changes,pressed", [(2, "C"), (9, None)])
+def test_a_button_that_changes_after_every_look_is_not_pressed_on_the_second(
+    monkeypatch: pytest.MonkeyPatch, changes: int, pressed: str | None
+) -> None:
+    original = Executor.step_text
+    looks = 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        if looks <= changes:
+            # The model answers a screenshot of the button before this one: A, then B, then C.
+            await self.page.evaluate(
+                "n => { const b = document.querySelector('button'); b.textContent = 'ABCDEFGHIJ'[n]; b.style.background = `hsl(${n * 70} 80% 50%)` }",
+                looks,
+            )
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.pressed") == pressed
+        assert answer == ("gave up" if pressed is None else "")
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    gives_up(monkeypatch)
+    content = BUTTON.format(label="A").replace(
+        "window.clicks=(window.clicks||0)+1", "window.pressed=this.textContent"
+    )
+    run_script(monkeypatch, ["click 500 500\n"] * 3 + ["done"], check, content)
 
 
 def test_one_reply_fills_a_dense_form(monkeypatch: pytest.MonkeyPatch) -> None:
