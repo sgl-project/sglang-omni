@@ -180,6 +180,27 @@ func (a *app) syncCapsule() {
 	}
 }
 
+// Resizing during the click frame stretches the old capsule over the card.
+// A request can open a different card before the queued click runs.
+func (a *app) toggleTaskPanelAfterFrame() {
+	if a.taskVoiceOnCard() {
+		a.cancelSession()
+		return
+	}
+	p := &a.panel
+	id, open, draft := p.current, p.open, p.draft
+	a.post(func() {
+		if p.current != id || p.open != open || p.draft != draft || a.taskVoiceOnCard() || !a.panelVisible() {
+			return
+		}
+		if open {
+			a.panelFold()
+		} else {
+			a.reopenTaskPanel()
+		}
+	})
+}
+
 func (a *app) panelFold() {
 	if a.taskVoiceOnCard() {
 		a.cancelSession()

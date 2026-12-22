@@ -127,3 +127,7 @@ report	fix	symptom	level	check
 #5289	#5289	Direct sends duplicate the conversation on the Tasks page	L	TestTaskListDirectSend
 #5289	#5289	Sending a voice follow-up after refusing an automatically opened approval hides Stop	L	TestTaskCardVoiceAfterRefusal
 #5532	#5532	Tasks settings only offer preset shortcuts and Off	L	TestTaskCustomShortcut
+#5532	#5532	Dragging a folded task result opens it instead of moving it	L	TestTaskPanelCapsuleDrag
+#5532	#5532	The expanded task card can only be dragged by a small part of its header	L	TestTaskPanelDragRegions
+#5532	#5532	The task panel flashes when a click resizes it during drawing	L	TestTaskPanelResizeAfterClickFrame
+#5532	#5532	Task tabs omit the numbers shown on the session strip	L	TestTaskTabNumbers

@@ -41,3 +41,55 @@ func (a *app) resizeTaskCard(edges uint8, dx, dy float32) {
 }
 
 func (a *app) endTaskResize() { a.endCardResizeOf(taskCardWindow{a}) }
+
+// MyGo ignores DragWindow on a clickable button. Track the press until
+// release so moving a tab or capsule cannot also activate it.
+type taskPanelDrag struct {
+	open   bool
+	from   mygo.Rectangle
+	start  mygo.Point
+	dx, dy float32
+	moved  bool
+}
+
+func (a *app) endTaskPanelDrag() bool {
+	pw := &a.panel.win
+	moved := pw.drag != nil && pw.drag.moved
+	pw.drag = nil
+	return moved
+}
+
+func (a *app) dragTaskPanel(dx, dy float32) {
+	pw := &a.panel.win
+	if pw.drag == nil {
+		pw.drag = &taskPanelDrag{open: a.panel.open, from: a.panelFrame()}
+		if a.overlayNative() {
+			pw.drag.start = overlayCursor()
+		}
+	}
+	d := pw.drag
+	d.dx += dx
+	d.dy += dy
+	x, y := int(d.dx), int(d.dy)
+	if a.overlayNative() {
+		// Screen coordinates stay stable as the window follows the pointer.
+		cursor := overlayCursor()
+		x, y = cursor.X-d.start.X, cursor.Y-d.start.Y
+	}
+	if !d.moved && x*x+y*y < 16 {
+		return
+	}
+	d.moved = true
+	frame := d.from
+	frame.X += x
+	frame.Y += y
+	if a.overlayNative() {
+		pw.area = mygo.Screen.DisplayMatching(frame).WorkArea
+	}
+	frame = a.onScreen(frame, pw.area)
+	if frame.X == pw.frame.X && frame.Y == pw.frame.Y {
+		return
+	}
+	taskCardWindow{a}.placed(frame)
+	a.syncTaskPanel()
+}

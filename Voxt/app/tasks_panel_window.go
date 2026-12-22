@@ -28,6 +28,7 @@ type taskPanelWindow struct {
 	shown, key         bool
 	frame, area        mygo.Rectangle
 	resize             cardResize
+	drag               *taskPanelDrag
 	capsuleW, capsuleH int
 	style              mygo.VibrancyStyle
 }
@@ -42,7 +43,11 @@ func (a *app) panelVisible() bool {
 // syncTaskPanel shows, hides, places and focuses the panel's window. Main thread.
 func (a *app) syncTaskPanel() {
 	pw := &a.panel.win
-	if !a.panelVisible() {
+	visible := a.panelVisible()
+	if !visible || pw.drag != nil && pw.drag.open != a.panel.open {
+		pw.drag = nil
+	}
+	if !visible {
 		if pw.w != nil && pw.shown {
 			pw.w.Hide()
 		}
@@ -70,17 +75,19 @@ func (a *app) syncTaskPanel() {
 	if !pw.shown {
 		pw.area = a.overlayArea()
 	}
-	if frame := a.panelFrame(); frame != pw.frame {
-		pw.frame = frame
-		pw.w.SetContentBounds(frame)
-	}
-	radius := float32(faceRadius(a.prefs.Overlay, ovAnswer, pw.frame.Height))
+	frame := a.panelFrame()
+	radius := float32(faceRadius(a.prefs.Overlay, ovAnswer, frame.Height))
 	if !a.panel.open {
 		radius = panelCapsuleH / 2
 	}
 	if style := floatingVibrancyStyle(radius, a.prefs.Overlay.Dark); style != pw.style {
 		pw.style = style
 		pw.w.SetVibrancyStyle(style)
+	}
+	// SetContentBounds can draw synchronously with the new corner radius.
+	if frame != pw.frame {
+		pw.frame = frame
+		pw.w.SetContentBounds(frame)
 	}
 	pw.w.Invalidate()
 	if !pw.shown {

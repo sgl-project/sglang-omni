@@ -6,6 +6,7 @@ package main
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,9 +20,10 @@ import (
 type taskPanelActions interface {
 	sessionRowActions
 	tasksActions // the page's: both show the same cards
-	panelFold()
+	toggleTaskPanelAfterFrame()
 	newPanelTask()
-	reopenTaskPanel()
+	dragTaskPanel(dx, dy float32)
+	endTaskPanelDrag() bool
 	panelOpenMain()
 	panelHovered(on bool)
 	measureTaskCapsule(w, h float32)
@@ -58,19 +60,35 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 	k := tok(c.Theme())
 	// note (Xinhao Tan): as wide as the widest face, not the window, or a capsule measures no wider than the window it is drawn in.
 	ui.Column(c).Width(float32(max(panelCardW, state.Width)) + 2*layout.Pad).FillHeight().Padding(layout.Pad).AlignItems(ui.Start).Children(func() {
+		// MyGo sends each press to the innermost interactive element. Tabs
+		// share the background drag, while editors and selectable text keep theirs.
+		held := false
+		handle := func(e ui.Element) bool {
+			if dx, dy, down := e.Dragged(); down {
+				held = true
+				actions.dragTaskPanel(dx, dy)
+			}
+			return e.Clicked() && !actions.endTaskPanelDrag()
+		}
 		var face ui.Element
 		if !state.Open {
 			face = panelCapsule(c, &state.Capsule, k, look)
-			if face.Clicked() {
-				actions.reopenTaskPanel()
+			if handle(face) {
+				actions.toggleTaskPanelAfterFrame()
 			}
 		} else {
 			face = overlaySurface(ui.Column(c.Key("panel-face")).Shrink(0), k, look.Radius, look.Alpha).Size(float32(state.Width), float32(state.Height)).
 				Padding(0, 18, 14, 18).Gap(10)
 			face.Children(func() {
-				panelCard(c, state, actions, local, k)
+				panelCard(c, state, actions, local, k, handle)
 				cardResizeEdges(c, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
 			})
+		}
+		if state.Open {
+			handle(face)
+		}
+		if !held {
+			actions.endTaskPanelDrag()
 		}
 		actions.panelHovered(face.Hovered())
 		if b := face.Bounds(); !state.Open && b.W > 0 {
@@ -86,7 +104,7 @@ func panelCapsule(c *ui.Context, capsule *taskPanelCapsule, k *tokens, look task
 	face := overlaySurface(ui.ButtonBase(c.Key("panel-capsule")).Shrink(0), k, panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
 	// The overlay's notice, as it looks (overlay_face.go): its padding,
 	// icon slot and text; it stays and changes as the tasks go.
-	face.Padding(0, layout.PillPadX-layout.Border).MaxWidth(panelCapsuleW).DragWindow()
+	face.Padding(0, layout.PillPadX-layout.Border).MaxWidth(panelCapsuleW)
 	if capsule.Tone == toneNeed {
 		face.Border(1, k.Accent.Alpha(0.7))
 	}
@@ -145,16 +163,16 @@ type taskPanelAt struct {
 
 // panelCard is the open panel: its head, the tabs, and the draft of a new
 // task or a task's card, whose middle scrolls when it is long.
-func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens) {
+func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, handle func(ui.Element) bool) {
 	recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
-	ui.Row(c.Key("head")).DragWindow().Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, icons.VoxtTranscribe.Linear).Size(24, 24).TextColor(ovInk(c, 0.94)).Label(i18n.T("Task")).Shrink(0)
-		panelTabs(c, state, actions, local, k, recording)
+		panelTabs(c, state, actions, local, k, recording, handle)
 		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
 			actions.panelOpenMain()
 		}
 		if cardIconButton(c.Key("close"), i18n.T("Close"), "", icons.Close, true) {
-			actions.panelFold()
+			actions.toggleTaskPanelAfterFrame()
 		}
 	})
 	ui.Box(c).Height(1).Margin(-10, -18, 2, -18).Background(ovCardRule(c)).Shrink(0)
@@ -162,7 +180,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	// On a request for a permission Esc is its "Don't allow".
 	asks := task != nil && !state.Drafting && len(task.Asks) > 0 && len(task.Asks[0].Questions) == 0
 	if state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
-		actions.panelFold()
+		actions.toggleTaskPanelAfterFrame()
 	}
 	if task == nil {
 		draft := state.Draft
@@ -394,10 +412,13 @@ func panelRequest(c *ui.Context, text string, k *tokens) ui.Element {
 }
 
 // The same session order and shortcuts as Rewrite, in the panel's title bar.
-func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, locked bool) {
+func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, locked bool, handle func(ui.Element) bool) {
 	ui.ScrollHorizontal(c.Key("tabs")).Height(48).Shrink(1).MinWidth(0).Label(i18n.T("Sessions")).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			number := 0
 			tab := func(id int, title, tip, label string, current bool, tone string) bool {
+				number++
+				title = strconv.Itoa(number) + " " + title
 				button := ui.ButtonBase(c.Key(id)).Height(48).Padding(0, 6).Center().Shrink(0).Label(label).Checked(current).Tooltip(tip).Disabled(locked && !current)
 				if current && local.sessions.sessionShown != id {
 					local.sessions.sessionShown = id
@@ -417,7 +438,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 						ui.Box(c).Absolute().Left(5).Right(5).Bottom(0).Height(2).Radius(1).Background(k.Accent)
 					}
 				})
-				return !current && button.Clicked()
+				return handle(button) && !current
 			}
 			for i, chip := range state.Sessions {
 				title := chip.Title

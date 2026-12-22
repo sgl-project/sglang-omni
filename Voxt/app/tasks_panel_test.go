@@ -758,3 +758,42 @@ func TestTaskPanelOpensList(t *testing.T) {
 		t.Fatal("Open in Voxt should locate the finished task in the list")
 	}
 }
+
+func TestTaskPanelCapsuleDrag(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	item := r.begin("find the date")
+	answer(a, item, "12 December")
+	a.panel.win.area = mygo.Rectangle{Width: 1500, Height: 1000}
+	frames(r.tt)
+	box, ok := r.tt.Find("Result ready")
+	if !ok {
+		t.Fatal("missing folded result")
+	}
+	x, y := box.X+box.W/2, box.Y+box.H/2
+	before := a.panelFrame()
+	r.tt.Press(x, y)
+	frames(r.tt)
+	r.tt.Move(x+18, y-5)
+	frames(r.tt)
+	r.tt.Release(x+18, y-5)
+	frames(r.tt)
+	moved := a.panelFrame()
+	if a.panel.open || moved.X != before.X+18 || moved.Y != before.Y-5 {
+		t.Fatalf("drag: %v -> %v, open=%v", before, moved, a.panel.open)
+	}
+	r.tt.Press(x, y)
+	frames(r.tt)
+	r.tt.Move(x+1, y)
+	frames(r.tt)
+	r.tt.Release(x+1, y)
+	frames(r.tt)
+	if !a.panel.open {
+		t.Fatal("a click with slight pointer movement should open the result")
+	}
+	a.panelFold()
+	frames(r.tt)
+	if a.panelFrame() != moved {
+		t.Fatal("folding lost the dragged position")
+	}
+}
