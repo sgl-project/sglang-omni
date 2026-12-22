@@ -159,6 +159,34 @@ def test_the_model_is_told_that_a_window_is_still_opening(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("rel", ["noopener", "opener"])
+def test_a_link_that_downloads_a_file_leaves_no_window_opening(
+    monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    async def scenario() -> None:
+        async def serve(reader, writer) -> None:
+            await reader.readline()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                b"Content-Disposition: attachment; filename=a.bin\r\nConnection: close\r\n\r\nabc"
+            )
+            writer.close()
+
+        web = await asyncio.start_server(serve, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}/"
+        async with browsing(monkeypatch) as (tabs, run):
+            await tabs.page.set_content(
+                f'<title>opener</title><a href="{url}" target="_blank" rel="{rel}">Get</a>'
+            )
+            async with tabs.page.context.expect_page():
+                await tabs.page.click("a")
+            await asyncio.sleep(0.2)
+            assert not tabs.opening
+            assert await tabs.titles() == ["opener", "second"]
+
+    asyncio.run(scenario())
+
+
 def test_the_client_sees_the_opener_once_the_window_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -750,7 +750,11 @@ class Tabs:
             self.opening.add(request)
 
     async def add(self, page: Page) -> None:
-        self.opening.add(page)
+        # A window whose link downloaded a file has no address and never loads.
+        if page.url:
+            self.opening.add(page)
+        else:
+            pass
         try:
             # A window opened with a size of its own; clicks are scaled by VIEWPORT.
             await page.set_viewport_size(VIEWPORT)
