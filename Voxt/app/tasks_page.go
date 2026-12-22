@@ -19,6 +19,7 @@ type tasksActions interface {
 	taskVideoCover(string) (*ui.Bitmap, bool)
 	loadTaskVideoCover(string)
 	// The draft.
+	newPanelTask()
 	reviewNewTask()
 	editTaskDraft(to string)
 	sendTask()
@@ -99,7 +100,28 @@ func (l *tasksLocalUI) typedFor(key string) *string {
 
 func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	columnPageHeader(c, i18n.T("Tasks"), nil)
+	widePageHeader(c, i18n.T("Tasks"), func() {
+		if state.Total > 0 || local.query != "" {
+			if searchField(c, "tasks-search", &local.query, i18n.T("Search"), px(t, 240)).Label(i18n.T("Search tasks")).Changed() {
+				local.sent = nil
+				local.shown = 0
+			}
+		}
+		ui.Box(c.Key("task-settings-wrap")).Shrink(0).Children(func() {
+			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Task settings")).Shrink(0)
+			if state.PermissionHint {
+				button.Tooltip(i18n.T("Task settings · Set up Mac app control"))
+				size := px(t, 7)
+				ui.Box(c.Key("permission-dot")).Absolute().Top(px(t, 1)).Right(px(t, 1)).Size(size, size).Radius(size / 2).Background(ui.Hex("#31BE65")).PassThrough()
+			}
+			if button.Clicked() {
+				actions.navigate(tasksSettingsPath)
+			}
+		})
+		if primaryButton(c.Key("task-start"), i18n.T("New task")).Disabled(state.Sending).Clicked() {
+			actions.newPanelTask()
+		}
+	})
 	if state.Ticking {
 		c.After(time.Second) // the times of the tasks at work, the download's bar
 	}
@@ -125,14 +147,6 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 				tasksSettingsLine(c, state, actions)
 			})
 			tasksExamples(c, state, actions)
-			if state.Total > 0 {
-				ui.Row(c.Key("tasks-search-row")).Children(func() {
-					if searchField(c, "tasks-search", &local.query, i18n.T("Search tasks"), px(t, 260)).Changed() {
-						local.sent = nil
-						local.shown = 0
-					}
-				})
-			}
 			for i := range state.Tasks {
 				if task := &state.Tasks[i]; task.Open {
 					taskCard(c, state, task, actions, local)
@@ -251,12 +265,7 @@ func tasksSettingsLine(c *ui.Context, state *tasksViewState, actions tasksAction
 			caption(c, state.ModelHint).MinWidth(0)
 		})
 	}
-	ui.Row(c.Key("tasks-settings-line")).Gap(px(c.Theme(), 6)).AlignItems(ui.Center).Wrap().Children(func() {
-		caption(c, state.Settings).MinWidth(0)
-		if linkButton(c.Key("tasks-settings-open"), i18n.T("Change…")).Clicked() {
-			actions.navigate(tasksSettingsPath)
-		}
-	})
+	caption(c, state.Settings).MinWidth(0)
 	for _, problem := range state.KeyProblems {
 		warnLine(c, problem)
 	}

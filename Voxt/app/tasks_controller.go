@@ -120,10 +120,9 @@ type tasksState struct {
 	localCovers   map[taskLocalCoverKey]taskCover
 	covers        map[string]taskCover
 	computerSetup taskComputerSetup
-
-	tasks   tasksModel
-	tasksUI tasksLocalUI
-	panel   taskPanel // tasks_panel.go
+	tasks         tasksModel
+	tasksUI       tasksLocalUI
+	panel         taskPanel // tasks_panel.go
 	// findHarness and newTaskRun replace internal/harness in tests.
 	findHarness func() (string, error)
 	newTaskRun  func(harness.Config) taskRun
@@ -546,7 +545,8 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	translator := i18n.CurrentTranslator()
 	f := a.prefs.Features
 	input := tasksViewStateInput{
-		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
+		PermissionHint: !f.TaskComputer || !a.computerSetup.Access,
+		Query:          a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],

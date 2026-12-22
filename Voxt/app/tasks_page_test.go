@@ -313,7 +313,7 @@ func TestTasksPageBackup(t *testing.T) {
 	if a.prefs.Features.TaskBackup {
 		t.Fatal("backups enabled without asking")
 	}
-	click(t, tt, "Change…")
+	click(t, tt, "Task settings")
 	if err := tt.ClickControl("Back up the task folder"); err != nil {
 		t.Fatal(err)
 	}
@@ -325,14 +325,14 @@ func TestTasksPageBackup(t *testing.T) {
 	}
 }
 
-// TestTasksPageAsksFirst: the page's line leads to Settings → Tasks, the
+// TestTasksPageAsksFirst: the page header leads to Settings → Tasks, the
 // one place of its switch. When enabled, the next task asks and its
 // request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	click(t, tt, "Change…")
+	click(t, tt, "Task settings")
 	if a.shownPath() != tasksSettingsPath || !a.prefs.Features.TaskAsk || !has(tt, "~/Voxt Tasks") {
-		t.Fatalf("Change… shows %s, %q", a.shownPath(), tt.Texts())
+		t.Fatalf("Task settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
 	if err := tt.ClickControl("Ask before changing other files"); err != nil {
 		t.Fatal(err)

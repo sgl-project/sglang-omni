@@ -93,3 +93,44 @@ func TestTaskBrowserRequiresExplicitApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestedBrowserOpen(t *testing.T) {
+	const link = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+	for _, tc := range []struct {
+		label, words, action, raw string
+		auto                      bool
+	}{
+		{"video", "请打开 " + link + "，播放视频", "open", link, true},
+		{"no space", "打开" + link, "open", link, true},
+		{"english", "Open " + link, "open", link, true},
+		{"negated", "不要打开 " + link, "open", link, false},
+		{"quoted", "把 " + link + " 写进邮件", "open", link, false},
+		{"unknown", "播放视频", "open", link, false},
+		{"prefix", "打开 " + link + "&list=other", "open", link, false},
+		{"different", "打开 " + link, "open", link + "&list=other", false},
+		{"nested", "打开 https://example.org/?next=" + link, "open", link, false},
+		{"read", "打开 " + link, "read", link, false},
+		{"fill", "打开 " + link, "fill", link, false},
+		{"submit", "打开 " + link, "click", link, false},
+		{"credentials", "打开 https://user@example.org", "open", "https://user@example.org", false},
+		{"insecure", "打开 http://example.org", "open", "http://example.org", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			var out bytes.Buffer
+			p := &process{conn: newConn(&out)}
+			s := New(Config{Computer: true, ID: "main"})
+			s.snap.State = Working
+			s.snap.Words = []string{link, tc.words}
+			input, _ := json.Marshal(map[string]string{"action": tc.action, "url": tc.raw})
+			s.used("main", "browser", "voxt_browser", string(input), true)
+			s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"voxt-browser-action"}`)})
+			if tc.auto {
+				if len(s.snap.Asks) != 0 || !strings.Contains(out.String(), "allowed-once") {
+					t.Fatalf("not opened: %s %+v", out.String(), s.snap.Asks)
+				}
+			} else if len(s.snap.Asks) != 1 || out.Len() != 0 {
+				t.Fatalf("expected confirmation: %s", out.String())
+			}
+		})
+	}
+}

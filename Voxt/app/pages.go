@@ -58,6 +58,7 @@ func (a *app) pageShown(path string) {
 		a.loadNotes() // notes_page.go
 	case tasksPath:
 		a.tasksShown() // tasks_runtime.go
+		a.checkTaskComputer(false)
 	case "/meetings":
 		a.loadMeetings() // meetings_page.go
 	}

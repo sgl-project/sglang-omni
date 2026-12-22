@@ -83,8 +83,8 @@ func TestOptionalComputerPatch(t *testing.T) {
 			if enabled && err != nil || !enabled && !os.IsNotExist(err) {
 				t.Fatalf("enabled=%t module=%s: %v", enabled, module, err)
 			}
-			if enabled && module == "browser.mjs" && !strings.Contains(string(data), "'--headless=new'") {
-				t.Fatal("the task browser must start without opening a foreground window")
+			if enabled && module == "browser.mjs" && (!strings.Contains(string(data), "'--headless=new'") || !strings.Contains(string(data), "'--mute-audio'")) {
+				t.Fatal("the task browser must start muted without opening a foreground window")
 			}
 		}
 	}

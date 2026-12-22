@@ -22,7 +22,7 @@ type settingsExperimentalLocalUI struct {
 func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
 	t := c.Theme()
 	title := i18n.T("Tasks with DeepSeek Harness")
-	note := i18n.T("Set up Harness in Tasks. Choose a model in Settings → Tasks.")
+	note := i18n.T("Set up DeepSeek Harness in Tasks. Choose a model in Settings → Tasks.")
 	if state.TasksBusy {
 		note = i18n.T("Finish setup and stop any running tasks or background services before turning this off.")
 	}

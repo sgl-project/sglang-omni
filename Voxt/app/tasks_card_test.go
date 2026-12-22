@@ -475,16 +475,24 @@ func TestTaskPanelPersistentApproval(t *testing.T) {
 
 func TestTaskComputerSetting(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	if a.tasksSettingsModel().Computer {
+	if a.tasksSettingsModel().Computer || !a.tasksPageModel(time.Now()).PermissionHint {
 		t.Fatal("computer tool must be opt-in")
 	}
-	click(t, tt, "Change…")
+	click(t, tt, "Task settings")
 	if err := tt.ClickControl("Control Mac apps and browsers"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
 	if !has(tt, "Check and set up") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
+	}
+	a.computerSetup = taskComputerSetup{Checked: true, Screen: true}
+	if !a.tasksPageModel(time.Now()).PermissionHint {
+		t.Fatal("missing Accessibility needs a hint")
+	}
+	a.computerSetup = taskComputerSetup{Checked: true, Access: true}
+	if a.tasksPageModel(time.Now()).PermissionHint {
+		t.Fatal("optional screen recording must not keep the hint active")
 	}
 	a.settingsOpen = false
 	frames(tt)

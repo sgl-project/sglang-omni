@@ -317,7 +317,8 @@ func (s *Session) askPermission(p *process, m incoming) {
 		p.reply(m.ID, allowed(false))
 		return
 	}
-	steps := s.Snapshot().Steps
+	now := s.Snapshot()
+	steps := now.Steps
 	// Separate agents can reuse a call ID. Never guess which step is awaiting permission.
 	i := -1
 	for j, step := range steps {
@@ -359,6 +360,12 @@ func (s *Session) askPermission(p *process, m incoming) {
 		var reason string
 		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil || reason != "voxt-browser-action" {
 			p.reply(m.ID, allowed(false))
+			return
+		}
+		// Only the isolated navigation itself. A subsequent read shares page
+		// contents with the model and still needs a separate decision.
+		if requestedBrowserOpen(now, step) {
+			p.reply(m.ID, allowed(true))
 			return
 		}
 	}

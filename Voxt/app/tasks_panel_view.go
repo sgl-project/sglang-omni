@@ -20,7 +20,6 @@ type taskPanelActions interface {
 	sessionRowActions
 	tasksActions // the page's: both show the same cards
 	panelFold()
-	newPanelTask()
 	reopenTaskPanel()
 	panelOpenMain()
 	panelHovered(on bool)

@@ -128,11 +128,16 @@ func (s taskComputerSetup) nextPane() string {
 	return ""
 }
 
-func (a *app) showTaskComputerHelper() {
+func (a *app) showTaskComputerHelper() { a.checkTaskComputer(true) }
+
+// Passive checks must never bring Finder or System Settings to the front.
+func (a *app) checkTaskComputer(interactive bool) {
 	if a.computerSetup.Checking || !a.prefs.Features.TaskComputer {
 		return
 	}
-	a.computerSetup = taskComputerSetup{Checking: true}
+	a.computerSetup.serial++
+	serial := a.computerSetup.serial
+	a.computerSetup.Checking = true
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -142,17 +147,20 @@ func (a *app) showTaskComputerHelper() {
 			status, err = harness.ComputerHelper(ctx, bin)
 		}
 		a.post(func() {
-			if !a.computerSetup.Checking {
+			if !a.computerSetup.Checking || a.computerSetup.serial != serial {
 				return
 			}
-			a.computerSetup = taskComputerSetup{Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
+			a.computerSetup = taskComputerSetup{serial: serial, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
+			if !interactive {
+				return
+			}
 			if err != nil {
-				a.toast(i18n.T("Could not verify DSH Computer Use. Check the DeepSeek Harness installation."))
+				a.toast(i18n.T("Could not verify the DeepSeek Harness helper. Check that the desktop app is installed."))
 				return
 			}
 			pane := a.computerSetup.nextPane()
 			if pane == "" {
-				a.toast(i18n.T("DSH Computer Use has Accessibility and Screen Recording access."))
+				a.toast(i18n.T("The DeepSeek Harness helper has Accessibility and Screen Recording access."))
 				return
 			}
 			if a.win != nil && a.settingsOpen {
@@ -167,7 +175,10 @@ func (a *app) setTaskComputer(on bool) {
 	if a.tasksBusy() || a.prefs.Features.TaskComputer == on {
 		return
 	}
-	a.computerSetup = taskComputerSetup{}
+	a.computerSetup = taskComputerSetup{serial: a.computerSetup.serial + 1}
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskComputer = on })
+	if on {
+		a.checkTaskComputer(false)
+	}
 	a.closeIdleTaskRuns()
 }

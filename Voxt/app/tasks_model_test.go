@@ -25,7 +25,7 @@ func TestTaskModelSelection(t *testing.T) {
 		t.Fatal("the default borrowed a custom key")
 	}
 	a.tasksUI.draft = "read the document"
-	click(t, tt, "Change…")
+	click(t, tt, "Task settings")
 	if err := tt.ClickControl("Task model"); err != nil {
 		t.Fatal(err)
 	}
