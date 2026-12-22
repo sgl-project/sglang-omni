@@ -162,7 +162,12 @@ func TestTaskTabNumbers(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
 	a.setSessionsOn(false)
-	first, second := r.begin("alpha"), r.begin("beta")
+	first := r.begin("alpha")
+	a.panelShowTask(first.id)
+	if !hasExact(r.tt, "alpha") || hasExact(r.tt, "1 Task") || hasExact(r.tt, "1 alpha") {
+		t.Fatalf("single task title: %v", r.tt.Texts())
+	}
+	second := r.begin("beta")
 	a.panelShowTask(second.id)
 	if !hasExact(r.tt, "1 alpha") || !hasExact(r.tt, "2 beta") {
 		t.Fatalf("task numbers: %v", r.tt.Texts())

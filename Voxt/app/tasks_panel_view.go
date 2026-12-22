@@ -415,10 +415,15 @@ func panelRequest(c *ui.Context, text string, k *tokens) ui.Element {
 func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, locked bool, handle func(ui.Element) bool) {
 	ui.ScrollHorizontal(c.Key("tabs")).Height(48).Shrink(1).MinWidth(0).Label(i18n.T("Sessions")).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			// Without sessions, Tabs is populated only for multiple tasks
+			// or a task alongside a new draft.
+			multiple := len(state.Sessions) > 1 || len(state.Sessions) == 0 && len(state.Tabs) > 0
 			number := 0
 			tab := func(id int, title, tip, label string, current bool, tone string) bool {
 				number++
-				title = strconv.Itoa(number) + " " + title
+				if multiple {
+					title = strconv.Itoa(number) + " " + title
+				}
 				button := ui.ButtonBase(c.Key(id)).Height(48).Padding(0, 6).Center().Shrink(0).Label(label).Checked(current).Tooltip(tip).Disabled(locked && !current)
 				if current && local.sessions.sessionShown != id {
 					local.sessions.sessionShown = id
@@ -466,7 +471,10 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 				if state.Card == nil || len(state.Tabs) == 0 {
 					title := i18n.T("New task")
 					if state.Card != nil {
-						title = i18n.T("Task")
+						title = noteExcerpt(state.Card.Title)
+						if title == "" {
+							title = i18n.T("Task")
+						}
 					}
 					tab(-1, title, title, title, true, "")
 				}

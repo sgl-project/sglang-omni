@@ -422,7 +422,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
 	frames(tt)
-	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "Tasks · "+harness.TaskModel) ||
+	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "Tasks · deepseek-flash") ||
 		slices.Contains(tt.Texts(), "Address") || slices.Contains(tt.Texts(), "Model") || slices.Contains(tt.Texts(), "Test connection") {
 		t.Error("Tasks should offer just the key, without the language model editor")
 	}

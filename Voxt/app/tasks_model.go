@@ -33,9 +33,14 @@ func taskModelOf(p settings.Provider) (settings.TaskModel, bool) {
 	return settings.TaskModel{Provider: p.ID, BaseURL: pr.BaseURL, Model: pr.DefaultModel}, true
 }
 
+func officialTaskFlash(m settings.TaskModel) bool {
+	official, _ := llm.LookupPreset(taskKeyProvider)
+	return m.Provider == taskKeyProvider && m.BaseURL == official.BaseURL && (m.Model == "deepseek-flash" || m.Model == "deepseek-v4-flash")
+}
+
 func taskModelLabel(m settings.TaskModel) string {
-	if m.Provider == "" {
-		return "DeepSeek · " + harness.TaskModel
+	if m.Provider == "" || officialTaskFlash(m) {
+		return "deepseek-flash"
 	}
 	name := setupName(local.LLM, settings.Provider{ID: m.Provider, Model: m.Model})
 	if m.Provider == taskKeyProvider && m.Model == harness.TaskModel {
@@ -56,6 +61,13 @@ func (a *app) taskModelOptions(firstRun bool) []settingsLanguageViewState {
 	ready := providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) })
 	for _, p := range ready {
 		if m, ok := taskModelOf(p); ok {
+			// Keep the selected binding while showing just one official Flash entry.
+			if officialTaskFlash(m) && !firstRun {
+				if a.prefs.Features.TaskModel == m {
+					options[0].Code = p.ID
+				}
+				continue
+			}
 			options = append(options, settingsLanguageViewState{Code: p.ID, Label: taskModelLabel(m)})
 		}
 	}
@@ -109,6 +121,9 @@ func (a *app) taskModelInput(in *tasksViewStateInput) {
 	in.ModelProblem = a.taskModelProblem(a.task(in.To))
 	if m := a.prefs.Features.TaskModel; m.Provider != "" {
 		in.Model, in.Address = m.Model, m.BaseURL
+		if officialTaskFlash(m) {
+			in.Model = "deepseek-flash"
+		}
 	}
 	if in.To == "" && !in.Missing && in.ModelProblem == nil && !a.tasksBusy() {
 		in.ModelLabel = taskModelLabel(a.prefs.Features.TaskModel)
