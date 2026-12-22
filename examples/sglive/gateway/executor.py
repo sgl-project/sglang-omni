@@ -536,6 +536,21 @@ def has_word(text: str, word: str) -> bool:
     return word in re.findall(r"[a-z0-9]+", text) if word.isascii() else word in text
 
 
+# Two coordinates with spaces or one comma between them, then the name. Models write "300, 324" and "309,180".
+POINT_LINE = re.compile(r"(\d+)(\s*,\s*|\s+)(\d+)(?:\s+(.*))?$", re.DOTALL)
+# "1,000" and "1,280" may be one number with a thousands comma.
+THOUSANDS = re.compile(r"\d,\d{3}")
+
+
+def split_point(rest: str) -> tuple[str, str, str]:
+    """The x, y and name of a click or a select. A line that can be read two ways is refused, so the model rewrites it."""
+    found = POINT_LINE.match(rest)
+    if not found or THOUSANDS.fullmatch(found[1] + found[2] + found[3]):
+        raise ValueError(f"no two coordinates: {rest!r}")
+    else:
+        return found[1], found[3], (found[4] or "").strip()
+
+
 def parse_action(line: str) -> dict:
     line = next(
         part for part in line.strip().strip("`").splitlines() if part.strip()
@@ -548,12 +563,12 @@ def parse_action(line: str) -> dict:
             "id": int(re.match(r"#(\d+)", rest).group(1)),
         }
     elif kind in ("click", "double"):
-        x, y, *name = rest.split(maxsplit=2)
+        x, y, name = split_point(rest)
         return {
             "action": {"click": "click", "double": "double_click"}[kind],
             "x": int(x),
             "y": int(y),
-            "element": "".join(name),
+            "element": name,
         }
     elif kind == "drag" and (control_match := DRAG_CONTROL_LINE.match(rest)):
         return {
@@ -574,8 +589,11 @@ def parse_action(line: str) -> dict:
     elif kind == "open":
         return {"action": "open_app", "name": rest}
     elif kind == "select":
-        x, y, option = rest.split(" ", 2)
-        return {"action": "select", "x": int(x), "y": int(y), "option": option.strip()}
+        x, y, option = split_point(rest)
+        if not option:
+            raise ValueError(f"no option: {line!r}")
+        else:
+            return {"action": "select", "x": int(x), "y": int(y), "option": option}
     elif kind == "scroll":
         return {"action": "scroll", "dy": int(rest)}
     elif kind == "tab":
@@ -1215,6 +1233,14 @@ class Executor:
             labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
+            if match is None:
+                # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
+                # that failed select until the run timed out.
+                bare = wanted.rstrip(".。")
+                match = next(
+                    (label for label in labels if label.lower().rstrip(".。") == bare),
+                    None,
+                )
             if match is None:
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
