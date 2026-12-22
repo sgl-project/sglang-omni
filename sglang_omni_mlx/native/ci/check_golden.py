@@ -76,9 +76,8 @@ def quality(manifest: dict[str, dict], texts: dict[str, str]) -> dict[str, float
         for clip_id, text in texts.items():
             clip = manifest[clip_id]
             if keep(clip):
-                lang = "en" if clip["lang"] == "en" else "zh"
-                reference = tokens(clip["reference"], lang)
-                errors += Levenshtein.distance(reference, tokens(text, lang))
+                reference = tokens(clip["reference"])
+                errors += Levenshtein.distance(reference, tokens(text))
                 total += len(reference)
             else:
                 pass

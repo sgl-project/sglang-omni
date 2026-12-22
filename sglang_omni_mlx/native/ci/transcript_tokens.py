@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import unicodedata
+from typing import Literal
 
+# Unicode name prefixes of the scripts scored per character.
 CHARACTER_SCRIPT_PREFIXES: tuple[str, ...] = (
     "CJK",
     "IDEOGRAPHIC",
@@ -18,42 +20,31 @@ CHARACTER_SCRIPT_PREFIXES: tuple[str, ...] = (
 )
 
 
-def tokens(text: str, language: str) -> list[str]:
-    """Tokenize by script. The language argument is kept for existing callers."""
+def tokens(text: str) -> list[str]:
+    """Words, except one token per character of CHARACTER_SCRIPT_PREFIXES scripts."""
     normalized_text = unicodedata.normalize("NFKC", text).replace("\u2019", "'").lower()
-    extracted_tokens: list[str] = []
-    word_characters: list[str] = []
-    can_attach_mark = False
-
-    def flush_word() -> None:
-        if word_characters:
-            extracted_tokens.append("".join(word_characters).strip("'"))
-            word_characters.clear()
-        else:
-            pass
-
+    transcript_tokens: list[str] = []
+    open_token: Literal["word", "character"] | None = None
     for character in normalized_text:
         category = unicodedata.category(character)
-        major_category = category[0]
-        if major_category == "M":
-            if word_characters:
-                word_characters.append(character)
-            elif can_attach_mark:
-                extracted_tokens[-1] += character
+        if category == "Cf":
+            # Zero-width joiners sit inside Hindi and Persian words.
+            pass
+        elif category.startswith("M"):
+            if open_token is not None:
+                transcript_tokens[-1] += character
             else:
                 pass
-        elif (major_category == "L" or category == "Nl") and unicodedata.name(
+        elif (category.startswith("L") or category == "Nl") and unicodedata.name(
             character, ""
         ).startswith(CHARACTER_SCRIPT_PREFIXES):
-            flush_word()
-            extracted_tokens.append(character)
-            can_attach_mark = True
-        elif major_category in ("L", "N") or (character == "'" and word_characters):
-            word_characters.append(character)
-            can_attach_mark = False
+            transcript_tokens.append(character)
+            open_token = "character"
+        elif open_token == "word" and (category[0] in "LN" or character == "'"):
+            transcript_tokens[-1] += character
+        elif category[0] in "LN":
+            transcript_tokens.append(character)
+            open_token = "word"
         else:
-            flush_word()
-            can_attach_mark = False
-
-    flush_word()
-    return extracted_tokens
+            open_token = None
+    return [token.rstrip("'") for token in transcript_tokens]
