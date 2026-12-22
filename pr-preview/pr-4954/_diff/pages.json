@@ -37,6 +37,12 @@
       "removed": 2
     },
     {
+      "page": "cookbook/whisper_asr.html",
+      "title": "Whisper ASR",
+      "added": 8,
+      "removed": 0
+    },
+    {
       "page": "developer_reference/ci_labels.html",
       "title": "CI Workflows and Labels",
       "added": 15,
@@ -45,7 +51,7 @@
     {
       "page": "developer_reference/full_duplex_guide.html",
       "title": "Full-Duplex Guide",
-      "added": 9,
+      "added": 15,
       "removed": 2
     },
     {
@@ -57,7 +63,7 @@
     {
       "page": "other_platforms/installation_xpu.html",
       "title": "Installation \u2014 Intel XPU",
-      "added": 2,
+      "added": 8,
       "removed": 2
     }
   ],
