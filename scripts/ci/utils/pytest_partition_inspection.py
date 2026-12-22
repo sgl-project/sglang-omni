@@ -7,6 +7,7 @@ import ast
 import os
 from collections.abc import Collection, Sequence
 from pathlib import Path
+from types import ModuleType
 
 import pluggy
 import pytest
@@ -348,6 +349,14 @@ def has_active_custom_collector_hooks(config: pytest.Config) -> bool:
         and any(
             not hook_implementation.function.__module__.startswith("_pytest.")
             and hook_implementation.function.__module__ not in OWN_PLUGIN_MODULES
+            and not (
+                hook_name == "pytest_collection_modifyitems"
+                and isinstance(hook_implementation.plugin, ModuleType)
+                and vars(hook_implementation.plugin).get("PYTEST_PARTITION_ITEM_LOCAL")
+                is True
+                and vars(hook_implementation.plugin).get(hook_name)
+                is hook_implementation.function
+            )
             for hook_implementation in caller.get_hookimpls()
         )
         for hook_name in CUSTOM_COLLECTOR_HOOK_NAMES

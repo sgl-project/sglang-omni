@@ -272,8 +272,18 @@ def test_pytest_partition_skips_unselected_files_but_loads_every_conftest(
     write_synthetic_pyproject(workspace)
     stub_root = write_ci_register_stub(tmp_path / "stubs")
 
+    model_conftest = workspace / "tests" / "test_model" / "conftest.py"
+    model_conftest.parent.mkdir()
+    model_conftest.write_text(
+        "PYTEST_PARTITION_ITEM_LOCAL = True\n"
+        "def pytest_collection_modifyitems(items):\n"
+        "    items[:] = [item for item in items if item.name != 'test_filtered']\n",
+        encoding="utf-8",
+    )
     (mixed_directory / "test_keep.py").write_text(
-        "def test_selected_case() -> None: assert True\n", encoding="utf-8"
+        "def test_selected_case() -> None: assert True\n"
+        "def test_filtered() -> None: assert False\n",
+        encoding="utf-8",
     )
     (mixed_directory / "test_skip.py").write_text(
         'raise RuntimeError("unselected sibling test file must not import")\n'
