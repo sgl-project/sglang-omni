@@ -126,3 +126,4 @@ report	fix	symptom	level	check
 #5289	#5289	A filtered list loses results started from the panel	L	TestTaskListPanelResult
 #5289	#5289	Direct sends duplicate the conversation on the Tasks page	L	TestTaskListDirectSend
 #5289	#5289	Sending a voice follow-up after refusing an automatically opened approval hides Stop	L	TestTaskCardVoiceAfterRefusal
+#5532	#5532	Tasks settings only offer preset shortcuts and Off	L	TestTaskCustomShortcut
