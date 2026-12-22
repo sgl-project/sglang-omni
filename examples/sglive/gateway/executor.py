@@ -874,6 +874,7 @@ class Executor:
         pending, yielded, done = "", 0, None
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
+        fenced = False
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
@@ -884,7 +885,8 @@ class Executor:
                         and (held or yielded < MAX_LINES)
                     ):
                         line, _, pending = pending.partition("\n")
-                        if held and not is_command(line):
+                        fence = line.strip().startswith("```")
+                        if held and not is_command(line) and not (fenced and fence):
                             held.append(line.rstrip())
                             continue
                         elif held:
@@ -892,6 +894,7 @@ class Executor:
                             held = []
                             if yielded == MAX_LINES:
                                 return
+                        fenced = fenced or fence
                         if (
                             is_command(line)
                             and line.strip().strip("`").split(" ", 1)[0] == "done"
@@ -1013,8 +1016,10 @@ class Executor:
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
         action = self.read_action(lines[0])
-        action["text"] = "\n".join([action["text"], *lines[1:]])
-        return action, "\n".join(lines).strip()
+        text = "\n".join([action["text"], *lines[1:]])
+        action["text"] = text.lstrip("\n") if action["action"] == "type" else text
+        # no_effect takes three spaces in the history for the start of a note.
+        return action, "\n".join(" ".join(line.split()) for line in lines).strip()
 
     def read_action(self, line: str) -> dict:
         try:
@@ -1212,7 +1217,7 @@ class Executor:
         )
 
     async def enter_text(self, text: str) -> None:
-        if DESKTOP or "\n" not in text.strip():
+        if DESKTOP or "\n" not in text.rstrip():
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.

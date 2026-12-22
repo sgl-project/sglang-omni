@@ -416,3 +416,42 @@ def test_a_text_of_several_lines_does_not_press_enter_in_a_one_line_field(
     run_script(
         monkeypatch, ["click 500 625 Name\ntype Ada\nBob\n", "done"], check, FIELDS
     )
+
+
+@pytest.mark.parametrize(
+    "reply,left",
+    [
+        ("append \nBest, Bob\n", "old draft\nBest, Bob"),
+        ("append\n\nBest, Bob\n", "old draft\n\nBest, Bob"),
+        ("type\nBest, Bob\n", "Best, Bob"),
+    ],
+)
+def test_a_text_that_starts_on_the_next_line_does_not_send_the_draft(
+    monkeypatch: pytest.MonkeyPatch, reply: str, left: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert (values[0], values[3]) == (left, 0)
+
+    page = FIELDS.replace("></textarea>", ">old draft</textarea>")
+    run_script(monkeypatch, [f"click 500 125 Body\n{reply}", "done"], check, page)
+
+
+def test_an_explanation_after_the_closing_fence_is_not_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert (await page.evaluate(READ_FIELDS))[0] == "one\ntwo"
+
+    reply = "```\nclick 500 125 Body\ntype one\ntwo\n```\nThis fills in the body."
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+def test_an_indented_text_without_effect_still_counts_as_stuck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[-1] and len(texts) < 6
+
+    replies = ["type def f():\n    return 1"] * 8
+    run_script(monkeypatch, replies, check, "<body>Nothing to type into</body>")
