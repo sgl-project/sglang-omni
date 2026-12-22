@@ -461,7 +461,7 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 ### Task drafts and handoff
 
 - When a selected task card has keyboard focus, use the task or dictation shortcut to add another instruction, even while the task is working. Each recording ends separately. Review the draft and press Return to send. Dictation in another app stays in that app.
-- With an empty task input and no selection or attachments, use the card microphone or a shortcut on the focused card. Say “next task”, “switch to task 2”, “show tasks”, “stop this task” or “resume this task”. These commands act locally on the recognized words. Numbering follows the open task tabs. If the order changes during recognition, choose again.
+- With an empty task input and no selection or attachments, use the card microphone or a shortcut on the focused card. Say “task status” to see progress without sending a message to the model. Say “next task”, “switch to task 2”, “show tasks”, “stop this task” or “resume this task”. These commands act locally on the recognized words. Numbering follows the open task tabs. If the order changes during recognition, choose again.
 - Stopping ends the current turn and can interrupt running commands. Resuming starts a new turn in the conversation. Check the outcome of uncertain writes and submissions before giving new instructions. A voice command cannot approve a pending action.
 
 - Select text in another app and use the task shortcut to give instructions. Review the selection in the draft or remove it before sending.

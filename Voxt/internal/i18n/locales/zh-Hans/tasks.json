@@ -142,6 +142,7 @@
   "Stopping…": "正在停止…",
   "Task": "任务",
   "Working": "进行中",
+  "Working · %d of %d completed": "进行中 · 已完成 %d/%d 项",
   "Needs your answer": "等你回答",
   "With the selected text: “%s”": "带上选中的文字：“%s”",
   "With the text selected in %s: “%s”": "带上在 %s 中选中的文字：“%s”",

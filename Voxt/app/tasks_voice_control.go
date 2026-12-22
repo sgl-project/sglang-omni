@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // Only an explicit command for the focused task consumes speech. Bare "stop"
@@ -32,8 +33,21 @@ func (a *app) controlTaskByVoice(text, to string) bool {
 		}
 		s = now
 	}
+	words := strings.ToLower(strings.TrimSpace(text))
+	switch strings.TrimRight(words, "。！.!？?") {
+	case "当前任务到哪了", "当前任务进度", "查看当前任务进度", "这个任务怎么样了", "task status", "show task progress", "how is this task going":
+		status, _ := taskStatus(i18n.CurrentTranslator(), s)
+		if s.State == harness.Working && len(s.Todos) > 0 {
+			status = i18n.T("Working · %d of %d completed", s.CompletedTodos(), len(s.Todos))
+		}
+		a.collapseTaskDraft()
+		p.draft = false
+		a.syncTaskPanel()
+		a.showNotice(sessionNotice{text: status, info: true})
+		return true
+	}
 	resume := false
-	switch strings.TrimRight(strings.ToLower(strings.TrimSpace(text)), "。！.!") {
+	switch strings.TrimRight(words, "。！.!") {
 	case "停止当前任务", "取消当前任务", "停止这个任务", "取消这个任务",
 		"stop this task", "cancel this task", "stop the current task", "cancel the current task":
 		if s.State != harness.Working || item.run == nil {

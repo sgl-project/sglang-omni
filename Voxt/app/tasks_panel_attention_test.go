@@ -240,10 +240,10 @@ func TestTaskPanelQuietReminders(t *testing.T) {
 			case "stopping":
 				item.snap.State = harness.Stopping
 			}
-			before := a.noticeSeq
+			before, actions := a.noticeSeq, len((*r.runs)[0].did)
 			r.wait(panelRemind)
-			if a.noticeSeq != before || len((*r.runs)[0].did) != 0 {
-				t.Fatal("interrupted input or decided a permission")
+			if a.noticeSeq != before || len((*r.runs)[0].did) != actions {
+				t.Fatal("interrupted input or decided a permission", a.notice, (*r.runs)[0].did)
 			}
 			if mode == "recording" {
 				a.sess.State = session.Done

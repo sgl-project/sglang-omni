@@ -72,3 +72,21 @@ func TestTaskVoiceControlGuards(t *testing.T) {
 	})
 	check("继续当前任务")
 }
+
+func TestTaskVoiceProgress(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	item := r.begin("review")
+	a.panelShowTask(item.id)
+	r.change(item, func(s *harness.Snapshot) {
+		s.Todos = []harness.Todo{{Status: "completed"}, {Status: "in_progress"}}
+	})
+	run := item.run.(*fakeTask)
+	before := len(run.did)
+	for _, cmd := range []string{"当前任务到哪了？", "Task status."} {
+		a.talkToTask(item.id)
+		if !a.controlTaskByVoice(cmd, item.id) || a.notice == nil || a.notice.text != "Working · 1 of 2 completed" || a.panel.draft || a.panel.current != item.id || len(run.said) != 1 || len(run.did) != before {
+			t.Fatal("progress query changed the task or lost progress", a.notice, run.did)
+		}
+	}
+}

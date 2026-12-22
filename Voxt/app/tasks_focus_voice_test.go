@@ -98,3 +98,22 @@ func TestTaskFocusedVoiceCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskFocusedSpeechBeforeSend(t *testing.T) {
+	a, tt, runs := voiceTaskCardWithText(t, "只看高铁", "只看高铁。")
+	item := a.tasks.items[0]
+	a.panelShowTask(item.id)
+	self := proto.App{BundleID: selfBundleID}
+	for _, want := range []string{"只看高铁。", "只看高铁。\n只看高铁。"} {
+		prev := a.sess.ID
+		tap(a, hotkey.Task, self)
+		a.pump("next recording", func() bool { return a.sess.ID != prev && a.sess.State == session.Recording })
+		a.speak()
+		tap(a, hotkey.Task, self)
+		a.pump("append speech", func() bool { return a.sess.State.Ended() })
+		frames(tt)
+		if a.tasks.to != item.id || a.tasksUI.draft != want || len(*runs) != 1 || len((*runs)[0].said) != 1 {
+			t.Fatalf("lost or sent a recording before review: %q, %v", a.tasksUI.draft, (*runs)[0].said)
+		}
+	}
+}
