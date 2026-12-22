@@ -234,6 +234,7 @@ class ModelWorker:
             model_config.num_hidden_layers = int(cfg.decoder_layers)
             model_config.num_attention_layers = int(cfg.decoder_layers) * 2
             model_config.vocab_size = int(cfg.vocab_size)
+            model_config.token_id_vocab_size = model_config.vocab_size
             model_config.head_dim = int(cfg.d_model) // int(cfg.decoder_attention_heads)
             model_config.v_head_dim = model_config.head_dim
             return
@@ -271,6 +272,7 @@ class ModelWorker:
             )
             model_config.v_head_dim = model_config.head_dim
             model_config.vocab_size = int(cfg["num_audio_tokens"])
+            model_config.token_id_vocab_size = model_config.vocab_size
             return
         else:
             pass
@@ -298,11 +300,13 @@ class ModelWorker:
             model_config.head_dim = int(text_cfg.head_dim)
             model_config.v_head_dim = model_config.head_dim
             model_config.vocab_size = int(text_cfg.vocab_size)
+            model_config.token_id_vocab_size = model_config.vocab_size
         elif arch == "Qwen3OmniTalker":
             # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
             # the repetition-penalty orchestrator from model_config.vocab_size (the
             # thinker text vocab), which mismatches the talker's codec-vocab logits.
             model_config.vocab_size = int(text_cfg.vocab_size)
+            model_config.token_id_vocab_size = model_config.vocab_size
         else:
             pass
 

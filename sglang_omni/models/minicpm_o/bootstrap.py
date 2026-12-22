@@ -135,6 +135,7 @@ def create_talker_scheduler(
     # note (MayDomine): graph sampling buffers must use the codec vocabulary size.
     codec_vocab_size = model.num_audio_tokens
     model_config.vocab_size = codec_vocab_size
+    model_config.token_id_vocab_size = codec_vocab_size
     model.sampler = model_worker.model_runner.sampler
     # note (GitWJW): Some Ascend backends keep the host mirror even when the operator disables it.
     model.use_device_lengths = (

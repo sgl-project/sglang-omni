@@ -256,6 +256,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         from sglang_omni.models.fun_cosyvoice3.sglang_model import TOTAL_VOCAB_SIZE
 
         model_worker.model_runner.model_config.vocab_size = TOTAL_VOCAB_SIZE
+        model_worker.model_runner.model_config.token_id_vocab_size = TOTAL_VOCAB_SIZE
 
         model = model_worker.model_runner.model
         if current_platform.is_cpu():
