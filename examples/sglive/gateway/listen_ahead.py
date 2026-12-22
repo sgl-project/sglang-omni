@@ -40,8 +40,8 @@ STABLE_DRAFTS = 2
 SAFE_KINDS = ("click", "type", "select", "scroll")
 # Words that revise, cancel or put a condition on the action; a sentence with one goes to the verifier.
 REVISION = re.compile(
-    r"不对|不是|而是|说错|算了|等等|等一下|先|改成|改为|取消|不要|别|停|之前|之后|以前|以后|如果|除非|要是|[?？]"
-    r"|actually|instead|no\b|not\b|cancel|wait|first|never ?mind|stop"
+    r"不对|不是|而是|说错|算了|等等|等一下|先|改成|改为|取消|不要|(?<!特)别|停|之前|之后|以前|以后|如果|除非|要是|[?？]"
+    r"|actually|instead|(?<![a-z])no\b|not\b|cancel|wait|first|never ?mind|stop"
     r"|\b(?:after|before|once|until|unless|if|when|sorry|rather|i mean|i meant|don['’]?t)\b",
     re.IGNORECASE,
 )
