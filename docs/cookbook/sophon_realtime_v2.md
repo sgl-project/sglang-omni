@@ -31,10 +31,10 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --e
 
 ## How a session behaves
 
-- **Taking the turn.** A 20 ms energy detector finds the user's speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.8, 0.7, 0.55, 0.4, 0.3 or 0.2 at that point; 1.4 s of silence releases it whatever the model says. The reply is already being prepared from the first pause, so it starts at once.
+- **Taking the turn.** A 20 ms energy detector finds the user's speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.8, 0.7, 0.55, 0.4, 0.3 or 0.2 at that point; 1.4 s of silence releases it whatever the model says. The reply is already being prepared from the first pause, so it starts at once. On the thinker, the turn question goes first, the reply's first clause second and the thought last: the thought's prefill waits at most `thought_yield` seconds while the others are waiting or running, so the reply speaks before the thought is read.
 - **Barge-in.** 450 ms of the user's voice over a playing reply stops it; shorter sounds are ignored. If the user goes on within 2 s after the turn was taken, the reply is withdrawn and the next one hears both parts of the utterance. Audio is sent ahead of playback; a client that sets `session.sglang.priority_output_control` to `true` also gets `sglang.output.stop` for a stopped reply or say, and the audio still queued for it is dropped. `response.cancel` stops the reply or say that is speaking; `input_audio_buffer.clear` drops the utterance whose turn has not been taken yet.
 - **Thinking while speaking.** The thinker starts with the reply. The speaker writes ahead of the listener by at most 1.2 s of speech. A clause that states an answer, a verdict or a number before the thought is complete is not said yet: the speaker first says a short lead-in it writes itself ("Let me …"), then waits at most 3 s for the thought.
-- **Tools.** With `tools` in the session, the thinker may call them. The call goes to the client as `response.function_call_arguments.done` and closes the response; the client answers with a `function_call_output` item, and the answer comes as a new response. The speaker never reads a call aloud and does not claim a result before it has arrived. The functions a client may declare are set per deployment (`--duplex.tool_names`).
+- **Tools.** With `tools` in the session, the thinker may call them. The call goes to the client as `response.function_call_arguments.done` and closes the response; the client answers with a `function_call_output` item, and the answer comes as a new response. The speaker never reads a call aloud (its instructions leave out the sentences that name a tool or its parameters) and does not claim a result before it has arrived. A tool round writes its call without a thought first (`tool_thinking`), the call goes out as soon as every declared parameter is written, and a decided call takes the turn once the user has been quiet 300 ms, so a command such as "stop", which the turn question may read as a pause, does not wait for the fallback. The functions a client may declare are set per deployment (`--duplex.tool_names`).
 - **Words the client gives.** `sglang.say` (`text`) is said verbatim as its own response, after the reply that is speaking; the user's voice stops it, until its audio has played, and drops those queued behind it. To tell the model something it should know but not say, such as what a tool has done so far, the client sends `session.update` with new `instructions`; the next reply reads them.
 - **History.** The last four exchanges (the user's speech and what the assistant said) are part of every reply.
 
@@ -52,6 +52,9 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --e
 | `fallback`, `barge_ms`, `merge_t` | `1.4`, `450`, `2.0` | Silence that always takes the turn; voice that stops a reply; how soon after the turn was taken the user's voice merges the reply back. |
 | `side_gate` | `false` | With the six-option question: backchannels and side talk neither stop a reply nor get answered, and a reply they cut goes on. |
 | `think_budget`, `lead`, `hold_max`, `end_max` | `1600`, `1.2`, `3.0`, `8.0` | Thought tokens; speech written ahead; the longest waits for the thought. |
+| `thought_yield` | `0.6` | Seconds the thought's prefill lets the turn question and the speaker's first clause go first; `0` admits them together. |
+| `tool_thinking` | `false` | `true`: a tool round thinks before it writes its call. |
+| `first_min_words` | `6` | Words the first clause needs before it ends at a clause mark; `2` lets a short acknowledgment ("On it.") be said at once. |
 | `tool_names` | `["delegate"]` | The functions a client may declare as tools. |
 | `max_sessions` | `8` | Concurrent sessions. |
 
@@ -63,8 +66,11 @@ A session may set some of them for itself in `session.sglang.engine`: `fallback`
 
 ```bash
 sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --enable-realtime \
-  --duplex.tool_names '["computer_task", "stop_task", "answer_confirmation"]' ...
+  --duplex.tool_names '["computer_task", "stop_task", "answer_confirmation"]' \
+  --duplex.first_min_words 2 ...
 ```
+
+`first_min_words 2` lets the reply say its two- or three-word acknowledgment as soon as it is written, as SGLive's instructions ask.
 
 The gateway sets `session.sglang.engine.silent_tools` to `["computer_task", "stop_task", "answer_confirmation"]` and says their answers, the confirmation question and the task's outcome itself with `sglang.say`; it reports what the executor did by updating the session's `instructions`. The executor posts screenshots to `POST /v1/chat/completions` with `"modalities": ["text"]`; the model name is not checked, so `sophon-v2-executor`, the name of the hosted engine, works as is.
 

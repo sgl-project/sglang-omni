@@ -77,6 +77,9 @@ LONG_UTTERANCE_S = 6.0
 SAY_WAIT_S = 30.0
 # The turn policy listens in 20 ms frames
 UNIT_MS = 20
+# A call the thinker decided on takes the turn once the user has been quiet this long, whatever the turn question says (it may take a command such as "stop" for a pause)
+CALL_QUIET_MS = 300.0
+CALL_QUIET_POLL_S = 0.02
 
 
 def session_capabilities(
@@ -463,6 +466,18 @@ class SophonV2Session(InteractionAdapter):
             finally:
                 self.calls.pop(call_id, None)
 
+        async def take_turn() -> None:
+            while (
+                not released.is_set()
+                and not self.is_closed
+                and self.policy.reply is record
+            ):
+                if self.policy.in_utt and self.policy.sil_ms >= CALL_QUIET_MS:
+                    await self.carry_out(self.policy.release_now("call"))
+                    return
+                else:
+                    await asyncio.sleep(CALL_QUIET_POLL_S)
+
         voice = Voice(self.brain, self.voice, self.options.language, audio)
         reply_options = replace(
             self.options.reply_options(),
@@ -482,6 +497,7 @@ class SophonV2Session(InteractionAdapter):
             said=said,
             call=call,
             split=split,
+            take_turn=take_turn,
             fillers_heard=self.fillers_heard,
         )
         response.text_start = said_before

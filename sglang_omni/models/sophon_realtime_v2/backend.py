@@ -73,6 +73,7 @@ class Brain(Protocol):
         instructions: str,
         rounds: list[dict[str, str]],
         max_tokens: int,
+        thinking: bool,
     ) -> AsyncIterator[Piece]: ...
 
     def write(
@@ -231,15 +232,16 @@ class ClientBrain:
         instructions: str,
         rounds: list[dict[str, str]],
         max_tokens: int,
+        thinking: bool,
     ) -> AsyncIterator[Piece]:
-        """The thought and what follows it (a tool call or a conclusion), with the tools in the system prompt and the calls made so far after the user's turn."""
+        """The thought and what follows it (a tool call or a conclusion), with the tools in the system prompt and the calls made so far after the user's turn; without thinking, the call or the conclusion at once."""
         messages = chat_messages(instructions, conversation) + [
             Message(role=message["role"], content=message["content"])
             for message in rounds
         ]
         return self.stream_text(
             messages,
-            {"enable_thinking": True, "tools": conversation.tools},
+            {"enable_thinking": thinking, "tools": conversation.tools},
             max_tokens,
         )
 

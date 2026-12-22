@@ -12,7 +12,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -30,8 +30,10 @@ from sglang_omni.models.sophon_realtime_v2.tools import (
     TOOL_ROUNDS,
     TOOL_WAIT_S,
     call_note,
+    finished_call,
     fit_arguments,
     parse_calls,
+    spoken_instructions,
     tool_mark,
     tool_name,
 )
@@ -106,6 +108,8 @@ class ReplyOptions:
     silent_tools: frozenset[str] = frozenset()
     # A lead-in the session has already heard is not said again: the reply holds quietly for the thought instead
     fill_once: bool = False
+    # A tool round thinks before it calls; off, the thinker writes the call at once
+    tool_thinking: bool = False
 
 
 @dataclass(kw_only=True)
@@ -365,6 +369,7 @@ class Reply:
         said: str = "",
         call: Callable[[str, dict[str, object]], Awaitable[str]] | None = None,
         split: Callable[[], Awaitable[None]] | None = None,
+        take_turn: Callable[[], Awaitable[None]] | None = None,
         fillers_heard: set[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -373,6 +378,8 @@ class Reply:
         self.fillers_heard = fillers_heard if fillers_heard is not None else set()
         self.call = call
         self.split = split
+        # Takes the turn for a call the thinker has decided on, once the user is quiet; the session's
+        self.take_turn = take_turn
         self.conversation = conversation
         self.voice = voice
         self.options = options
@@ -382,6 +389,8 @@ class Reply:
         self.clock = clock
         self.thought = Thought()
         self.result = ReplyResult(said=said)
+        # The conversation and its speaker's view (speaker_conversation)
+        self.spoken: tuple[Conversation, Conversation] | None = None
         # The response was closed for a call; the reply goes on in a new one
         self.is_after_split = False
         # Calls the client has been sent (call_sent), and those whose response has been closed (split_after_calls)
@@ -455,7 +464,11 @@ class Reply:
                 text = ""
                 async with aclosing(
                     self.brain.think_with_tools(
-                        self.conversation, instructions, rounds, TOOL_THOUGHT_BUDGET
+                        self.conversation,
+                        instructions,
+                        rounds,
+                        TOOL_THOUGHT_BUDGET,
+                        self.options.tool_thinking,
                     )
                 ) as pieces:
                     async for piece in pieces:
@@ -467,6 +480,13 @@ class Reply:
                         thought.pieces += 1
                         head = text.split(THINK_END)[0].replace("<think>", "")
                         thought.text = (base + head).strip()
+                        finished = finished_call(text, self.tools)
+                        if finished is not None:
+                            # Every parameter is written: the call goes out without waiting for its closing tags.
+                            text = finished
+                            break
+                        else:
+                            pass
                 if THINK_END in text:
                     reasoning, content = text.split(THINK_END, 1)
                 elif "<tool_call>" in text:
@@ -486,7 +506,11 @@ class Reply:
                 rounds.append({"role": "assistant", "content": content})
                 is_direct = False
                 for call in calls[:MAX_CALLS_PER_ROUND]:
-                    # Never act on a turn that has not been taken.
+                    # Never act on a turn that has not been taken; a decided call takes it once the user is quiet.
+                    if not self.released.is_set() and self.take_turn is not None:
+                        await self.take_turn()
+                    else:
+                        pass
                     await self.released.wait()
                     name = str(call["name"])
                     arguments = fit_arguments(dict(call["arguments"]), self.tools, name)
@@ -568,6 +592,25 @@ class Reply:
         else:
             pass
 
+    @property
+    def speaker_conversation(self) -> Conversation:
+        """The conversation the speaker writes from: with tools, its instructions do not name them."""
+        if not self.tools:
+            return self.conversation
+        elif self.spoken is None or self.spoken[0] is not self.conversation:
+            self.spoken = (
+                self.conversation,
+                replace(
+                    self.conversation,
+                    instructions=spoken_instructions(
+                        self.conversation.instructions, self.tools
+                    ),
+                ),
+            )
+        else:
+            pass
+        return self.spoken[1]
+
     async def write(
         self, said: str, max_tokens: int, min_words: int
     ) -> tuple[str, bool]:
@@ -576,7 +619,9 @@ class Reply:
         match = None
         is_end = False
         async with aclosing(
-            self.brain.write(self.conversation, self.thought.block(), said, max_tokens)
+            self.brain.write(
+                self.speaker_conversation, self.thought.block(), said, max_tokens
+            )
         ) as pieces:
             async for piece in pieces:
                 text += piece.text
@@ -738,9 +783,17 @@ class Reply:
                         continue
                 else:
                     pass
-                if self.tools and tool_mark(text, self.tools) is not None:
-                    # A tool call the speaker copied from the thought is never said.
-                    continue
+                mark = tool_mark(text, self.tools) if self.tools else None
+                if mark is not None:
+                    # A tool call the speaker copied from the thought is never said: the words before it are, or else a lead-in, since a clause written again copies the call again.
+                    if text[:mark].strip():
+                        text = text[:mark]
+                    elif prefix is None and fill < len(self.fillers):
+                        prefix = self.fillers[fill]
+                        fill += 1
+                        continue
+                    else:
+                        continue
                 elif thought.is_answered:
                     # A silent tool was called while the clause was written: it is not said.
                     continue

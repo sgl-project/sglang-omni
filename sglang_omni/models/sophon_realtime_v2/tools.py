@@ -20,6 +20,9 @@ MAX_RESULT_CHARACTERS = 1500
 TOOL_CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.S)
 FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)</function>", re.S)
 PARAMETER = re.compile(r"<parameter=([^>\s]+)>(.*?)</parameter>", re.S)
+OPEN_FUNCTION = re.compile(r"<function=([^>\s]+)>")
+# Where instructions split into pieces: after a sentence or clause end
+INSTRUCTION_PIECE = re.compile(r"(?<=[。！？；;])|(?<=[.!?])(?=\s)")
 # A clause that claims a result, or says the assistant cannot look it up: held until the thought (and its calls) are complete
 RESULT_CLAIM = re.compile(
     r"(已经?|都)(帮你|帮您|为您|给你|给您|为你)?(关|开|打开|关闭|关掉|调|设置|设好|切换|播放|发送|发出|完成|办好|搞定|订好|预约)"
@@ -190,3 +193,72 @@ def tool_mark(text: str, tools: Sequence[Mapping[str, object]]) -> int | None:
 def call_note(name: str, arguments: Mapping[str, object], result: str) -> str:
     """How a call and its result read in the speaker's view of the thought."""
     return f"[called {name}({json.dumps(arguments, ensure_ascii=False)}) -> {result[:MAX_RESULT_CHARACTERS]}]"
+
+
+def declared_parameters(tools: Sequence[Mapping[str, object]], name: str) -> set[str]:
+    """The parameter names the tool called name declares."""
+    for tool in chat_tools(tools):
+        if tool_name(tool) == name:
+            function = tool.get("function")
+            parameters = (
+                function.get("parameters") if isinstance(function, Mapping) else None
+            )
+            properties = (
+                parameters.get("properties")
+                if isinstance(parameters, Mapping)
+                else None
+            )
+            return set(properties) if isinstance(properties, Mapping) else set()
+        else:
+            pass
+    return set()
+
+
+def finished_call(text: str, tools: Sequence[Mapping[str, object]]) -> str | None:
+    """The thinker's text with its last tool call closed, once that call names a declared tool and has written every parameter the tool declares; None while it has not."""
+    head, separator, body = text.rpartition("<tool_call>")
+    if not separator or "</tool_call>" in body:
+        return None
+    else:
+        pass
+    match = OPEN_FUNCTION.search(body)
+    if match is None:
+        return None
+    else:
+        pass
+    declared = declared_parameters(tools, match.group(1))
+    written = {key for key, _ in PARAMETER.findall(body)}
+    if "</function>" in body:
+        return text + "\n</tool_call>"
+    elif declared and declared <= written:
+        return text + "\n</function>\n</tool_call>"
+    else:
+        return None
+
+
+def spoken_instructions(
+    instructions: str, tools: Sequence[Mapping[str, object]]
+) -> str:
+    """The session's instructions for the speaker: without the sentences that name a tool or one of its parameters, which the speaker would otherwise read out as a call."""
+    names = set()
+    for tool in chat_tools(tools):
+        name = tool_name(tool)
+        if name:
+            names.add(name)
+            names.update(declared_parameters(tools, name))
+        else:
+            pass
+    if not names:
+        return instructions
+    else:
+        pass
+    pattern = re.compile(
+        r"(?<![\w.])("
+        + "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+        + r")(?![\w])"
+    )
+    return "".join(
+        piece
+        for piece in INSTRUCTION_PIECE.split(instructions)
+        if not pattern.search(piece)
+    )

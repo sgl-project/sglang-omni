@@ -33,6 +33,7 @@ from sglang_omni.models.sophon_realtime.request_builders import (
     SophonVision,
     build_decode_result,
 )
+from sglang_omni.models.sophon_realtime.thinker_scheduler import SophonThinkerScheduler
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -85,8 +86,10 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         speech_pipeline: bool,
         spoken_decode_pause_ms: float,
         vision_path: str | None = None,
+        thought_yield_s: float = 0.0,
     ) -> None:
         self.speech_pipeline = speech_pipeline
+        self.thought_yield_s = thought_yield_s
         self.spoken_decode_pause_ms = spoken_decode_pause_ms
         self.vision_path = vision_path
         self.max_running_requests = max_running_requests
@@ -181,6 +184,55 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             "request_build_max_workers": REQUEST_BUILD_WORKERS,
         }
 
+    def make_scheduler(
+        self,
+        *,
+        model_worker,
+        tree_cache,
+        req_to_token_pool,
+        token_to_kv_pool_allocator,
+        server_args,
+        model_config,
+        model_runner,
+        request_builder,
+        result_adapter,
+        extra_scheduler_kwargs,
+    ) -> OmniScheduler[SophonThinkerRequestData]:
+        if self.thought_yield_s <= 0:
+            return super().make_scheduler(
+                model_worker=model_worker,
+                tree_cache=tree_cache,
+                req_to_token_pool=req_to_token_pool,
+                token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+                server_args=server_args,
+                model_config=model_config,
+                model_runner=model_runner,
+                request_builder=request_builder,
+                result_adapter=result_adapter,
+                extra_scheduler_kwargs=extra_scheduler_kwargs,
+            )
+        else:
+            pass
+        # The base builder's arguments, for the scheduler with the thinker's admission order.
+        scheduler_kwargs = {
+            "tp_worker": model_worker,
+            "tree_cache": tree_cache,
+            "req_to_token_pool": req_to_token_pool,
+            "token_to_kv_pool_allocator": token_to_kv_pool_allocator,
+            "server_args": server_args,
+            "model_config": model_config,
+            "model_runner": model_runner,
+            "request_builder": request_builder,
+            "result_adapter": result_adapter,
+            "abort_callback": self.make_abort_callback(),
+            "request_finished_callback": self.make_request_finished_callback(),
+        }
+        scheduler_kwargs.update(self.extra_scheduler_callbacks())
+        scheduler_kwargs.update(extra_scheduler_kwargs)
+        return SophonThinkerScheduler(
+            thought_yield_s=self.thought_yield_s, **scheduler_kwargs
+        )
+
 
 def create_sophon_thinker_executor(
     model_path: str,
@@ -199,6 +251,7 @@ def create_sophon_thinker_executor(
     server_args_overrides: Mapping[str, object] | None = None,
     speech_pipeline: bool = False,
     spoken_decode_pause_ms: float = 0.0,
+    thought_yield_s: float = 0.0,
     vision_path: str | None = None,
 ) -> OmniScheduler[SophonThinkerRequestData]:
     register_sophon_realtime_hf_config()
@@ -219,6 +272,7 @@ def create_sophon_thinker_executor(
         context_length=context_length,
         speech_pipeline=speech_pipeline,
         spoken_decode_pause_ms=spoken_decode_pause_ms,
+        thought_yield_s=thought_yield_s,
         vision_path=vision_path,
     ).build(
         model_path,

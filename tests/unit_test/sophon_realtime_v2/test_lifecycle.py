@@ -80,7 +80,9 @@ class Brain:
 class CallBrain(Brain):
     """The thinker calls get_weather and its result comes back at once."""
 
-    async def think_with_tools(self, conversation, instructions, rounds, max_tokens):
+    async def think_with_tools(
+        self, conversation, instructions, rounds, max_tokens, thinking=True
+    ):
         if not rounds:
             yield Piece(text="Need live data.</think>")
             yield Piece(

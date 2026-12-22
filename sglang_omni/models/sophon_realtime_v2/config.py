@@ -13,6 +13,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from sglang_omni.models.sophon_realtime.config import SophonRealtimeSpeechPipelineConfig
+from sglang_omni.models.sophon_realtime.routing import THINKER
 from sglang_omni.models.sophon_realtime_v2.reply import ReplyOptions
 from sglang_omni.models.sophon_realtime_v2.turn import TurnConfig
 
@@ -98,6 +99,12 @@ class SophonV2Options(BaseModel):
     # Backchannels and side talk neither stop a reply nor get answered (turn_question_version 3)
     side_gate: bool = False
     think_budget: int = Field(default=1600, gt=0)
+    # Seconds the thought's prefill lets the turn question and the reply's first clause go first, so the reply speaks before the thought is read; 0 admits them together
+    thought_yield: float = Field(default=0.6, ge=0)
+    # A tool round thinks before it calls; off, the thinker writes the call at once
+    tool_thinking: bool = False
+    # Words the first clause needs before it ends at a clause mark: 2 lets a short acknowledgment ("On it.") be said at once
+    first_min_words: int = Field(default=6, ge=1)
     lead: float = Field(default=1.2, gt=0)
     hold_max: float = Field(default=3.0, ge=0)
     end_max: float = Field(default=8.0, ge=0)
@@ -118,6 +125,8 @@ class SophonV2Options(BaseModel):
     def reply_options(self) -> ReplyOptions:
         return ReplyOptions(
             think_budget=self.think_budget,
+            tool_thinking=self.tool_thinking,
+            first_min_words=self.first_min_words,
             lead=self.lead,
             hold_max=self.hold_max,
             end_max=self.end_max,
@@ -132,6 +141,14 @@ class SophonRealtimeV2PipelineConfig(SophonRealtimeSpeechPipelineConfig):
         f"{PACKAGE}.deployment.build_realtime_deployment"
     )
     duplex: SophonV2Options = Field(default_factory=SophonV2Options)
+
+    def stage_factory_kwargs(self, stage_name: str):
+        kwargs = super().stage_factory_kwargs(stage_name)
+        if stage_name == THINKER:
+            kwargs["thought_yield_s"] = self.duplex.thought_yield
+        else:
+            pass
+        return kwargs
 
 
 EntryClass = SophonRealtimeV2PipelineConfig

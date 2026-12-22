@@ -78,6 +78,8 @@ class SophonThinkerRequestData(SGLangARRequestData):
     forced_token_ids: list[int] | None = None
     # The talker speaks this reply while it is written
     is_spoken: bool = False
+    # The v2 speaker's first clause of a reply (an empty assistant prefix)
+    opens_reply: bool = False
     engine_start_seconds: float = 0.0
 
 
@@ -506,6 +508,7 @@ class SophonThinkerRequestBuilder:
             option_order=prompt.option_order,
             forced_token_ids=forced_token_ids,
             is_spoken=wants_speech(payload),
+            opens_reply=params.get("assistant_prefix") == "",
             engine_start_seconds=time.perf_counter(),
         )
 
