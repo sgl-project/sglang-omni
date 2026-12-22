@@ -344,8 +344,8 @@ public enum LocalInstall {
     /// one release are replaced only all at once, and `problem` keeps a 4B from loading beside an ASR or
     /// tokenizer of another release.
     /// `refused`: why the installed 4B must not load on this launch (ModelDownloader.refusedCleanup), nil when it may.
-    /// `compileCache` is deleted after an install (`clearAfterInstall`): the moved-in files have new inodes, so the
-    /// entries of the files they replaced can never match again.
+    /// `compileCache` is deleted after an install that replaced a part (`clearAfterInstall`): the moved-in files have new
+    /// inodes, so the entries of the files they replaced can never match again. A part added leaves none behind.
     public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil, compileCache: URL? = nil,
                                 refused: @escaping @Sendable () -> LocalReadiness.Model? = { nil }) {
         let preparer = Preparer(), cache = Cache(installing: { preparer.progress != nil }, refused: refused), disk = status(folder)
@@ -375,6 +375,7 @@ public enum LocalInstall {
             } else { return false }
             guard !need.isEmpty else { return false }
             let asrNeeded = need.contains(asr), cleanupNeeded = need.contains(where: cleanParts.contains)
+            let replaces = need.contains { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
             preparer.start({ progress in
                 // installing from the start: hashing the first file takes seconds, and the card reads notInstalled as stalled
                 LocalEngines.update {
@@ -391,7 +392,7 @@ public enum LocalInstall {
             }) { left in
                 CoreMLDecoder.trace?(left.isEmpty ? "import installed: \(need)" : "import waits: \(left.prefix(5))")
                 if left.isEmpty, cleanupNeeded { try? FileManager.default.removeItem(at: loadMark(folder)) }  // it counted the replaced 4B's loads
-                if left.isEmpty, let compileCache { clearAfterInstall(compileCache, cache: cache) }
+                if left.isEmpty, replaces, let compileCache { clearAfterInstall(compileCache, cache: cache) }
                 // a source file still copying or damaged stays in Import: the part it belongs to says so
                 func after(_ ps: [String]) -> LocalReadiness.Model {
                     let mine = left.filter { l in ps.contains { l == $0 || l.hasPrefix($0 + "/") } || !parts.contains { l.hasPrefix($0) } }

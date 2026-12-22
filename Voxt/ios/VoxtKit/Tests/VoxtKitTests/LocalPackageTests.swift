@@ -678,19 +678,23 @@ extension LocalEnginesTests {
     }
 
     /// A reinstalled pack moves in files with new inodes, so the cache's entries for the files they replaced can never
-    /// match again: the install's end deletes the cache while nothing is loaded.
-    @Test func anInstallClearsTheCompileCache() throws {
+    /// match again: the install's end deletes the cache while nothing is loaded. A part added replaces nothing: on a phone
+    /// (12-21) adding the 4B cost the next launch its valid cache, and both models compiled again for three minutes.
+    @Test(arguments: [true, false]) func onlyAnInstallThatReplacesAPartClearsTheCompileCache(replaces: Bool) throws {
         let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Import")
         let cache = root.appendingPathComponent("e5bundlecache")
         defer { try? fm.removeItem(at: root) }
         try makeSplitPackage(src)
+        if replaces { try makeSplitPackage(models) }
         try fm.createDirectory(at: cache.appendingPathComponent("25C56/key"), withIntermediateDirectories: true)
         LocalInstall.register(models: models, incoming: src, compileCache: cache)
         defer { LocalEngines.factory = nil; LocalEngines.prepare = nil }
         #expect(LocalEngines.prepare?(AppSettings().speech) == true)  // engine not local: the install's end loads nothing
-        for _ in 0..<200 where LocalEngines.readiness.asr != .released(.idle) { Thread.sleep(forTimeInterval: 0.01) }
+        for _ in 0..<200 where LocalEngines.readiness.asr != .released(.idle) || LocalInstall.release(models, LocalInstall.asr).isEmpty {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
         #expect(LocalEngines.readiness.asr == .released(.idle))
-        #expect(!fm.fileExists(atPath: cache.path))
+        #expect(fm.fileExists(atPath: cache.path) != replaces)
     }
 
     /// An install that ends while a model is loaded or loading (an update downloaded during use) cannot delete the
