@@ -87,6 +87,11 @@ func TestTaskSourcePreview(t *testing.T) {
 	if len(tt.OpenedURLs()) != 0 {
 		t.Fatal("opened without click")
 	}
+	click(t, tt, "Copy link")
+	if copied != url || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("copy clicked through: %q %q", copied, tt.OpenedURLs())
+	}
+	copied = ""
 	click(t, tt, "Test title")
 	openMenu(t, tt, "Summary")
 	choose(t, tt, "Copy")
@@ -98,15 +103,15 @@ func TestTaskSourcePreview(t *testing.T) {
 func TestTaskLinkListLimits(t *testing.T) {
 	for _, count := range []int{2, 3, 5, 6, 10} {
 		for _, prefix := range []string{"", "🔎 Result\n", "📍 Library · 1 km\n"} {
-			wantStrip := prefix == "" && count == 2 || prefix == "🔎 Result\n" && count <= 5
+			wantLinks := prefix != "📍 Library · 1 km\n"
 			lines := make([]string, count)
 			for i := range lines {
 				lines[i] = prefix + "https://example.org/" + itoa(i+1)
 			}
 			text := strings.Join(lines, "\n")
 			answer := taskAnswer(text)
-			if answer.Give != text || (answer.Result != nil) != wantStrip || wantStrip && len(answer.Result.Previews) != count {
-				t.Fatalf("%d links with %q: want strip=%v, got %+v", count, prefix, wantStrip, answer)
+			if answer.Give != text || (answer.Result != nil) != wantLinks || wantLinks && len(answer.Result.Previews) != count {
+				t.Fatalf("%d links with %q: want links=%v, got %+v", count, prefix, wantLinks, answer)
 			}
 		}
 	}
@@ -160,5 +165,44 @@ func TestTaskDeveloperLinks(t *testing.T) {
 		if pos(pr).X < -1 {
 			t.Fatal("could not return to first result")
 		}
+	}
+}
+
+func TestTaskLongSourceRows(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	var copied string
+	a.copyText = func(s string) error { copied = s; return nil }
+	var lines []string
+	for i := 1; i <= 10; i++ {
+		lines = append(lines, itoa(i)+". Tool "+itoa(i)+" — https://example.org/docs/"+itoa(i))
+	}
+	lines[2] = "3. Tool 3 — https://github.com/org/repo/pull/17"
+	raw := strings.Join(lines, "\n")
+	r := taskAnswer(raw)
+	if r.Give != raw || r.Result == nil || len(r.Result.Previews) != 10 {
+		t.Fatalf("incomplete list %+v", r)
+	}
+	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &r, tok(c.Theme()).Text, nil) }, 290, 940)
+	frames(tt)
+	if _, ok := tt.Find("github.com/org/repo"); !ok {
+		t.Fatalf("missing repository path %q", tt.Texts())
+	}
+	first, ok := tt.Find("Tool 1")
+	last, found := tt.Find("Tool 10")
+	if !ok || !found || last.Y <= first.Y || last.X != first.X {
+		t.Fatalf("first %v last %v: %q", first, last, tt.Texts())
+	}
+	click(t, tt, "Copy link")
+	if copied != "https://example.org/docs/1" || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("list copy: %q %q", copied, tt.OpenedURLs())
+	}
+	click(t, tt, "Tool 10")
+	openMenu(t, tt, "Tool 2")
+	choose(t, tt, "Copy")
+	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != "https://example.org/docs/10" || copied != "https://example.org/docs/2" {
+		t.Fatalf("opened %q copied %q", urls, copied)
+	}
+	if taskAnswer(raw+"\nKeep this explanation.").Result != nil {
+		t.Fatal("dropped trailing text")
 	}
 }

@@ -32,7 +32,7 @@ func taskPreview(u *url.URL, raw, title, summary string) *taskSourcePreview {
 	p := &taskSourcePreview{Host: u.Host, Path: u.EscapedPath(), Title: title, Summary: summary, URL: raw}
 	if strings.EqualFold(u.Host, "github.com") {
 		if m := taskGitHubPath.FindStringSubmatch(p.Path); m != nil {
-			p.Path = m[1]
+			p.Path = "/" + m[1]
 			switch m[2] {
 			case "pull":
 				p.Reference = "PR #" + m[3]
@@ -80,21 +80,30 @@ func singleTaskSource(text string) *taskResult {
 	return &taskResult{Kind: "link", Previews: []*taskSourcePreview{taskPreview(u, raw, title, summary)}}
 }
 
-// Two standalone links are often a PR and its checks. Longer lists require
-// explicit search results, so a log or a list of references stays plain.
-func taskSourcePair(text string) *taskResult {
-	first, second, ok := strings.Cut(text, "\n")
-	if !ok {
+// Only convert complete lists. Leave a mixed paragraph, a log or a partial
+// list intact so that surrounding explanations remain visible.
+var taskListPrefix = regexp.MustCompile(`^(?:[-*•]|[0-9]+[.)、])\s+`)
+var taskListAddress = regexp.MustCompile(`^(.+?) (?:— |– |- )(https?://\S+)$`)
+
+func taskSourceList(text string) *taskResult {
+	r := &taskResult{Kind: "link"}
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		line = taskListPrefix.ReplaceAllString(line, "")
+		if m := taskListAddress.FindStringSubmatch(line); m != nil && !strings.Contains(m[1], "`") {
+			line = m[1] + "\n" + m[2]
+		}
+		one := singleTaskSource(line)
+		if one == nil {
+			return nil
+		}
+		r.Previews = append(r.Previews, one.Previews[0])
+	}
+	if len(r.Previews) < 2 || len(r.Previews) == 2 && r.Previews[0].URL == r.Previews[1].URL {
 		return nil
 	}
-	second = strings.TrimSpace(second)
-	if strings.Contains(second, "\n") {
-		return nil
-	}
-	a, b := singleTaskSource(strings.TrimSpace(first)), singleTaskSource(second)
-	if a == nil || b == nil || a.Previews[0].URL == b.Previews[0].URL {
-		return nil
-	}
-	a.Previews = append(a.Previews, b.Previews[0])
-	return a
+	return r
 }

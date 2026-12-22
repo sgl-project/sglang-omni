@@ -546,9 +546,31 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 						ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(k.Text3.Alpha(0.14)).Shrink(0)
 					})
 				})
-				if row.Clicked() {
-					actions.showTaskFile(task.ID, cmp.Or(file.To, file.Path))
+				path := cmp.Or(file.To, file.Path)
+				deleted := file.Kind == "deleted"
+				if !deleted {
+					row.Tooltip(i18n.T("Double-click to open"))
+					if row.DoubleClicked() || row.Shortcut(ui.Cmd, ui.KeyO) {
+						actions.openTaskFile(task.ID, path)
+					}
 				}
+				row.ContextMenu(func(m *ui.Menu) {
+					if !deleted {
+						if m.Item(i18n.T("Open")).Chosen() {
+							actions.openTaskFile(task.ID, path)
+						}
+						if m.Item(i18n.T("Show in Finder")).Chosen() {
+							actions.showTaskFile(task.ID, path)
+						}
+						m.Separator()
+					}
+					if m.Item(i18n.T("Copy path")).Chosen() {
+						actions.copyTaskFilePath(task.ID, path, false)
+					}
+					if m.Item(i18n.T("Copy file name")).Chosen() {
+						actions.copyTaskFilePath(task.ID, path, true)
+					}
+				})
 			}
 		})
 	}

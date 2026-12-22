@@ -20,18 +20,18 @@ type taskResultItem struct {
 }
 
 func parseTaskResult(text string) *taskResult {
-	if len(text) > 4096 || strings.Contains(text, "```") {
+	if len(text) > 16384 || strings.Contains(text, "```") {
 		return nil
 	}
 	symbol, _, ok := strings.Cut(text, " ")
 	kind := resultKind(symbol)
 	links := strings.Count(text, "://")
-	if links > 5 {
+	if links > 100 {
 		return nil
 	}
 	if !ok || kind == "" {
-		if links == 2 {
-			return taskSourcePair(text)
+		if links >= 2 {
+			return taskSourceList(text)
 		}
 		return singleTaskSource(text)
 	}
@@ -50,7 +50,7 @@ func parseTaskResult(text string) *taskResult {
 		}
 		mark, body, _ := strings.Cut(line, " ")
 		if kind := resultKind(mark); kind != "" {
-			if kind != result.Kind || len(result.Items) >= 5 || body == "" {
+			if kind != result.Kind || kind != "search" && len(result.Items) >= 5 || body == "" {
 				return nil
 			}
 			title, value, _ := strings.Cut(body, " · ")

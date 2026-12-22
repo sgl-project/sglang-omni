@@ -40,6 +40,8 @@ type tasksActions interface {
 	openLink(services shortcutPromptServices, link string)
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
+	openTaskFile(id, path string)
+	copyTaskFilePath(id, path string, nameOnly bool)
 	showTaskVersions(id string)
 	undoTaskFile(id string, file undoFileViewState)
 	checkTaskServices(id string, stop *taskServiceViewState)

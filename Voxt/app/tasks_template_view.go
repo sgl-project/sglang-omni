@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strconv"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
@@ -11,6 +13,10 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 	ui.Column(c.Key("result")).Grow(1).MinWidth(0).Gap(10).Children(func() {
 		if len(result.Previews) == 1 {
 			taskSourceCard(c.Key("web-preview"), result.Previews[0], actions, k, 0)
+			return
+		}
+		if len(result.Previews) > 5 || result.Kind == "link" && len(result.Previews) > 2 {
+			taskSourceRows(c, result.Previews, actions, k)
 			return
 		}
 		if len(result.Previews) > 1 {
@@ -101,25 +107,70 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 	})
 }
 
+func taskCopyLink(c *ui.Context, url string, actions tasksActions) {
+	if iconButtonSized(c.Key("copy-link"), icons.Copy, i18n.T("Copy link"), 24, 14).Clicked() {
+		actions.copyFeatureText(url)
+	}
+}
+
+func taskSourceButton(c *ui.Context, p *taskSourcePreview, actions tasksActions) ui.Element {
+	card := ui.ButtonBase(c).Role(ui.RoleLink).Label(p.URL).Tooltip(p.URL).Cursor(ui.CursorPointer)
+	card.ContextMenu(func(m *ui.Menu) {
+		if m.Item(i18n.T("Copy")).Chosen() {
+			actions.copyFeatureText(p.URL)
+		}
+	})
+	if card.Clicked() {
+		actions.openLink(c.Services(), p.URL)
+	}
+	return card
+}
+
+func taskSourceRows(c *ui.Context, links []*taskSourcePreview, actions tasksActions, k *tokens) {
+	ui.Column(c.Key("source-list")).MinWidth(0).Children(func() {
+		for i, p := range links {
+			if i > 0 {
+				ui.Box(c).Height(1).Background(k.Line)
+			}
+			row := taskSourceButton(c.Key(i), p, actions).Padding(8, 4).Gap(8).Radius(6)
+			if row.Hovered() || row.Focused() {
+				row.Background(k.Hover)
+			}
+			row.Children(func() {
+				ui.Text(c, strconv.Itoa(i+1)).FontSize(12).TextColor(k.Text2).Width(23).Shrink(0)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					ui.Text(c, p.Title).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
+					if p.Summary != "" {
+						ui.Text(c, p.Summary).FontSize(13).TextColor(k.Text2)
+					}
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						if p.Reference != "" {
+							ui.Text(c, p.Reference).FontSize(12).FontWeight(600).TextColor(k.AccentInk).Shrink(0)
+						}
+						ui.Text(c, p.Host+p.Path).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+					})
+				})
+				taskCopyLink(c, p.URL, actions)
+				ui.Icon(c, icons.SquareArrowRightUp.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
+			})
+		}
+	})
+}
+
 func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k *tokens, width float32) {
-	card := ui.ButtonBase(c).Role(ui.RoleLink).Label(p.URL).Tooltip(p.URL).Cursor(ui.CursorPointer).
-		Radius(12).Border(1, k.Line).Padding(12, 14).Background(k.Subtle)
+	card := taskSourceButton(c, p, actions).Radius(12).Border(1, k.Line).Padding(12, 14).Background(k.Subtle)
 	if width > 0 {
 		card.Width(width).AlignItems(ui.Start)
 	}
 	if card.Hovered() || card.Focused() {
 		card.Background(k.Hover).Border(1, k.Accent)
 	}
-	card.ContextMenu(func(m *ui.Menu) {
-		if m.Item(i18n.T("Copy")).Chosen() {
-			actions.copyFeatureText(p.URL)
-		}
-	})
 	card.Children(func() {
 		ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.Global.Linear).Size(15, 15).TextColor(k.Text2).Shrink(0)
 				ui.Text(c, p.Host).FontSize(12).TextColor(k.Text2).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+				taskCopyLink(c, p.URL, actions)
 				ui.Icon(c, icons.SquareArrowRightUp.Linear).Size(15, 15).TextColor(k.Text2).Shrink(0)
 			})
 			if p.Reference != "" && width == 0 {
@@ -139,9 +190,6 @@ func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k
 			}
 		})
 	})
-	if card.Clicked() {
-		actions.openLink(c.Services(), p.URL)
-	}
 }
 
 func taskSourceStrip(c *ui.Context, links []*taskSourcePreview, actions tasksActions, k *tokens) {

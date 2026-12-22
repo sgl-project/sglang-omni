@@ -1,4 +1,9 @@
 {
+  "Copy link": "复制链接",
+  "Double-click to open": "双击打开",
+  "Copy path": "复制路径",
+  "Copy file name": "复制文件名",
+  "Could not open this file.": "无法打开此文件。",
   "%d links": "%d 个链接",
   "Previous link": "上一个链接",
   "Next link": "下一个链接",

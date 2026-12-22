@@ -5,10 +5,14 @@ package main
 // in one of more than taskFilesMost files, only its answer tells.
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
@@ -202,4 +206,54 @@ func undoTargets(dir, resolved string, steps []harness.Step, files []foldersnap.
 		}
 	}
 	return slices.DeleteFunc(files, func(file foldersnap.Undo) bool { return !paths[file.Path] })
+}
+
+var openTaskDocument = mygo.Shell.OpenPath
+
+func (a *app) copyTaskFilePath(id, path string, nameOnly bool) {
+	item := a.task(id)
+	if item == nil || !filepath.IsLocal(filepath.FromSlash(path)) {
+		return
+	}
+	full := filepath.Join(item.dir, filepath.FromSlash(path))
+	if nameOnly {
+		full = filepath.Base(full)
+	}
+	a.copyFeatureText(full)
+}
+
+// Only open a file from the current change list. A reply can mention any
+// path, and a saved entry may have been replaced since the folder scan.
+func (a *app) openTaskFile(id, path string) {
+	item := a.task(id)
+	if item == nil || !filepath.IsLocal(filepath.FromSlash(path)) || !slices.ContainsFunc(item.files, func(f foldersnap.Change) bool {
+		return f.Kind != "deleted" && cmp.Or(f.To, f.Path) == path
+	}) {
+		return
+	}
+	dir := item.dir
+	a.async(func() {
+		full := filepath.Join(dir, filepath.FromSlash(path))
+		root, rootErr := filepath.EvalSymlinks(dir)
+		resolved, err := filepath.EvalSymlinks(full)
+		info, statErr := os.Lstat(full)
+		a.post(func() {
+			if a.task(id) != item {
+				return
+			}
+			if err != nil || rootErr != nil || statErr != nil {
+				a.toast(i18n.T("Could not open this file."))
+				return
+			}
+			// Reveal executables, application bundles and redirected paths
+			// instead of launching them from a task result.
+			if resolved != filepath.Join(root, filepath.FromSlash(path)) || !info.Mode().IsRegular() || info.Mode().Perm()&0111 != 0 || strings.EqualFold(filepath.Ext(path), ".command") {
+				revealInFinder(full)
+				return
+			}
+			if err := openTaskDocument(full); err != nil {
+				a.toast(i18n.T("Could not open this file."))
+			}
+		})
+	})
 }
