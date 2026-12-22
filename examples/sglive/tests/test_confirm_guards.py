@@ -1,12 +1,13 @@
 """Confirmation of keyboard presses that send, and of a second send, on a local page."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
@@ -164,6 +165,45 @@ def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -
         assert await runner.run("send it") == "the mail is sent"
 
     run_on_page('<button style="position:fixed;inset:0">Send</button>', check)
+
+
+@pytest.mark.parametrize(
+    "next_reply,expected",
+    [
+        ("wait", "Only the first is checked"),
+        ("click 750 500 Second", ""),
+        ("click 750 500 Second\ndone", ""),
+        ("click 750 500 Second\ndone Both checked", "Both checked"),
+    ],
+)
+def test_bare_done_after_a_partial_result(
+    monkeypatch: pytest.MonkeyPatch, next_reply: str, expected: str
+) -> None:
+    html = """<style>input {position:fixed; top:390px; width:20px; height:20px; margin:0}</style>
+    <input type="checkbox" aria-label="First" style="left:310px">
+    <input type="checkbox" aria-label="Second" style="left:950px">"""
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "wait_still", AsyncMock())
+    replies = iter(
+        ["click 250 500 First\ndone Only the first is checked", next_reply, "done"]
+    )
+
+    async def deltas(self, client, image: str, text: str):
+        yield next(replies)
+
+    async def check(page: Page) -> None:
+        emit = AsyncMock()
+        runner = Executor("", "local", Tabs([page]), emit, decline)
+        runner.may_act.set()
+        answer = await runner.run("Check both boxes")
+        assert await page.locator("input:checked").count() == (
+            1 if next_reply == "wait" else 2
+        )
+        assert answer == expected
+        emit.assert_awaited_with({"type": "done", "answer": expected})
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    run_on_page(html, check)
 
 
 def test_send_that_changed_nothing_is_not_marked_sent(
