@@ -39,6 +39,7 @@ var panelNotes = proto.App{PID: 77, BundleID: "com.apple.Notes", Name: "Notes"}
 func newPanelRig(t *testing.T) *panelRig {
 	t.Helper()
 	a, _, runs := newTasksApp(t)
+	a.setTaskCapsule(true) // This rig draws and clicks the folded capsule.
 	r := &panelRig{t: t, a: a, runs: runs, clock: time.Now()}
 	a.now = func() time.Time { return r.clock }
 	a.laterHook = func(d time.Duration, fn func()) { r.timers = append(r.timers, panelTimer{r.clock.Add(d), fn}) }

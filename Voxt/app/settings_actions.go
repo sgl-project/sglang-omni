@@ -95,6 +95,7 @@ type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskAsk(on bool)
+	setTaskCapsule(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
 }

@@ -86,6 +86,11 @@ func (a *app) setTaskAsk(on bool) {
 
 func (a *app) taskBackupDir() string { return filepath.Join(a.harnessDir(), "Backups") }
 
+func (a *app) setTaskCapsule(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskCapsule = on })
+	a.syncTaskPanel()
+}
+
 func (a *app) setTaskBackup(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskBackup = on })
 }

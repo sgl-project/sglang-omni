@@ -18,6 +18,7 @@ type settingsTasksViewState struct {
 	Problems   []string                    `json:"problems"` // of the shortcut
 	Folder     string                      `json:"folder"`
 	Ask        bool                        `json:"ask"`
+	Capsule    bool                        `json:"capsule,omitempty"`
 	Backup     bool                        `json:"backup,omitempty"`
 }
 
@@ -25,7 +26,7 @@ func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Feature
 	options := notesKeyOptionsFor(translator, f.Task.Keys)
 	state := settingsTasksViewState{
 		Keys: notesChordLabelFor(translator, f.Task.Keys), KeyOptions: options,
-		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Ask: f.TaskAsk, Backup: f.TaskBackup,
+		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Ask: f.TaskAsk, Backup: f.TaskBackup, Capsule: f.TaskCapsule,
 	}
 	if f.Task.Keys == "" {
 		state.Keys = translator.T("Off")

@@ -141,6 +141,7 @@ func TestTaskCardVoice(t *testing.T) {
 			t.Fatalf("lost the task card in %s (%+v): %v, %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow(), a.pillModeNow(ovHidden))
 		}
 	}
+	a.setTaskCapsule(true)
 	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
 	a.pump("opening task card", func() bool { return a.panel.open })
 	click(t, tt, "Record")
@@ -242,9 +243,15 @@ func TestTaskCardVoiceAfterRefusal(t *testing.T) {
 }
 
 func TestTranscribeBesideTaskPanel(t *testing.T) {
-	for _, mode := range []string{"folded", "open"} {
+	for _, mode := range []string{"hidden", "folded", "open"} {
 		t.Run(mode, func(t *testing.T) {
 			a, tt, runs := newVoiceTaskCard(t, helpertest.Opt("front", textEditApp.BundleID))
+			if mode != "hidden" {
+				a.setTaskCapsule(true)
+			}
+			if a.panelVisible() != (mode != "hidden") {
+				t.Fatal("unexpected folded task visibility")
+			}
 			if mode == "open" {
 				click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
 				a.pump("opening task card", func() bool { return a.panel.open })

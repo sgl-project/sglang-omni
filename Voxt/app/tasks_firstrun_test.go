@@ -378,13 +378,29 @@ func TestTasksExperimentalSwitch(t *testing.T) {
 	}
 	toggle()
 	check(true)
+	tt.SetSize(windowWidth, 2400)
+	a.navigate("/settings/general")
+	frames(tt)
+	for _, on := range []bool{false, true} {
+		if r, ok := tt.Find("Shown features"); ok {
+			tt.Scroll(windowWidth/2, 1200, 0, r.Y-600)
+			frames(tt)
+		}
+		if err := tt.ClickControl("Show Tasks"); err != nil {
+			t.Fatal(err)
+		}
+		check(on)
+		if a.experimentalSettingsModel().TasksOn != on || slices.Contains(a.prefs.Features.Hidden, "tasks") {
+			t.Fatal("General and Experimental must use the same Tasks preference")
+		}
+	}
 }
 
 func TestTasksCannotHidePendingWork(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	item := send(t, a, tt, "check the report")
-	a.setTasksOn(false)
-	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy {
+	a.setFeatureShown("tasks", false)
+	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy || !a.generalSettingsModel().TasksBusy {
 		t.Fatal("hid a running task")
 	}
 	run := item.run.(*fakeTask)

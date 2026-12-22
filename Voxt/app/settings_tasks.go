@@ -58,6 +58,12 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		keysField(c, row, i18n.T("Custom keys to speak a task"), actions.setTaskKeys, state.Recorder, actions)
 	}
 	problemLines(c, state.Problems)
+	capsule := i18n.T("Show floating task capsule")
+	settingRow(c, "tasks-capsule-row", capsule, i18n.T("Keep a small status window visible when the task card is collapsed. Shortcuts and approval requests still work when this is off."), func() {
+		if ui.Switch(c.Key("tasks-capsule"), &state.Capsule).Label(capsule).Changed() {
+			actions.setTaskCapsule(state.Capsule)
+		}
+	})
 	settingRowNoteTip(c, "tasks-folder-row", i18n.T("Task folder"), i18n.T("Where tasks work and put their files."), state.Folder, func() {
 		if ghostButton(c.Key("tasks-folder"), i18n.T("Choose…")).Clicked() {
 			actions.chooseTasksFolder()

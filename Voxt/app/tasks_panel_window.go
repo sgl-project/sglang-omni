@@ -33,8 +33,12 @@ type taskPanelWindow struct {
 	style                 mygo.VibrancyStyle
 }
 
-// panelVisible says whether the panel shows now.
 func (a *app) panelVisible() bool {
+	return (a.panel.open || a.prefs.Features.TaskCapsule) && a.panelAvailable()
+}
+
+// Hiding a folded card must not change which conversation receives speech.
+func (a *app) panelAvailable() bool {
 	has := a.panel.draft || len(a.panelTasks()) > 0
 	covered := (a.ov.mode == ovAnswer || a.box.open) && !a.taskInFront()
 	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
@@ -87,11 +91,16 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 // syncTaskPanel shows, hides, places and focuses the panel's window. Main thread.
 func (a *app) syncTaskPanel() {
 	pw := &a.panel.win
-	visible := a.panelVisible()
+	available := a.panelAvailable()
+	if available {
+		a.syncCapsule()
+	}
+	visible := available && (a.panel.open || a.prefs.Features.TaskCapsule)
 	if !visible || pw.drag != nil && pw.drag.open != a.panel.open {
 		pw.drag = nil
 	}
 	if !visible {
+		a.panel.hover = false
 		if pw.w != nil && pw.shown {
 			pw.w.Hide()
 		}
@@ -104,7 +113,6 @@ func (a *app) syncTaskPanel() {
 		}
 		return
 	}
-	a.syncCapsule()
 	if !a.overlayNative() {
 		return // tests: the state is enough
 	}

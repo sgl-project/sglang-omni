@@ -162,12 +162,12 @@ func (a *app) taskKeyPressed() {
 }
 
 // taskListening is the task that words spoken now are for: the one whose
-// card or capsule is visible, then the chosen draft, a pending send, or the newest busy task.
+// card is active (even when folded), then the draft, pending send or newest busy task.
 func (a *app) taskListening() string {
 	if a.panel.draft && a.panelVisible() && !a.tasks.sending {
 		return a.tasks.to
 	}
-	if item := a.task(a.panel.current); item != nil && a.panelVisible() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
+	if item := a.task(a.panel.current); item != nil && a.panelAvailable() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
 		return item.id
 	}
 	if !a.tasks.sending && strings.TrimSpace(a.tasksUI.draft) != "" || a.tasksWatched() && a.task(a.tasks.to) != nil {

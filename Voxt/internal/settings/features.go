@@ -34,6 +34,8 @@ type Features struct {
 	Note Hotkey `json:"note"`
 	// TasksOn enables the experimental DeepSeek Harness integration.
 	TasksOn bool `json:"tasksOn,omitempty"`
+	// TaskCapsule keeps a floating status visible after folding a task.
+	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
 	// Transcribe session whose text waits there for the user to send it.
 	// Only a tap; empty keys, the default: off.
@@ -107,7 +109,7 @@ const (
 	HideMeetings       = "meetings"
 )
 
-// Tasks are opt-in under Experimental. Other pages are visible by default.
+// Tasks are opt-in under General or Experimental. Other pages are visible by default.
 func (f Features) IsHidden(id string) bool {
 	if id == "tasks" {
 		return !f.TasksOn
