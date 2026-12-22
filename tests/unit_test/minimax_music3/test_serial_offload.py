@@ -626,6 +626,7 @@ def test_capacity_query_does_not_claim_or_change_ar_ownership(
     )
     allocator = SimpleNamespace(
         page_size=1,
+        state=None,
         available_size=lambda: 1000,
         request_slot_reserve=lambda **kwargs: 0,
     )

@@ -656,7 +656,9 @@ def test_dense_omni_decode_graphs_and_admission(
     engine.adjust_overrides(overrides)
     normalize_decode_cuda_graph_overrides(overrides)
     limit = overrides["max_running_requests"]
-    server = ServerArgs(model_path=str(tmp_path), device="cuda", **overrides)
+    server = ServerArgs(
+        model_path=str(tmp_path), device="cuda", moe_a2a_backend="none", **overrides
+    )
     parse_cuda_graph_config(server)
     engine.validate_before_infrastructure(server)
     decode = resolved_view(server).cuda_graph_config.decode
@@ -744,7 +746,9 @@ def test_subtitle_decode_replay_preserves_admission(
     original = overrides["cuda_graph_bs"]
     engine.adjust_overrides(overrides)
     normalize_decode_cuda_graph_overrides(overrides)
-    server = ServerArgs(model_path=str(checkpoint), device="cuda", **overrides)
+    server = ServerArgs(
+        model_path=str(checkpoint), device="cuda", moe_a2a_backend="none", **overrides
+    )
     parse_cuda_graph_config(server)
     engine.validate_before_infrastructure(server)
     engine.result = TranslationResult(processor)

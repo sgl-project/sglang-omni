@@ -672,7 +672,11 @@ def test_replay_decodes_the_loaded_round_as_the_steps_run_eagerly(
         graph.load_inputs(
             round_batch(rows, encoder_lengths, committed_lengths, "cuda"),
             first_draft_token_ids,
-            suppression_bias(round_size, "cuda", timestamp_requests=timestamp_requests),
+            bias_rows(
+                suppression_bias(
+                    round_size, "cuda", timestamp_requests=timestamp_requests
+                )
+            ),
         )
         if timestamp_requests:
             # note (Tz22z): every request with timestamps has committed text token 3 and drafted timestamp 28 first.

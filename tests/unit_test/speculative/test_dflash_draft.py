@@ -184,6 +184,9 @@ def make_draft_model() -> ReducedVocabularyDFlashDraftModel:
     nn.Module.__init__(draft_model)
     draft_model.projector_type = None
     draft_model.is_nemotron_35_draft = False
+    draft_model.own_lm_head = None
+    draft_model.use_hc = False
+    draft_model.corrector = None
     draft_model.fc = nn.Linear(2, 2, bias=False)
     draft_model.fc_tp_columns = None
     draft_model.layers = nn.ModuleList()

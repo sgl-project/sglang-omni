@@ -534,6 +534,7 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
     scheduler.last_batch = None
     scheduler.cur_batch = None
     scheduler.enable_overlap = False
+    scheduler.inflight_steps = InflightSteps()
     scheduler.pp_size = 1
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.deferred_responses = DeferredResponses(

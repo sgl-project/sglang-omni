@@ -533,6 +533,7 @@ def test_attention_matches_dense_across_padding_boundary(
         batch = NS(
             batch_size=2,
             spec_info=None,
+            bidir_blocks=None,
             mha_one_shot=False,
             dllm_left_pad_lens_cpu=left_padding,
             extend_prefix_lens_cpu=[prefix, prefix],

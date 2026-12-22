@@ -534,7 +534,9 @@ def test_decode_kv_remains_live_across_ownership_transitions(
     scheduler.scheduler_stage_metrics = None
     scheduler.enable_priority_scheduling = False
     scheduler.max_running_requests = 2
-    scheduler.model_config = SimpleNamespace(vocab_size=128, is_encoder_decoder=False)
+    scheduler.model_config = SimpleNamespace(
+        vocab_size=128, token_id_vocab_size=128, is_encoder_decoder=False
+    )
     scheduler.spec_algorithm = SpeculativeAlgorithm.NONE
     scheduler.kv_checksum_computer = None
     scheduler.ngram_embedding_manager = SimpleNamespace(

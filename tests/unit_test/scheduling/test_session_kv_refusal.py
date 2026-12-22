@@ -34,6 +34,7 @@ from sglang.srt.model_executor.model_runner_components.ngram_embedding_manager i
 )
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.session.streaming_session import SessionSlot
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -105,6 +106,11 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         session_scheduler.page_size = PAGE_SIZE
         session_scheduler.req_to_token_pool = request_pool
         session_scheduler.token_to_kv_pool_allocator = allocator
+        session_scheduler.sampling_params_pool = SamplingParamsPool(
+            num_rows=request_pool.req_to_token.shape[0],
+            vocab_size=VOCAB_SIZE,
+            device="cpu",
+        )
         session_scheduler.tree_cache = tree_cache
         session_scheduler.session_controller = SessionController(tree_cache)
         session_scheduler.schedule_planner = SchedulePlanner(

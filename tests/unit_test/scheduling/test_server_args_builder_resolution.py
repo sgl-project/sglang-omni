@@ -220,6 +220,7 @@ def test_gpu_compat_env_defaults_match_sglang_flashinfer_arch(
         sglang_device.torch.cuda, "get_device_capability", lambda *_: capability
     )
     monkeypatch.setattr(sglang_device, "is_flashinfer_available", lambda: True)
+    monkeypatch.setattr(sglang_device.current_platform, "is_cuda", lambda: True)
     # note (Junnan Li): setenv registers the key, so the value set_cuda_arch writes is undone.
     monkeypatch.setenv("FLASHINFER_CUDA_ARCH_LIST", "")
     sglang_device.set_cuda_arch()

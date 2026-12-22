@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 import sglang.srt.managers.schedule_batch as schedule_batch_module
 import torch
+from sglang.srt.managers.decode_rows import DecodeRows
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.managers.schedule_batch import ScheduleBatch
@@ -31,6 +32,7 @@ from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.penalties import apply_scaling_penalties
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import DynamicGradMode
 from torch import nn
@@ -1202,7 +1204,9 @@ def row_readiness_scheduler(
             page_size=1,
         )
     )
-    scheduler.model_config = SimpleNamespace(vocab_size=64, is_encoder_decoder=False)
+    scheduler.model_config = SimpleNamespace(
+        vocab_size=64, token_id_vocab_size=64, is_encoder_decoder=False
+    )
     scheduler.enable_overlap = False
     scheduler.spec_algorithm = SpeculativeAlgorithm.NONE
     scheduler.model_runner = SimpleNamespace(
@@ -1356,7 +1360,14 @@ def test_row_without_text_is_excluded_and_rejoins_with_its_kv(
     assert torch.equal(
         scheduler.req_to_token_pool.req_to_token[waiting_slot, :4], waiting_kv
     )
-    assert batch.sampling_info.temperatures.shape[0] == 3
+    sampling_params_pool = SamplingParamsPool(
+        num_rows=scheduler.req_to_token_pool.req_to_token.shape[0],
+        vocab_size=64,
+        device="cpu",
+    )
+    sampling_params_pool.admit(batch.reqs)
+    decode_rows = DecodeRows.build(batch, sampling_params_pool)
+    assert decode_rows.sampling_rows.temperatures.shape[0] == 3
     assert scheduler.excluded_batch is None
     assert scheduler.excluded_row_steps == 1
 

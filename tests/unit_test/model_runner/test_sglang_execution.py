@@ -20,6 +20,7 @@ from sglang.srt.model_executor.model_runner_components.attention_backend_setup i
 from sglang.srt.model_executor.model_runner_components.cuda_graph_setup import (
     GraphCapture,
 )
+from sglang.srt.runtime_context import get_context
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
@@ -53,6 +54,7 @@ def test_plain_decode_selects_its_backend_inside_an_existing_context(
         spec_algorithm=SpeculativeAlgorithm.NONE,
         attn_backend=outer_backend,
         moe_num_token_non_padded=None,
+        moe_dp_real_rows=None,
     )
     expected_output = ModelRunnerOutput(
         logits_output=LogitsProcessorOutput(next_token_logits=torch.zeros(1, 2)),
@@ -134,7 +136,8 @@ def test_plain_decode_capture_keeps_the_target_verify_graphs(
         ),
     )
 
-    target_runner.init_plain_decode_graphs()
+    with get_context().override_server_args():
+        target_runner.init_plain_decode_graphs()
 
     assert target_runner.decode_cuda_graph_runner is verify_graph_runner
     assert verify_graph_runner.backend.graphs == {1: "graph"}

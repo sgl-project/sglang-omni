@@ -46,7 +46,10 @@ def run(fn, mode, seq_lens, mm_inputs, **batch_fields):
     fb.seq_lens_cpu = torch.tensor(seq_lens, dtype=torch.int64)
     fb.seq_lens = torch.tensor(seq_lens, dtype=torch.int64)
     fb.mrope_positions = None
-    fn(fb, RUNNER, SimpleNamespace(multimodal_inputs=mm_inputs, **batch_fields))
+    batch = SimpleNamespace(
+        multimodal_inputs=mm_inputs, dllm_config=None, **batch_fields
+    )
+    fn(fb, RUNNER, batch)
     return fb.mrope_positions
 
 

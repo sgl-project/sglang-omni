@@ -567,6 +567,7 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = None
+    scheduler.max_running_requests = 1
     scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.early_request_builds = False
@@ -634,6 +635,7 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     metrics_reporter = object.__new__(SchedulerMetricsReporter)
     metrics_reporter.scheduler = scheduler
     metrics_reporter.current_scheduler_metrics_enabled = True
+    metrics_reporter.scheduler_status_logger = None
     metrics_reporter.metrics_collector = metrics_collector
     metrics_reporter.last_gen_throughput = previous_tokens_per_second
     metrics_reporter.stats = SchedulerStats(
@@ -3226,7 +3228,6 @@ class FoldedAcceptDraftWorker:
         )
 
 
-@pytest.mark.usefixtures("published_config")
 def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
     """A batch that adopted a view of the worker's verify buffer saw its lengths move when the next verify replayed."""
     sequence_lengths = [5, 9, 3]
@@ -3261,8 +3262,9 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         seq_lens_sum=sum(sequence_lengths),
     )
 
-    scheduler.run_speculative_batch(batch)
-    draft_worker.forward_batch_generation(batch)
+    with get_context().override_server_args(disable_overlap_schedule=True):
+        scheduler.run_speculative_batch(batch)
+        draft_worker.forward_batch_generation(batch)
 
     assert batch.seq_lens.tolist() == committed_sequence_lengths, "seq_lens moved"
     assert batch.seq_lens_cpu.tolist() == committed_sequence_lengths, "host copy moved"
@@ -6024,6 +6026,7 @@ def construct_omni_scheduler(
             full_max_total_num_tokens=0,
             swa_max_total_num_tokens=128,
             sliding_window_size=8,
+            sampling_params_pool=None,
         ),
         random_seed=0,
         device=torch.device("cpu"),
@@ -6345,6 +6348,7 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
             effective_max_total_num_tokens=64,
             max_running_requests=1,
             is_hybrid_swa=False,
+            sampling_params_pool=None,
         ),
         random_seed=0,
         device=torch.device("cpu"),
@@ -6450,6 +6454,7 @@ def spec_overlap_scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
     scheduler.require_mlp_sync = False
     scheduler.last_batch = None
     scheduler.inflight_steps = InflightSteps()
+    scheduler.is_mixed_chunk = False
     scheduler.process_admin_requests = lambda: None
     scheduler.recv_requests = lambda: []
     scheduler.take_deferred_request_payloads = lambda: []
@@ -6487,6 +6492,7 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             grammar_needs_sync=lambda: False,
+            custom_logit_processor_needs_sync=lambda *, mixed_chunk: False,
         )
         batch.copy = lambda batch=batch: batch
         batches.append(batch)
@@ -6573,6 +6579,7 @@ def test_spec_overlap_runs_decode_batches_below_the_minimum_synchronously(
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             grammar_needs_sync=lambda: False,
+            custom_logit_processor_needs_sync=lambda *, mixed_chunk: False,
         )
         batch.copy = lambda batch=batch: batch
         batches.append(batch)
@@ -6653,6 +6660,7 @@ def test_spec_overlap_sets_the_prefill_drain_apart_from_the_decode_minimum(
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             grammar_needs_sync=lambda: False,
+            custom_logit_processor_needs_sync=lambda *, mixed_chunk: False,
         )
         batch.copy = lambda batch=batch: batch
         batches.append(batch)
@@ -7417,6 +7425,7 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
             max_total_tokens=None,
             chunked_prefill_size=None,
             disable_overlap_schedule=False,
+            launches_before_result=True,
         ),
     )
     scheduler = object.__new__(OmniScheduler)

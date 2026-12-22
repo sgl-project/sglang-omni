@@ -58,6 +58,11 @@ WINDOW_SAMPLES = 30 * SAMPLE_RATE
 MEL_BINS = 80
 WINDOW_FRAMES = 3000
 
+needs_cpu_platform = pytest.mark.skipif(
+    not srt_platforms.current_platform.is_cpu(),
+    reason="SGLang picks its CPU layer kernels from its own platform at import time",
+)
+
 
 def make_builder() -> MossTranscribeDiarizeEngineBuilder:
     builder = MossTranscribeDiarizeEngineBuilder(
@@ -264,6 +269,7 @@ def cpu_audio_model() -> Iterator[MossTranscribeDiarizeForConditionalGeneration]
         published.restore()
 
 
+@needs_cpu_platform
 def test_a_quantized_model_leaves_an_ignored_audio_encoder_unquantized(
     cpu_audio_model: MossTranscribeDiarizeForConditionalGeneration,
 ) -> None:
@@ -278,10 +284,7 @@ def test_a_quantized_model_leaves_an_ignored_audio_encoder_unquantized(
             assert isinstance(linear.quant_method, UnquantizedLinearMethod)
 
 
-@pytest.mark.skipif(
-    not srt_platforms.current_platform.is_cpu(),
-    reason="SGLang picks its CPU layer kernels from its own platform at import time",
-)
+@needs_cpu_platform
 def test_cpu_audio_path_emits_one_adapted_row_per_audio_token(
     cpu_audio_model: MossTranscribeDiarizeForConditionalGeneration,
 ) -> None:
