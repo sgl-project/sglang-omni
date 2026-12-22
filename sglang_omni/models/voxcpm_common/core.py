@@ -303,11 +303,11 @@ class CausalMiniCPMMLP(nn.Module):
             quant_config=quant_config,
             prefix=f"{prefix}.down_proj",
         )
-        self.act_fn = SiluAndMul()
+        self.act_fn: SiluAndMul | None = None
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         gate_up, _ = self.gate_up_proj(hidden_states)
-        if gate_up.is_cuda:
+        if self.act_fn is not None and gate_up.is_cuda:
             activated = self.act_fn(gate_up)
         else:
             gate, up = gate_up.chunk(2, dim=-1)
@@ -346,6 +346,7 @@ class CausalMiniCPMLayer(nn.Module):
         self.uses_fused_residual_norm = False
 
     def fuse_for_inference(self) -> None:
+        self.mlp.act_fn = SiluAndMul()
         if self.self_attn.rotary_emb is not None:
             self.self_attn.rotary_emb.prepare_fused_cache()
         else:

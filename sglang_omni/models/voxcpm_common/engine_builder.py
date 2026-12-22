@@ -256,8 +256,14 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             "zero_context" if self.variant == "voxcpm2" else "window"
         )
         if device.startswith("cuda"):
-            model.model.prepare_for_inference(compile_local=True)
-            self.vae.optimize_for_inference(cast_decoder_bf16=self.variant == "voxcpm2")
+            # note (koppx): The 16 kHz VoxCPM 1.0 checkpoint repeats short prompts with fused inference.
+            if self.variant == "voxcpm2" or self.vae.out_sample_rate != 16000:
+                model.model.prepare_for_inference(compile_local=True)
+                self.vae.optimize_for_inference(
+                    cast_decoder_bf16=self.variant == "voxcpm2"
+                )
+            else:
+                pass
             if self.variant == "voxcpm2":
                 model.model.attach_audio_vae_arena()
                 self.has_audio_vae_arena = True

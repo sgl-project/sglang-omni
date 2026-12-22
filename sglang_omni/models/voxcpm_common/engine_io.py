@@ -156,6 +156,9 @@ class VoxCPMSGLangRequestData(SGLangARRequestData):
     generated_latents: list[torch.Tensor] = field(default_factory=list)
     generated_audio: list[torch.Tensor] = field(default_factory=list)
     generated_pcm16: list[bytes] = field(default_factory=list)
+    audio_error: str | None = None
+    noise_generator: torch.Generator | None = None
+    decoder_history: list[torch.Tensor] = field(default_factory=list)
     step_count_done: int = 0
     stop_step: int | None = None
     finish_kind: str | None = None
@@ -555,6 +558,10 @@ def make_voxcpm_scheduler_adapters(
         try:
             if flush_audio is not None:
                 flush_audio()
+            else:
+                pass
+            if data.audio_error is not None:
+                raise RuntimeError(data.audio_error)
             else:
                 pass
             payload = data.stage_payload

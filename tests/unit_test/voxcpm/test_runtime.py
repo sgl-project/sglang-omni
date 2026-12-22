@@ -6,6 +6,7 @@ import json
 import threading
 import weakref
 from array import array
+from contextlib import nullcontext
 from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
@@ -37,9 +38,12 @@ from sglang_omni.models.voxcpm_common.engine_io import (
     validate_prompt_length,
 )
 from sglang_omni.models.voxcpm_common.model_runner import (
+    PendingAudioBatch,
+    PendingRequestEmit,
     RequestRuntime,
     VoxCPMModelRunner,
 )
+from sglang_omni.models.voxcpm_common.payload_types import VoxCPMState
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -754,6 +758,7 @@ def test_request_noise_matches_continuous_seed_stream_across_batch_changes(
         SimpleNamespace(
             request_id=name,
             data=SimpleNamespace(
+                noise_generator=None,
                 generation_steps=0,
                 state=SimpleNamespace(
                     generation_kwargs={
@@ -1239,6 +1244,7 @@ def test_device_stop_respects_minimum_above_effective_budget(
         SimpleNamespace(
             request_id=str(i),
             data=SimpleNamespace(
+                noise_generator=None,
                 generation_steps=1,
                 state=SimpleNamespace(
                     generation_kwargs={
@@ -1306,6 +1312,135 @@ def test_stop_uses_official_zero_based_step_boundary(
         else:
             assert request.data.finish_kind == "stop"
             assert request.data.stop_step == minimum_length + 1
+
+
+def test_retract_restores_async_audio_on_new_slot(runner: VoxCPMModelRunner) -> None:
+    """Re-prefill lost generated patches, decoder history and the noise sequence."""
+    history = torch.tensor([[3.0], [0.0]])
+    runner.model.model.audio_vae_graphs = SimpleNamespace(
+        device_module=SimpleNamespace(stream=nullcontext),
+        stream=None,
+        arena=SimpleNamespace(layer_tables=[history]),
+    )
+    runner.model.acquire_row.side_effect = [0, 1]
+    runner.model.get_input_embeddings.return_value = nn.Embedding(4, 1)
+    request_data = engine_io.VoxCPMSGLangRequestData(
+        input_ids=torch.tensor([1]),
+        feat=torch.zeros(1, 1, 1),
+        feat_mask=torch.tensor([False]),
+        req=SimpleNamespace(prefix_len=0, extend_len=2),
+        state=VoxCPMState(
+            generation_kwargs={
+                "seed": 7,
+                "temperature": 1.0,
+                "cfg_value": 2.0,
+                "min_len": 2,
+                "max_new_tokens": 10,
+            }
+        ),
+    )
+    request = SimpleNamespace(request_id="speech", data=request_data)
+    batch = SimpleNamespace(input_ids=torch.tensor([1, 0]))
+    runner.before_prefill(batch, Mock(), [request])
+    noise = torch.empty(1, 1)
+    runner.fill_noise(noise, [request])
+    runner.ring_latents_host[0][0].fill_(5)
+    runner.ring_audio_host[0].zero_()
+    runner.ring_stopped_host[0].zero_()
+    runner.ring_reached_limit_host[0].zero_()
+    runner.emit_queue.put(
+        PendingAudioBatch(
+            ring_slot_index=0,
+            request_count=1,
+            vae_done_event=Mock(),
+            request_entries=[
+                PendingRequestEmit(
+                    request_id="speech",
+                    request_data=request_data,
+                    step_count=1,
+                    is_streaming=False,
+                )
+            ],
+            sample_rate=16000,
+        )
+    )
+    runner.on_request_retracted("speech")
+    history[0].zero_()
+    runner.ring_latents_host[0].zero_()
+    runner.before_prefill(batch, Mock(), [request])
+    runner.forward_generation = Mock(side_effect=lambda batch, **inputs: inputs["feat"])
+    features = runner.custom_prefill_forward(batch, Mock(), [request])
+    assert features.flatten().tolist() == [0.0, 5.0]
+    assert history[1].item() == 3.0
+    runner.fill_noise(noise, [request])
+    expected = torch.Generator().manual_seed(7)
+    torch.randn(1, generator=expected)
+    torch.testing.assert_close(noise[0], torch.randn(1, generator=expected))
+
+
+@pytest.mark.parametrize("batch_failure", [False, True])
+def test_async_audio_failure_reaches_result(
+    runner: VoxCPMModelRunner, tokenizer: MagicMock, batch_failure: bool
+) -> None:
+    """A failed asynchronous emission used to return truncated audio as success."""
+    outbox = Mock()
+    outbox.put_nowait.side_effect = [RuntimeError("publication failed"), None]
+    runner.set_stream_outbox(outbox, threading.RLock(), set())
+    _, finish = engine_io.make_voxcpm_scheduler_adapters(
+        model=runner.model,
+        tokenizer=tokenizer,
+        vae=runner.vae,
+        variant="voxcpm2",
+        reset_request=runner.reset_request,
+        flush_audio=runner.flush_audio_queue,
+    )
+    entries = []
+    for request_id in ("first", "second"):
+        request = engine_io.VoxCPMSGLangRequestData(
+            input_ids=torch.tensor([1]),
+            state=VoxCPMState(),
+        )
+        request.stage_payload = StagePayload(
+            request_id=request_id, request=OmniRequest(inputs="hello"), data={}
+        )
+        entries.append(
+            PendingRequestEmit(
+                request_id=request_id,
+                request_data=request,
+                step_count=1,
+                is_streaming=True,
+            )
+        )
+    completed = Mock()
+    if batch_failure:
+        completed.synchronize.side_effect = RuntimeError("copy failed")
+    else:
+        pass
+    runner.ring_audio_host[0].fill_(7)
+    runner.ring_latents_host[0].fill_(1)
+    runner.ring_stopped_host[0].fill_(True)
+    runner.ring_reached_limit_host[0].fill_(False)
+    runner.emit_queue.put(
+        PendingAudioBatch(
+            ring_slot_index=0,
+            request_count=2,
+            vae_done_event=completed,
+            request_entries=entries,
+            sample_rate=16000,
+        )
+    )
+    with pytest.raises(
+        RuntimeError, match="copy failed" if batch_failure else "publication failed"
+    ):
+        finish(entries[0].request_data)
+    if batch_failure:
+        with pytest.raises(RuntimeError, match="copy failed"):
+            finish(entries[1].request_data)
+    else:
+        assert (
+            finish(entries[1].request_data).data["audio_data"]
+            == array("h", [7]).tobytes()
+        )
 
 
 def test_abort_before_stream_publication_drops_only_cancelled_audio(

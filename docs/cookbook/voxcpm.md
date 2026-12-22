@@ -20,7 +20,7 @@ sgl-omni serve --config examples/configs/voxcpm.yaml --host 127.0.0.1 --port 800
 sgl-omni serve --config examples/configs/voxcpm2.yaml --host 127.0.0.1 --port 8000
 ```
 
-Run one server at a time. To pin a checkpoint, set model_path in a copy of the configuration to the local snapshot directory. The CUDA engine compiles the local encoder and diffusion decoder at startup. Full prefill CUDA Graph and engine-wide torch.compile are not supported. Custom CFM step counts use eager execution when they differ from the captured default.
+Run one server at a time. To pin a checkpoint, set model_path in a copy of the configuration to the local snapshot directory. On CUDA, VoxCPM 1.5 and 2 compile the local encoder and diffusion decoder at startup. VoxCPM 1.0 uses the original unfused path to avoid repeated speech. Full prefill CUDA Graph and engine-wide torch.compile are not supported. Custom CFM step counts use eager execution when they differ from the captured default.
 
 ## Speech requests
 

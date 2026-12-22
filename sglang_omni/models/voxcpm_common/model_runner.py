@@ -52,7 +52,7 @@ class RequestRuntime:
     pending_vae_latents: list[torch.Tensor] = field(default_factory=list)
     decoder_initialized: bool = False
     launched_steps: int = 0
-    noise_generator: torch.Generator | None = None
+    request_data: VoxCPMSGLangRequestData | None = None
 
 
 class VoxCPMModelRunner(ModelRunner):
@@ -92,6 +92,14 @@ class VoxCPMModelRunner(ModelRunner):
             torch.empty(
                 (capacity, audio_sample_count),
                 dtype=torch.int16,
+                pin_memory=use_pin_memory,
+            )
+            for _ in range(AUDIO_RING_SLOT_COUNT)
+        ]
+        self.ring_latents_host = [
+            torch.empty_like(
+                self.model.model.state_pool.latents,
+                device="cpu",
                 pin_memory=use_pin_memory,
             )
             for _ in range(AUDIO_RING_SLOT_COUNT)
@@ -160,6 +168,13 @@ class VoxCPMModelRunner(ModelRunner):
                 stopped_flags = self.ring_stopped_host[slot_index][:count].tolist()
                 limit_flags = self.ring_reached_limit_host[slot_index][:count].tolist()
                 for index, entry in enumerate(queued_item.request_entries):
+                    if entry.request_data.audio_error is not None:
+                        continue
+                    else:
+                        pass
+                    entry.request_data.generated_latents.append(
+                        self.ring_latents_host[slot_index][index].clone()
+                    )
                     pcm_bytes = audio_matrix[index].tobytes()
                     entry.request_data.step_count_done = entry.step_count
                     if stopped_flags[index]:
@@ -171,12 +186,24 @@ class VoxCPMModelRunner(ModelRunner):
                         pass
                     entry.request_data.generated_pcm16.append(pcm_bytes)
                     if entry.is_streaming:
-                        self.emit_pcm16(
-                            entry.request_id, pcm_bytes, queued_item.sample_rate
-                        )
+                        try:
+                            self.emit_pcm16(
+                                entry.request_id, pcm_bytes, queued_item.sample_rate
+                            )
+                        except Exception as error:
+                            entry.request_data.audio_error = (
+                                f"VoxCPM audio publication failed: {error}"
+                            )
+                            logger.exception(
+                                f"Audio publication failed for {entry.request_id}"
+                            )
                     else:
                         pass
-            except Exception:
+            except Exception as error:
+                for entry in queued_item.request_entries:
+                    entry.request_data.audio_error = (
+                        f"VoxCPM audio batch failed: {error}"
+                    )
                 logger.exception("VoxCPM background audio emitter failed")
             finally:
                 self.ring_host_free[queued_item.ring_slot_index].set()
@@ -188,6 +215,20 @@ class VoxCPMModelRunner(ModelRunner):
 
     def on_request_retracted(self, request_id: str) -> None:
         self.flush_audio_queue()
+        runtime = self.request_states.get(request_id)
+        if (
+            runtime is not None
+            and runtime.request_data is not None
+            and runtime.request_data.generated_pcm16
+        ):
+            graphs = self.model.model.audio_vae_graphs
+            with graphs.device_module.stream(graphs.stream):
+                runtime.request_data.decoder_history = [
+                    table[runtime.row].to(device="cpu", copy=True)
+                    for table in graphs.arena.layer_tables
+                ]
+        else:
+            pass
         self.reset_request(request_id)
 
     def before_prefill(
@@ -208,7 +249,23 @@ class VoxCPMModelRunner(ModelRunner):
         for sched_req in requests:
             if sched_req.request_id not in self.request_states:
                 row = int(self.model.acquire_row(sched_req.request_id))
-                self.request_states[sched_req.request_id] = RequestRuntime(row=row)
+                self.request_states[sched_req.request_id] = RequestRuntime(
+                    row=row,
+                    request_data=sched_req.data,
+                    launched_steps=sched_req.data.step_count_done,
+                )
+                if sched_req.data.decoder_history:
+                    graphs = self.model.model.audio_vae_graphs
+                    with graphs.device_module.stream(graphs.stream):
+                        for table, history in zip(
+                            graphs.arena.layer_tables,
+                            sched_req.data.decoder_history,
+                            strict=True,
+                        ):
+                            table[row].copy_(history)
+                    sched_req.data.decoder_history.clear()
+                else:
+                    pass
             else:
                 pass
             row = self.request_states[sched_req.request_id].row
@@ -299,7 +356,9 @@ class VoxCPMModelRunner(ModelRunner):
                     (len(patches),), int(data.continue_token_id)
                 )
                 ids = torch.cat((ids, generated_ids))
-                audio_features = torch.cat((audio_features, torch.stack(patches)))
+                audio_features = torch.cat(
+                    (audio_features, torch.stack(patches).to(audio_features))
+                )
                 audio_mask = torch.cat((audio_mask, audio_mask.new_ones(len(patches))))
             else:
                 pass
@@ -528,6 +587,10 @@ class VoxCPMModelRunner(ModelRunner):
             vae_graphs.stream.wait_event(self.diff_done_event)
             vae_entry.latents_bct.copy_(diff_entry.latents_bct)
             vae_entry.slot_indices.copy_(diff_entry.rows)
+            self.ring_latents_host[slot_index][:request_count].copy_(
+                diff_entry.latents_bct[:request_count].transpose(1, 2),
+                non_blocking=True,
+            )
             self.ring_stopped_host[slot_index][:request_count].copy_(
                 diff_entry.stopped[:request_count], non_blocking=True
             )
@@ -608,17 +671,16 @@ class VoxCPMModelRunner(ModelRunner):
     def fill_noise(self, noise: torch.Tensor, requests: list[SchedulerRequest]) -> None:
         for index, request in enumerate(requests):
             values = request.data.state.generation_kwargs
-            runtime = self.request_states[request.request_id]
-            if runtime.noise_generator is None:
+            if request.data.noise_generator is None:
                 if values.get("seed") is None:
                     values["seed"] = secrets.randbits(32)
                 else:
                     pass
-                runtime.noise_generator = torch.Generator(device=noise.device)
-                runtime.noise_generator.manual_seed(int(values["seed"]))
+                request.data.noise_generator = torch.Generator(device=noise.device)
+                request.data.noise_generator.manual_seed(int(values["seed"]))
             else:
                 pass
-            noise[index].normal_(generator=runtime.noise_generator)
+            noise[index].normal_(generator=request.data.noise_generator)
 
     def generate_step(
         self,
