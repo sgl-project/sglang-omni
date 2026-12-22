@@ -9,6 +9,7 @@ import time
 from array import array
 from unittest.mock import patch
 
+import anthropic
 import httpx
 import pytest
 from gateway import executor, listen_ahead, server
@@ -244,6 +245,137 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
             yield "done ok"
 
     run(check, script, deltas=deltas)
+
+
+def run_with_ada(check, state: dict) -> None:
+    """The draft and the step both start by clicking the name field, and the step then types Ada."""
+
+    async def deltas(self, client, image: str, text: str):
+        first = "Previous actions:\nnone" in text
+        if "with Ada" in text:
+            state["requests"].append(text)
+            if error := state.pop("fail", None):
+                raise error
+            if "Already done" in text and first:
+                yield "type Ada"
+                return
+        yield state["draft"] + "\ntype Ada" if first else "done ok"
+
+    async def prepared(session: Session) -> None:
+        x, y = await session.grid("#name")
+        state.update(draft=f"click {x} {y} Name", requests=[])
+        await session.draft("fill the name")
+        with patch.object(server, "SPECULATE", True):
+            await check(session)
+        assert await session.clicks() == ["name"]
+        assert await session.page.input_value("#name") == "Ada"
+        assert not session.of("error")
+
+    run(prepared, None, deltas=deltas)
+
+
+def test_late_first_screenshot_does_not_call_the_draft_ineffective() -> None:
+    """The speculative step may see the page only after the draft's click; that frame is no "before" picture."""
+    state: dict = {}
+
+    async def check(session: Session) -> None:
+        screenshot = Executor.screenshot
+
+        async def late(self):
+            if self.drafted is not None and not self.drafted.done():
+                await session.page.wait_for_function("window.clicks.length > 0")
+            return await screenshot(self)
+
+        execute = Executor.execute
+
+        async def invisible(self, action: dict) -> None:
+            await execute(self, action)
+            await session.page.evaluate("document.activeElement.style.opacity = 0")
+
+        with (
+            patch.object(Executor, "screenshot", late),
+            patch.object(Executor, "execute", invisible),
+        ):
+            await session.say_final("fill the name with Ada")
+        assert "NO EFFECT" not in state["requests"][1]
+
+    run_with_ada(check, state)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ReadError("dropped"),
+        anthropic.APIConnectionError(request=httpx.Request("POST", "http://model")),
+    ],
+)
+@pytest.mark.parametrize("fails_first", [True, False])
+def test_failed_speculative_request_is_planned_again_after_the_draft(
+    fails_first: bool, error: Exception
+) -> None:
+    """The rest of the request survives a dropped request, whether it drops before or after the draft's action."""
+    state: dict = {"fail": error}
+
+    async def check(session: Session) -> None:
+        verify = session.gateway.listen_ahead.verify
+        screenshot = Executor.screenshot
+
+        async def slow(draft, text):
+            if fails_first:
+                await asyncio.sleep(0.6)
+            return await verify(draft, text)
+
+        async def late(self):
+            if not fails_first and self.drafted is not None:
+                await session.page.wait_for_function("window.clicks.length > 0")
+            return await screenshot(self)
+
+        session.gateway.listen_ahead.verify = slow
+        with patch.object(Executor, "screenshot", late):
+            await session.say_final("fill the name with Ada")
+        assert len(state["requests"]) > 1 and "Already done" in state["requests"][1]
+
+    run_with_ada(check, state)
+
+
+def test_planning_again_does_not_warm_frames_for_the_failed_run() -> None:
+    state: dict = {"fail": httpx.ReadError("dropped")}
+    warmed_after_close: list[bool] = []
+
+    class Prefill(executor.FramePrefill):
+        closed = False
+
+        def warm(self, body: dict) -> None:
+            warmed_after_close.append(self.closed)
+
+        def close(self) -> None:
+            self.closed = True
+
+    async def check(session: Session) -> None:
+        with (
+            patch.object(executor, "FramePrefill", Prefill),
+            patch.object(executor, "PREFILL", True),
+            patch.object(executor, "SETTLE_S", 0.3),
+        ):
+            await session.say_final("fill the name with Ada")
+        assert len(state["requests"]) > 1 and True not in warmed_after_close
+
+    run_with_ada(check, state)
+
+
+def test_model_time_leaves_out_the_wait_for_the_draft() -> None:
+    async def check(session: Session) -> None:
+        verify = session.gateway.listen_ahead.verify
+
+        async def slow(draft, text):
+            await asyncio.sleep(0.6)
+            return await verify(draft, text)
+
+        session.gateway.listen_ahead.verify = slow
+        await session.say_final("fill the name with Ada")
+        assert session.of("action")[1]["model_ms"] < 300
+
+    run_with_ada(check, {})
 
 
 def test_refused_draft_leaves_the_speculative_step_in_place() -> None:

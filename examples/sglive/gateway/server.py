@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anthropic
 import httpx
 import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -445,7 +446,7 @@ class Gateway:
                     executor=executor if look else None,
                     draft=draft,
                 )
-                if not run:
+                if not run or draft is not None:
                     task = self.look_task(text)
                 self.memory.record(EventKind.INSTRUCTION, text)
                 await self.broadcast(
@@ -456,15 +457,25 @@ class Gateway:
                         note = await self.listen_ahead.perform(
                             self.executor, draft, settle=not run
                         )
-                        if not run:
-                            task += note
+                        task += note
                     if run:
                         adopted.set()
                         if executor.drafted:
                             executor.drafted.set_result(
                                 draft.action if draft and draft.used else None
                             )
-                    if await (run or self.executor.run(task)) == IGNORED:
+                    try:
+                        outcome = await (run or self.executor.run(task))
+                    except (httpx.HTTPError, anthropic.APIError, ValueError):
+                        if not (run and draft and draft.used) or executor.metrics:
+                            raise
+                        # Note (Jiaxin Deng): the speculative request failed after the draft had acted, so the rest
+                        # of the request is planned again instead of being lost.
+                        executor.drafted = executor.prefill = None
+                        executor.messages.clear()
+                        await executor.settle("", [], None, None)
+                        outcome = await executor.run(task)
+                    if outcome == IGNORED:
                         await self.broadcast({"type": "ignored", "text": text})
                 else:
                     await self.fast(route, route_ms)

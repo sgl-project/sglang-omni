@@ -1437,6 +1437,9 @@ class Executor:
                         if step == 0 and len(calls) == 1 and self.drafted:
                             done = await self.drafted
                             if done is not None:
+                                # Note (Jiaxin Deng): this frame may already show the draft's action, and would then
+                                # call it "NO EFFECT" in the next step.
+                                previous_shot = None
                                 if action["action"] == "click":
                                     await self.snap(action)
                                 clicked = done["action"] == "click"
@@ -1446,6 +1449,7 @@ class Executor:
                                     results.append(f"{line}   ok")
                                     if action["action"] in ENDS_STEP:
                                         break
+                                    started = time.perf_counter()
                                     continue
                                 # Note (Jiaxin Deng): this step was planned without the draft's action, so nothing
                                 # of it runs and the next one looks at the screen the draft left.
