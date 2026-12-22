@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 from array import array
 from types import SimpleNamespace as NS
 from typing import Protocol
@@ -364,6 +365,7 @@ def test_attention_masks_local_and_cached_padding() -> None:
     backend.dllm_config = NS(block_size=4)
     backend.prefill_cuda_graph_metadata = {2: backend.prefill_wrappers_paged}
     backend.use_paged = False
+    backend.dllm_graph_indices_updater_prefill = backend.indices_updater_prefill
     begin_forward.reset_mock()
     backend.init_forward_metadata_out_graph(batch)
     begin_forward.assert_called_once()
@@ -418,6 +420,7 @@ def make_attention_backend(
     updater.kv_last_page_len = torch.ones(batch_size, dtype=torch.int32, device=device)
     updater.prefill_wrappers_ragged = backend.prefill_wrappers_ragged
     backend.indices_updater_prefill = updater
+    backend.dllm_graph_indices_updater_prefill = updater
     return backend, req_pool
 
 
@@ -592,7 +595,10 @@ def test_attention_matches_dense_across_padding_boundary(
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="FlashInfer requires CUDA")
-def test_cfg_graph_replay_matches_eager_across_requests() -> None:
+@pytest.mark.parametrize("graphs_keep_own_wrappers", [False, True])
+def test_cfg_graph_replay_matches_eager_across_requests(
+    graphs_keep_own_wrappers: bool,
+) -> None:
     """Replay must refresh cached padding and KV indices for three CFG rows padded to four."""
     device, dtype = "cuda", torch.bfloat16
     heads, head_dim, block_size = 2, 64, 4
@@ -609,8 +615,25 @@ def test_cfg_graph_replay_matches_eager_across_requests() -> None:
         paged_kv_indices_buf=torch.zeros(512, dtype=torch.int32, device=device),
         paged_kv_last_page_len_buf=updater.kv_last_page_len,
     )
+    if graphs_keep_own_wrappers:
+        graph_updater = copy.copy(updater)
+        graph_updater.prefill_wrappers_ragged = [
+            BatchPrefillWithRaggedKVCacheWrapper(
+                torch.empty(32 * 1024 * 1024, dtype=torch.uint8, device=device),
+                "NHD",
+                backend="fa2",
+            )
+        ]
+        backend.dllm_graph_indices_updater_prefill = graph_updater
+    else:
+        graph_updater = updater
     backend.prefill_cuda_graph_metadata = {4: [graph_wrapper]}
-    backend.forward_metadata = PrefillMetadata([graph_wrapper], True, False)
+    backend.forward_metadata = PrefillMetadata(
+        [graph_wrapper],
+        True,
+        False,
+        ragged_wrappers=graph_updater.prefill_wrappers_ragged,
+    )
     backend.dllm_config = make_config()
     backend.use_paged = False
     graph_batch = DllmForwardBatch(
