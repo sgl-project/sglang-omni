@@ -12,7 +12,7 @@ import (
 
 func taskVideoThumbnail(dir, path string) *taskCoverBitmap {
 	info := taskVideoInfo(dir, path)
-	if info == nil || !taskLocalVideo(path) {
+	if info == nil || !taskPreviewable(path) {
 		return nil
 	}
 	root, err := os.OpenRoot(dir)

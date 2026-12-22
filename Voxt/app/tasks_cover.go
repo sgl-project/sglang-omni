@@ -180,8 +180,38 @@ func fetchTaskCover(transport http.RoundTripper, id string) taskCover {
 func (a *app) prefetchTaskCover(item *taskItem, snap harness.Snapshot) {
 	// Only an approved, successful video read can prefetch its matching cover.
 	if snap.State == harness.Waiting && !item.private {
-		if id := readVideoCover(snap); id != "" {
+		for _, id := range approvedTaskCovers(snap) {
 			a.loadTaskVideoCover(id)
 		}
 	}
+}
+
+// Each ID must have its own successful read in this turn. A list does
+// not grant permission to fetch unrelated videos from the same provider.
+func approvedTaskCovers(s harness.Snapshot) []string {
+	r := taskAnswerWithVideo(s).Result
+	if r == nil {
+		return nil
+	}
+	approved := map[string]bool{}
+	for _, step := range s.Steps {
+		if step.Tool != "voxt_browser" || !step.Done || step.Failed || step.Denied {
+			continue
+		}
+		args := stepArgs(step)
+		if args.Action == "read" {
+			approved[taskVideoID(taskSourceURL(args.URL))] = true
+		}
+	}
+	var ids []string
+	for _, p := range r.Previews {
+		if p.VideoID != "" && approved[p.VideoID] {
+			ids = append(ids, p.VideoID)
+			delete(approved, p.VideoID)
+			if len(ids) == 5 {
+				break
+			}
+		}
+	}
+	return ids
 }

@@ -23,7 +23,7 @@ func taskLocalPaths(dir, home string, files []foldersnap.Change) map[string]stri
 	var paths map[string]string
 	for _, file := range files[:min(len(files), taskFilesMax)] {
 		path := cmp.Or(file.To, file.Path)
-		if file.Kind == foldersnap.Deleted || !taskLocalVideo(path) || !filepath.IsLocal(path) {
+		if file.Kind == foldersnap.Deleted || !taskPreviewable(path) || !filepath.IsLocal(path) {
 			continue
 		}
 		if paths == nil {
@@ -51,9 +51,13 @@ func taskVideoChanged(item *taskItem, path string) bool {
 		})
 }
 
-func (a *app) loadTaskLocalCover(id, path string) {
+func (a *app) loadTaskLocalCover(id, path string) { a.requestTaskPreview(id, path, true) }
+
+var previewSlots = make(chan struct{}, 3)
+
+func (a *app) requestTaskPreview(id, path string, manual bool) {
 	item := a.task(id)
-	if !taskLocalVideo(path) || !taskVideoChanged(item, path) {
+	if !taskPreviewable(path) || !taskVideoChanged(item, path) {
 		return
 	}
 	key := taskLocalCoverKey{id, path, item.snap.Started}
@@ -72,7 +76,7 @@ func (a *app) loadTaskLocalCover(id, path string) {
 			ready = k
 		}
 	}
-	if pending >= 3 {
+	if pending >= 12 {
 		return
 	}
 	if len(a.localCovers) >= 16 {
@@ -81,6 +85,8 @@ func (a *app) loadTaskLocalCover(id, path string) {
 	a.localCovers[key] = taskCover{}
 	dir := item.dir
 	a.async(func() {
+		previewSlots <- struct{}{}
+		defer func() { <-previewSlots }()
 		img := taskVideoThumbnail(dir, path)
 		a.post(func() {
 			delete(a.localCovers, key)
@@ -88,7 +94,9 @@ func (a *app) loadTaskLocalCover(id, path string) {
 				return
 			}
 			if img == nil {
-				a.toast(i18n.T("Could not load the local video thumbnail."))
+				if manual {
+					a.toast(i18n.T("Could not load the local file preview."))
+				}
 			} else {
 				a.localCovers[key] = taskCover{image: img}
 			}

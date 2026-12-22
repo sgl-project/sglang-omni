@@ -13,6 +13,10 @@ import (
 
 // tasksActions is what the page and the task panel can do.
 type tasksActions interface {
+	exportTaskTable([][]string)
+	runDeveloperCommand(*developerResult)
+	openDeveloperPath(*developerResult, string)
+	prepareDeveloperFollowUp(string, string)
 	taskVideoTitle(string) string
 	taskLocalCover(id, path string) (*taskCoverBitmap, bool)
 	loadTaskLocalCover(id, path string)

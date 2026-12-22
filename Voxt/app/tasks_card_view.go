@@ -122,7 +122,9 @@ func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerView
 	if answer.Lead != "" {
 		ui.Text(c, answer.Lead).TextColor(color).Selectable()
 	}
-	if answer.Result != nil {
+	if answer.dev != nil {
+		developerBlock(c, answer.dev, actions, tools)
+	} else if answer.Result != nil {
 		ui.Row(c.Key("result-row")).AlignItems(ui.Start).Gap(6).Children(func() {
 			taskResultView(c, answer.Result, color, actions)
 			if tools != nil {
@@ -208,6 +210,12 @@ func taskServicesBlock(c *ui.Context, task *taskViewState, actions tasksActions)
 		ui.Column(c).Gap(4).Children(func() {
 			ui.Text(c, i18n.T("Background services")).FontSize(12).TextColor(k.Text2)
 			for _, service := range task.Services {
+				if service.url != "" {
+					ui.Row(c.Key(service.url + strconv.Itoa(service.PID))).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Link(c.Key("url"), service.url, service.url).Grow(1).MinWidth(0).FontSize(13)
+						taskCopyLink(c, service.url, actions)
+					})
+				}
 				ui.Row(c.Key("service-" + strconv.Itoa(service.PID))).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, service.Name).FontSize(12.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 					ui.Text(c, i18n.T("PID %d", service.PID)).FontSize(12).TextColor(k.Text2).Shrink(0)

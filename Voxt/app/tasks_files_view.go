@@ -17,7 +17,15 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 		reveal := ui.Local(group, "reveal", func() bool { return false })
 		group.Children(func() {
 			n := len(task.Files)
-			ui.Text(c, i18n.N(n, "%d file changed", "%d files changed", n)).FontSize(12).TextColor(k.Text2)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.N(n, "%d file changed", "%d files changed", n)).FontSize(12).TextColor(k.Text2).Grow(1)
+				if linkButton(c.Key("folder"), i18n.T("Open project folder")).Clicked() {
+					actions.showTaskFolder(task.ID)
+				}
+			})
+			if task.report != "" {
+				ui.Text(c, task.report).FontSize(12).TextColor(k.Text2)
+			}
 			for i, file := range task.Files {
 				if i == taskFilesMax {
 					ui.Text(c, i18n.T("+%d", n-taskFilesMax)).FontSize(12).TextColor(k.Text2)
@@ -37,7 +45,17 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 				row.Children(func() {
 					if video {
 						bitmap, loading := actions.taskLocalCover(task.ID, path)
-						taskVideoFace(c.Key("thumb"), bitmap, k, false, loading, func() { actions.loadTaskLocalCover(task.ID, path) })
+						if task.documents[path] && bitmap == nil {
+							if loading {
+								ui.Text(c, i18n.T("Loading thumbnail…")).FontSize(11).TextColor(k.Text2)
+							} else if iconButtonSized(c.Key("doc"), icons.Notes, i18n.T("Load thumbnail"), 28, 18).Clicked() {
+								actions.loadTaskLocalCover(task.ID, path)
+							}
+						} else if task.documents[path] {
+							ui.Image(c.Key("document"), bitmap).Size(92, 64).Fit(ui.Contain).Radius(6)
+						} else {
+							taskVideoFace(c.Key("thumb"), bitmap, k, false, loading, func() { actions.loadTaskLocalCover(task.ID, path) })
+						}
 						ui.Column(c).MinWidth(0).Grow(1).Gap(4).Children(func() {
 							name := path[strings.LastIndex(path, "/")+1:]
 							ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(k.Text).SingleLine().Ellipsis("…").MinWidth(0)
@@ -68,11 +86,14 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 					})
 				})
 				deleted := file.Kind == "deleted"
-				if !deleted && target == nil {
+				if !deleted && target == nil && !task.documents[path] {
 					row.Tooltip(i18n.T("Double-click to open"))
 					if row.DoubleClicked() || row.Shortcut(ui.Cmd, ui.KeyO) {
 						actions.openTaskFile(task.ID, path)
 					}
+				}
+				if task.documents[path] && target == nil && (row.Clicked() || row.Shortcut(ui.Cmd, ui.KeyO)) {
+					actions.openTaskFile(task.ID, path)
 				}
 				row.ContextMenu(func(m *ui.Menu) {
 					if !deleted {

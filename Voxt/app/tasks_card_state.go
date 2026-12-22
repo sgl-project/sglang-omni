@@ -25,9 +25,11 @@ const (
 )
 
 type taskViewState struct {
-	videos   map[string]string
-	HasDraft bool   `json:"has_draft,omitempty"`
-	ID       string `json:"id"`
+	report    string
+	documents map[string]bool
+	videos    map[string]string
+	HasDraft  bool   `json:"has_draft,omitempty"`
+	ID        string `json:"id"`
 	// Title is what the user asked first; Turns are the earlier turns,
 	// and Words what they said in this one (not the title again).
 	Title string              `json:"title"`
@@ -83,6 +85,7 @@ type taskViewState struct {
 }
 
 type taskServiceViewState struct {
+	url    string
 	Name   string          `json:"name"`
 	PID    int             `json:"pid"`
 	target harness.Service // Keep the process identity for Stop, not just its PID.
@@ -129,6 +132,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 			turn.Words = turn.Words[1:] // the title says them
 		}
 		view := taskTurnViewState{Words: turn.Words, taskAnswerViewState: taskAnswer(turn.Result)}
+		view.developer(turn.Result, "", "")
 		if turn.NoDiff {
 			view.Note = translator.T("No changes detected in the task folder")
 		}
@@ -142,6 +146,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	switch {
 	case taskGives(s):
 		task.taskAnswerViewState = taskAnswerWithVideo(s)
+		task.developer(s.Result, in.ID, in.Dir)
 		if in.NoDiff && len(in.Files) == 0 {
 			task.Status = translator.T("Model reply")
 			task.Note = translator.T("No changes detected in the task folder")
@@ -168,8 +173,17 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	}
 	addTaskProgress(translator, &task, in)
 	if !task.Running {
+		task.report = developerReport(translator, in)
 		task.Files = in.Files
 		task.videos = taskLocalPaths(in.Dir, in.Home, in.Files)
+		for path := range task.videos {
+			if taskDocumentPreview(path) {
+				if task.documents == nil {
+					task.documents = map[string]bool{}
+				}
+				task.documents[path] = true
+			}
+		}
 		task.executables, task.launching = in.Executables, in.Launching
 		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
 		task.HasVersions = s.HasVersions
@@ -177,7 +191,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 			task.StoppingPID, task.ServiceProblem = services.stopping, services.problem
 			for _, service := range services.list {
 				task.Services = append(task.Services, taskServiceViewState{
-					Name: plainText(oneLine(service.Name)), PID: service.PID, target: service,
+					url: services.urls[service.PID], Name: plainText(oneLine(service.Name)), PID: service.PID, target: service,
 				})
 			}
 		}

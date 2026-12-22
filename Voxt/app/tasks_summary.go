@@ -58,6 +58,14 @@ func taskSummarySource(text string) *taskResult {
 // Copy includes a video shown from a completed browser read even when the
 // model omitted the address. Insert stays faithful to the requested text.
 func (a taskAnswerViewState) copyText() string {
+	if a.Result == nil && strings.HasPrefix(a.Give, "|") {
+		if a.dev == nil {
+			a.developer(a.Give, "", "")
+		}
+		if a.dev != nil && a.dev.kind == "table" {
+			return taskTableText(a.dev.table)
+		}
+	}
 	if a.Result != nil && a.Result.Kind == "link" && len(a.Result.Previews) == 1 && !strings.Contains(a.Give, "://") {
 		return a.Give + "\n\n" + a.Result.Previews[0].URL
 	}

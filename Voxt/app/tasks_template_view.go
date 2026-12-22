@@ -285,7 +285,13 @@ func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k
 				title.FontSize(15)
 			}
 			if p.Summary != "" {
-				ui.Text(c, p.Summary).FontSize(13).TextColor(k.Text2).MinWidth(0)
+				if len(p.status) > 0 {
+					for _, field := range p.status {
+						ui.Text(c, field).FontSize(13).TextColor(k.Text).MinWidth(0).Selectable()
+					}
+				} else {
+					ui.Text(c, p.Summary).FontSize(13).TextColor(k.Text2).MinWidth(0)
+				}
 			}
 			if width > 0 && p.Reference != "" {
 				ui.Text(c, p.Reference).FontSize(13).FontWeight(600).TextColor(k.AccentInk)

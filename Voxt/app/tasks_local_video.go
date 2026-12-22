@@ -17,3 +17,15 @@ func taskLocalVideo(path string) bool {
 	}
 	return false
 }
+
+func taskDocumentPreview(path string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif", ".tiff", ".pdf":
+		return true
+	}
+	return false
+}
+func taskPreviewable(path string) bool { return taskLocalVideo(path) || taskDocumentPreview(path) }

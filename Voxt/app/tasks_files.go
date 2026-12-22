@@ -114,6 +114,11 @@ func (a *app) taskFolderChanged(item *taskItem) {
 				return
 			}
 			item.files, item.undo, item.executables = files, undo, runs
+			for path := range taskLocalPaths(item.dir, a.homeDir, files) {
+				if runs[path] == nil {
+					a.requestTaskPreview(item.id, path, false)
+				}
+			}
 			if !item.private {
 				for _, file := range files[:min(taskFilesMax, len(files))] {
 					path := cmp.Or(file.To, file.Path)

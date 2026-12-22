@@ -11,6 +11,7 @@ import (
 // Build the preview from the returned text. Opening a task, including a
 // saved one, must never contact a link or send its query to a preview service.
 type taskSourcePreview struct {
+	status                                     []string
 	Host, Path, Reference, Title, Summary, URL string
 	VideoID                                    string
 }
@@ -76,6 +77,9 @@ func taskPreview(u *url.URL, raw, title, summary string) *taskSourcePreview {
 	if strings.EqualFold(u.Host, "github.com") {
 		if m := taskGitHubPath.FindStringSubmatch(p.Path); m != nil {
 			p.Path = "/" + m[1]
+			if strings.HasPrefix(summary, "CI ") && strings.Contains(summary, " · ") {
+				p.status = strings.Split(summary, " · ")
+			}
 			switch m[2] {
 			case "pull":
 				p.Reference = "PR #" + m[3]

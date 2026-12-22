@@ -29,6 +29,7 @@ func taskText(s string) string { return taskFileLink.ReplaceAllString(s, "$1$2")
 // taskAnswerViewState is an answer in its parts: what it gives to use
 // (Give), which Insert and Copy take, and the words before and after it.
 type taskAnswerViewState struct {
+	dev    *developerResult
 	Result *taskResult `json:"result,omitempty"`
 	Lead   string      `json:"lead"`
 	Give   string      `json:"give"`
