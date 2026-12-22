@@ -22,14 +22,15 @@ const (
 )
 
 type taskPanelWindow struct {
-	w                  *mygo.Window
-	shown, key         bool
-	fullscreenPanel    bool
-	frame, area        mygo.Rectangle
-	resize             cardResize
-	drag               *taskPanelDrag
-	capsuleW, capsuleH int
-	style              mygo.VibrancyStyle
+	w, spare              *mygo.Window
+	card, spareFullscreen bool
+	shown, key            bool
+	fullscreenPanel       bool
+	frame, area           mygo.Rectangle
+	resize                cardResize
+	drag                  *taskPanelDrag
+	capsuleW, capsuleH    int
+	style                 mygo.VibrancyStyle
 }
 
 // panelVisible says whether the panel shows now.
@@ -48,11 +49,23 @@ func taskPanelWindowOptions(content mygo.Content, fullscreen bool) mygo.WindowOp
 
 func (a *app) newTaskPanelWindow(fullscreen bool) {
 	pw := &a.panel.win
-	content := taskPanelContent(func() taskPanelViewState { return a.taskPanelModel(time.Now()) }, a, &a.tasksUI, a.taskPanelLook)
-	w := mygo.NewWindow(taskPanelWindowOptions(content, fullscreen))
+	var w *mygo.Window
+	content := taskPanelContent(func() (taskPanelViewState, bool) {
+		if w == nil || pw.w != w || pw.card != a.panel.open {
+			return taskPanelViewState{}, false
+		}
+		return a.taskPanelModel(time.Now()), true
+	}, a, &a.tasksUI, a.taskPanelLook)
+	w = mygo.NewWindow(taskPanelWindowOptions(content, fullscreen))
 	pw.w, pw.fullscreenPanel = w, fullscreen
 	w.SetVisibleOnAllWorkspaces(true)
-	w.OnMove(func() { a.post(a.panelMoved) })
+	w.OnMove(func() {
+		a.post(func() {
+			if pw.w == w {
+				a.panelMoved()
+			}
+		})
+	})
 	// AppKit may have switched windows again before the callback runs.
 	// Read the current key window instead of replaying stale focus events.
 	changed := func() {
@@ -79,7 +92,7 @@ func (a *app) syncTaskPanel() {
 		if pw.w != nil && pw.shown {
 			pw.w.Hide()
 		}
-		if pw.fullscreenPanel && pw.w != nil {
+		if pw.fullscreenPanel || pw.spareFullscreen {
 			a.closeTaskPanel()
 		}
 		pw.shown, pw.key = false, false
@@ -92,12 +105,22 @@ func (a *app) syncTaskPanel() {
 	if !a.overlayNative() {
 		return // tests: the state is enough
 	}
-	fresh := pw.w == nil
-	if fresh {
-		a.newTaskPanelWindow(false)
-	}
 	if !pw.shown {
 		pw.area = a.overlayArea()
+	}
+	// Resizing a visible capsule can stretch its last frame over the card.
+	// Prepare the other surface at its own size before retiring this one.
+	var previous *mygo.Window
+	if pw.w != nil && pw.card != a.panel.open {
+		previous = pw.w
+		pw.w, pw.spare = pw.spare, pw.w
+		pw.fullscreenPanel, pw.spareFullscreen = pw.spareFullscreen, pw.fullscreenPanel
+		pw.shown, pw.key = false, false
+	}
+	pw.card = a.panel.open
+	fresh := pw.w == nil || previous != nil
+	if pw.w == nil {
+		a.newTaskPanelWindow(false)
 	}
 	frame := a.panelFrame()
 	radius := float32(faceRadius(a.prefs.Overlay, ovAnswer, frame.Height))
@@ -124,6 +147,9 @@ func (a *app) syncTaskPanel() {
 			showFloating(pw.w, frame.X, frame.Y)
 		}
 		pw.shown = true
+		if previous != nil {
+			previous.Hide()
+		}
 	}
 	switch {
 	case a.panel.keyed && !pw.key:
@@ -226,6 +252,11 @@ func (a *app) panelLetter(action string) {
 }
 
 func (a *app) closeTaskPanel() {
+	if a.panel.win.spare != nil {
+		a.panel.win.spare.Destroy()
+		a.panel.win.spare = nil
+	}
+	a.panel.win.fullscreenPanel, a.panel.win.spareFullscreen = false, false
 	if a.panel.win.w != nil {
 		a.panel.win.w.Destroy()
 		a.panel.win.w, a.panel.win.shown, a.panel.win.key = nil, false, false

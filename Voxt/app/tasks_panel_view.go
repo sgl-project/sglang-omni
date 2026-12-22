@@ -43,10 +43,11 @@ type taskPanelLook struct {
 	Motion  bool
 }
 
-func taskPanelContent(state func() taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
+func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
 	return hudContent(func(c *ui.Context) {
-		s := state()
-		taskPanelView(c, &s, actions, local, look())
+		if s, active := state(); active {
+			taskPanelView(c, &s, actions, local, look())
+		}
 	})
 }
 
