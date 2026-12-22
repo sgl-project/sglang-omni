@@ -196,7 +196,6 @@
 "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt 的语音识别和润色在这台 iPhone 上运行，不需要 API 密钥。下载量：%@。";
 "Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Voxt 的语音识别在这台 iPhone 上运行，不需要 API 密钥。下载量：%@。";
 "You can add the 4B cleanup. Download: %@." = "可以加装 4B 润色。需下载：%@。";
-"This build has no 4B cleanup small enough for the memory this iPhone gives Voxt. Recordings are typed as recognised." = "这个版本没有适合这台 iPhone 可用内存的 4B 润色模型。录音按识别原文输入。";
 "This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs." = "这台 iPhone 给 Voxt 的内存较少，4B 润色在这里属于试用：说完后才开始润色，运行时 iOS 可能会关闭 Voxt。";
 "Not enough space: free up %@ more." = "空间不足：还需腾出 %@。";
 "Enough free space." = "空间足够。";

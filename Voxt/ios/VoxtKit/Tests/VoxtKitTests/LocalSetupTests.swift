@@ -51,10 +51,6 @@ import Testing
         #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
         #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .released(.idle)), speech(.local, cleanup: false)) == nil)
         #expect(make(nil, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
-        // no 4B in this build fits the phone: nothing to wait for, and Speech models says why
-        let without = R(asr: .ready, cleanup: .unsupported("no small 4B"))
-        #expect(make(download(.idle), installed: true, without, speech(.local)) == nil)
-        #expect(SpeechSettings.advice(without)?.contains("4B") == true)
     }
 
     /// Phone run 12-20: the card vanished when setup finished. A download that ended in this run, with the models the
@@ -193,38 +189,6 @@ extension ModelDownloaderTests {
         #expect(downloader.snapshot.phase == .ready && fixture.site.requests.isEmpty, "every file came from Models")
     }
 
-    /// A phone that gives the app little memory downloads the build's smaller 4B, every other phone the full one. Without a
-    /// readable smaller one it gets the recognition alone: the full 4B is not offered in its place.
-    @Test func aPhoneWithLittleMemoryDownloadsTheSmaller4B() throws {
-        let dir = scratchDirectory()
-        defer { LocalEngines.oneModelAtATime = false; try? FileManager.default.removeItem(at: dir) }
-        var smaller = sampleModels
-        smaller["q4b.gguf"] = Data("small".utf8)
-        let full = try makeModelsFixture(dir.appendingPathComponent("full"), files: sampleModels)
-        let small = try makeModelsFixture(dir.appendingPathComponent("small"), files: smaller)
-        func pack(little: Bool, small: Data?) throws -> (version: String, offered: Int64, refused: LocalReadiness.Model?) {
-            LocalEngines.oneModelAtATime = little
-            let downloader = try #require(ModelDownloader.forBuild(catalog: full.catalogData, smallCatalog: small, baseURL: "https://models.example/m",
-                                                                   models: dir.appendingPathComponent("Models"), root: dir.appendingPathComponent("staging"),
-                                                                   configuration: .ephemeral))
-            defer { downloader.invalidate() }
-            return (downloader.catalog.version, downloader.snapshot.cleanupBytes, downloader.refusedCleanup(in: dir.appendingPathComponent("Models")))
-        }
-        #expect(small.catalog.version != full.catalog.version)
-        #expect(try pack(little: true, small: small.catalogData) == (small.catalog.version, 17, .notInstalled))
-        #expect(try pack(little: false, small: small.catalogData) == (full.catalog.version, 0, nil))
-        #expect(try pack(little: false, small: nil) == (full.catalog.version, 0, nil))
-        for missing in [nil, Data("{}".utf8)] {
-            let left = try pack(little: true, small: missing)
-            #expect(left.offered == 0 && left.refused?.logKey == "unsupported")
-            LocalEngines.oneModelAtATime = true
-            let downloader = try #require(ModelDownloader.forBuild(catalog: full.catalogData, smallCatalog: missing, baseURL: "https://models.example/m",
-                                                                   models: dir, root: dir.appendingPathComponent("staging"), configuration: .ephemeral))
-            defer { downloader.invalidate() }
-            #expect(downloader.catalog.files == full.catalog.recognitionOnly.files, "the recognition still downloads")
-        }
-    }
-
     #if os(macOS)
     /// project.local.yml's build step, run against one build folder as incremental builds reuse it: the catalog of the
     /// last build only, none when unset, and a base URL or a catalog alone fails the build before signing.
@@ -240,12 +204,12 @@ extension ModelDownloaderTests {
         let a = dir.appendingPathComponent("a.json"), b = dir.appendingPathComponent("b.json")
         try Data("A".utf8).write(to: a)
         try Data("B".utf8).write(to: b)
-        func build(base: String, catalog: String, small: String = "") throws -> Int32 {
+        func build(base: String, catalog: String) throws -> Int32 {
             let process = Process()
             process.executableURL = step
             process.environment = ["PATH": "/usr/bin:/bin", "TARGET_BUILD_DIR": dir.path,
                                    "UNLOCALIZED_RESOURCES_FOLDER_PATH": "Voxt.app",
-                                   "VOXT_MODEL_BASE_URL": base, "VOXT_MODEL_CATALOG": catalog, "VOXT_MODEL_CATALOG_SMALL": small]
+                                   "VOXT_MODEL_BASE_URL": base, "VOXT_MODEL_CATALOG": catalog]
             process.standardError = FileHandle.nullDevice
             try process.run()
             process.waitUntilExit()
@@ -256,13 +220,6 @@ extension ModelDownloaderTests {
         #expect(try build(base: "", catalog: "") == 0 && !fm.fileExists(atPath: bundled.path), "A -> unset: removed")
         #expect(try build(base: host, catalog: a.path) == 0)
         #expect(try build(base: host, catalog: b.path) == 0 && (try Data(contentsOf: bundled)) == Data("B".utf8), "A -> B")
-        let little = resources.appendingPathComponent("catalog-small.json")
-        #expect(try build(base: host, catalog: a.path, small: b.path) == 0)
-        #expect(try Data(contentsOf: bundled) == Data("A".utf8) && Data(contentsOf: little) == Data("B".utf8))
-        #expect(try build(base: host, catalog: b.path) == 0 && !fm.fileExists(atPath: little.path), "small -> unset: removed")
-        #expect(try build(base: "", catalog: "", small: b.path) != 0, "the small one alone")
-        #expect(try build(base: host, catalog: b.path, small: dir.appendingPathComponent("gone.json").path) != 0)
-        #expect(try build(base: host, catalog: b.path) == 0)
         for (base, catalog) in [(host, ""), ("", b.path), (host, dir.appendingPathComponent("gone.json").path)] {
             #expect(try build(base: base, catalog: catalog) != 0, "incomplete: \(base) \(catalog)")
             #expect(!fm.fileExists(atPath: bundled.path), "no catalog left from the build before")
@@ -307,7 +264,7 @@ extension LocalEnginesTests {
         configuration.protocolClasses = [ChunkServer.self]
         func card(_ little: Bool, _ readiness: LocalReadiness) throws -> LocalSetup? {
             LocalEngines.oneModelAtATime = little
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, smallCatalog: fixture.catalogData, baseURL: "https://models.example/m",
+            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: "https://models.example/m",
                                                                    models: dir.appendingPathComponent("Models"),
                                                                    root: dir.appendingPathComponent("staging"), configuration: configuration))
             defer { downloader.invalidate() }
@@ -346,7 +303,7 @@ extension LocalEnginesTests {
             LocalEngines.oneModelAtATime = littleMemory
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, smallCatalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
+            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
                                                                    models: models, root: root, configuration: configuration))
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
                                saveDelay: .zero, channel: nil, microphoneAllowed: { true })
@@ -1120,7 +1077,7 @@ extension LocalEnginesTests {
         func launch() throws -> (AppModel, ModelDownloader) {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, smallCatalog: fixture.catalogData,
+            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData,
                                                                    baseURL: fixture.base.absoluteString, models: models, root: root, configuration: configuration))
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
                                saveDelay: .zero, channel: nil, microphoneAllowed: { true })

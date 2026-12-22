@@ -35,7 +35,7 @@ struct VoxtApp: App {
     /// VOXT_MODEL_BASE_URL build setting); nil without both: the app says downloads are not available in this build.
     private static func modelDownloader(reuse models: URL) -> ModelDownloader? {
         func bundled(_ name: String) -> Data? { Bundle.main.url(forResource: name, withExtension: "json").flatMap { try? Data(contentsOf: $0) } }
-        return ModelDownloader.forBuild(catalog: bundled("catalog"), smallCatalog: bundled("catalog-small"),
+        return ModelDownloader.forBuild(catalog: bundled("catalog"),
                                  baseURL: Bundle.main.object(forInfoDictionaryKey: "VoxtModelBaseURL") as? String, models: models)
     }
     #endif

@@ -82,10 +82,7 @@ struct LocalSetup: Equatable {
     /// `acknowledged`: the user tapped Done on the ready card.
     static func make(download: DownloadState?, installed: Bool, started: Bool, shortfall: Int64,
                      readiness: LocalReadiness, speech: AppSettings.Speech, acknowledged: Bool = false) -> LocalSetup? {
-        // a 4B this iPhone cannot run is not waited for: Speech models says why
-        var cleans = speech.localCleanup
-        if case .unsupported = readiness.cleanup { cleans = false }
-        let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !cleans)
+        let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !speech.localCleanup)
         guard speech.engine == .local else {
             // an offer, until the user took it once: choosing another engine afterwards is their choice to keep
             guard download == nil || !(started || installed) else { return nil }
@@ -105,7 +102,7 @@ struct LocalSetup: Equatable {
         } else if readiness.asr == .notInstalled {
             out.lines = [L("Downloads are not available in this build.")]
         }
-        models(readiness, cleanup: cleans, downloaded: download?.phase == .ready, into: &out)
+        models(readiness, cleanup: speech.localCleanup, downloaded: download?.phase == .ready, into: &out)
         return out.lines.isEmpty && out.actions.isEmpty ? nil : out
     }
 
