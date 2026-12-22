@@ -19,6 +19,7 @@ from sglang.srt.environ import envs
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.models.dflash import DFlashDraftModel
 from sglang.srt.runtime_context import get_exec
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from torch import nn
 from transformers import Qwen3Config
@@ -218,8 +219,14 @@ class DraftBlockSampler:
             device=draft_model.lm_head.weight.device,
         )
 
+    def prepare_step(self, *, bs: int, sampling_info: SamplingBatchInfo) -> None:
+        """The draft proposes by argmax, so a step has nothing to set."""
+
     def __call__(
-        self, hidden_states: torch.Tensor, input_ids: torch.Tensor | None = None
+        self,
+        hidden_states: torch.Tensor,
+        input_ids: torch.Tensor,
+        req_pool_indices: torch.Tensor,
     ) -> None:
         # The capture hook hands every sampler input_ids; a block's first row is its
         # anchor, already committed, so it has no proposal.

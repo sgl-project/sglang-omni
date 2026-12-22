@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
+from sglang.srt.speculative.draft_worker_common import make_draft_sampler_capture_hook
 from torch import nn
 
 from sglang_omni.platforms import current_platform
@@ -214,7 +217,18 @@ def test_captured_and_eager_proposals_map_the_draft_head_to_target_tokens() -> N
         hidden_states=block_hidden_states[1:], lm_head=zero_target_head
     )
     sampler = DraftBlockSampler(draft_model, block_size=3, max_batch_size=2)
-    sampler(block_hidden_states)
+    capture_hook = make_draft_sampler_capture_hook(sampler)
+    capture_hook(
+        None,
+        LogitsProcessorOutput(
+            next_token_logits=None, hidden_states=block_hidden_states
+        ),
+        SimpleNamespace(
+            input_ids=torch.zeros(3, dtype=torch.long),
+            req_pool_indices=torch.zeros(1, dtype=torch.long),
+        ),
+        3,
+    )
 
     assert eager_token_ids.tolist() == [2, 5]
     assert sampler.out[:2].tolist() == [2, 5]
@@ -244,7 +258,11 @@ def test_draft_sampler_reuses_storage_across_changed_inputs_and_batch_sizes() ->
         (2, [-2.0, -2.0], 9),
     ]:
         hidden = torch.tensor([[9.0, 0.0], proposal, proposal] * batch_size)
-        sampler(hidden)
+        sampler(
+            hidden,
+            torch.zeros(batch_size * 3, dtype=torch.long),
+            torch.arange(batch_size),
+        )
         assert sampler.out[: batch_size * 2].tolist() == [target_token] * (
             batch_size * 2
         )
@@ -275,10 +293,12 @@ def test_draft_sampler_graph_replay_updates_mapped_tokens_in_shared_storage() ->
     try:
         with torch.no_grad(), device_module.stream(stream):
             for batch_size, hidden in inputs.items():
+                input_ids = torch.zeros(batch_size * 3, device=device, dtype=torch.long)
+                req_pool_indices = torch.arange(batch_size, device=device)
                 for _ in range(2):
-                    sampler(hidden)
+                    sampler(hidden, input_ids, req_pool_indices)
                 with backend.capture(pool=pool, stream=stream) as graph:
-                    sampler(hidden)
+                    sampler(hidden, input_ids, req_pool_indices)
                 graphs[batch_size] = graph
         device_module.current_stream(device).wait_stream(stream)
         for batch_size, proposal, target_token in [
