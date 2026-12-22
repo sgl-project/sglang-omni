@@ -50,6 +50,7 @@ def alignment_matrices(
     frame_count: int,
     median_filter_width: int,
     start_of_transcript_position: int,
+    normalization_rows: dict[int, torch.Tensor],
 ) -> list[torch.Tensor]:
     """Teacher-force the final paths together without reading or writing the serving KV pool."""
     device = encoder_states.device
@@ -110,7 +111,11 @@ def alignment_matrices(
                     weights = (
                         scores[row, : matrix.shape[0]] * cross_attention.scaling
                     ).softmax(-1)
-                    deviation, mean = torch.std_mean(weights, dim=0, unbiased=False)
+                    if row in normalization_rows:
+                        samples = weights.index_select(0, normalization_rows[row])
+                    else:
+                        samples = weights
+                    deviation, mean = torch.std_mean(samples, dim=0, unbiased=False)
                     normalized = (weights - mean) / deviation.clamp_min(
                         torch.finfo(weights.dtype).tiny
                     )
@@ -258,8 +263,9 @@ def prepare_beam_alignment(
     token_sequences: list[list[int]] = []
     text_sequences: list[list[int]] = []
     prediction_rows: list[list[int]] = []
+    normalization_rows: dict[int, torch.Tensor] = {}
     first_row = len(prompt_token_ids) - start_of_transcript_position - 1
-    for hypothesis in hypotheses:
+    for beam_index, hypothesis in enumerate(hypotheses):
         generated = hypothesis.token_ids
         visible = [i for i, token in enumerate(generated) if token < end_token_id]
         text_sequences.append([generated[i] for i in visible])
@@ -268,11 +274,28 @@ def prepare_beam_alignment(
             sequence.append(end_token_id)
         else:
             pass
-        token_sequences.append(sequence[:max_tokens])
+        sequence = sequence[:max_tokens]
+        token_sequences.append(sequence)
         # note (zhumengzhiren): Control tokens affect later attention but must not receive word boundaries.
         rows = [first_row + i for i in visible]
         rows.append(rows[-1] + 1 if rows else first_row)
         prediction_rows.append(rows)
+
+        # note (zhumengzhiren): A control can predict the next word. Only unused control rows should drop out of the statistics.
+        unused_controls = {
+            row
+            for row, token in enumerate(generated, start=first_row + 1)
+            if token > end_token_id
+        }
+        unused_controls.difference_update(rows)
+        if unused_controls:
+            row_count = len(sequence) - start_of_transcript_position
+            normalization_rows[beam_index] = torch.tensor(
+                [row for row in range(row_count) if row not in unused_controls],
+                device=encoder_states.device,
+            )
+        else:
+            pass
 
     copied = None
     if any(text_sequences):
@@ -288,6 +311,7 @@ def prepare_beam_alignment(
             frame_count,
             median_filter_width,
             start_of_transcript_position=start_of_transcript_position,
+            normalization_rows=normalization_rows,
         )
         selected = []
         for matrix, rows in zip(matrices, prediction_rows, strict=True):

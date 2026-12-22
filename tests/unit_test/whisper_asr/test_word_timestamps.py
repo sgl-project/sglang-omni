@@ -101,6 +101,7 @@ def test_padded_beam_attention_matches_individual_reference_decodes(
         frame_count=6,
         median_filter_width=3,
         start_of_transcript_position=len(previous_context),
+        normalization_rows={},
     )
     for matrix, tokens in zip(matrices, sequences, strict=True):
         attention = reference.model.decoder(
@@ -128,6 +129,31 @@ def test_padded_beam_attention_matches_individual_reference_decodes(
         )
 
 
+def fixed_attention_decoder(query: torch.Tensor, scaling: float) -> SimpleNamespace:
+    """Give each token a fixed query so unrelated rows cannot change the word logits."""
+    self_attention = SimpleNamespace(
+        num_heads=1,
+        qkv_proj=lambda states: states.repeat(1, 3),
+        out_proj=torch.zeros_like,
+    )
+    cross_attention = SimpleNamespace(
+        q_proj=lambda states: states,
+        kv_proj=lambda encoder: encoder.repeat(1, 2),
+        scaling=scaling,
+    )
+    layer = SimpleNamespace(
+        self_attn=self_attention,
+        encoder_attn=cross_attention,
+        self_attn_layer_norm=lambda states: states,
+        encoder_attn_layer_norm=lambda states: states,
+    )
+    return SimpleNamespace(
+        layers=[layer],
+        embed_positions=SimpleNamespace(num_embeddings=12),
+        embed_input_ids=lambda tokens, positions: query[tokens],
+    )
+
+
 def test_large_half_precision_products_keep_alignment_finite() -> None:
     """The dot product exceeds FP16 even though each scaled logit fits."""
     query = torch.full((2, 64), 40.0, dtype=torch.float16)
@@ -136,34 +162,16 @@ def test_large_half_precision_products_keep_alignment_finite() -> None:
     key[1, 0] = 39.5
     assert torch.isinf(query @ key.T).all()
     assert torch.isfinite((query.float() @ key.float().T / 8).half()).all()
-    self_attention = SimpleNamespace(
-        num_heads=1,
-        qkv_proj=lambda states: states.repeat(1, 3),
-        out_proj=lambda states: states,
-    )
-    cross_attention = SimpleNamespace(
-        q_proj=lambda states: query,
-        kv_proj=lambda encoder: encoder.repeat(1, 2),
-        scaling=1 / 8,
-    )
-    layer = SimpleNamespace(
-        self_attn=self_attention,
-        encoder_attn=cross_attention,
-        self_attn_layer_norm=lambda states: states,
-        encoder_attn_layer_norm=lambda states: states,
-    )
-    decoder = SimpleNamespace(
-        layers=[layer],
-        embed_input_ids=lambda tokens, positions: torch.zeros_like(query),
-    )
+    decoder = fixed_attention_decoder(query, scaling=1 / 8)
     (matrix,) = word_timestamps.alignment_matrices(
         decoder,
         key,
-        [[1, 2]],
+        [[0, 1]],
         [[0, 0]],
         frame_count=2,
         median_filter_width=1,
         start_of_transcript_position=0,
+        normalization_rows={},
     )
     torch.testing.assert_close(
         matrix, torch.tensor([[1.0, -1.0], [-1.0, 1.0]]), atol=2e-4, rtol=0
@@ -348,6 +356,29 @@ def test_sub_frame_audio_keeps_multibyte_words_intact() -> None:
             {"word": "文", "start": 0.0, "end": 0.0},
         ]
     ]
+
+
+def test_unused_trailing_control_does_not_shift_a_word_boundary() -> None:
+    """A trailing timestamp moved a word boundary even with identical text and stop attention."""
+    query = torch.randn((115, 8), generator=torch.Generator().manual_seed(4))
+    prepared = word_timestamps.prepare_beam_alignment(
+        result=unfinished_result(2),
+        engine_start_s=0.0,
+        decoder=fixed_attention_decoder(query, scaling=1.0),
+        encoder_states=torch.eye(8),
+        tokenizer=WordTokenizer(),
+        prompt_token_ids=[101, 102],
+        start_of_transcript_position=0,
+        hypotheses=[hypothesis([1, 4, 100]), hypothesis([1, 4, 110, 100])],
+        language="en",
+        audio_duration_s=0.16,
+        alignment_heads=[[0, 0]],
+        median_filter_width=1,
+    )
+    torch.testing.assert_close(prepared.paths[0], prepared.paths[1])
+    plain, trailing = finish_words(prepared)
+    assert len(plain) == 2
+    assert trailing == plain
 
 
 def test_control_tokens_keep_their_decoder_positions_but_get_no_word_times() -> None:
