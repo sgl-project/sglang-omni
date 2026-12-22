@@ -69,6 +69,11 @@ def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
     [
         ("确认。", True),
         ("Confirm!", True),
+        ("确认发送。", True),
+        ("好的。", True),
+        ("OK.", True),
+        ("Yes, send it.", True),
+        ("OK, but change the subject", False),
         ("不确认", False),
         ("可以先别发吗", False),
         ("好的，把收件人改掉", False),
