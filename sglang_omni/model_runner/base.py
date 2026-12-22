@@ -36,13 +36,6 @@ from sglang_omni.scheduling.types import (
     SchedulerOutput,
     SchedulerRequest,
     sampled_logprobs_to_list,
-    speculative_presence_penalty_of,
-)
-from sglang_omni.speculative.output_penalties import (
-    apply_verify_presence_penalty,
-    apply_verify_repetition_penalty,
-    record_committed_tokens,
-    verify_penalty_temporary_bytes,
 )
 
 if TYPE_CHECKING:
@@ -169,10 +162,6 @@ class PendingStep:
     )
 
 
-# Bounds the verify penalty's temporaries per chunk of requests.
-SPECULATIVE_PENALTY_CHUNK_BYTES = 64 << 20
-
-
 class ModelRunner(Generic[RequestDataInput]):
     """Base AR model runner.
 
@@ -185,7 +174,7 @@ class ModelRunner(Generic[RequestDataInput]):
     supports_speculative_async_decode: bool = False
     blocking_completion: bool = False
 
-    # What applies repetition_penalty exactly in speculative verify: the model's own draft worker, or apply_speculative_output_penalties on SGLang's verify rows, which also applies the presence_penalty that select_decode_path takes over from SGLang. None refuses a request that sets either.
+    # What applies repetition_penalty in speculative verify: the model's own draft worker, or the sampling stages over the verify rows, which also apply presence_penalty. None refuses a request that sets either.
     speculative_repetition_penalty_owner: (
         Literal["draft_worker", "verify_logits"] | None
     ) = None
@@ -197,8 +186,6 @@ class ModelRunner(Generic[RequestDataInput]):
     # runner composing multimodal inputs keeps here for one prefill.
     retain_prefill_input_embeds: bool = False
     retained_prefill_input_embeds: torch.Tensor | None = None
-    # [request slots, vocab + 1] bool, made on the first request whose repetition_penalty a verify applies.
-    committed_token_presence: torch.Tensor | None = None
     # Bound by the scheduler; selects the next tokens of beam rows after sampling.
     beam_coordinator: OmniBeamCoordinator | None = None
 
@@ -696,6 +683,7 @@ class ModelRunner(Generic[RequestDataInput]):
     def apply_speculative_verify_logits(
         self,
         logits_output: LogitsProcessorOutput,
+        forward_batch: ForwardBatch,
         requests: list[SchedulerRequest],
         rows_per_request: int,
     ) -> None:
@@ -716,173 +704,11 @@ class ModelRunner(Generic[RequestDataInput]):
         """
         return any(request_suppress_tokens(request) for request in requests)
 
-    def speculative_penalized_rows(self, requests: list[Req]) -> list[int]:
-        """Batch rows whose output penalties this runner applies in speculative verify."""
-        if self.speculative_repetition_penalty_owner == "verify_logits":
-            return [
-                index
-                for index, request in enumerate(requests)
-                if request.sampling_params.repetition_penalty != 1.0
-                or speculative_presence_penalty_of(request) != 0.0
-            ]
-        else:
-            return []
-
-    def apply_speculative_output_penalties(
-        self,
-        verify_logits: torch.Tensor,
-        verify_batch: ForwardBatch,
-        requests: list[SchedulerRequest],
-    ) -> None:
-        """Penalize each verify row over its committed output and the drafts before it.
-
-        presence_penalty subtracts before repetition_penalty scales, the order SGLang
-        accumulates the two in, because a logit that the subtraction takes below zero
-        is scaled rather than divided.
-
-        Args:
-            verify_logits: [requests, block, vocab], penalized in place.
-        """
-        penalized_rows = self.speculative_penalized_rows(
-            [request.data.req for request in requests]
-        )
-        if not penalized_rows:
-            return
-        else:
-            pass
-        committed_token_presence = self.committed_token_presence
-        assert committed_token_presence is not None
-        _, block_size, vocab_size = verify_logits.shape
-        assert vocab_size == committed_token_presence.shape[1] - 1
-        verify_input_ids = verify_batch.input_ids.view(-1, block_size)
-        pin_memory = is_pin_memory_available(self.device)
-        requests_per_chunk = max(
-            1,
-            SPECULATIVE_PENALTY_CHUNK_BYTES
-            // verify_penalty_temporary_bytes(block_size, vocab_size),
-        )
-        # Each chunk is a run of adjacent penalized rows, scaled in place as a view.
-        chunks: list[range] = []
-        for row in penalized_rows:
-            if (
-                chunks
-                and chunks[-1].stop == row
-                and len(chunks[-1]) < requests_per_chunk
-            ):
-                chunks[-1] = range(chunks[-1].start, row + 1)
-            else:
-                chunks.append(range(row, row + 1))
-        for chunk in chunks:
-            chunk_requests = [requests[row].data.req for row in chunk]
-            chunk_logits = verify_logits[chunk.start : chunk.stop]
-            chunk_input_ids = verify_input_ids[chunk.start : chunk.stop].long()
-            chunk_presence = committed_token_presence[
-                verify_batch.req_pool_indices[chunk.start : chunk.stop], :-1
-            ]
-            presence_values = [
-                speculative_presence_penalty_of(request) for request in chunk_requests
-            ]
-            repetition_values = [
-                request.sampling_params.repetition_penalty for request in chunk_requests
-            ]
-            # A chunk whose penalties are all neutral skips that pass, decided on the host so no launch waits on the device.
-            if any(value != 0.0 for value in presence_values):
-                apply_verify_presence_penalty(
-                    chunk_logits,
-                    chunk_input_ids,
-                    chunk_presence,
-                    torch.tensor(
-                        presence_values, dtype=torch.float32, pin_memory=pin_memory
-                    ).to(self.device, non_blocking=True),
-                )
-            else:
-                pass
-            if any(value != 1.0 for value in repetition_values):
-                apply_verify_repetition_penalty(
-                    chunk_logits,
-                    chunk_input_ids,
-                    chunk_presence,
-                    torch.tensor(
-                        repetition_values, dtype=torch.float32, pin_memory=pin_memory
-                    ).to(self.device, non_blocking=True),
-                )
-            else:
-                pass
-
     def record_speculative_output(
         self, batch: ScheduleBatch, result: GenerationBatchResult, *, is_prefill: bool
     ) -> None:
-        """Mark the tokens a speculative step committed, for the rows apply_speculative_output_penalties penalizes.
-
-        A prefill restarts a request's history from the output it kept through a retraction.
-        """
-        penalized_rows = self.speculative_penalized_rows(batch.reqs)
-        if not penalized_rows:
-            return
-        elif self.committed_token_presence is None:
-            self.committed_token_presence = torch.zeros(
-                (
-                    self.tp_worker.model_runner.req_to_token_pool.req_to_token.shape[0],
-                    self.tp_worker.model_config.vocab_size + 1,
-                ),
-                dtype=torch.bool,
-                device=self.device,
-            )
-        else:
-            pass
-        committed_token_presence = self.committed_token_presence
-        pin_memory = is_pin_memory_available(self.device)
-        row_index = torch.tensor(
-            penalized_rows, dtype=torch.int64, pin_memory=pin_memory
-        ).to(self.device, non_blocking=True)
-        request_slots = batch.req_pool_indices.index_select(0, row_index)
-        if is_prefill:
-            committed_token_presence[request_slots] = False
-            # Drop an id no column of the presence buffer holds, as the sampler pass does.
-            recorded_vocab_size = committed_token_presence.shape[1] - 1
-            histories = [
-                [
-                    token_id
-                    for token_id in batch.reqs[row].output_ids
-                    if 0 <= token_id < recorded_vocab_size
-                ]
-                for row in penalized_rows
-            ]
-            if any(histories):
-                longest_history = max(len(history) for history in histories)
-                history_ids = torch.tensor(
-                    [
-                        list(history) + [0] * (longest_history - len(history))
-                        for history in histories
-                    ],
-                    dtype=torch.int64,
-                    pin_memory=pin_memory,
-                )
-                history_lengths = torch.tensor(
-                    [len(history) for history in histories],
-                    dtype=torch.int64,
-                    pin_memory=pin_memory,
-                )
-                record_committed_tokens(
-                    committed_token_presence,
-                    request_slots,
-                    history_ids.to(self.device, non_blocking=True),
-                    history_lengths.to(self.device, non_blocking=True),
-                )
-            else:
-                pass
-            committed_token_presence[
-                request_slots, result.next_token_ids.index_select(0, row_index).long()
-            ] = True
-        else:
-            record_committed_tokens(
-                committed_token_presence,
-                request_slots,
-                result.next_token_ids.view(len(batch.reqs), -1).index_select(
-                    0, row_index
-                ),
-                result.accept_lens.index_select(0, row_index),
-            )
+        """Hook to record, on the device, the tokens a speculative step committed for the next verify's logits hooks."""
+        return None
 
     def after_speculative_step(
         self,
@@ -1276,8 +1102,6 @@ class ModelRunner(Generic[RequestDataInput]):
     ) -> torch.Tensor:
         self.apply_codec_suppress_tokens(logits_output, requests)
         self.process_sampling_logits(logits_output, requests)
-        # Not folded into process_sampling_logits, which a runner overrides without calling up.
-        self.apply_sampler_presence_penalty(logits_output, requests)
         self.install_sampling_seeds(forward_batch, requests)
         wants_rollout_logprob = any(sr.data.return_logprob for sr in requests)
         if wants_rollout_logprob:
@@ -1310,53 +1134,6 @@ class ModelRunner(Generic[RequestDataInput]):
         else:
             pass
         return next_token_ids
-
-    def apply_sampler_presence_penalty(
-        self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
-    ) -> None:
-        """Subtract the presence penalty SGLang's penalizers no longer apply under a draft.
-
-        select_decode_path takes the value off sampling_params on the speculative path, so verify
-        rows get it from apply_speculative_output_penalties and every row this sampler draws gets it
-        here, over the output the request kept through a retraction.
-        """
-        if self.speculative_repetition_penalty_owner != "verify_logits":
-            return
-        else:
-            pass
-        logits = logits_output.next_token_logits
-        vocab_size = logits.shape[-1]
-        rows, token_ids, penalties = [], [], []
-        for row, request in enumerate(requests):
-            penalty = speculative_presence_penalty_of(request.data.req)
-            if penalty == 0.0:
-                continue
-            else:
-                pass
-            # One subtraction per distinct token, as the penalizer's scatter of one value gives.
-            retained = {
-                token_id
-                for token_id in request.data.req.output_ids
-                if 0 <= token_id < vocab_size
-            }
-            rows.extend([row] * len(retained))
-            token_ids.extend(retained)
-            penalties.extend([penalty] * len(retained))
-        if not rows:
-            return
-        else:
-            pass
-        pin_memory = is_pin_memory_available(self.device)
-        row_indices = torch.tensor(rows, dtype=torch.long, pin_memory=pin_memory).to(
-            self.device, non_blocking=True
-        )
-        token_indices = torch.tensor(
-            token_ids, dtype=torch.long, pin_memory=pin_memory
-        ).to(self.device, non_blocking=True)
-        subtracted = torch.tensor(
-            penalties, dtype=torch.float32, pin_memory=pin_memory
-        ).to(self.device, non_blocking=True)
-        logits[row_indices, token_indices] -= subtracted
 
     def process_sampling_logits(
         self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]

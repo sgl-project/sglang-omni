@@ -45,8 +45,6 @@ class SpeculativeTargetWorker:
         self.tokenizer: None = None
         # An EAGLE draft extends on the embeddings the target prefilled with.
         self.publishes_prefill_input_embeds: bool = speculative_algorithm.is_eagle()
-        # SGLang's EAGLE sampler scales verify rows by acc_scaling_penalties, its relaxed repetition_penalty.
-        self.verify_applies_relaxed_penalty: bool = speculative_algorithm.is_eagle()
         self.omni_runner: ModelRunner | None = None
         # note (0xtoward): the step in flight, in verify-row order; set by the scheduler.
         self.verify_requests: list[SchedulerRequest] = []
@@ -100,25 +98,8 @@ class SpeculativeTargetWorker:
                 rows_per_request = logits.shape[0] // len(requests)
                 if self.omni_runner.speculative_verify_takes_logits_hooks:
                     self.omni_runner.apply_speculative_verify_logits(
-                        output.logits_output, requests, rows_per_request
+                        output.logits_output, forward_batch, requests, rows_per_request
                     )
-                else:
-                    pass
-                if (
-                    self.omni_runner.speculative_repetition_penalty_owner
-                    == "verify_logits"
-                ):
-                    self.omni_runner.apply_speculative_output_penalties(
-                        logits.view(len(requests), rows_per_request, -1),
-                        forward_batch,
-                        requests,
-                    )
-                    if self.verify_applies_relaxed_penalty:
-                        # note (wilsonzheng0327): repetition_penalty is SGLang's only scaling penalty and the rows
-                        # above already carry it exactly, so the sampler must not scale them again.
-                        forward_batch.sampling_info.acc_scaling_penalties = None
-                    else:
-                        pass
                 else:
                     pass
             else:

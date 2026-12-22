@@ -259,6 +259,7 @@ def test_each_verify_row_takes_its_request_length_penalty_and_suppress_set() -> 
 
     bare_runner().apply_speculative_verify_logits(
         logits_output,
+        SimpleNamespace(),
         [verify_request(2.0, None), verify_request(1.0, [suppressed_token_id])],
         rows_per_request,
     )

@@ -303,7 +303,7 @@ def create_thinker_executor(
 
         model_runner = Ming3AudioModelRunner(worker, SGLangOutputProcessor())
         if draft_checkpoint is not None:
-            # note (wilsonzheng0327): SGLang's DSpark verify never applies repetition_penalty, so the shared verify rows apply it exactly.
+            # note (wilsonzheng0327): SGLang's DSpark verify applies repetition_penalty exactly.
             model_runner.speculative_repetition_penalty_owner = "verify_logits"
         else:
             pass

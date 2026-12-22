@@ -616,7 +616,9 @@ def test_speculative_verify_rows_reach_the_draft_worker_unshaped() -> None:
         next_token_logits=logits.clone(), hidden_states=None
     )
 
-    runner.apply_speculative_verify_logits(logits_output, requests, 3)
+    runner.apply_speculative_verify_logits(
+        logits_output, SimpleNamespace(), requests, 3
+    )
 
     assert torch.equal(logits_output.next_token_logits, logits)
 

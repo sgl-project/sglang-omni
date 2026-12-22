@@ -174,7 +174,7 @@ def create_thinker_scheduler(
             and resolved_server_args.speculative_eagle_topk == 1
         )
     ):
-        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty, and its EAGLE3 verify applies it once per block; each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, so the shared verify rows apply it exactly. A wider EAGLE3 tree keeps refusing it.
+        # note (wilsonzheng0327): each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, whose rows take repetition_penalty and presence_penalty exactly. A wider EAGLE3 tree keeps refusing them.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
     else:
         pass

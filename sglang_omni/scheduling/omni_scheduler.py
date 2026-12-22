@@ -2949,19 +2949,6 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             return fallback_reason
         request_data.fallback_reason = fallback_reason
-        # note (zheyuan-lin): SGLang's presence penalizer would subtract a relaxed presence from the verify rows on top of the exact one apply_speculative_output_penalties subtracts, and its spec-path history records one token a step at most, so the spec path takes the value over instead of correcting it afterwards. Taking over only a penalty that is still set keeps a second call from overwriting it with zero.
-        if (
-            request_data.decode_path == "spec"
-            and request.sampling_params.presence_penalty != 0.0
-            and self.model_runner.speculative_repetition_penalty_owner
-            == "verify_logits"
-        ):
-            request.speculative_presence_penalty = (
-                request.sampling_params.presence_penalty
-            )
-            request.sampling_params.presence_penalty = 0.0
-        else:
-            pass
         if self.enable_plain_fallback:
             request.cache_salt = (
                 f"omni:{request_data.decode_path}:{request.cache_salt!r}"
@@ -3008,11 +2995,10 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             )
         )
-        # note (wilsonzheng0327): SGLang's draft workers apply each penalty once per
-        # verify block, and hidden-state results need the per-request extend lengths
-        # run_speculative_batch leaves unset. DFlash and EAGLE3 verify rows give each
-        # accepted token's logprob as the sampler would; other drafts sample their own
-        # way, so they keep refusing logprobs.
+        # note (wilsonzheng0327): hidden-state results need the per-request extend
+        # lengths run_speculative_batch leaves unset. DFlash and EAGLE3 verify rows give
+        # each accepted token's logprob as the sampler would; other drafts sample their
+        # own way, so they keep refusing logprobs.
         unsupported_options = [
             option_name
             for option_name, is_set in (
@@ -3796,11 +3782,10 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks or penalizes verify rows; an earlier step's list would otherwise penalize this step's rows."""
+        """Hand this step's verify its requests in row order, when the runner hooks verify rows."""
         self.tp_worker.speculative_target_worker.verify_requests = (
             self.build_sched_output(batch).requests
             if self.model_runner.speculative_verify_takes_logits_hooks
-            or self.model_runner.speculative_penalized_rows(batch.reqs)
             else []
         )
 

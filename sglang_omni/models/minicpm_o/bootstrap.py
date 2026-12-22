@@ -345,7 +345,7 @@ def create_thinker_scheduler(
     if (
         speculative_algorithm.is_dflash() or speculative_algorithm.is_dspark()
     ) and current_platform.is_cuda():
-        # note (wilsonzheng0327): SGLang's DFlash and DSpark verify never apply repetition_penalty; each request verifies one linear block, so the shared verify rows apply it exactly.
+        # note (wilsonzheng0327): each request verifies one linear block, whose rows take repetition_penalty and presence_penalty exactly.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
     else:
         pass

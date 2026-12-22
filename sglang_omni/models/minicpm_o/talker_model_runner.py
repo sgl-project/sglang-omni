@@ -491,6 +491,7 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
     def apply_speculative_verify_logits(
         self,
         logits_output: LogitsProcessorOutput,
+        forward_batch: ForwardBatch,
         requests: list[SchedulerRequest],
         rows_per_request: int,
     ) -> None:

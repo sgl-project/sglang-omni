@@ -117,7 +117,6 @@ from sglang_omni.scheduling.types import (
     RequestOutput,
     SchedulerOutput,
     SchedulerRequest,
-    speculative_presence_penalty_of,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
@@ -3173,7 +3172,6 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         speculative_verify_takes_logits_hooks=False,
         after_speculative_step=lambda *args, **kwargs: None,
         record_speculative_output=lambda *args, **kwargs: None,
-        speculative_penalized_rows=lambda requests: [],
         speculative_repetition_penalty_owner=None,
     )
     batch = ScheduleBatch(
@@ -3519,25 +3517,21 @@ def test_plain_fallback_admission_preserves_sampling_contract(
         "draft_algorithm",
         "verify_mode",
         "expected_path",
-        "expected_presence_penalty",
-        "expected_speculative_presence_penalty",
     ),
     [
-        ("verify_logits", SpeculativeAlgorithm.DFLASH, "static", "spec", 0.0, 0.5),
-        (None, SpeculativeAlgorithm.DFLASH, "static", "plain", 0.5, 0.0),
-        ("verify_logits", SpeculativeAlgorithm.DSPARK, "compact", "plain", 0.5, 0.0),
+        ("verify_logits", SpeculativeAlgorithm.DFLASH, "static", "spec"),
+        (None, SpeculativeAlgorithm.DFLASH, "static", "plain"),
+        ("verify_logits", SpeculativeAlgorithm.DSPARK, "compact", "plain"),
     ],
 )
-def test_spec_admission_takes_presence_penalty_over_from_sglang(
+def test_spec_admission_leaves_presence_penalty_to_the_sampling_stages(
     monkeypatch: pytest.MonkeyPatch,
     repetition_penalty_owner: Literal["draft_worker", "verify_logits"] | None,
     draft_algorithm: SpeculativeAlgorithm,
     verify_mode: str,
     expected_path: Literal["plain", "spec"],
-    expected_presence_penalty: float,
-    expected_speculative_presence_penalty: float,
 ) -> None:
-    """A request the verify rows penalize hides presence_penalty from SGLang's penalizers, and one that falls back to plain keeps it, so neither path penalizes the same token twice or not at all."""
+    """The stages read presence_penalty off the request, so a path that took it away would sample without it."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.max_req_len = 100
@@ -3563,20 +3557,8 @@ def test_spec_admission_takes_presence_penalty_over_from_sglang(
         assert scheduler.select_decode_path(request, request_data) is None
 
     assert request_data.decode_path == expected_path
-    assert request.sampling_params.presence_penalty == expected_presence_penalty
-    assert (
-        speculative_presence_penalty_of(request)
-        == expected_speculative_presence_penalty
-    )
-    # SGLang's additive table still carries min_new_tokens for the whole batch.
+    assert request.sampling_params.presence_penalty == 0.5
     assert request.sampling_params.min_new_tokens == 4
-
-    with envs.SGLANG_RAGGED_VERIFY_MODE.override(verify_mode):
-        assert scheduler.select_decode_path(request, request_data) is None
-    assert (
-        speculative_presence_penalty_of(request)
-        == expected_speculative_presence_penalty
-    ), "a second pass read the zeroed field and dropped the penalty"
 
 
 @pytest.mark.parametrize(
@@ -6848,23 +6830,16 @@ def test_spec_prefill_completion_precedes_host_result_processing(
 
 @pytest.mark.parametrize("is_prefill", [False, True])
 @pytest.mark.parametrize(
-    ("takes_logits_hooks", "repetition_penalty_owner", "penalized_rows", "verify_ids"),
-    [
-        (False, None, [], []),
-        (True, None, [], ["req-overlap"]),
-        (False, "verify_logits", [0], ["req-overlap"]),
-        (False, "verify_logits", [], []),
-    ],
+    ("takes_logits_hooks", "verify_ids"),
+    [(False, []), (True, ["req-overlap"])],
 )
 def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_stream(
     monkeypatch: pytest.MonkeyPatch,
     is_prefill: bool,
     takes_logits_hooks: bool,
-    repetition_penalty_owner: Literal["draft_worker", "verify_logits"] | None,
-    penalized_rows: list[int],
     verify_ids: list[str],
 ) -> None:
-    """Overlap speculative batches bind verify requests before forward, never leave an earlier step's list for a runner that penalizes verify rows, and capture hidden rows before the copy stream waits."""
+    """Overlap speculative batches bind verify requests before forward, never leave an earlier step's list for the verify, and capture hidden rows before the copy stream waits."""
     events: list[tuple[str, tuple[str, ...]]] = []
     active_streams: list[str] = []
 
@@ -6883,11 +6858,7 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
         lambda self, batch, future_indices, batch_result: None,
     )
     target_worker = SimpleNamespace(
-        verify_requests=(
-            None
-            if repetition_penalty_owner is None
-            else [SchedulerRequest(request_id="earlier-step")]
-        )
+        verify_requests=[SchedulerRequest(request_id="earlier-step")]
     )
     request = multimodal_prefill_request("req-overlap", [1, 2])
     request.omni_data = (
@@ -6968,8 +6939,6 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
     )
     scheduler.model_runner = SimpleNamespace(
         speculative_verify_takes_logits_hooks=takes_logits_hooks,
-        speculative_repetition_penalty_owner=repetition_penalty_owner,
-        speculative_penalized_rows=lambda requests: penalized_rows,
         after_speculative_step=after_speculative_step,
         record_speculative_output=record_speculative_output,
     )
