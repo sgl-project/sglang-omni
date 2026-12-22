@@ -5044,8 +5044,6 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
     ranks = [tp_rank_scheduler(rank, tp_size, placement) for rank in range(tp_size)]
     for scheduler in ranks:
         scheduler.scheduler_thread_id = threading.get_ident()
-        for request in [*scheduler.waiting_queue, *scheduler.running_batch.reqs]:
-            request.omni_data = SimpleNamespace(request_id=request.rid)
         if has_session_bridge:
             scheduler.session_bridge = SimpleNamespace(
                 sessions={}, cancelling_request_id=None, units_by_request_id={}
@@ -5061,10 +5059,6 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
     assert schedulable_request_ids(ranks[0]) == ["req-expired", "req-fresh"]
     for scheduler in ranks:
         assert scheduler.aborted_request_ids == set()
-        for request in [*scheduler.waiting_queue, *scheduler.running_batch.reqs]:
-            assert request.to_finish is None
-            assert request.finished_reason is None
-            assert request.omni_data.request_id == request.rid
     for scheduler in ranks:
         assert scheduler.recv_requests() == []
     assert [schedulable_request_ids(scheduler) for scheduler in ranks] == [
@@ -5158,19 +5152,38 @@ def test_off_thread_abort_during_batch_selection(abort_after_move: bool) -> None
         pass
 
     batch = SimpleNamespace(reqs=list(selected_owner))
+    scheduler.cur_batch = batch
     sched_output = scheduler.build_sched_output(batch)
-    assert [request.data for request in sched_output.requests] == request_data
+    assert [request.request_id for request in sched_output.requests] == [
+        "req-expired",
+        "req-fresh",
+    ]
     assert all(
-        request.omni_data is data for request, data in zip(selected, request_data)
+        request.data is data
+        for request, data in zip(sched_output.requests, request_data)
     )
-    assert scheduler.aborted_request_ids == set()
 
-    scheduler.running_batch = batch
     assert scheduler.recv_requests() == []
     assert isinstance(selected[0].to_finish, omni_scheduler_module.FINISH_ABORT)
     assert selected[1].to_finish is None
     assert selected[1].finished_reason is None
     assert selected[1].omni_data is request_data[1]
+    assert scheduler.inbox.empty()
+
+
+def test_overlap_abort_before_scheduler_start_is_queued() -> None:
+    """Overlap aborts wait for the scheduler even before its thread starts."""
+    scheduler = tp_rank_scheduler(0, 1, "waiting")
+    scheduler.enable_overlap = True
+    scheduler.scheduler_thread_id = None
+
+    scheduler.abort("req-expired")
+
+    assert schedulable_request_ids(scheduler) == ["req-expired", "req-fresh"]
+    assert scheduler.inbox.qsize() == 1
+    scheduler.scheduler_thread_id = threading.get_ident()
+    assert scheduler.recv_requests() == []
+    assert schedulable_request_ids(scheduler) == ["req-fresh"]
     assert scheduler.inbox.empty()
 
 

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
@@ -45,7 +45,6 @@ from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.comm import KVPageTransfer
-from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling import pd_utils
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import NoOpGrammarManager, OmniScheduler
@@ -505,6 +504,7 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.inbox = queue.Queue()
+    scheduler.idle_wait_message = None
     scheduler.scheduler_stage_metrics = None
     scheduler.enable_priority_scheduling = False
     scheduler.max_running_requests = 2
@@ -579,11 +579,10 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
     assert scheduler.is_fully_idle() is False
 
     assert scheduler.recv_requests() == []
-    assert isinstance(request.finished_reason, omni_scheduler_module.FINISH_ABORT)
+    assert isinstance(request.finished_reason, FINISH_ABORT)
     assert released == []
     assert allocator.available_size() == free_slots - 3
     assert request_pool.available_size() == 1
-    scheduler.drain_due_releases()
     assert scheduler.get_next_batch_to_run() is None
     assert released == [("request-1", threading.get_ident())]
     assert allocator.available_size() == free_slots
