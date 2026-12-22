@@ -9,6 +9,7 @@ this worker feeds every verify row's history to dspark_sampling.exact_accept.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from threading import Lock
 
@@ -47,6 +48,7 @@ from sglang.srt.utils import DynamicGradMode
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
     FunCosyVoice3DSparkDraftModel,
     MirroredMarkovHead,
+    fill_draft_block_noise,
 )
 from sglang_omni.models.fun_cosyvoice3.dspark_sampling import (
     EMPTY_HISTORY_TOKEN,
@@ -59,9 +61,15 @@ from sglang_omni.models.fun_cosyvoice3.dspark_sampling import (
 from sglang_omni.models.fun_cosyvoice3.exact_draft_graph import ExactDraftGraphSampler
 from sglang_omni.models.fun_cosyvoice3.model_runner import COSYVOICE3_RAS_WINDOW_SIZE
 from sglang_omni.models.fun_cosyvoice3.sglang_model import TOTAL_VOCAB_SIZE
+from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.seed import SAMPLING_SEED_MASK, derive_sampling_seed
 from sglang_omni.sampling.speculative_noise import seeded_verify_noise
 from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
+
+
+def recent_token_window(output_ids: Sequence[int]) -> list[int]:
+    tokens = list(output_ids[-COSYVOICE3_RAS_WINDOW_SIZE:])
+    return [EMPTY_HISTORY_TOKEN] * (COSYVOICE3_RAS_WINDOW_SIZE - len(tokens)) + tokens
 
 
 @dataclass(kw_only=True)
@@ -73,6 +81,17 @@ class StepSamplingState:
     top_ks: torch.Tensor
     top_ps: torch.Tensor
     is_top_k_bounded: bool
+
+    def advance_single(self, output_ids: Sequence[int], added_tokens: int) -> None:
+        """Reuse a lone request's sampling parameters and update its committed tokens."""
+        staged = torch.tensor(
+            [recent_token_window(output_ids)], dtype=torch.long, pin_memory=True
+        )
+        self.recent_tokens.copy_(staged, non_blocking=True)
+        self.draft.presence_mask.index_fill_(
+            1, self.recent_tokens[0, -added_tokens:], True
+        )
+        self.draft.output_lengths.fill_(len(output_ids))
 
 
 class RequestHistories:
@@ -91,8 +110,7 @@ class RequestHistories:
 
     def presence_mask(self, batch: ScheduleBatch) -> torch.Tensor:
         cleared_slots: list[int] = []
-        update_slots: list[int] = []
-        update_tokens: list[int] = []
+        updated_indices: list[int] = []
         for request in batch.reqs:
             slot = request.kv.req_pool_idx
             output_ids = request.output_ids
@@ -106,19 +124,26 @@ class RequestHistories:
                 synced_length = 0
             else:
                 synced_length = self.slot_lengths[slot]
-            update_tokens.extend(output_ids[synced_length:])
-            update_slots.extend([slot] * (len(output_ids) - synced_length))
+            offset = slot * TOTAL_VOCAB_SIZE
+            updated_indices.extend(
+                offset + token for token in output_ids[synced_length:]
+            )
             self.slot_lengths[slot] = len(output_ids)
         device = self.presence_by_slot.device
+        use_cuda = device.type == "cuda"
         if cleared_slots:
-            self.presence_by_slot[torch.tensor(cleared_slots, device=device)] = False
+            slots = torch.tensor(cleared_slots, dtype=torch.long, pin_memory=use_cuda)
+            self.presence_by_slot.index_fill_(
+                0, slots.to(device, non_blocking=use_cuda), False
+            )
         else:
             pass
-        if update_tokens:
-            self.presence_by_slot[
-                torch.tensor(update_slots, device=device),
-                torch.tensor(update_tokens, dtype=torch.long, device=device),
-            ] = True
+        if updated_indices:
+            indices = torch.tensor(
+                updated_indices, dtype=torch.long, pin_memory=use_cuda
+            ).to(device, non_blocking=use_cuda)
+            # Advanced indexing uploads the Boolean scalar and waits on the stream.
+            self.presence_by_slot.view(-1).index_fill_(0, indices, True)
         else:
             pass
         return self.presence_by_slot[batch.req_pool_indices]
@@ -131,17 +156,11 @@ def build_step_sampling_state(
 ) -> StepSamplingState:
     """Collect each running request's committed history and sampling parameters."""
     device = sampling_info.temperatures.device
+    use_cuda = device.type == "cuda"
     recent_tokens = torch.tensor(
-        [
-            [EMPTY_HISTORY_TOKEN]
-            * (
-                COSYVOICE3_RAS_WINDOW_SIZE
-                - len(request.output_ids[-COSYVOICE3_RAS_WINDOW_SIZE:])
-            )
-            + list(request.output_ids[-COSYVOICE3_RAS_WINDOW_SIZE:])
-            for request in batch.reqs
-        ],
+        [recent_token_window(request.output_ids) for request in batch.reqs],
         dtype=torch.long,
+        pin_memory=use_cuda,
     )
     is_seeded = any(
         request.sampling_params.sampling_seed is not None for request in batch.reqs
@@ -169,7 +188,8 @@ def build_step_sampling_state(
             [seed & SAMPLING_SEED_MASK for seed in row_seeds],
         ],
         dtype=torch.float64,
-    ).to(device)
+        pin_memory=use_cuda,
+    ).to(device, non_blocking=use_cuda)
     top_ks = sampling_info.top_ks.view(-1)
     top_ps = sampling_info.top_ps.view(-1).float()
     if not (sampling_info.need_top_p_sampling or sampling_info.need_top_k_sampling):
@@ -187,7 +207,7 @@ def build_step_sampling_state(
             greedy=top_ks == 1,
             seeds=request_values[3].long() if is_seeded else None,
         ),
-        recent_tokens=recent_tokens.to(device),
+        recent_tokens=recent_tokens.to(device, non_blocking=use_cuda),
         top_ks=top_ks,
         top_ps=top_ps,
         # note (YifanLi3): the two top-k paths can round and break ties differently, and
@@ -345,6 +365,8 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
     """DSpark worker that mirrors the stage's sampling in drafting and verification."""
 
     request_histories: RequestHistories
+    single_output_ids: Sequence[int] | None = None
+    single_output_length: int = 0
 
     def __init__(
         self,
@@ -537,22 +559,52 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
                 or sampling_info.has_custom_logit_processor
                 or batch.return_logprob
             )
-            state = build_step_sampling_state(
-                batch, sampling_info, self.request_histories
-            )
-            self.draft_model.markov_head.sampling_state = state.draft
-            self.exact_verify_executor.step_state = state
             draft_sampler = (
                 self._draft_sampler
-            )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            # A batch above every captured graph size runs eager and reads no staged buffer.
-            if draft_sampler is None or len(batch.reqs) > draft_sampler.max_bs:
-                pass
+            )  # noqa: leading-underscore  # inherited sampler
+            can_stage = (
+                draft_sampler is not None and len(batch.reqs) <= draft_sampler.max_bs
+            )
+            output_ids = (
+                batch.reqs[0].output_ids
+                if can_stage
+                and len(batch.reqs) == 1
+                and self.request_histories.presence_by_slot.is_cuda
+                and current_platform.is_cuda()
+                else None
+            )
+            output_length = len(output_ids) if output_ids is not None else 0
+            added_tokens = output_length - self.single_output_length
+            # A request owns its output array even when another request reuses its slot and id.
+            if (
+                output_ids is not None
+                and output_ids is self.single_output_ids
+                and 0 < added_tokens <= COSYVOICE3_RAS_WINDOW_SIZE
+            ):
+                state = self.exact_verify_executor.step_state
+                assert state is not None
+                state.advance_single(output_ids, added_tokens)
+                fill_draft_block_noise(draft_sampler.exponential_noise[:1], state.draft)
             else:
-                # note (yaourt): committed history changes every step, while the proposer restages only when the sampling tensors are rebound.
-                draft_sampler.stage_step_state(state.draft)
+                state = build_step_sampling_state(
+                    batch, sampling_info, self.request_histories
+                )
+                self.draft_model.markov_head.sampling_state = state.draft
+                self.exact_verify_executor.step_state = state
+                if can_stage:
+                    draft_sampler.stage_step_state(state.draft)
+                else:
+                    pass
+                if output_ids is not None:
+                    # The verifier can read the same two mutable rows as the draft. Slot history catches up on the next full build.
+                    state.draft.presence_mask = draft_sampler.presence_mask[:1]
+                    state.draft.output_lengths = draft_sampler.output_lengths[:1]
+                else:
+                    pass
+            self.single_output_ids = output_ids
+            self.single_output_length = output_length
         else:
-            pass
+            self.single_output_ids = None
         return super().forward_batch_generation(
             batch,
             on_publish,

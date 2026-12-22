@@ -350,6 +350,8 @@ The TTS engine stage accepts `onnx_intra_op_threads` (16) on platforms running t
 
 On CUDA the TTS engine replays prompt prefills from full CUDA graphs captured on the prefill batch ladder, which starts at `1` because a prompt that is already cached prefills a single token. The graphs need the `fa3`, `fa4` or `flashinfer` attention backend, and with any other backend the default prefill runs in eager mode. Opt out with `--tts_engine.engine.cuda_graph_backend_prefill disabled`. Declaring `cuda_graph_bs_prefill` keeps the declared list as is.
 
+On NVIDIA GPUs, unpadded graph loads skip the padding reset. With DSpark, the engine prepares the verify positions, cache locations and draft anchor together. The draft graph returns the complete verification block. The target graph reuses the token IDs and positions staged during planning and refreshes attention metadata for each step. To disable these optimizations individually, set `SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH`, `SGLANG_OPT_DSV41_DSPARK_PREPARE_INPUTS_ONCE`, `SGLANG_OPT_DSV41_DSPARK_MID_FOLD` or `SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS` to `0` before starting the server.
+
 ### torch.compile for the DiT backbone
 
 `torch.compile` is on by default. It reduces DiT kernel-launch overhead for supported TTS execution paths, including streaming PackedDiT. Startup warmup covers varying batch sizes and mel lengths before serving. Existing CUDA Graph behavior is unchanged. Pass `enable_dit_torch_compile=false` to run the DiT eager.
