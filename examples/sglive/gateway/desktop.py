@@ -98,6 +98,8 @@ HOVER_S = 0.15
 HOLD_S = 0.08
 # A click chained to the next one (a card, then its target) needs no settling; the executor settles before it looks.
 CLICK_SETTLE_S = 0.05
+DRAG_STEP_COUNT = 16
+DRAG_STEP_S = 0.01
 
 
 class DesktopMouse:
@@ -125,6 +127,25 @@ class DesktopMouse:
         self.move(x, y)
         self.controller.click(mouse.Button.left, 2)
         await asyncio.sleep(SETTLE_S)
+
+    async def drag(
+        self, start_x: float, start_y: float, end_x: float, end_y: float
+    ) -> None:
+        self.move(start_x, start_y)
+        await asyncio.sleep(HOVER_S)
+        self.controller.press(mouse.Button.left)
+        try:
+            await asyncio.sleep(HOLD_S)
+            for step_index in range(1, DRAG_STEP_COUNT + 1):
+                progress = step_index / DRAG_STEP_COUNT
+                self.move(
+                    start_x + (end_x - start_x) * progress,
+                    start_y + (end_y - start_y) * progress,
+                )
+                await asyncio.sleep(DRAG_STEP_S)
+        finally:
+            self.controller.release(mouse.Button.left)
+        await asyncio.sleep(CLICK_SETTLE_S)
 
     async def wheel(self, dx: float, dy: float) -> None:
         self.controller.scroll(0, -int(dy / 100))
@@ -223,6 +244,17 @@ class DesktopPage:
         if not found:
             self.no_controls.add(window)
         return found
+
+    async def focused_label(self) -> str:
+        """The name of the focused control, for judging whether Enter or Space would send something."""
+        from gateway import uia
+
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.focused
+            )
+        except Exception:
+            return ""
 
     async def open_app(self, name: str) -> None:
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is

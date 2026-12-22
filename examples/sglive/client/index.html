@@ -68,10 +68,13 @@ draw();
 
 function playPcm(b64) {
   playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const raw = atob(b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
   const buffer = playCtx.createBuffer(1, pcm.length, 24000);
-  buffer.getChannelData(0).set(Float32Array.from(pcm, (v) => v / 32768));
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768;
   const source = playCtx.createBufferSource(); source.buffer = buffer; source.connect(playCtx.destination);
   playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
 }
@@ -104,7 +107,7 @@ ws.onmessage = (message) => {
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
+    $("confirmText").textContent = (e.action.again ? "这一步已经做过一次，" : "") + (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
   }
   if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }

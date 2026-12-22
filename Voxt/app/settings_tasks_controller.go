@@ -52,7 +52,12 @@ func (a *app) closeIdleTaskRuns() {
 }
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {
-	return buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	state.Busy = a.tasksBusy()
+	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
+	state.Address = a.prefs.Features.TaskModel.BaseURL
+	state.Models = a.taskModelOptions(false)
+	return state
 }
 
 func (a *app) chooseTasksFolder() {

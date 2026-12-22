@@ -19,20 +19,25 @@ const (
 	taskFixUpdate      = "update"
 	taskFixCompatible  = "compatible"
 	taskFixCancelSetup = "cancel-setup" // stop the download
-	taskFixKey         = "key"          // Models → DeepSeek
-	taskFixTold        = "told"         // Got it
-	taskFixFolder      = "folder"       // choose the tasks' folder
-	taskFixStorage     = "storage"      // the Mac's Storage settings
-	taskFixTopUp       = "top-up"       // the DeepSeek platform's top-up page
-	taskFixContinue    = "continue"     // go on with a task that broke off
+	taskFixModel       = "model"
+	taskFixService     = "service"
+	taskFixKey         = "key"      // Models → DeepSeek
+	taskFixTold        = "told"     // Got it
+	taskFixFolder      = "folder"   // choose the tasks' folder
+	taskFixStorage     = "storage"  // the Mac's Storage settings
+	taskFixTopUp       = "top-up"   // the DeepSeek platform's top-up page
+	taskFixContinue    = "continue" // go on with a task that broke off
 )
 
 // taskFixViewState is a problem, or a step the user still has to take, in
 // one sentence, with the button that solves it ("" Action: none).
 type taskFixViewState struct {
-	Text   string `json:"text"`
-	Button string `json:"button"`
-	Action string `json:"action"`
+	Model   string                      `json:"model,omitempty"`
+	Address string                      `json:"address,omitempty"`
+	Models  []settingsLanguageViewState `json:"models,omitempty"`
+	Text    string                      `json:"text"`
+	Button  string                      `json:"button"`
+	Action  string                      `json:"action"`
 	// Warn: something went wrong; else a step of the first use.
 	Warn bool `json:"warn"`
 	// Detail is what went wrong in the program's words, behind an ⓘ.
@@ -76,22 +81,37 @@ func taskExampleSelection(translator *i18n.Translator, text string) (int, int) {
 	return n, n
 }
 
+func taskModelHint(translator *i18n.Translator) string {
+	return translator.T("The model must support streaming and tool calls.")
+}
+
 // taskBlocks are what keeps a draft from being sent, in the order to do
 // them; none when it can go. The floating draft shows the same lines.
 func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFixViewState {
-	var blocks []taskFixViewState
 	if input.Missing || input.Setup.busy {
-		blocks = append(blocks, taskSetupBlock(translator, input.Setup))
+		return []taskFixViewState{taskSetupBlock(translator, input.Setup)}
 	}
-	if input.NoKey {
-		blocks = append(blocks, taskFixViewState{Text: translator.T("Tasks need a DeepSeek API key."), Button: translator.T("Add the key"), Action: taskFixKey, Progress: -1})
+	if input.ModelProblem != nil {
+		return []taskFixViewState{*input.ModelProblem}
 	}
-	if !input.Told {
-		notice := translator.T("A task can read, change and delete your files and use the web, without asking. In Settings you can have it ask before changing other files. What it reads is sent to DeepSeek.")
-		if input.Ask {
-			notice = translator.T("Tasks can read files, use the web and send what they read to DeepSeek. They can change or delete files in the task and temporary folders without asking. Other changes need your approval.")
+	var blocks []taskFixViewState
+	if input.NoKey && input.Model != "" {
+		blocks = append(blocks, taskFixViewState{Text: translator.T("Check the API key for %s.", input.Model+" ("+input.Address+")"), Button: translator.T("Language models"), Action: taskFixService, Progress: -1})
+	} else if input.NoKey && len(input.Models) > 0 {
+		blocks = append(blocks, taskFixViewState{Text: taskModelHint(translator), Button: translator.T("Choose task model"), Action: taskFixModel, Models: input.Models, Progress: -1})
+	} else if input.NoKey {
+		blocks = append(blocks, taskFixViewState{Text: translator.T("This task uses DeepSeek."), Button: translator.T("Add the key"), Action: taskFixKey, Progress: -1})
+	}
+	if !input.NoKey && !input.Told {
+		destination := input.Model
+		if destination == "" {
+			destination = "DeepSeek"
 		}
-		blocks = append(blocks, taskFixViewState{Text: notice,
+		notice := translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete any file without asking. You can turn on approvals in Settings.")
+		if input.Ask {
+			notice = translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete files in the task and temporary folders without asking. Other changes need your approval.")
+		}
+		blocks = append(blocks, taskFixViewState{Model: destination, Address: input.Address, Text: notice,
 			Button: translator.T("Got it"), Action: taskFixTold, Progress: -1})
 	}
 	return blocks

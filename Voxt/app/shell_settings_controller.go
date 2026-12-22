@@ -281,6 +281,9 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	case "language-models":
 		a.lastSettings = "language-models"
 		section := a.remotePageModel()
+		if a.router.Path() == tasksPath {
+			section.TaskModelHint = i18n.T("Task models must support the OpenAI Chat Completions API, streaming and tool calls.")
+		}
 		state.Remote = &section
 	case "permissions":
 		a.lastSettings = "permissions"
