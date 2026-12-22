@@ -364,7 +364,7 @@ func (s *Session) askPermission(p *process, m incoming) {
 		}
 		// Only the isolated navigation itself. A subsequent read shares page
 		// contents with the model and still needs a separate decision.
-		if requestedBrowserOpen(now, step) {
+		if reason == "voxt-browser-action" && requestedBrowserOpen(now, step) {
 			p.reply(m.ID, allowed(true))
 			return
 		}

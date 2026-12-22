@@ -74,7 +74,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 
 	computer := i18n.T("Control Mac apps and browsers")
-	settingRowNote(c, "tasks-computer", computer, i18n.T("Ask to open an exact HTTPS link to launch it directly in a separate, muted Chrome browser. Other links, page reads, clicks, typing and Mac app actions still ask first. Page or app contents may go to your task model."), func() {
+	settingRowNote(c, "tasks-computer", computer, i18n.T("Background browsing uses Chrome or, if unavailable, Edge in a separate muted session. Without either, you can confirm opening the page in foreground Safari. Opening a public HTTPS link you specify may skip confirmation. Reading, clicking, typing and controlling Mac apps still require approval. Page or app contents may go to your task model."), func() {
 		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskComputer(state.Computer)
 		}
@@ -89,7 +89,7 @@ func taskPermissionRows(c *ui.Context, setup *taskComputerSetup, actions setting
 		setup = &taskComputerSetup{}
 	}
 	t := c.Theme()
-	settingRowNote(c, "tasks-computer-helper", i18n.T("Computer permissions"), i18n.T("In System Settings, enable DSH Computer Use. Background Chrome does not need these permissions."), func() {
+	settingRowNote(c, "tasks-computer-helper", i18n.T("Computer permissions"), i18n.T("In System Settings, enable DSH Computer Use. Background browsing does not need these permissions."), func() {
 		if !setup.Checked || !setup.Access || !setup.Screen {
 			if ghostButton(c.Key("setup"), i18n.T("Request permissions in order")).Tooltip(i18n.T("Return here after enabling Accessibility to continue to optional Screen Recording.")).Disabled(setup.Checking).Clicked() {
 				actions.showTaskComputerHelper()

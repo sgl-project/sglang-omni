@@ -155,7 +155,7 @@ func (s *Session) ForwardAnswer(ask string, answers map[string]string, done func
 
 // Allow gives or refuses the permission an ask wants, for that one step.
 func (s *Session) Allow(ask string, yes bool) error {
-	return s.settle(ask, nil, func(Ask) any { return allowed(yes) })
+	return s.settle(ask, nil, func(a Ask) any { return allowed(yes && !a.BrowserMissing) })
 }
 
 type permission struct {

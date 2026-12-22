@@ -16,9 +16,11 @@ import (
 )
 
 type taskAskViewState struct {
-	Mail      *taskMailDraft `json:"-"`
-	MailLogin bool           `json:"-"`
-	ID        string         `json:"id"`
+	Mail           *taskMailDraft `json:"-"`
+	SafariOpen     bool           `json:"-"`
+	BrowserMissing bool           `json:"-"`
+	MailLogin      bool           `json:"-"`
+	ID             string         `json:"id"`
 	// Questions are what it asks, Answered how many have an answer.
 	Questions []taskQuestionViewState `json:"questions"`
 	Answered  int                     `json:"answered"`
@@ -122,7 +124,20 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	view.Reason = plainText(oneLine(args.Justification))
 	switch {
 	case step.Tool == "voxt_browser":
+		if ask.BrowserMissing {
+			view.BrowserMissing = true
+			view.Sentence = translator.T("A background browser is needed")
+			view.Where = translator.T("Install Chrome or Edge in Applications, then retry.")
+			return view
+		}
 		view.describeBrowser(translator, step, args)
+		if ask.SafariOpen {
+			view.SafariOpen = true
+			view.Sentence = translator.T("Open this page in Safari?")
+			view.Impact = translator.T("Safari will come to the front and may use your signed-in accounts. This only opens the page. For isolated background tasks, install Chrome or Edge.")
+			view.Confirm = translator.T("Open in Safari")
+			return view
+		}
 		view.describeMailBrowser(translator, ask)
 	case step.Tool == "voxt_computer":
 		view.describeComputer(translator, ask, args)

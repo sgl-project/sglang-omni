@@ -143,3 +143,18 @@ func TestRequestedBrowserOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestMissingBrowserNeverAutoOpens(t *testing.T) {
+	for _, reason := range []string{"voxt-browser-missing", "voxt-browser-safari"} {
+		var out bytes.Buffer
+		p := &process{conn: newConn(&out)}
+		s := New(Config{Computer: true, ID: "main"})
+		s.snap.State = Working
+		s.snap.Words = []string{"Open https://example.org/"}
+		s.used("main", "browser", "voxt_browser", `{"action":"open","url":"https://example.org/"}`, true)
+		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"` + reason + `"}`)})
+		if out.Len() != 0 || len(s.snap.Asks) != 1 || s.snap.Asks[0].BrowserMissing != (reason == "voxt-browser-missing") || s.snap.Asks[0].SafariOpen != (reason == "voxt-browser-safari") {
+			t.Fatalf("%s %+v", out.String(), s.snap.Asks)
+		}
+	}
+}

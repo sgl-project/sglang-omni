@@ -22,6 +22,7 @@ function fixture(start, approve) {
         (x) => x,
         (x) => x,
         start,
+        async () => ({ path: 'mock' }),
     );
     return {
         close,

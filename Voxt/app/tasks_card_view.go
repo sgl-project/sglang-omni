@@ -98,7 +98,7 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 		if ask := &task.Asks[0]; len(ask.Questions) > 0 {
 			taskQuestionsBlock(c, task.ID, ask, actions, local, current, keys)
 		} else {
-			taskPermissionBlock(c, ask, local, actions)
+			taskPermissionBlock(c, task.ID, ask, local, actions)
 		}
 	}
 	if task.Note != "" {
@@ -385,7 +385,7 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 
 // taskPermissionBlock is a request for a permission: what it would do,
 // where, and the proposed changes. Keep warnings above long previews.
-func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI, actions tasksActions) {
+func taskPermissionBlock(c *ui.Context, task string, ask *taskAskViewState, local *tasksLocalUI, actions tasksActions) {
 	k := tok(c.Theme())
 	line := k.Accent
 	if ask.Mail != nil {
@@ -426,7 +426,14 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 				ui.Text(c.Key(key), text).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			}
 		}
-		if ask.MailLogin {
+		if ask.SafariOpen {
+			if ui.Button(c.Key("download"), i18n.T("Download Chrome")).Clicked() {
+				actions.openLink(c.Services(), "https://www.google.com/chrome/")
+				actions.replyTask(task, ask.ID, false)
+			}
+			return
+		}
+		if ask.MailLogin || ask.BrowserMissing {
 			return
 		}
 		show := i18n.T("Show the command")
@@ -453,6 +460,17 @@ func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, ac
 			ui.Text(c, i18n.T("Allowing sends immediately.")).FontSize(12).TextColor(tok(c.Theme()).Danger).MinWidth(0).Grow(1)
 		} else {
 			ui.Spacer(c)
+		}
+		if ask.BrowserMissing {
+			download := primaryButton(c.Key("download"), i18n.T("Download Chrome"))
+			later := ui.Button(c.Key("later"), i18n.T("Not now"))
+			if download.Clicked() {
+				actions.openLink(c.Services(), "https://www.google.com/chrome/")
+				actions.replyTask(task, ask.ID, false)
+			} else if later.Clicked() || keys && c.Shortcut(0, ui.KeyEscape) {
+				actions.replyTask(task, ask.ID, false)
+			}
+			return
 		}
 		strong := primaryButton
 		if ask.Warning != "" && ask.Mail == nil {

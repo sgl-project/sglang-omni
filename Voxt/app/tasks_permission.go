@@ -334,7 +334,7 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 	label := plainText(strings.ReplaceAll(args.Label, "\n", `\n`))
 	switch args.Action {
 	case "open":
-		v.Sentence = translator.T("Open this page in a separate background Chrome browser?")
+		v.Sentence = translator.T("Open this page in an isolated background browser?")
 	case "read":
 		v.Sentence = translator.T("Share this page’s text and controls with your task model?")
 		if id := taskVideoID(taskSourceURL(args.URL)); id != "" && taskVideoSite(id) == "Bilibili" {

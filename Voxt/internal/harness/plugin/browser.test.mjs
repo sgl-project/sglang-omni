@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { registerBrowser } from './browser.mjs';
+import { findBrowser, registerBrowser } from './browser.mjs';
 
 test('browser asks before launch and refuses invalid actions without starting Chrome', async () => {
     const decisions = [];
@@ -21,6 +21,8 @@ test('browser asks before launch and refuses invalid actions without starting Ch
         },
         (x) => x,
         (x) => x,
+        async () => assert.fail('unexpected launch'),
+        async () => ({ path: 'mock' }),
     );
     const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
     const open = { url: 'https://example.invalid/', action: 'open', description: 'Test opening a page' };
@@ -48,6 +50,7 @@ test('ending a task closes its private browser exactly once and invalidates the 
         (x) => x,
         (x) => x,
         async () => ({ run: async () => 'Opened', close: () => closed++ }),
+        async () => ({ path: 'mock' }),
     );
     const exec = { agent: { session: { header: {} } }, callId: 'open', signal: new AbortController().signal };
     const args = { url: 'https://example.invalid/', action: 'open', description: 'Open the test page' };
@@ -56,4 +59,91 @@ test('ending a task closes its private browser exactly once and invalidates the 
     end();
     assert.equal(closed, 1);
     await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
+});
+
+test('select the first available installed browser and its private mode', async () => {
+    const paths = [
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+        '/Applications/Safari.app/Contents/MacOS/Safari',
+    ];
+    for (let first = 0; first <= paths.length; first++) {
+        const probes = [];
+        const target = await findBrowser(async (path) => {
+            probes.push(path);
+            return paths.slice(first).includes(path);
+        });
+        assert.deepEqual(probes, paths.slice(0, first + 1));
+        if (first === 2) {
+            assert.deepEqual(target, { safari: true });
+            continue;
+        }
+        assert.equal(target?.path, paths[first]);
+        if (target) assert.equal(target.privateFlag, first === 1 ? '--inprivate' : '--incognito');
+    }
+});
+
+test('detect on demand, offer setup once, and retry on a new turn without granting access', async () => {
+    let tool, probes = 0;
+    const requests = [];
+    const edge = { path: 'mock Edge' };
+    const finish = registerBrowser(
+        {
+            effect() {},
+            tools: { register(t) { tool = t; } },
+            waterfall: async (_, method, req) => {
+                requests.push(req.reason);
+                return 'allowed-once'; // Even a mistaken grant must not launch a missing browser.
+            },
+        },
+        (x) => x,
+        (x) => x,
+        async (visible, target) => {
+            assert.equal(visible, false);
+            assert.equal(target, edge);
+            return { run: async () => 'Opened', close() {} };
+        },
+        async () => (++probes === 1 ? undefined : edge),
+    );
+    const exec = { agent: { session: { header: {} } }, callId: '1', signal: new AbortController().signal };
+    const args = { action: 'open', url: 'https://example.invalid/' };
+    assert.equal(probes, 0);
+    await assert.rejects(tool.execute(args, exec), /No compatible/);
+    await assert.rejects(tool.execute(args, exec), /No compatible/);
+    assert.deepEqual(requests, ['voxt-browser-missing']);
+    finish();
+    assert.equal(await tool.execute(args, exec), 'Opened');
+    assert.equal(await tool.execute(args, exec), 'Opened');
+    assert.equal(probes, 2);
+    assert.deepEqual(requests, ['voxt-browser-missing', 'voxt-browser-action', 'voxt-browser-action']);
+    finish();
+});
+
+test('Safari only opens the approved URL in front and never attaches for further actions', async () => {
+    const calls = [];
+    let tool, allow = false;
+    registerBrowser(
+        {
+            effect() {},
+            tools: { register(t) { tool = t; } },
+            waterfall: async (_, method, req) => {
+                assert.equal(req.reason, 'voxt-browser-safari');
+                return allow ? 'allowed-once' : 'rejected';
+            },
+        },
+        (x) => x,
+        (x) => x,
+        async () => assert.fail('cannot start a private browser'),
+        async () => ({ safari: true }),
+        async (url) => calls.push(url),
+    );
+    const exec = { agent: { session: { header: {} } }, callId: 'one', signal: new AbortController().signal };
+    const args = { action: 'open', url: 'https://example.invalid/path?q=demo#part' };
+    await assert.rejects(tool.execute(args, exec), /declined/);
+    assert.deepEqual(calls, []);
+    allow = true;
+    await assert.rejects(tool.execute({ ...args, url: 'file:///tmp/example' }, exec), /HTTP/);
+    assert.match(await tool.execute(args, exec), /foreground Safari/);
+    await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
+    assert.deepEqual(calls, [args.url]);
 });

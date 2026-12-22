@@ -21,6 +21,12 @@ func (a *Ask) browserReason(reason string) bool {
 		return false
 	}
 	switch reason {
+	case "voxt-browser-safari":
+		a.SafariOpen = op.Action == "open"
+		return a.SafariOpen
+	case "voxt-browser-missing":
+		a.BrowserMissing = op.Action == "open"
+		return a.BrowserMissing
 	case "voxt-mail-login":
 		u, err := url.Parse(op.URL)
 		if err != nil || op.Action != "read" || u.Scheme != "https" || u.User != nil {

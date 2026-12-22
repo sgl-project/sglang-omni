@@ -543,7 +543,7 @@ func TestComputerApprovalScope(t *testing.T) {
 func TestTaskBrowserApproval(t *testing.T) {
 	tr := i18n.NewTranslator("zh-Hans")
 	for _, tt := range []struct{ input, want string }{
-		{`{"action":"open","url":"https://example.org/"}`, "后台 Chrome 浏览器"},
+		{`{"action":"open","url":"https://example.org/"}`, "后台浏览器"},
 		{`{"action":"read","url":"https://example.org/"}`, "发给任务模型"},
 		{`{"action":"fill","url":"https://example.org/","label":"标题","value":"周会"}`, "填写网页上的“标题”"},
 		{`{"action":"click","url":"https://example.org/","label":"发送"}`, "点击网页上的“发送”"},

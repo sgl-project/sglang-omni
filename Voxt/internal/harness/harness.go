@@ -168,6 +168,8 @@ type Ask struct {
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
 	Mail            *MailReview `json:"-"`
+	SafariOpen      bool        `json:"-"`
+	BrowserMissing  bool        `json:"-"`
 	MailProvider    string      `json:"-"`
 	ComputerConsent string      `json:",omitempty"`
 	Step            Step
