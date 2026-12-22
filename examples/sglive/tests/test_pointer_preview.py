@@ -34,9 +34,10 @@ function element(id) {
   return elements.get(id);
 }
 class FakeWebSocket {
+  static OPEN = 1;
   constructor() { this.readyState = 1; socket = this; }
   send() {}
-  close() { this.readyState = 3; this.onclose(); }
+  close(code = 1000) { this.readyState = 3; this.onclose({ code }); }
 }
 const sandbox = {
   document: { getElementById: element, createElement: () => ({ textContent: "" }) },
@@ -163,9 +164,11 @@ assert.equal(tip(), undefined);
 started(click, [200, 300]);
 paint();
 assert.deepEqual(tip(), [200, 300]);
-socket.close();
+socket.close(4001);
 paint();
 assert.equal(tip(), undefined);
+assert.equal(element("mic").disabled, true);
+assert.ok(element("status").textContent.includes("另一个 SGLive 页面正在使用"));
 """
 
 

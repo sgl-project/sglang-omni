@@ -226,7 +226,9 @@ class Bar:
             self.is_dictating, self.is_looking = event["on"], False
             self.phase = Phase.IDLE
             # The gateway leaves dictation on a Chinese phrase only, so that is the one to show.
-            self.status = 'Say "结束听写" to leave' if event["on"] else "Dictation ended"
+            self.status = (
+                'Say "结束听写" to leave' if event["on"] else "Dictation ended"
+            )
         elif kind == "error":
             # Note (Yanchuan Tang): an error does not always end the screen task, for example when words said meanwhile fail to transcribe, and no event tells the two apart. The next step or the next request settles it.
             self.phase, self.status = Phase.FAILED, event["message"]

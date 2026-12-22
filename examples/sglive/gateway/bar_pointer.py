@@ -127,9 +127,9 @@ class AgentPointerOverlay:
         self.panel.contentView().addSubview_(self.cursor)
         self.shown_cursor_point: tuple[float, float] | None = None
         self.last_view_cursor_point: tuple[float, float] | None = None
-        self.shown_geometry: tuple[
-            tuple[float, float], tuple[float, float]
-        ] | None = None
+        self.shown_geometry: tuple[tuple[float, float], tuple[float, float]] | None = (
+            None
+        )
         self.motion: CursorMotion | None = None
         self.pending_press_count = 0
         self.press_started: float | None = None
