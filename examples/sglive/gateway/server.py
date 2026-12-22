@@ -18,6 +18,7 @@ from array import array
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import anthropic
 import httpx
@@ -62,6 +63,7 @@ START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
 FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
+MAX_CANCELLED_RESPONSES = 32
 MIC_RATE = 16000
 SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 if not DESKTOP:
@@ -76,7 +78,8 @@ STOP_WORDS = re.compile(
     re.IGNORECASE,
 )
 YES_WORDS = re.compile(
-    r"\s*(?:确认|确定|是的|yes|confirm|go ahead)[\s。.!！]*", re.IGNORECASE
+    r"\s*(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)[\s。.!！]*",
+    re.IGNORECASE,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_ON = re.compile(
@@ -86,7 +89,6 @@ DICTATION_ON = re.compile(
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
 )
-NO_WORDS = re.compile(r"不确认|不确定|取消|不要|不行|别发|\bno\b|cancel", re.IGNORECASE)
 FRONT_INSTRUCTIONS = (
     "You are the voice of a browser assistant. A separate executor clicks and types for the user; you see the screen. "
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
@@ -122,6 +124,9 @@ class Gateway:
         self.pending_confirm: asyncio.Future | None = None
         self.front = None
         self.front_task = None
+        self.front_response_id: str | None = None
+        self.cancelled_response_ids: dict[str, None] = {}
+        self.cancel_pending = False
         self.front_seq = 0
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
@@ -244,6 +249,13 @@ class Gateway:
         finally:
             self.pending_confirm = None
 
+    def remember_cancelled_response(self, response_id: str) -> None:
+        self.cancelled_response_ids[response_id] = None
+        if len(self.cancelled_response_ids) > MAX_CANCELLED_RESPONSES:
+            self.cancelled_response_ids.pop(next(iter(self.cancelled_response_ids)))
+        else:
+            pass
+
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
@@ -286,6 +298,11 @@ class Gateway:
             self.dictating = False
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
+            if self.front_response_id is None:
+                self.cancel_pending = reason != "superseded"
+            else:
+                self.remember_cancelled_response(self.front_response_id)
+                self.cancel_pending = False
             await self.front_send({"type": "response.cancel"})
         await self.broadcast(
             {
@@ -313,6 +330,7 @@ class Gateway:
             self.executor.may_act.set()
 
     def start_text(self, text: str, received: float) -> None:
+        self.cancel_pending = False
         self.hold()
         self.speech.clear()
         self.preroll.clear()
@@ -391,10 +409,10 @@ class Gateway:
             await final.wait()
             if pending.done() or pending is not self.pending_confirm:
                 return
-            approved = bool(YES_WORDS.fullmatch(text))
-            pending.set_result(approved)
-            if approved or NO_WORDS.search(text):
-                return
+            # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
+            # anything but a plain yes only declines.
+            pending.set_result(bool(YES_WORDS.fullmatch(text)))
+            return
         if not await self.dictate(text, since, final):
             started = time.perf_counter()
             executor = run = None
@@ -617,6 +635,10 @@ class Gateway:
 
     async def on_mic(self, pcm: bytes) -> None:
         seconds = len(pcm) / 2 / MIC_RATE
+        samples = array("h", pcm)
+        rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
+        is_speech = rms >= VAD_RMS
+        self.cancel_pending = self.cancel_pending and not is_speech
         if self.front:
             await self.front_send(
                 {
@@ -627,9 +649,7 @@ class Gateway:
             )
             self.front_seq += 1
         self.mic_ms += seconds * 1000
-        samples = array("h", pcm)
-        rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
-        if rms >= VAD_RMS:
+        if is_speech:
             starting = not self.speech
             if starting:
                 self.hold()
@@ -701,6 +721,9 @@ class Gateway:
                 continue
             try:
                 async with websockets.connect(FRONT_WS, max_size=None) as front:
+                    self.front_response_id = None
+                    self.cancelled_response_ids.clear()
+                    self.cancel_pending = False
                     await front.send(
                         json.dumps(
                             {
@@ -719,7 +742,27 @@ class Gateway:
                         if kind == "session.updated":
                             self.front = front
                             await self.broadcast({"type": "front_ready"})
-                        elif kind == "response.output_audio.delta":
+                        elif kind == "response.created":
+                            self.front_response_id = (event.get("response") or {}).get(
+                                "id"
+                            )
+                            if (
+                                self.cancel_pending
+                                and self.front_response_id is not None
+                            ):
+                                self.remember_cancelled_response(self.front_response_id)
+                                self.cancel_pending = False
+                            else:
+                                pass
+                        elif (
+                            kind == "response.done"
+                            and (event.get("response") or {}).get("id")
+                            == self.front_response_id
+                        ):
+                            self.front_response_id = None
+                        elif kind == "response.output_audio.delta" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
                             await self.broadcast(
                                 {"type": "front_audio", "pcm": event["delta"]}
                             )
@@ -896,18 +939,40 @@ async def metrics() -> dict:
     return gateway.summary()
 
 
-def local_client(socket: WebSocket) -> bool:
-    if not socket.client or socket.client.host not in ("127.0.0.1", "::1"):
-        return False
-    if socket.url.hostname not in ("127.0.0.1", "::1", "localhost"):
-        return False
+def loopback_peer(socket: WebSocket) -> bool:
+    return bool(socket.client) and socket.client.host in ("127.0.0.1", "::1")
+
+
+def loopback_name(socket: WebSocket) -> bool:
+    return socket.url.hostname in ("127.0.0.1", "::1", "localhost")
+
+
+def own_page(socket: WebSocket) -> bool:
+    """Whether the client is the page this gateway serves, or a script, which sends no Origin."""
     origin = socket.headers.get("origin")
-    return origin is None or origin == f"http://{socket.headers.get('host')}"
+    if origin is None:
+        return True
+    # Note (Jiaxin Deng): any site the user visits can open a WebSocket to localhost, and with DNS rebinding its
+    # Origin matches the Host header, so a loopback connection must also use a loopback name.
+    if loopback_peer(socket) and not loopback_name(socket):
+        return False
+    page = urlsplit(origin)
+    port = {"http": 80, "https": 443}.get(page.scheme)
+    return (page.hostname, page.port or port) == (
+        socket.url.hostname,
+        socket.url.port or port,
+    )
+
+
+def local_client(socket: WebSocket) -> bool:
+    return loopback_peer(socket) and loopback_name(socket) and own_page(socket)
 
 
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    if DESKTOP and (not local_client(socket) or gateway.desktop_connected):
+    if not own_page(socket) or (
+        DESKTOP and (not local_client(socket) or gateway.desktop_connected)
+    ):
         await socket.close(code=1008)
         return
     gateway.desktop_connected = DESKTOP
