@@ -47,7 +47,7 @@ func TestTaskMailCard(t *testing.T) {
 }
 
 func TestTaskMailPasteFields(t *testing.T) {
-	const body = "大家好，\n\n  演示改到下午三点。\n谢谢！"
+	const body = "  大家好，\n\n  演示改到下午三点。\n谢谢！"
 	answer := taskAnswer("收件人：team@example.invalid\n主题：周五的演示安排\n\n" + body)
 	a, _, _ := newTestApp(t)
 	var pasted string

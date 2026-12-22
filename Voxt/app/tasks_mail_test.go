@@ -10,6 +10,9 @@ func TestTaskMailDraft(t *testing.T) {
 		{"收件人：王老师\n抄送：李老师\n密送：王同学\n主题：明天 12:30\n正文：\n您好！\n\n下午见。", taskMailDraft{To: "王老师", CC: "李老师", BCC: "王同学", Subject: "明天 12:30", Body: "您好！\n\n下午见。"}},
 		{"To: A <a@example.org>, B <b@example.org>\r\nCc: c@example.org\r\nbCC: d@example.org\r\nSubject: Review: report\r\n\r\nHi!\r\n\r\n  1. Read https://example.org/report", taskMailDraft{To: "A <a@example.org>, B <b@example.org>", CC: "c@example.org", BCC: "d@example.org", Subject: "Review: report", Body: "Hi!\n\n  1. Read https://example.org/report"}},
 		{"**To:** Anna\n**Subject**: Call\n\nBody: Hello\nSubject: our call", taskMailDraft{To: "Anna", Subject: "Call", Body: "Hello\nSubject: our call"}},
+		{"To: A\nSubject: B\n\n  First\n  Second", taskMailDraft{To: "A", Subject: "B", Body: "  First\n  Second"}},
+		{"To: A\nSubject: B\nBody:\n\tFirst", taskMailDraft{To: "A", Subject: "B", Body: "\tFirst"}},
+		{"收件人：甲\n主题：确认\n\n正文：\n　　收到。", taskMailDraft{To: "甲", Subject: "确认", Body: "　　收到。"}},
 		{"收件人: 小林\n主题：确认\n\n可以。", taskMailDraft{To: "小林", Subject: "确认", Body: "可以。"}},
 	} {
 		got := taskAnswer(tt.raw)

@@ -31,11 +31,11 @@ func parseTaskMail(text string) *taskMailDraft {
 			if draft.Subject == "" || draft.To == "" {
 				return nil
 			}
-			rest = strings.TrimLeft(more, " \t\n")
+			rest = strings.TrimLeft(more, "\n")
 			first, tail, _ := strings.Cut(rest, "\n")
 			switch key, value := taskMailHeader(first); key {
 			case "body", "正文":
-				draft.Body = strings.TrimSpace(value + "\n" + tail)
+				draft.Body = strings.TrimLeft(value+"\n"+tail, "\n")
 			case "to", "收件人", "cc", "抄送", "bcc", "密送", "subject", "主题", "from", "发件人":
 				return nil
 			default:
@@ -55,7 +55,7 @@ func parseTaskMail(text string) *taskMailDraft {
 		case "subject", "主题":
 			field = &draft.Subject
 		case "body", "正文":
-			draft.Body = strings.TrimSpace(value + "\n" + more)
+			draft.Body = strings.TrimLeft(value+"\n"+more, "\n")
 		default:
 			return nil
 		}
@@ -68,6 +68,7 @@ func parseTaskMail(text string) *taskMailDraft {
 		*field = value
 		rest = more
 	}
+	draft.Body = strings.TrimSuffix(draft.Body, "\n")
 	if draft.To == "" || draft.Subject == "" || strings.TrimSpace(draft.Body) == "" {
 		return nil
 	}
