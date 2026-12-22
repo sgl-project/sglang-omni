@@ -1216,6 +1216,14 @@ class Executor:
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:
+                # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
+                # that failed select until the run timed out.
+                bare = wanted.rstrip(".。")
+                match = next(
+                    (label for label in labels if label.lower().rstrip(".。") == bare),
+                    None,
+                )
+            if match is None:
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
                 )
