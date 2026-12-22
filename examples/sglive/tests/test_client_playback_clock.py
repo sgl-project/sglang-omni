@@ -240,7 +240,8 @@ console.log(JSON.stringify({
 """
 
 DEVICES_JS = r"""
-const plugged = ["default", "usb"];
+const plugged = ["default", "usb", "busy"];
+let allowed = false;
 const requested = [];
 const tracks = [];
 sandbox.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
@@ -248,7 +249,9 @@ sandbox.navigator = { mediaDevices: {
   enumerateDevices: async () => plugged.flatMap((deviceId) => ["audioinput", "audiooutput"].map((kind) => ({ kind, deviceId, label: deviceId }))),
   async getUserMedia({ audio }) {
     const wanted = audio.deviceId.exact;
+    if (!allowed) throw Object.assign(new Error(""), { name: "NotAllowedError" });
     requested.push(wanted ?? null);
+    if (wanted === "busy") throw Object.assign(new Error(""), { name: "NotReadableError" });
     if (wanted && !plugged.includes(wanted)) throw Object.assign(new Error(""), { name: "OverconstrainedError" });
     const track = { label: wanted ?? "default", stopped: false, stop() { this.stopped = true; }, getSettings: () => ({ deviceId: track.label }) };
     tracks.push(track);
@@ -268,6 +271,10 @@ sandbox.WebSocket.prototype.send = () => {};
 (async () => {
   const out = {};
   await getElement("mic").onclick();
+  out.denied = getElement("micError").textContent;
+  allowed = true;
+  await getElement("mic").onclick();
+  out.allowed = getElement("micError").textContent;
   out.quietRoom = hear(1 / 32768, 10);
   out.briefSilence = hear(0, 2);
   out.dead = hear(0, 4);
@@ -276,6 +283,10 @@ sandbox.WebSocket.prototype.send = () => {};
   await getElement("microphone").onchange();
   out.afterSwitch = [hear(0.1, 1), getElement("microphone").value, tracks.map((track) => track.stopped)];
 
+  getElement("microphone").value = "busy";
+  await getElement("microphone").onchange();
+  out.busy = [getElement("micError").textContent, getElement("microphone").value, sandbox.localStorage.microphone, tracks.at(-1).stopped];
+
   getElement("speaker").value = "usb";
   getElement("speaker").onchange();
   sendAudio(0.1);
@@ -283,7 +294,7 @@ sandbox.WebSocket.prototype.send = () => {};
   sendAudio(0.1);
   out.sinks = contexts.filter((context) => context.sampleRate === 24000).map((context) => context.sinks);
 
-  plugged.pop();
+  plugged.splice(1);
   await getElement("mic").onclick();
   out.afterUnplug = [requested, getElement("microphone").value];
   console.log(JSON.stringify(out));
@@ -307,14 +318,21 @@ class ClientPlaybackClockTest(unittest.TestCase):
     def test_a_dead_microphone_is_named_and_can_be_replaced(self) -> None:
         """A virtual default microphone delivered only zeros while the page kept saying it was listening."""
         result = self.run_client_harness(DEVICES_JS)
+        self.assertIn("NotAllowedError", result["denied"])
+        self.assertEqual(result["allowed"], "")
         self.assertIsNone(result["quietRoom"])
         self.assertIsNone(result["briefSilence"])
         self.assertIn("「default」", result["dead"])
         self.assertEqual(result["afterSwitch"], [None, "usb", [True, False]])
+        # A microphone that does not open is not saved, and the one in use keeps running.
+        self.assertIn("NotReadableError", result["busy"][0])
+        self.assertEqual(result["busy"][1:], ["usb", "usb", False])
         # Every reply after a stop gets a new AudioContext, which must go to the chosen speaker too.
         self.assertEqual(result["sinks"], [["usb"], ["usb"]])
         # The saved microphone was unplugged: it is asked for, then the browser's default is opened.
-        self.assertEqual(result["afterUnplug"], [[None, "usb", "usb", None], "default"])
+        self.assertEqual(
+            result["afterUnplug"], [[None, "usb", "busy", "usb", None], "default"]
+        )
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(LOCAL_STOP_JS)

@@ -28,7 +28,7 @@
 <div id="stage"><img id="screen" alt=""><canvas id="overlay" width="1280" height="800"></canvas></div></div>
 <div id="side">
   <button id="stop">■ 急停 STOP (Esc)</button>
-  <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span></div>
+  <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span> <span id="micError" class="err"></span></div>
   <div id="silent" hidden></div>
   <div id="devices" hidden><label>麦克风 <select id="microphone"></select></label><label id="speakerRow">扬声器 <select id="speaker"></select></label></div>
   <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
@@ -148,13 +148,14 @@ async function listDevices() {
   $("devices").hidden = !devices.some((device) => device.label);
 }
 
-async function listen() {
+async function listen(wanted) {
+  $("micError").textContent = "";
   $("mic").disabled = $("microphone").disabled = true;
   const open = (exact) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  // OverconstrainedError: the saved microphone is unplugged, so the browser picks one.
-  const stream = await open(localStorage.microphone)
+  // OverconstrainedError: the wanted microphone is unplugged, so the browser picks one.
+  const stream = await open(wanted)
     .catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error))
-    .catch((error) => { $("status").textContent = `麦克风打不开：${error.name} ${error.message}`; });
+    .catch((error) => { $("micError").textContent = `麦克风打不开：${error.name} ${error.message}`; });
   if (stream) {
     micStream?.getTracks().forEach((track) => track.stop());
     micCtx?.close();
@@ -178,8 +179,13 @@ async function listen() {
   await listDevices();
 }
 
-$("mic").onclick = () => { navigator.mediaDevices.ondevicechange = listDevices; return listen(); };
-$("microphone").onchange = () => { localStorage.microphone = $("microphone").value; return listen(); };
+$("mic").onclick = () => { navigator.mediaDevices.ondevicechange = listDevices; return listen(localStorage.microphone); };
+$("microphone").onchange = async () => {
+  const chosen = $("microphone").value;
+  await listen(chosen);
+  // One that did not open, for example because another program uses it, must not be asked for first on the next visit.
+  if (micStream?.getAudioTracks()[0].getSettings().deviceId === chosen) localStorage.microphone = chosen;
+};
 $("speaker").onchange = () => { localStorage.speaker = $("speaker").value; useSpeaker(); };
 </script>
 </html>
