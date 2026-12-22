@@ -98,6 +98,15 @@ IGNORED = "ignored"
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
+# Let the model write down what it reads on a page before it leaves the page; browser mode, line style.
+NOTES = os.environ.get("EXECUTOR_NOTES", "0") == "1" and STYLE == "line" and not DESKTOP
+NOTE_LINES = """
+note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
+                     screenshot: once you leave a page, what it said is gone. So before a tab, goto or any other action
+                     that leaves a page, in the same reply, note the exact facts on it (names, numbers, rules) that the
+                     request needs later. Do not note what is already under Notes."""
+# The notes on a dense page and the switch after them do not fit in 300.
+LINE_MAX_TOKENS = 600 if NOTES else 300
 SETTLE_S = 0.4
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
@@ -129,6 +138,7 @@ SYSTEM_PROMPT = (
         shortcuts=SHORTCUTS,
     )
     .format(calls=CALLS_PER_STEP)
+    .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
 )
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
 ENDS_STEP = (
@@ -290,7 +300,7 @@ def line_body(model: str, image: str, text: str) -> dict:
     return {
         "model": model,
         "temperature": 0,
-        "max_tokens": 300,
+        "max_tokens": LINE_MAX_TOKENS,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -444,7 +454,9 @@ def is_command(line: str) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     cleaned = line.strip().strip("`").strip()
     kind, _, rest = cleaned.partition(" ")
-    if kind == "drag":
+    if kind == "note":
+        return NOTES
+    elif kind == "drag":
         arguments = rest.strip()
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
@@ -598,7 +610,7 @@ def parse_action(line: str) -> dict:
         return {"action": "scroll", "dy": int(rest)}
     elif kind == "tab":
         return {"action": "tab", "index": int(rest)}
-    elif kind in ("goto", "type", "append", "key", "done"):
+    elif kind in ("goto", "type", "append", "key", "note", "done"):
         return {
             "action": kind,
             {
@@ -606,6 +618,7 @@ def parse_action(line: str) -> dict:
                 "type": "text",
                 "append": "text",
                 "key": "key",
+                "note": "text",
                 "done": "answer",
             }[kind]: rest,
         }
@@ -719,6 +732,10 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # What the model wrote down, by page; the history shows only its newest lines, every step shows all of these.
+    notes: dict[str, list[str]] = field(default_factory=dict)
+    # Pages the model was already told it is leaving without a note.
+    reminded: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -912,8 +929,12 @@ class Executor:
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(self.table, 1)
         )
+        notes = "".join(
+            f"[{page}] {text}\n" for page, texts in self.notes.items() for text in texts
+        )
         return (
-            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
+            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Previous actions:\n"
             + ("\n".join(history[-12:]) or "none")
         )
 
@@ -933,7 +954,7 @@ class Executor:
             )
             params = dict(
                 model=self.model,
-                max_tokens=300,
+                max_tokens=LINE_MAX_TOKENS,
                 system=system,
                 messages=[
                     {
@@ -1427,6 +1448,12 @@ class Executor:
                         }
                     )
                     return None
+                # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
+                noted_page = (
+                    f"tab {self.tabs.index + 1}: {await self.page.title() or self.page.url}"
+                    if NOTES
+                    else ""
+                )
                 started = time.perf_counter()
                 prefilled = (
                     await self.prefill.claim(
@@ -1473,6 +1500,30 @@ class Executor:
                         if action["action"] == "unreadable":
                             history.append(
                                 f"{line}   FAILED: not a valid command, write it exactly in one of the forms above"
+                            )
+                            results.append(history[-1])
+                            break
+                        if action["action"] == "note":
+                            kept = self.notes.setdefault(noted_page, [])
+                            if action["text"] not in kept:
+                                kept.append(action["text"])
+                            # The three spaces keep an unchanged screen from being blamed on the action before the note.
+                            history.append("note   saved under Notes")
+                            continue
+                        # A goto that opens the request leaves nothing worth a note.
+                        if (
+                            NOTES
+                            and (
+                                action["action"] == "tab"
+                                or (action["action"] == "goto" and step > 0)
+                            )
+                            and noted_page not in self.notes
+                            and noted_page not in self.reminded
+                        ):
+                            self.reminded.add(noted_page)
+                            history.append(
+                                f"{line}   HELD ONCE: you have no note from this page. Note what the request needs from it, "
+                                "then repeat the action; if it has nothing you need, just repeat the action"
                             )
                             results.append(history[-1])
                             break
