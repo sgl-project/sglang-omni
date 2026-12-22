@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 20, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 42bd7dfdfddf. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 591c0ae26a49. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -359,6 +359,10 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/zyphra.html">Zyphra</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="zonos2.html">Zonos2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="zonos3.html">Zonos3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="amphionlive.html">AmphionLive-1.0</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -692,7 +696,7 @@
 </tr>
 <tr class="row-odd"><td><p><a class="reference external" href="https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview"><code class="docutils literal notranslate"><span class="pre">higurashi-ai/Haru-122B-A10B-Preview</span></code></a></p></td>
 <td><p>Continually pretrained from <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3.5-122B-A10B</span></code> (122B total, 10B active)</p></td>
-<td><p>4 × 80 GB CUDA GPUs (<code class="docutils literal notranslate"><span class="pre">tp_size:</span> <span class="pre">4</span></code>; ~247 GB bf16 checkpoint)</p></td>
+<td><p>4 × 80 GB CUDA GPUs (<code class="docutils literal notranslate"><span class="pre">tp_size:</span> <span class="pre">4</span></code>) or 2 × 141 GB H200 (<code class="docutils literal notranslate"><span class="pre">tp_size:</span> <span class="pre">2</span></code>); ~247 GB bf16 checkpoint</p></td>
 </tr>
 </tbody>
 </table>
@@ -717,6 +721,14 @@
 </div>
 <p>Haru-122B-A10B-Preview on four 80 GB CUDA GPUs with tensor parallelism (<code class="docutils literal notranslate"><span class="pre">examples/haru/session_122b_h100.yaml</span></code> sets <code class="docutils literal notranslate"><span class="pre">gpu:</span> <span class="pre">[0,</span> <span class="pre">1,</span> <span class="pre">2,</span> <span class="pre">3]</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size:</span> <span class="pre">4</span></code>, and <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">0.85</span></code>):</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/haru/session_122b_h100.yaml<span class="w"> </span>--model-path<span class="w"> </span>higurashi-ai/Haru-122B-A10B-Preview<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Haru-122B-A10B-Preview on two 141 GB H200s (<code class="docutils literal notranslate"><span class="pre">examples/haru/session_122b_h200.yaml</span></code> sets <code class="docutils literal notranslate"><span class="pre">gpu:</span> <span class="pre">[0,</span> <span class="pre">1]</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size:</span> <span class="pre">2</span></code>, and <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">0.92</span></code>):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/haru/session_122b_h200.yaml<span class="w"> </span>--model-path<span class="w"> </span>higurashi-ai/Haru-122B-A10B-Preview<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>An 8 × H200 node runs several of these instances side by side, each on its own pair of GPUs and its own port. Pick the pair with the <code class="docutils literal notranslate"><span class="pre">gpu</span></code> field in a copy of the YAML, or keep <code class="docutils literal notranslate"><span class="pre">gpu:</span> <span class="pre">[0,</span> <span class="pre">1]</span></code> and set <code class="docutils literal notranslate"><span class="pre">CUDA_VISIBLE_DEVICES</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">2</span>,3<span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/haru/session_122b_h200.yaml<span class="w"> </span>--model-path<span class="w"> </span>higurashi-ai/Haru-122B-A10B-Preview<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8001</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code> is required because Haru serves only <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>. <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> also accepts a local checkpoint directory containing <code class="docutils literal notranslate"><span class="pre">config.json</span></code>, <code class="docutils literal notranslate"><span class="pre">tokenizer.json</span></code>, and <code class="docutils literal notranslate"><span class="pre">model.safetensors</span></code> (or <code class="docutils literal notranslate"><span class="pre">model.safetensors.index.json</span></code> with its weight shards). On four 80 GB H100s, each rank holds about 59 GB of weights alongside the codec, MeanFlow head, and audio projectors; <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">0.85</span></code> leaves about 6 GB per rank for session caches and 12 GB to run.</p>
@@ -860,7 +872,7 @@
 </section>
 <section id="benchmark-results">
 <h2>Benchmark results<a class="headerlink" href="#benchmark-results" title="Link to this heading">#</a></h2>
-<p>Measured on an 8×H100 80 GB node (Haru-122B-A10B-Preview with <code class="docutils literal notranslate"><span class="pre">tp_size:</span> <span class="pre">4</span></code> and <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">0.85</span></code>; Haru-4B on one H100 80 GB), against the <strong>133 ms</strong> (7.5 Hz) frame budget:</p>
+<p>Measured on 8×H100 80 GB and 8×H200 141 GB nodes (Haru-122B-A10B-Preview with <code class="docutils literal notranslate"><span class="pre">session_122b_h100.yaml</span></code> on H100 and <code class="docutils literal notranslate"><span class="pre">session_122b_h200.yaml</span></code> on H200; Haru-4B on one H100 80 GB), against the <strong>133 ms</strong> (7.5 Hz) frame budget:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Model</p></th>
@@ -883,10 +895,16 @@
 <td class="text-right"><p>24</p></td>
 <td class="text-right"><p>55 ms</p></td>
 </tr>
+<tr class="row-even"><td><p>Haru-122B-A10B-Preview</p></td>
+<td><p>2 × H200 141 GB (TP=2)</p></td>
+<td class="text-right"><p>14.9 ms</p></td>
+<td class="text-right"><p>28</p></td>
+<td class="text-right"><p>91 ms</p></td>
+</tr>
 </tbody>
 </table>
 </div>
-<p>Concurrency for Haru-122B-A10B-Preview was measured with 40 s conversations joining 1 s apart: up to 24 concurrent conversations completed with zero frames over 133 ms including while new sessions joined, with steady-state p99 per-frame latency of 55 ms at 24.</p>
+<p>Concurrency for Haru-122B-A10B-Preview was measured with 40 s conversations joining 1 s apart: up to 24 concurrent conversations completed with zero frames over 133 ms including while new sessions joined, with steady-state p99 per-frame latency of 55 ms at 24. On H200, three TP=2 instances ran side by side on six GPUs with 28 conversations each (84 in total); that node’s CPU cores reach at most 2.9 GHz, and the scheduler thread limits its capacity.</p>
 </section>
 </section>
 
@@ -980,7 +998,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 20, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>

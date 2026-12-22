@@ -62,7 +62,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 20, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -70,7 +70,7 @@
     <script src="../../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 42bd7dfdfddf. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 591c0ae26a49. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -359,6 +359,10 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../companies/zyphra.html">Zyphra</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../zonos2.html">Zonos2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../zonos3.html">Zonos3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../amphionlive.html">AmphionLive-1.0</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -657,6 +661,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-performance">Streaming Performance</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#fp8-and-int4-checkpoints">FP8 and Int4 Checkpoints</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tensor-parallel-layouts">Tensor-Parallel Layouts</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#single-rtx-5090-streaming">Single RTX 5090 Streaming</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-mlx-parity-and-performance">Native MLX Parity and Performance</a></li>
 </ul>
             </nav>
@@ -858,6 +863,64 @@
 <p><em>Table 4. Drama 3 FP8 checkpoint on Seed-TTS English, non-streaming requests at concurrency 8.</em></p>
 <p>The two RTX 5090 tensor-parallel rows above predate enabling Triton codebook and head sampling on compute capability 12.0.</p>
 </section>
+<section id="single-rtx-5090-streaming">
+<h2>Single RTX 5090 Streaming<a class="headerlink" href="#single-rtx-5090-streaming" title="Link to this heading">#</a></h2>
+<p>The shipped RTX 5090 profile uses the default overlap decoder at c8; stateful
+decode is not enabled. Measured with all 1,088 SeedTTS English prompts,
+streaming and cloning each prompt’s own reference, on one RTX 5090:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Overlap throughput (audio s/s)</p></th>
+<th class="head text-right"><p>Mean first audio</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>7.15</p></td>
+<td class="text-right"><p>74 ms</p></td>
+</tr>
+<tr class="row-odd"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>27.41</p></td>
+<td class="text-right"><p>109 ms</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><em>Table 5. Drama 3 int4 overlap streaming throughput and mean time to first
+audio on one RTX 5090.</em></p>
+<p>Quality on the same prompts, one run:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head text-right"><p>Overlap</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>WER (corpus)</p></td>
+<td class="text-right"><p>1.95%</p></td>
+</tr>
+<tr class="row-odd"><td><p>WER, excluding samples above 50%</p></td>
+<td class="text-right"><p>1.79%</p></td>
+</tr>
+<tr class="row-even"><td><p>Speaker similarity</p></td>
+<td class="text-right"><p>63.15</p></td>
+</tr>
+<tr class="row-odd"><td><p>UTMOS</p></td>
+<td class="text-right"><p>3.895</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><em>Table 6. Drama 3 int4 quality on SeedTTS English, one RTX 5090.</em></p>
+<p>The stateful decoder measured within run-to-run noise at c1/c8 (7.12 vs 7.15
+audio s/s at c1, 27.16 vs 27.41 at c8) while costing ~1.7 GiB and a separate
+vocoder process; it is therefore not shipped. At c16 stateful improves the
+first-audio p99 (0.29 s vs 4.83 s), but that requires a separate c16 budget
+(16 requests, vocoder 0.15, <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 1000). Rare requests can end at
+the first frame (<code class="docutils literal notranslate"><span class="pre">Drama</span> <span class="pre">3</span> <span class="pre">generated</span> <span class="pre">no</span> <span class="pre">audio</span> <span class="pre">frames</span></code>, HTTP 500); the overlap
+path showed this in 0-1 of 1,088 requests per run.</p>
+</section>
 <section id="native-mlx-parity-and-performance">
 <h2>Native MLX Parity and Performance<a class="headerlink" href="#native-mlx-parity-and-performance" title="Link to this heading">#</a></h2>
 <p>The numerical reference for the <a class="reference internal" href="platforms.html"><span class="std std-doc">native MLX server</span></a> is mlx-audio 0.6.2 (<code class="docutils literal notranslate"><span class="pre">f6d5da9</span></code>: <code class="docutils literal notranslate"><span class="pre">mlx_audio/tts/models/fish_drama3</span></code> and <code class="docutils literal notranslate"><span class="pre">mlx_audio/codec/models/fish_s1_dac</span></code>) on the same checkpoint and MLX 0.32.3; <code class="docutils literal notranslate"><span class="pre">native/licenses/fishaudio_drama3-MIT.txt</span></code> holds its license. The native runtime runs the gated delta rule on MLX’s <code class="docutils literal notranslate"><span class="pre">mx::fast::gated_delta_update</span></code>, where mlx-audio runs its own Metal kernel, and the two round their bf16 outputs differently. With mlx-audio’s gated delta step on the same MLX primitive and the same seed (given to <code class="docutils literal notranslate"><span class="pre">fishaudio_drama3_synthesize</span></code>), the native runtime samples the same codes and decodes the same PCM16 samples on every seeded test request.</p>
@@ -986,6 +1049,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-performance">Streaming Performance</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#fp8-and-int4-checkpoints">FP8 and Int4 Checkpoints</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tensor-parallel-layouts">Tensor-Parallel Layouts</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#single-rtx-5090-streaming">Single RTX 5090 Streaming</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-mlx-parity-and-performance">Native MLX Parity and Performance</a></li>
 </ul>
   </nav></div>
@@ -1020,7 +1084,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 20, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>

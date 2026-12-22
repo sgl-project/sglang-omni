@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 20, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 42bd7dfdfddf. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4908 at commit 591c0ae26a49. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -359,6 +359,10 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/zyphra.html">Zyphra</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/zonos2.html">Zonos2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/zonos3.html">Zonos3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/amphionlive.html">AmphionLive-1.0</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -662,6 +666,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-with-motion-miburi">Native Full Duplex with Motion: MIBURI</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-nemotron-voicechat">Native Full Duplex: Nemotron VoiceChat</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-amphionlive">Native Full Duplex: AmphionLive</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-fish-realtime1-mini">Turn-Based: Fish Realtime1-Mini</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
@@ -745,9 +750,9 @@
 <tbody>
 <tr class="row-even"><td><p>Native full duplex</p></td>
 <td><p>One model listens and speaks at the same time and decides itself when to talk</p></td>
-<td><p>MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, and Haru</p></td>
+<td><p>MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, Haru, and AmphionLive-1.0</p></td>
 <td><p>1 (4 for Haru-122B)</p></td>
-<td><p><a class="reference internal" href="#native-full-duplex-minicpm-o"><span class="std std-ref">MiniCPM-o</span></a>, <a class="reference internal" href="#native-full-duplex-haru"><span class="std std-ref">Haru</span></a></p></td>
+<td><p><a class="reference internal" href="#native-full-duplex-minicpm-o"><span class="std std-ref">MiniCPM-o</span></a>, <a class="reference internal" href="#native-full-duplex-haru"><span class="std std-ref">Haru</span></a>, <a class="reference internal" href="#native-full-duplex-amphionlive"><span class="std std-ref">AmphionLive-1.0</span></a></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">minicpmo</span></code> (default)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code></p></td>
 </tr>
@@ -808,15 +813,19 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code> (the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-4B</span></code> or <code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-122B-A10B-Preview</span></code> (see <a class="reference internal" href="../cookbook/haru.html"><span class="std std-doc">Haru</span></a>)</p></td>
 </tr>
-<tr class="row-even"><td><p>Turn-based: Fish Realtime1-Mini</p></td>
+<tr class="row-even"><td><p>Native: AmphionLive-1.0</p></td>
+<td><p>None</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">AmphionLive/AmphionLive-1.0-9B</span></code> (or <code class="docutils literal notranslate"><span class="pre">4B</span></code>, <code class="docutils literal notranslate"><span class="pre">1.7B</span></code>) and <code class="docutils literal notranslate"><span class="pre">AmphionLive/AmphionLive-1.0-Talker</span></code>, exported with <code class="docutils literal notranslate"><span class="pre">scripts/export_amphionlive.py</span></code> (see <a class="reference internal" href="../cookbook/amphionlive.html"><span class="std std-doc">AmphionLive-1.0</span></a>)</p></td>
+</tr>
+<tr class="row-odd"><td><p>Turn-based: Fish Realtime1-Mini</p></td>
 <td><p>S2-Pro codec dependencies</p></td>
 <td><p><a class="reference internal" href="../cookbook/fishaudio_realtime1_mini.html"><span class="std std-doc">Fish Audio Realtime1-Mini</span></a></p></td>
 </tr>
-<tr class="row-odd"><td><p>Turn-based: Qwen3-Omni</p></td>
+<tr class="row-even"><td><p>Turn-based: Qwen3-Omni</p></td>
 <td><p>None</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">Qwen/Qwen3-Omni-30B-A3B-Instruct</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Cascaded</p></td>
+<tr class="row-odd"><td><p>Cascaded</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">websockets</span> <span class="pre">httpx</span></code>, the dependencies of <a class="reference internal" href="../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a> and <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS</span></a>, and a separate venv for the <a class="reference internal" href="#the-forced-alignment-worker"><span class="std std-ref">forced-alignment worker</span></a></p></td>
 <td><p>The profile’s models; see <a class="reference internal" href="#streaming-cascade"><span class="std std-ref">Streaming Cascade</span></a></p></td>
 </tr>
@@ -1172,6 +1181,22 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class
 <p>The server warms up <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> sessions before reporting ready. The WebSocket at <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> accepts 24 kHz mono PCM16 and streams 24 kHz speech with text. Haru processes each 3,200-sample frame as it arrives. <code class="docutils literal notranslate"><span class="pre">sglang.unit.done</span></code> acknowledges each 400 ms of input. A response ends with status <code class="docutils literal notranslate"><span class="pre">completed</span></code> and reason <code class="docutils literal notranslate"><span class="pre">pause</span></code> once Haru’s audio has been quiet for 2 s after it spoke, and the next frame starts a new one. Haru’s audio goes on across that boundary, so a client keeps playing what it has buffered. Ending input pads the last unit with silence.</p>
 <p>Set a character prompt in <code class="docutils literal notranslate"><span class="pre">session.instructions</span></code> and upload a reference voice as a base64 PCM16 WAV in <code class="docutils literal notranslate"><span class="pre">session.sglang.reference_audio</span></code>. <code class="docutils literal notranslate"><span class="pre">session.sglang.sampling</span></code> accepts <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">guidance_scale</span></code>, <code class="docutils literal notranslate"><span class="pre">seed</span></code>, <code class="docutils literal notranslate"><span class="pre">speak_first</span></code>, <code class="docutils literal notranslate"><span class="pre">eop_bias</span></code>, and <code class="docutils literal notranslate"><span class="pre">dry</span></code>. With <code class="docutils literal notranslate"><span class="pre">speak_first</span></code> enabled, the server sends the initial audio frame after <code class="docutils literal notranslate"><span class="pre">session.updated</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> ends the current response. The next input frame continues the same model session and starts a new response.</p>
+</section>
+<section id="native-full-duplex-amphionlive">
+<h3>Native Full Duplex: AmphionLive<a class="headerlink" href="#native-full-duplex-amphionlive" title="Link to this heading">#</a></h3>
+<p><a class="reference external" href="https://github.com/AmphionTeam/AmphionLive">AmphionLive-1.0</a> (<code class="docutils literal notranslate"><span class="pre">9B</span></code>, <code class="docutils literal notranslate"><span class="pre">4B</span></code>, and <code class="docutils literal notranslate"><span class="pre">1.7B</span></code>) serves native 80 ms full-duplex conversations on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with five stages in three processes: <code class="docutils literal notranslate"><span class="pre">perception</span></code>, <code class="docutils literal notranslate"><span class="pre">thinker</span></code> with <code class="docutils literal notranslate"><span class="pre">frame_out</span></code>, and <code class="docutils literal notranslate"><span class="pre">talker</span></code> with <code class="docutils literal notranslate"><span class="pre">vocoder</span></code>. The <a class="reference internal" href="../cookbook/amphionlive.html"><span class="std std-doc">AmphionLive-1.0 cookbook</span></a> covers exporting a bundle from the published Hugging Face repositories, options, and benchmarks.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/export_amphionlive.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker<span class="w"> </span>AmphionLive/AmphionLive-1.0-9B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>/path/to/exported-amphionlive-9b
+
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/amphionlive_9b.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>/path/to/exported-amphionlive-9b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8080</span>
+</pre></div>
+</div>
+<p>The WebSocket at <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> accepts 16 kHz mono PCM16 in 80 ms (1,280-sample) units and streams 48 kHz mono PCM16 speech with text deltas and <code class="docutils literal notranslate"><span class="pre">sglang.unit.done</span></code> receipts. Ending input pads any trailing partial unit with silence. Clients can set <code class="docutils literal notranslate"><span class="pre">session.instructions</span></code> and select a packaged <code class="docutils literal notranslate"><span class="pre">session.sglang.voice</span></code> in <code class="docutils literal notranslate"><span class="pre">session.update</span></code>. If the bundle has no packaged voices, <code class="docutils literal notranslate"><span class="pre">/v1/realtime/capabilities</span></code> omits <code class="docutils literal notranslate"><span class="pre">voices</span></code>. Set <code class="docutils literal notranslate"><span class="pre">session.sglang.reference_audio</span></code> to <code class="docutils literal notranslate"><span class="pre">{&quot;media_type&quot;:&quot;audio/wav&quot;,&quot;data&quot;:&quot;&lt;base64&gt;&quot;}</span></code>. Use a PCM16 WAV of 1.5–12 seconds with RMS ≥ 0.005 after conversion to 16 kHz mono.</p>
 </section>
 <section id="turn-based-fish-realtime1-mini">
 <h3>Turn-Based: Fish Realtime1-Mini<a class="headerlink" href="#turn-based-fish-realtime1-mini" title="Link to this heading">#</a></h3>
@@ -4861,6 +4886,7 @@ interruption or reply-boundary detection to VoiceChat.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-with-motion-miburi">Native Full Duplex with Motion: MIBURI</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-nemotron-voicechat">Native Full Duplex: Nemotron VoiceChat</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-amphionlive">Native Full Duplex: AmphionLive</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-fish-realtime1-mini">Turn-Based: Fish Realtime1-Mini</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
@@ -4947,7 +4973,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 20, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>
