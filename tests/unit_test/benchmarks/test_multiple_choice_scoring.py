@@ -73,6 +73,23 @@ def test_lowercase_answer_letter_names_its_option(
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "expected_choice"),
+    [
+        ("A pine stands on the left. So the answer is **B**.", "B"),
+        ("The answer is **C**, the maple.", "C"),
+        ("**(D)** birch", "D"),
+        ("**B** looks likely at first, but the answer is **C**.", "C"),
+    ],
+)
+def test_bold_answer_letter_names_its_option(text: str, expected_choice: str) -> None:
+    """A markdown-bold letter names its option, ahead of a sentence-initial article "A"."""
+    assert parse_multi_choice_response(text, CHOICES, OPTIONS) == (
+        expected_choice,
+        False,
+    )
+
+
 @pytest.mark.parametrize("earlier_text", ["Answer: A", UNPARSEABLE_TEXT])
 def test_unparseable_mmmu_answer_is_wrong_whatever_came_before(
     earlier_text: str,
