@@ -88,11 +88,13 @@ type taskItem struct {
 	pathChecks map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	noDiff   bool // a completed comparison found no changes for this turn
-	before   *taskFolderScan
-	files    []foldersnap.Change
-	undo     taskUndo
-	services *taskServices
+	noDiff      bool // a completed comparison found no changes for this turn
+	before      *taskFolderScan
+	files       []foldersnap.Change
+	executables map[string]*taskExecutable
+	launching   *taskExecutable
+	undo        taskUndo
+	services    *taskServices
 }
 
 // taskTurn is an earlier turn: what the user said, and the answer.
@@ -514,13 +516,6 @@ func (a *app) copyTaskAnswer(id string) {
 	}
 }
 
-// showTaskFolder shows the folder a task works in, where its files are.
-func (a *app) showTaskFolder(id string) {
-	if item := a.task(id); item != nil {
-		revealInFinder(item.dir)
-	}
-}
-
 // tasksAsking is how many tasks ask the user something.
 func (a *app) tasksAsking() int {
 	n := 0
@@ -538,7 +533,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Executables: item.executables, Launching: item.launching, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {

@@ -1,0 +1,115 @@
+package main
+
+import (
+	"cmp"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+)
+
+func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
+	k := tok(c.Theme())
+	if len(task.Files) > 0 {
+		group := ui.Column(c.Key("files")).Gap(2)
+		pending := ui.Local(group, "run", func() *taskExecutable { return nil })
+		reveal := ui.Local(group, "reveal", func() bool { return false })
+		group.Children(func() {
+			n := len(task.Files)
+			ui.Text(c, i18n.N(n, "%d file changed", "%d files changed", n)).FontSize(12).TextColor(k.Text2)
+			for i, file := range task.Files {
+				if i == taskFilesMax {
+					ui.Text(c, i18n.T("+%d", n-taskFilesMax)).FontSize(12).TextColor(k.Text2)
+					break
+				}
+				row := ui.ButtonBase(c.Key("file-"+file.Path)).Justify(ui.Start).Padding(4, 6).Radius(6).Label(file.Path)
+				if row.Hovered() {
+					row.Background(k.Text3.Alpha(0.14))
+				}
+				path := cmp.Or(file.To, file.Path)
+				target := task.executables[path]
+
+				row.Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+						ui.Icon(c, icons.Notes.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
+						name := file.Path
+						if file.To != "" {
+							name += " → " + file.To
+						}
+						ui.Text(c, name).FontSize(12.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+						if target != nil && task.launching == target {
+							ui.Text(c, i18n.T("Program running…")).FontSize(11)
+						}
+						if target != nil && task.launching == nil && iconButtonSized(c.Key("play"), icons.Play, i18n.T("Run file"), 26, 15).Clicked() {
+							*pending = target
+							*reveal = true
+						}
+						ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(k.Text3.Alpha(0.14)).Shrink(0)
+					})
+				})
+				deleted := file.Kind == "deleted"
+				if !deleted && target == nil {
+					row.Tooltip(i18n.T("Double-click to open"))
+					if row.DoubleClicked() || row.Shortcut(ui.Cmd, ui.KeyO) {
+						actions.openTaskFile(task.ID, path)
+					}
+				}
+				row.ContextMenu(func(m *ui.Menu) {
+					if !deleted {
+						if target != nil {
+							if task.launching == nil && m.Item(i18n.T("Run file")).Chosen() {
+								*pending = target
+								*reveal = true
+							}
+						} else if m.Item(i18n.T("Open")).Chosen() {
+							actions.openTaskFile(task.ID, path)
+						}
+						if m.Item(i18n.T("Show in Finder")).Chosen() {
+							actions.showTaskFile(task.ID, path)
+						}
+						m.Separator()
+					}
+					if m.Item(i18n.T("Copy path")).Chosen() {
+						actions.copyTaskFilePath(task.ID, path, false)
+					}
+					if m.Item(i18n.T("Copy file name")).Chosen() {
+						actions.copyTaskFilePath(task.ID, path, true)
+					}
+				})
+				if target != nil && *pending == target && task.launching != target {
+					ui.Text(c, i18n.T("Run %s with your account’s permissions?", target.display)).FontSize(13)
+					buttons := ui.Row(c.Key(path)).Gap(8)
+					if *reveal {
+						buttons.ScrollIntoView()
+						*reveal = false
+					}
+					buttons.Children(func() {
+						if ui.Button(c.Key("cancel"), i18n.T("Cancel")).Clicked() {
+							*pending = nil
+						}
+						if primaryButton(c.Key("run"), i18n.T("Run now")).Clicked() {
+							*pending = nil
+							actions.runTaskFile(task.ID, path, target)
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
+// taskFilesMax is how many changed files the card lists.
+const taskFilesMax = 6
+
+// taskFileKind says what happened to a file, in a word.
+func taskFileKind(kind string) string {
+	switch kind {
+	case "new":
+		return i18n.T("New file")
+	case "moved":
+		return i18n.T("Moved")
+	case "deleted":
+		return i18n.T("Deleted")
+	}
+	return i18n.T("Changed")
+}

@@ -1,4 +1,11 @@
 {
+  "Run now": "立即运行",
+  "Program running…": "运行中…",
+  "Run file": "运行文件",
+  "Run %s with your account’s permissions?": "要以你的账户权限运行 %s 吗？",
+  "Program finished.": "程序已运行完毕。",
+  "Program failed: %s": "程序运行失败，%s",
+  "The file changed. Check it in Finder before running it.": "文件已变更，请先在访达中检查。",
   "Copy link": "复制链接",
   "Double-click to open": "双击打开",
   "Copy path": "复制路径",

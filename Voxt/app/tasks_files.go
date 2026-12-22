@@ -96,8 +96,10 @@ func (a *app) taskFolderChanged(item *taskItem) {
 		valid := err == nil && statErr == nil && os.SameFile(before.root, root)
 		var files []foldersnap.Change
 		var undo taskUndo
+		var runs map[string]*taskExecutable
 		if valid {
 			files = foldersnap.Diff(before.files, now)
+			runs = taskExecutables(before.path, files)
 			if archive != nil && len(files) != 0 {
 				choices := foldersnap.UndoFiles(before.path, archive, before.files, now)
 				undo = undoChoices(turn, undoTargets(item.dir, before.path, steps, choices))
@@ -111,7 +113,7 @@ func (a *app) taskFolderChanged(item *taskItem) {
 			if !valid {
 				return
 			}
-			item.files, item.undo = files, undo
+			item.files, item.undo, item.executables = files, undo, runs
 			// A snapshot compares metadata inside this folder only. Never
 			// infer a successful or failed write from the answer or tool name.
 			item.noDiff = len(files) == 0 && taskGives(item.snap) &&
@@ -256,4 +258,11 @@ func (a *app) openTaskFile(id, path string) {
 			}
 		})
 	})
+}
+
+// showTaskFolder shows the folder a task works in, where its files are.
+func (a *app) showTaskFolder(id string) {
+	if item := a.task(id); item != nil {
+		revealInFinder(item.dir)
+	}
 }

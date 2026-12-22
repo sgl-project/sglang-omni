@@ -6,7 +6,6 @@ package main
 // theme's: the page's, or the panel's dark one.
 
 import (
-	"cmp"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
@@ -516,78 +515,4 @@ func taskQuestionsButtons(c *ui.Context, task string, ask *taskAskViewState, act
 			actions.sendTaskAnswers(task, ask.ID)
 		}
 	})
-}
-
-// taskFilesBlock are the files a task changed in its folder, each a click
-// from Finder, with what happened to it.
-func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
-	k := tok(c.Theme())
-	if len(task.Files) > 0 {
-		ui.Column(c.Key("files")).Gap(2).Children(func() {
-			n := len(task.Files)
-			ui.Text(c, i18n.N(n, "%d file changed", "%d files changed", n)).FontSize(12).TextColor(k.Text2)
-			for i, file := range task.Files {
-				if i == taskFilesMax {
-					ui.Text(c, i18n.T("+%d", n-taskFilesMax)).FontSize(12).TextColor(k.Text2)
-					break
-				}
-				row := ui.ButtonBase(c.Key("file-"+file.Path)).Justify(ui.Start).Padding(4, 6).Radius(6).Label(file.Path)
-				if row.Hovered() {
-					row.Background(k.Text3.Alpha(0.14))
-				}
-				row.Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-						ui.Icon(c, icons.Notes.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
-						name := file.Path
-						if file.To != "" {
-							name += " → " + file.To
-						}
-						ui.Text(c, name).FontSize(12.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-						ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(k.Text3.Alpha(0.14)).Shrink(0)
-					})
-				})
-				path := cmp.Or(file.To, file.Path)
-				deleted := file.Kind == "deleted"
-				if !deleted {
-					row.Tooltip(i18n.T("Double-click to open"))
-					if row.DoubleClicked() || row.Shortcut(ui.Cmd, ui.KeyO) {
-						actions.openTaskFile(task.ID, path)
-					}
-				}
-				row.ContextMenu(func(m *ui.Menu) {
-					if !deleted {
-						if m.Item(i18n.T("Open")).Chosen() {
-							actions.openTaskFile(task.ID, path)
-						}
-						if m.Item(i18n.T("Show in Finder")).Chosen() {
-							actions.showTaskFile(task.ID, path)
-						}
-						m.Separator()
-					}
-					if m.Item(i18n.T("Copy path")).Chosen() {
-						actions.copyTaskFilePath(task.ID, path, false)
-					}
-					if m.Item(i18n.T("Copy file name")).Chosen() {
-						actions.copyTaskFilePath(task.ID, path, true)
-					}
-				})
-			}
-		})
-	}
-}
-
-// taskFilesMax is how many changed files the card lists.
-const taskFilesMax = 6
-
-// taskFileKind says what happened to a file, in a word.
-func taskFileKind(kind string) string {
-	switch kind {
-	case "new":
-		return i18n.T("New file")
-	case "moved":
-		return i18n.T("Moved")
-	case "deleted":
-		return i18n.T("Deleted")
-	}
-	return i18n.T("Changed")
 }
