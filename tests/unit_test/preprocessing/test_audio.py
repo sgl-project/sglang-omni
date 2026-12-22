@@ -10,10 +10,13 @@ import pytest
 import soundfile as sf
 
 from sglang_omni.preprocessing.audio import (
+    AudioMediaIO,
     decode_audio_bytes,
     decode_audio_bytes_av,
     parse_wav_bytes,
 )
+from sglang_omni.serve.openai_errors import generation_error_status_code
+from sglang_omni.utils.audio import AudioDecodeError
 
 SAMPLE_RATE = 16_000
 LOSSY_TOLERANCE = 1 / 32768
@@ -170,3 +173,46 @@ def test_pyav_float_audio_above_full_scale_keeps_its_amplitude() -> None:
 
     assert sample_rate == 8_000
     np.testing.assert_array_equal(decoded, source)
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        pytest.param(lambda: b"<html>not audio</html>", id="html"),
+        pytest.param(
+            lambda: encode_audio(tone(1), "WAV", "PCM_16", SAMPLE_RATE)[:20],
+            id="truncated-wav-header",
+        ),
+        pytest.param(
+            lambda: encode_audio(
+                np.zeros(0, dtype=np.float32), "WAV", "PCM_16", SAMPLE_RATE
+            ),
+            id="wav-without-samples",
+        ),
+        pytest.param(
+            lambda: encode_audio(tone(1), "OGG", "VORBIS", SAMPLE_RATE)[:1000],
+            id="truncated-ogg",
+        ),
+        pytest.param(
+            lambda: encode_audio(tone(1), "FLAC", "PCM_16", SAMPLE_RATE)[:2000],
+            id="truncated-flac",
+        ),
+    ],
+)
+def test_audio_media_io_reports_malformed_upload_as_bad_request(malformed) -> None:
+    with pytest.raises(AudioDecodeError) as exc_info:
+        AudioMediaIO().load_bytes(malformed())
+
+    assert str(exc_info.value) == "Could not decode uploaded audio input"
+    assert generation_error_status_code(exc_info.value) == 400
+
+
+def test_audio_media_io_reports_malformed_local_file_as_bad_request(tmp_path) -> None:
+    path = tmp_path / "broken.wav"
+    path.write_bytes(b"<html>not audio</html>")
+
+    with pytest.raises(AudioDecodeError) as exc_info:
+        AudioMediaIO().load_file(path)
+
+    assert str(exc_info.value) == "Could not decode local audio input"
+    assert generation_error_status_code(exc_info.value) == 400
