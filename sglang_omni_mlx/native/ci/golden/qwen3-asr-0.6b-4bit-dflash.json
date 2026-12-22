@@ -13,7 +13,7 @@
  "baseline": {
   "source": "Native runtime without the draft (qwen3-asr-0.6b-4bit.json, Apple M5)",
   "wer_en": 0.02932,
-  "cer_zh": 0.06706,
+  "cer_zh": 0.06683,
   "mer_mixed": 0.16624
  },
  "tolerance": {

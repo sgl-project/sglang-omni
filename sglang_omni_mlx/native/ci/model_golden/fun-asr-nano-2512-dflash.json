@@ -16,7 +16,7 @@
  "baseline": {
   "source": "Native Fun-ASR-Nano without the draft, Apple M5",
   "wer_en": 0.01903,
-  "cer_zh": 0.05058,
+  "cer_zh": 0.05034,
   "mer_mixed": 0.1114
  },
  "tolerance": {
