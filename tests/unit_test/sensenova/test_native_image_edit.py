@@ -19,8 +19,8 @@ from pydantic import ValidationError
 from sglang.multimodal_gen.runtime.entrypoints.openai import image_api
 from sglang.multimodal_gen.runtime.entrypoints.openai import utils as image_api_utils
 from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload_components import (
-    RESIDENCY_LIFETIME_FORWARD,
     RESIDENCY_LIFETIME_PERMANENT,
+    RESIDENCY_LIFETIME_STAGE,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
@@ -316,8 +316,8 @@ def test_edit_parameters_reach_each_sequential_output(
 @pytest.mark.parametrize(
     ("prefetch_size", "resident_layers", "residency_lifetime", "expected_budget_bytes"),
     [
-        (1, 0, RESIDENCY_LIFETIME_FORWARD, 1280),
-        (2, 1, RESIDENCY_LIFETIME_FORWARD, 512),
+        (1, 0, RESIDENCY_LIFETIME_STAGE, 1280),
+        (2, 1, RESIDENCY_LIFETIME_STAGE, 512),
         (2, 1, RESIDENCY_LIFETIME_PERMANENT, 896),
     ],
 )
