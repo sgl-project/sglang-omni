@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import torch
-from sglang.srt.layers.sampler import multinomial_with_seed
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.utils import async_h2d
@@ -23,13 +22,10 @@ from sglang_omni.models.moss_tts.request_builders import (
     MossTTSSGLangRequestData,
 )
 from sglang_omni.models.moss_tts.sampler import DelayGraphBatch
-from sglang_omni.models.moss_tts.sampling_kernels import (
-    multinomial_with_seed_and_token_ids,
-)
 from sglang_omni.models.moss_tts.sampling_npu import (
     multinomial_with_seed_and_token_ids_npu,
-    multinomial_with_seed_npu,
 )
+from sglang_omni.sampling.categorical import multinomial_with_seed
 from sglang_omni.scheduling.types import (
     RequestOutput,
     SchedulerOutput,
@@ -1003,13 +999,13 @@ class MossTTSModelRunner(ModelRunner):
                 candidate_sampler = (
                     multinomial_with_seed_and_token_ids_npu
                     if device.type == "npu"
-                    else multinomial_with_seed_and_token_ids
+                    else multinomial_with_seed
                 )
                 candidate_sampled = candidate_sampler(
                     scores,
                     seeds_row,
                     positions_row,
-                    candidate_token_ids,
+                    token_ids=candidate_token_ids,
                 )
             sampled = torch.where(fallback, sampled, candidate_sampled)
             return candidate_token_ids[sampled].to(torch.long)
@@ -1024,12 +1020,6 @@ class MossTTSModelRunner(ModelRunner):
                     seeds_row[sample_mask],
                     positions_row[sample_mask],
                 )
-            elif device.type == "npu":
-                sampled[sample_mask] = multinomial_with_seed_npu(
-                    scores[sample_mask],
-                    seeds_row[sample_mask],
-                    positions_row[sample_mask],
-                )
             else:
                 # Note:(Chenchen Hong) post1's multinomial_with_seed is Gumbel-max
                 # and wants logits, not probs (probs lost the -inf masking and made
@@ -1038,7 +1028,7 @@ class MossTTSModelRunner(ModelRunner):
                     scores[sample_mask],
                     seeds_row[sample_mask],
                     positions_row[sample_mask],
-                ).view(-1)
+                )
         else:
             pass
         return sampled.to(torch.long)
