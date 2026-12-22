@@ -90,6 +90,7 @@ The table lists only Whisper-specific behavior. For the shared fields `file`, `m
 | `beam_search_diversity_mode` | string | `parent` | Use `parent` for the parent beam index or `rank` for the candidate rank within its parent. See [Beam Search](#beam-search). |
 | `beam_search_length_penalty` | float | `1.0` | Beam search length penalty, from -10 to 10; `0` ranks hypotheses by their raw log-probability |
 | `beam_search_early_stopping` | string | `false` | When beam search stops: `false`, `true` or `never` |
+| `return_word_timestamps` | bool | `false` | Opt in to per-hypothesis word times for a single, non-streamed beam transcription with `json` or `verbose_json`. See [Word Timestamps for Each Hypothesis](#word-timestamps-for-each-hypothesis) |
 | `return_no_speech_prob` | bool | `false` | Request the no-speech probability. See [No-Speech and Language Probabilities](#no-speech-and-language-probabilities) for response fields |
 | `return_language_probability` | bool | `false` | Request the source-language probability and language name. See [No-Speech and Language Probabilities](#no-speech-and-language-probabilities) for response fields |
 
@@ -159,6 +160,29 @@ Floating-point reduction order can change individual hypotheses. The reported FP
 Beam search applies `repetition_penalty` after log-softmax. It multiplies the log-probability of each token already in the beam's sequence, including tokens from the decoder prompt. Other tokens keep their scores. Greedy transcription applies SGLang's penalty to logits before softmax and counts generated tokens only.
 
 Beam search returns final transcripts only. These requests return HTTP 400 with `beam_width` above 1: `stream=true`, `temperature` above 0, audio long enough to be split into chunks, `/v1/audio/translations`, and servers running speculative decoding. A `beam_width` above 16 also returns 400. `json` and `verbose_json` carry `sglext.n_best`; `srt`, `vtt` and `text` are plain text and return the best hypothesis only.
+
+### Word Timestamps for Each Hypothesis
+
+Add `-F return_word_timestamps=true` to the beam request above to get a `words` list on each entry in `sglext.n_best`. The entries give the word as decoded, including leading spaces, and its start and end times in seconds from the beginning of the upload. An empty transcript has an empty list.
+
+```json
+[
+  {"word": " Hello", "start": 0.0, "end": 0.42},
+  {"word": " there.", "start": 0.42, "end": 0.98}
+]
+```
+
+Use `beam_width` from 2 to 16 and `response_format=json` or `verbose_json` on `/v1/audio/transcriptions`. This option needs the `openai-whisper` package, the pre-LM encoder and a checkpoint with `alignment_heads`. The alignment head indices must refer to existing decoder layers and attention heads.
+
+If your CPU installation omits `openai-whisper`, install it before requesting word timestamps. On Ascend, use the same install command as NPU CI. On x86-64 Linux, `--no-deps` prevents pip from installing CUDA Triton alongside `triton-ascend`.
+
+```bash
+python -m pip install --no-deps openai-whisper==20250625
+```
+
+Install any missing alignment dependencies such as `more-itertools`, `numba` and `tiktoken` separately. Run `python -c "import whisper.timing"` to check the installation.
+
+After beam search finishes, Whisper reuses the encoded audio and runs an extra decoder pass over the final hypotheses. A separate worker aligns each hypothesis using dynamic time warping after the host copy completes. On CUDA, it waits for the asynchronous copy. This adds latency and memory use. A replica reserves up to 128 MiB for outstanding alignment cost matrices across at most `max_running_requests` requests. It estimates each matrix using the full encoder length and one FP32 row per generated token plus a final boundary. If either limit would be exceeded, the replica returns HTTP 503 before the extra decoder pass. Cancelling a queued request keeps its reservation until the copy completes. Ordinary transcriptions skip this work and omit `words`.
 
 ## No-Speech and Language Probabilities
 
@@ -522,6 +546,7 @@ All 4,608 measured requests across both modes completed successfully, and all 2,
 - Whisper ASR remains experimental. Validate checkpoint-specific accuracy and
   operational behavior before production deployment.
 - For a single clip with text, `verbose_json` returns a segment spanning the clip. For a chunked transcription it returns one segment per non-empty chunk, timed to the chunk boundaries. For model-derived subtitles, use a single clip and request `srt` or `vtt` with streaming off.
+- Word timestamps require a single, buffered beam transcription with `json` or `verbose_json`, the pre-LM encoder, alignment heads and the optional alignment dependencies. Incompatible requests return HTTP 400. See [Word Timestamps for Each Hypothesis](#word-timestamps-for-each-hypothesis) for the alignment resource limits.
 - Encoder CUDA Graph is enabled by default and requires SGLang generation CUDA
   Graph. Validate the selected buckets before production use.
 - In the base pipeline, audio encoding runs before LM admission

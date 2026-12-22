@@ -40,6 +40,8 @@ Whisper detects the source language when `language` is omitted. This optional so
 
 The translation endpoint rejects a `keyterms` array, including `[]`, with HTTP 400. The hotword field is supported for [MOSS-Transcribe-Diarize transcriptions](../cookbook/moss_transcribe_diarize.md#request-parameters).
 
+The translation endpoint also returns HTTP 400 for `return_word_timestamps=true`. Use [Whisper beam transcriptions](../cookbook/whisper_asr.md#word-timestamps-for-each-hypothesis) for per-hypothesis word times.
+
 ## Model Support
 
 | Model | `/v1/audio/translations` |

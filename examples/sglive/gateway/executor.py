@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -30,6 +31,7 @@ from gateway.tool_calls import (
     tool_parameters,
 )
 from PIL import Image, ImageChops, ImageStat
+from playwright.async_api import BrowserContext, ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -42,6 +44,13 @@ MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
 DUMP_COUNTER = itertools.count(1)
+# Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
+CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
+# Note (Jiaxin Deng): static on purpose; an animated mark changes the frame during settle, so frame prefill would miss.
+MARK_JS = """([x,y])=>{document.getElementById('__sglive_mark')?.remove();if(x===null)return;
+const m=document.createElement('div');m.id='__sglive_mark';
+m.style.cssText=`position:fixed;left:${x-14}px;top:${y-14}px;width:28px;height:28px;border:3px solid #ff3b30;
+border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:2147483647`;document.documentElement.appendChild(m)}"""
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -61,7 +70,7 @@ BROWSER_LINES = """You control a web browser for a user who talks to you by voic
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first
+type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
 append TEXT          adds TEXT at the end of the focused field, keeping what is there
 enter
 select X Y OPTION    for a dropdown; never click its options
@@ -78,7 +87,7 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window
+type TEXT            types at the cursor of the focused window. TEXT may take several lines
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
@@ -393,6 +402,8 @@ LINE_COMMANDS = (
     "done",
     "ignore",
 )
+# The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
+COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
 DRAG_CONTROL_LINE = re.compile(
     r"^#(\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+.*)?$", re.IGNORECASE
 )
@@ -496,6 +507,39 @@ SNAP_JS = (
     "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 SNAP_RADIUS_PX = 80
+# The element at a point of a document, or the one with the focus, through its open shadow roots.
+INNERMOST_JS = (
+    "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
+    "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
+)
+# Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
+BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
+# Roles that scripts give to rows of a list too, so a long text in one is content, not a label.
+ROLES = "summary,[role=menuitem],[role=link],[role=tab],[role=switch],[role=option]"
+# up() is closest() through shadow roots: from an icon component to the button around it. The label of a button component
+# is in the page and only shown in its slot.
+PRESSED_JS = (
+    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)if(e.matches(s))return e;return null};"
+    # An icon button says what it does only to a screen reader: aria-label, aria-labelledby, title, alt, the svg's title.
+    # A button inside the element has a name of its own.
+    f"const own=(e,n)=>{{const b=n.closest('{BUTTONS},{ROLES}');return !b||b===e||!e.contains(b)}};"
+    "const said=e=>[e,...e.querySelectorAll('[aria-label],[aria-labelledby],[title],[alt],title')]"
+    ".filter(n=>own(e,n)).flatMap(n=>["
+    "n.getAttribute('aria-label'),n.getAttribute('title'),n.getAttribute('alt'),n.localName==='title'?n.textContent:'',"
+    "...(n.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean).map(i=>n.getRootNode().getElementById(i)?.textContent)]);"
+    # innerText leaves out what a slot shows.
+    "const shown=e=>[e.innerText,...[...e.querySelectorAll('slot')].filter(n=>own(e,n))"
+    ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent)].map(s=>(s||'').trim()).filter(Boolean).join(' ');"
+    "const t=e=>e?[...new Set([shown(e)||e.value,...said(e)]"
+    ".map(s=>String(s||'').trim()).filter(Boolean))].join(' '):'';"
+    # A div made into a button by a script shows it by onclick, by taking the focus or by a pointer cursor. Its text
+    # counts as a label only while it is as short as one; a field holds what the user typed. An icon inside inherits the
+    # cursor, so the search goes on until something has a name.
+    "const made=e=>{if(!e||e.matches('input,textarea,select')||e.isContentEditable)return null;"
+    "for(;e&&e.localName!=='body';e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
+    "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
+)
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
@@ -504,6 +548,11 @@ FOCUSED_FIELD_JS = (
 # 0/5 in text mode); "screen did not change" alone did not tell it why.
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
+)
+
+STOPPED_NOTE = (
+    "LOADING STOPPED: the site took too long to answer, so its page did not open. It may have received the request: "
+    "do not submit again before you have checked"
 )
 
 
@@ -536,10 +585,26 @@ def has_word(text: str, word: str) -> bool:
     return word in re.findall(r"[a-z0-9]+", text) if word.isascii() else word in text
 
 
+# Two coordinates with spaces or one comma between them, then the name. Models write "300, 324" and "309,180".
+POINT_LINE = re.compile(r"(\d+)(\s*,\s*|\s+)(\d+)(?:\s+(.*))?$", re.DOTALL)
+# "1,000" and "1,280" may be one number with a thousands comma.
+THOUSANDS = re.compile(r"\d,\d{3}")
+
+
+def split_point(rest: str) -> tuple[str, str, str]:
+    """The x, y and name of a click or a select. A line that can be read two ways is refused, so the model rewrites it."""
+    found = POINT_LINE.match(rest)
+    if not found or THOUSANDS.fullmatch(found[1] + found[2] + found[3]):
+        raise ValueError(f"no two coordinates: {rest!r}")
+    else:
+        return found[1], found[3], (found[4] or "").strip()
+
+
 def parse_action(line: str) -> dict:
     line = next(
         part for part in line.strip().strip("`").splitlines() if part.strip()
     ).strip()
+    line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
     if kind in ("click", "double") and rest.startswith("#"):
@@ -548,12 +613,12 @@ def parse_action(line: str) -> dict:
             "id": int(re.match(r"#(\d+)", rest).group(1)),
         }
     elif kind in ("click", "double"):
-        x, y, *name = rest.split(maxsplit=2)
+        x, y, name = split_point(rest)
         return {
             "action": {"click": "click", "double": "double_click"}[kind],
             "x": int(x),
             "y": int(y),
-            "element": "".join(name),
+            "element": name,
         }
     elif kind == "drag" and (control_match := DRAG_CONTROL_LINE.match(rest)):
         return {
@@ -574,8 +639,11 @@ def parse_action(line: str) -> dict:
     elif kind == "open":
         return {"action": "open_app", "name": rest}
     elif kind == "select":
-        x, y, option = rest.split(" ", 2)
-        return {"action": "select", "x": int(x), "y": int(y), "option": option.strip()}
+        x, y, option = split_point(rest)
+        if not option:
+            raise ValueError(f"no option: {line!r}")
+        else:
+            return {"action": "select", "x": int(x), "y": int(y), "option": option}
     elif kind == "scroll":
         return {"action": "scroll", "dy": int(rest)}
     elif kind == "tab":
@@ -599,7 +667,7 @@ def parse_action(line: str) -> dict:
 
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
-    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机|close window|退出应用",
+    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机|close window|退出应用",
     re.IGNORECASE,
 )
 RISKY_KEY = re.compile(
@@ -611,8 +679,6 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
-# Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
-BUTTONS = "button,a,input[type=submit],input[type=button],[role=button]"
 SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
@@ -636,16 +702,78 @@ def same_target(a: dict, b: dict) -> bool:
         )
 
 
+class Unanswered(PlaywrightError):
+    """The app did not answer in time, so the action may have been done."""
+
+
+def same_action(a: dict, b: dict) -> bool:
+    """Whether two planned actions are the same input: equal text, option, key or distance, at the same point."""
+    names = ("x", "y", "element")
+    if {k: v for k, v in a.items() if k not in names} != {
+        k: v for k, v in b.items() if k not in names
+    }:
+        return False
+    return all(abs(a.get(axis, 0) - b.get(axis, 0)) <= 5 for axis in ("x", "y"))
+
+
 @dataclass
 class Tabs:
     """The tabs of the isolated browser and which one is in front; shared by the gateway and every executor."""
 
     pages: list[Page]
     index: int = 0
+    # Windows that pages opened since the last look.
+    opened: list[Page] = field(default_factory=list, init=False)
+    # The page each of the windows came from, which is in front again once the window closes.
+    openers: dict[Page, Page] = field(default_factory=dict, init=False)
 
     @property
     def page(self) -> Page:
         return self.pages[self.index]
+
+    def watch(self, context: BrowserContext) -> None:
+        context.on("page", self.add)
+
+    async def add(self, page: Page) -> None:
+        try:
+            # A window opened with a size of its own; clicks are scaled by VIEWPORT.
+            await page.set_viewport_size(VIEWPORT)
+            # Playwright cannot capture a new window before it has loaded; until then the opener stays in front.
+            await page.wait_for_load_state(timeout=0)
+            opener = await page.opener()
+        except PlaywrightError:
+            return
+        if opener in self.pages or opener in self.openers:
+            self.openers[page] = opener
+        else:
+            pass
+        self.opened.append(page)
+
+    def follow(self) -> None:
+        """Brings a newly opened window to the front and drops the closed ones. Called before the look that the next action is based on, so an action goes to the page that the model saw."""
+        front = self.page
+        while self.opened:
+            page = self.opened.pop(0)
+            # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
+            self.openers.setdefault(page, front)
+            self.pages.append(page)
+            front = page
+        while front in self.openers and front.is_closed():
+            front = self.openers[front]
+        self.pages = [
+            page
+            for page in self.pages
+            if page not in self.openers or not page.is_closed()
+        ]
+        for page in [page for page in self.openers if page.is_closed()]:
+            opener = self.openers.pop(page)
+            # A window that the closed one opened goes back to where the closed one would have.
+            for child, parent in self.openers.items():
+                if parent is page:
+                    self.openers[child] = opener
+                else:
+                    pass
+        self.index = self.pages.index(front)
 
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
@@ -677,6 +805,22 @@ class StepMetric:
     prefilled: bool | None = None
 
 
+@asynccontextmanager
+async def released_on_cancel(page: Page) -> AsyncIterator[None]:
+    """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        if not DESKTOP:
+            keys = ("Control", "Shift", "Alt", "Meta")
+            releases = asyncio.gather(
+                *(page.keyboard.up(key) for key in keys), return_exceptions=True
+            )
+            # A page busy in a script must not hold up the stop; the keys are released when it answers.
+            await asyncio.wait([releases], timeout=0.25)
+        raise
+
+
 @dataclass
 class Executor:
     base_url: str
@@ -701,6 +845,10 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # The last screenshot was possible only after the page's loading was stopped.
+    load_stopped: bool = False
+    # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
+    drafted: asyncio.Future[dict | None] | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -709,6 +857,40 @@ class Executor:
     @property
     def page(self) -> Page:
         return self.tabs.page
+
+    async def stop_loading(self) -> bool:
+        """The browser's own stop button; whether it was pressed. While a site does not answer, screenshots and page.evaluate wait for it."""
+        page = self.page
+        try:
+            await asyncio.wait_for(page.evaluate("1"), timeout=0.25)
+            # The page can be used, and stopping would cancel its own requests, such as a save.
+            return False
+        except asyncio.TimeoutError:
+            pass
+        except PlaywrightError:
+            return False
+
+        late = sent = False
+
+        async def send() -> None:
+            nonlocal sent
+            session = await page.context.new_cdp_session(page)
+            try:
+                # By now the next request may be opening a page, and the stop would cancel that.
+                if not late:
+                    # The reply may come after the wait below has ended.
+                    sent = True
+                    await session.send("Page.stopLoading")
+                else:
+                    pass
+            finally:
+                await session.detach()
+
+        sending = asyncio.ensure_future(send())
+        sending.add_done_callback(lambda done: done.cancelled() or done.exception())
+        await asyncio.wait([sending], timeout=0.25)
+        late = True
+        return sent
 
     async def screenshot(self) -> bytes:
         if MACOS:
@@ -719,7 +901,14 @@ class Executor:
                 await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
                 return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
             except PlaywrightError:
-                await asyncio.sleep(0.2)
+                if self.page.is_closed():
+                    self.tabs.follow()
+                else:
+                    await asyncio.sleep(0.2)
+        if await self.stop_loading():
+            self.load_stopped = True
+        else:
+            pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def ask_tools_model(
@@ -854,12 +1043,29 @@ class Executor:
             return
         text = await self.step_text(task, history)
         pending, yielded, done = "", 0, None
+        # A type or append line and the lines of its text after it, until the next command.
+        held: list[str] = []
+        fenced = False
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += delta
-                    while done is None and "\n" in pending and yielded < MAX_LINES:
+                    while (
+                        done is None
+                        and "\n" in pending
+                        and (held or yielded < MAX_LINES)
+                    ):
                         line, _, pending = pending.partition("\n")
+                        fence = line.strip().startswith("```")
+                        if held and not is_command(line) and not (fenced and fence):
+                            held.append(line.rstrip())
+                            continue
+                        elif held:
+                            yield self.read_text(held)
+                            held = []
+                            if yielded == MAX_LINES:
+                                return
+                        fenced = fenced or fence
                         if (
                             is_command(line)
                             and line.strip().strip("`").split(" ", 1)[0] == "done"
@@ -867,15 +1073,23 @@ class Executor:
                             # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
                             # paragraph); acting on the first line alone cut such answers short.
                             done = line
+                        elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
+                            yielded += 1
+                            held = [line]
                         elif is_command(line):
                             yielded += 1
                             yield self.read_action(line), line.strip()
-                    if yielded == MAX_LINES:
+                    if yielded == MAX_LINES and not held:
                         return
         except (httpx.HTTPError, anthropic.APIError):
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
+        if held:
+            if not is_command(pending):
+                held.append(pending)
+                pending = ""
+            yield self.read_text(held)
         if done is not None:
             answer = (
                 (parse_action(done)["answer"] + "\n" + pending)
@@ -969,6 +1183,15 @@ class Executor:
                     for choice in data.get("choices", []):
                         yield choice["delta"].get("content") or ""
 
+    def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        while len(lines) > 1 and not lines[-1].strip(" `"):
+            lines.pop()
+        action = self.read_action(lines[0])
+        text = "\n".join([action["text"], *lines[1:]])
+        action["text"] = text.lstrip("\n") if action["action"] == "type" else text
+        # no_effect takes three spaces in the history for the start of a note.
+        return action, "\n".join(" ".join(line.split()) for line in lines).strip()
+
     def read_action(self, line: str) -> dict:
         try:
             return self.from_pixels(parse_action(line))
@@ -1061,6 +1284,39 @@ class Executor:
             action["disabled"] = True
         return named or posts or bool(RISKY.search(label))
 
+    async def innermost(self, *point: float) -> ElementHandle | None:
+        """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
+        try:
+            async with asyncio.timeout(None) as limit:
+                frame = self.page
+                while True:
+                    handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
+                    element = handle.as_element()
+                    inner = element and await element.content_frame()
+                    if not inner:
+                        return element
+                    if point:
+                        left, top = await element.evaluate(
+                            "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
+                        )
+                        point = (point[0] - left, point[1] - top)
+                    frame = inner
+                    # A frame whose site has not answered yet can be read only once it has.
+                    limit.reschedule(asyncio.get_running_loop().time() + 1)
+        except TimeoutError:
+            raise PlaywrightError("The frame did not answer") from None
+
+    async def read_pressed(self, script: str, *point: float) -> list:
+        """What script reads from the element at a point, or the one with the focus."""
+        found = await self.page.evaluate(
+            f"([x,y])=>{{const e=({INNERMOST_JS})([x,y]);return e?.matches('iframe,frame')?null:({script})(e)}}",
+            list(point),
+        )
+        if found is None:
+            element = await self.innermost(*point)
+            found = await element.evaluate(script) if element else ["", False, False]
+        return found
+
     async def read_target(
         self, action: dict, activates: bool
     ) -> tuple[str, bool, bool]:
@@ -1079,11 +1335,9 @@ class Executor:
             else:
                 pass
             targets = [
-                await self.page.evaluate(
-                    "([x,y])=>{const e=document.elementFromPoint(x,y);"
-                    f"const b=e&&e.closest('{BUTTONS}');"
-                    "return [b?(b.innerText||b.value||b.getAttribute('aria-label')||''):'',false,!!b&&b.matches(':disabled')]}",
-                    point,
+                await self.read_pressed(
+                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}')||made(e);return [t(b),false,!!b&&b.matches(':disabled')]}}",
+                    *point,
                 )
                 for point in points
             ]
@@ -1097,13 +1351,11 @@ class Executor:
                 "space" not in str(action.get("key", "enter")).lower()
                 and action.get("key") != " "
             )
-            return await self.page.evaluate(
-                f"(enter)=>{{const a=document.activeElement;const b=a&&a.closest&&a.closest('{BUTTONS}');"
-                f"const submits=a&&a.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
+            return await self.read_pressed(
+                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
+                f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
                 f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
-                "const t=e=>e?(e.innerText||e.value||e.getAttribute('aria-label')||''):'';"
-                "return [t(b)||t(s),!!f&&f.method.toLowerCase()==='post',!!(b||s)&&(b||s).matches(':disabled')]}",
-                enter,
+                "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
     async def allowed(self, action: dict, target, focus=None) -> bool:
@@ -1164,16 +1416,44 @@ class Executor:
             action["y"] / 1000 * self.image_size[1],
         )
 
+    async def enter_text(self, text: str) -> None:
+        if DESKTOP or "\n" not in text.rstrip():
+            await self.page.keyboard.type(text)
+        else:
+            # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
+            await self.page.keyboard.insert_text(text)
+
+    async def mark(self, point: tuple[float, float] | None) -> None:
+        try:
+            await self.page.evaluate(MARK_JS, list(point) if point else [None, None])
+        except PlaywrightError:
+            # The click may have started a navigation; the new page has no mark to clear or place.
+            pass
+
     async def execute(self, action: dict) -> None:
         kind = action["action"]
+        if CLICK_MARK:
+            await self.mark(None)
         if kind == "goto":
-            await self.page.goto(
-                action["url"], wait_until="domcontentloaded", timeout=15000
-            )
+            before = self.page.url
+            try:
+                await self.page.goto(
+                    action["url"], wait_until="domcontentloaded", timeout=15000
+                )
+            except PlaywrightError:
+                if self.page.url == before:
+                    await self.stop_loading()
+                else:
+                    pass
+                raise
         elif kind == "click":
             await self.page.mouse.click(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
         elif kind == "double_click":
             await self.page.mouse.dblclick(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
         elif kind == "drag":
             start_x, start_y = self.pixel(action)
             end_x = action["to_x"] / 1000 * self.image_size[0]
@@ -1184,30 +1464,44 @@ class Executor:
                 step_x = 4 if end_x >= start_x else -4
                 step_y = 4 if end_y >= start_y else -4
                 await self.page.mouse.move(start_x, start_y)
-                await self.page.mouse.down()
                 try:
+                    await self.page.mouse.down()
                     await self.page.mouse.move(
                         start_x + step_x, start_y + step_y, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
-                finally:
+                except asyncio.CancelledError:
+                    # Sent but not waited for, as a page busy in a script must not hold up the stop.
+                    asyncio.gather(self.page.mouse.up(), return_exceptions=True)
+                    raise
+                except PlaywrightError:
                     await self.page.mouse.up()
+                    raise
+                await self.page.mouse.up()
         elif kind == "type":
             if not DESKTOP:
-                await self.page.keyboard.press("Control+a")
-            await self.page.keyboard.type(action["text"])
+                await self.page.keyboard.press("ControlOrMeta+a")
+            await self.enter_text(action["text"])
         elif kind == "append":
-            await self.page.keyboard.press("Control+End")
-            await self.page.keyboard.type(action["text"])
+            if DESKTOP:
+                await self.page.keyboard.press("Control+End")
+            else:
+                # Control+End does not move the caret on a Mac; ArrowRight leaves a selection at its end.
+                await self.page.keyboard.press("ControlOrMeta+a")
+                await self.page.keyboard.press("ArrowRight")
+            await self.enter_text(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select":
             # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
-            handle = await self.page.evaluate_handle(
-                "([x,y])=>document.elementFromPoint(x,y)?.closest('select')", [x, y]
+            element = await self.innermost(x, y)
+            select = (
+                element
+                and (
+                    await element.evaluate_handle("e=>e.closest('select')")
+                ).as_element()
             )
-            select = handle.as_element()
             if select is None:
                 raise PlaywrightError(
                     f"no dropdown at ({action['x']}, {action['y']}); use the position of the dropdown itself"
@@ -1279,6 +1573,8 @@ class Executor:
         clicked_at: tuple[int, int] | None,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        if self.load_stopped and history:
+            return STOPPED_NOTE
         note = no_effect(sample, previous, history)
         if (
             note
@@ -1329,7 +1625,21 @@ class Executor:
             for step in range(MAX_STEPS):
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
+                if not DESKTOP:
+                    self.tabs.follow()
+                else:
+                    pass
                 fence = self.page.foreground() if DESKTOP else None
+                for _ in range(10):
+                    if not MACOS or fence.display_id:
+                        break
+                    # display 0: the window is still sliding onto a display
+                    await asyncio.sleep(0.1)
+                    fence = self.page.foreground()
+                if MACOS and not fence.display_id:
+                    raise PlaywrightError(
+                        "The front window is on no display; action cancelled"
+                    )
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
                     self.image_size = fence.image_size
@@ -1395,17 +1705,23 @@ class Executor:
                         self.messages[-1]["content"] += "\n" + note
                     else:
                         outcome += "\n" + note
+                self.load_stopped = False
                 previous_shot = sample
                 if (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
-                    and "NO EFFECT" in history[-1]
+                    and ("NO EFFECT" in history[-1] or STOPPED_NOTE in history[-1])
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
                         {
                             "type": "done",
-                            "answer": f"Stuck: '{history[-1].split('   ')[0]}' has no effect.",
+                            "answer": f"Stuck: '{history[-1].split('   ')[0]}' "
+                            + (
+                                "opens a page that does not answer."
+                                if STOPPED_NOTE in history[-1]
+                                else "has no effect."
+                            ),
                         }
                     )
                     return None
@@ -1430,6 +1746,32 @@ class Executor:
                             else call
                         )
                         calls.append(call)
+                        if step == 0 and len(calls) == 1 and self.drafted:
+                            done = await self.drafted
+                            if done is not None:
+                                # Note (Jiaxin Deng): this frame may already show the draft's action, and would then
+                                # call it "NO EFFECT" in the next step.
+                                previous_shot = None
+                                if action["action"] == "click":
+                                    await self.snap(action)
+                                clicked = done["action"] == "click"
+                                clicked_at = self.pixel(done) if clicked else None
+                                if same_action(action, done):
+                                    history.append(line)
+                                    results.append(f"{line}   ok")
+                                    if action["action"] in ENDS_STEP:
+                                        break
+                                    started = time.perf_counter()
+                                    continue
+                                # Note (Jiaxin Deng): this step was planned without the draft's action, so nothing
+                                # of it runs and the next one looks at the screen the draft left.
+                                history.append(
+                                    " ".join(str(value) for value in done.values())
+                                )
+                                results.append(
+                                    f"{line}   SKIPPED: {history[-1]} was done first, look again"
+                                )
+                                break
                         entry = None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
@@ -1508,9 +1850,11 @@ class Executor:
                                 await self.page.act(fence, action, entry)
                                 if clicked:
                                     await asyncio.sleep(0.08)
-                                    focus = self.page.focus(fence)
+                                # Command+l or Tab moves the focus as a click does; the next line types into the new field.
+                                focus = self.page.focus(fence)
                             else:
-                                await self.execute(action)
+                                async with released_on_cancel(self.page):
+                                    await self.execute(action)
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
@@ -1519,6 +1863,12 @@ class Executor:
                                 clicked_at = self.pixel(action)
                             history.append(line)
                             results.append(f"{line}   ok")
+                        except Unanswered:
+                            history.append(
+                                f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
+                                "check this screenshot before doing it again"
+                            )
+                            results.append(history[-1])
                         except PlaywrightError as exc:
                             if self.irreversible and self.irreversible[-1] is action:
                                 self.irreversible.pop()
@@ -1545,12 +1895,15 @@ class Executor:
                                 "type": "action",
                                 "t": time.time(),
                                 "px": self.pixel(action) if "x" in action else None,
+                                "failed": "FAILED" in history[-1],
                                 **metric.__dict__,
                             }
                         )
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or "FAILED" in history[-1]:
+                        if action["action"] in ENDS_STEP or any(
+                            word in history[-1] for word in ("FAILED", "UNSURE")
+                        ):
                             break
                 if DUMP_DIR:
                     with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
@@ -1623,9 +1976,9 @@ async def main() -> None:
         browser = await playwright.chromium.launch(headless=not args.headed)
         page = await browser.new_page(viewport=VIEWPORT)
         await page.goto(args.start_url)
-        await Executor(args.base_url, args.model, Tabs([page]), emit, confirm).run(
-            args.task
-        )
+        tabs = Tabs([page])
+        tabs.watch(page.context)
+        await Executor(args.base_url, args.model, tabs, emit, confirm).run(args.task)
         print(
             "FORM STATE:",
             await page.evaluate(

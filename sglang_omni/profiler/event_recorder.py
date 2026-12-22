@@ -310,14 +310,16 @@ def read_host_boot_id() -> str | None:
         return None
 
 
-def emit_model_path(event_name: str, request_id: str, **extra: str) -> None:
+def emit_model_path(
+    event_name: str, request_id: str, *, stage: str | None = None, **extra: str
+) -> None:
     if not RECORDER.is_active():
         return
     else:
         pass
     emit(
         request_id=request_id,
-        stage=None,
+        stage=stage,
         event_name=event_name,
         metadata={
             "clock": "CLOCK_MONOTONIC",
@@ -332,5 +334,7 @@ def emit_model_path_start(request_id: str) -> None:
     emit_model_path("model_path_start", request_id)
 
 
-def emit_model_path_end(request_id: str, *, status: str) -> None:
-    emit_model_path("model_path_end", request_id, status=status)
+def emit_model_path_end(
+    request_id: str, *, status: str, stage: str | None = None
+) -> None:
+    emit_model_path("model_path_end", request_id, status=status, stage=stage)
