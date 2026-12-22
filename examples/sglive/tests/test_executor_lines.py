@@ -1,6 +1,7 @@
 """The screenshot executor's line commands, run against a local page with scripted model replies."""
 
 import asyncio
+import html
 import io
 from unittest.mock import AsyncMock
 
@@ -56,7 +57,9 @@ def run_script(
                 if events is not None:
                     events.append(event)
 
-            runner = Executor("", "local", Tabs([page]), emit, lambda action: True)
+            runner = Executor(
+                "", "local", Tabs([page]), emit, AsyncMock(return_value=True)
+            )
             runner.may_act.set()
             try:
                 answer = await asyncio.wait_for(runner.run("request"), timeout=30)
@@ -97,6 +100,31 @@ def test_select_off_a_dropdown_is_a_failed_step(
     run_script(monkeypatch, replies, check, events=events)
     failed = [event["failed"] for event in events if event["type"] == "action"]
     assert failed[:2] == [True, False]
+
+
+SIZES = "<body style='margin:0'><select style='position:absolute;left:30px;top:40px;width:100px;height:30px' onchange='top.postMessage(value,`*`)'><option>Small<option>Large</select>"
+
+
+@pytest.mark.parametrize(
+    "where", ["frame", "frame of another site", "shadow root in a frame"]
+)
+def test_select_reaches_a_dropdown_in_a_frame_or_a_shadow_root(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    content = SIZES
+    if where == "shadow root in a frame":
+        content = f"<body style='margin:0'><div id=host></div><script>host.attachShadow({{mode:'open'}}).innerHTML={SIZES!r}</script>"
+    # Without allow-same-origin a frame is another site to the page around it.
+    sandbox = "sandbox=allow-scripts" if where == "frame of another site" else ""
+    page = f"""<body style="margin:0"><script>onmessage = e => { "{ document.title = e.data }" }</script>
+<iframe {sandbox} style="position:absolute;left:300px;top:200px;border:5px solid;width:400px;height:200px" srcdoc="{html.escape(content)}"></iframe>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "no dropdown" not in texts[1]
+        await page.wait_for_function("document.title === 'Large'", timeout=2000)
+
+    # The dropdown is at 335..435, 245..275 on the page.
+    run_script(monkeypatch, ["select 297 325 Large\n", "done"], check, page)
 
 
 @pytest.mark.parametrize(
@@ -296,6 +324,43 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
 ) -> None:
     action = {"action": "click", "element": name, "dx": 0, "dy": 0}
     assert snapped(html, action) == "input mom"
+
+
+def test_a_copied_name_placeholder_does_not_move_the_click() -> None:
+    # The model copies NAME from the prompt's action forms; as a label it moved this click onto the field called Full name.
+    html = '<input id="full" aria-label="Full name"><br><input id="mom" aria-label="Email">'
+    action = {**executor.parse_action("click 0 0 NAME"), "dx": 0, "dy": 0}
+    assert snapped(html, action) == "input mom"
+
+
+@pytest.mark.parametrize(
+    "line,element",
+    [
+        ("click 5 6 NAME", ""),
+        ("double 5 6 NAME Email", "Email"),
+        ("drag 5 6 7 8 NAME Card", "Card"),
+        ("click 300, 324 NAME Email", "Email"),
+        ("click 5 6 Full name", "Full name"),
+        ("click 5 6 Name", "Name"),
+        ("click 5 6 NAMES", "NAMES"),
+    ],
+)
+def test_only_the_copied_placeholder_is_dropped(line: str, element: str) -> None:
+    assert executor.parse_action(line)["element"] == element
+
+
+@pytest.mark.parametrize("field", ["input", "textarea"])
+def test_type_replaces_and_append_adds_at_the_end(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("#field").input_value() == "newest"
+
+    # The click leaves the caret in front of the old text.
+    html = f'<{field} id="field" style="position:fixed;left:0;top:0;width:400px;height:40px"></{field}>'
+    html += "<script>field.value='old'</script>"
+    lines = "click 1 20\ntype new\nclick 1 20\nappend est\n"
+    run_script(monkeypatch, [lines, "done"], check, html)
 
 
 def test_role_words_name_a_kind() -> None:

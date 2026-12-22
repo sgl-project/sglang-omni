@@ -25,7 +25,15 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
-from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.executor import (
+    DESKTOP,
+    IGNORED,
+    MACOS,
+    VIEWPORT,
+    Executor,
+    Tabs,
+    released_on_cancel,
+)
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, instant, route_request
@@ -265,6 +273,9 @@ class Gateway:
         for task in interrupted:
             task.cancel()
         await asyncio.gather(*interrupted, return_exceptions=True)
+        # A follow-up request may be about the page that is still opening.
+        if reason != "superseded" and self.executor and not DESKTOP:
+            await self.executor.stop_loading()
         if active in interrupted:
             self.record(
                 "interrupt_to_stop_ms",
@@ -410,6 +421,8 @@ class Gateway:
                     self.ask_confirm,
                     http=self.http,
                 )
+                # Read first: if the front window cannot be read, no run has been started that nothing would end.
+                planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 run = asyncio.create_task(executor.run(self.look_task(text)))
@@ -439,6 +452,12 @@ class Gateway:
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
+                # A step planned on a window that is no longer in front would be cancelled; plan again instead.
+                if run and DESKTOP and self.tabs.page.foreground() != planned_on:
+                    executor.stopped.set()
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+                    executor = run = None
                 await self.begin_task(
                     text,
                     since,
@@ -557,7 +576,8 @@ class Gateway:
         elif kind == "type_text":
             await page.keyboard.type(action["text"])
         elif kind == "press_key":
-            await page.keyboard.press(action["key"])
+            async with released_on_cancel(page):
+                await page.keyboard.press(action["key"])
         elif kind == "open_app":
             await page.open_app(action["name"])
         elif kind == "switch_tab":
@@ -727,6 +747,10 @@ class Gateway:
             await asyncio.sleep(0.2)
             if not self.clients:
                 continue
+            if all(not task or task.done() for task in (self.task, self.pending)):
+                self.tabs.follow()
+            else:
+                pass
             try:
                 shot = await self.tabs.page.screenshot(
                     type="jpeg", quality=55, timeout=2000
@@ -832,6 +856,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pages.append(await context.new_page())
         await pages[-1].goto(url)
     gateway.tabs = Tabs(pages)
+    gateway.tabs.watch(context)
     await pages[0].bring_to_front()
     # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
     if (
