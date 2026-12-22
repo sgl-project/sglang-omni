@@ -343,7 +343,7 @@ def test_model_runner_flushes_speech_tokens_and_skips_control_ids() -> None:
         [request],
     )
     assert runner.outbox.empty()
-    assert all(code.item() < VOCAB_SIZE for code in data.output_codes)
+    assert all(code < VOCAB_SIZE for code in data.output_codes)
 
     runner.collect_tokens(
         SimpleNamespace(next_token_ids=torch.tensor([7])),
@@ -356,6 +356,7 @@ def test_model_runner_flushes_speech_tokens_and_skips_control_ids() -> None:
     assert message.target == "vocoder"
     assert message.metadata["stream"] is True
     assert message.metadata["flow_embedding"].shape == (1, 192)
+    assert message.data.dtype == torch.long
     assert tuple(message.data.tolist()) == tuple(range(AR_INITIAL_FLUSH_TOKENS - 1)) + (
         7,
     )
@@ -364,6 +365,24 @@ def test_model_runner_flushes_speech_tokens_and_skips_control_ids() -> None:
     )
 
     runner.on_request_finished("req-ar", data)
+    assert runner.outbox.empty()
+
+
+def test_speculative_silence_spans_a_chunk_and_keeps_the_last_speech_token() -> None:
+    runner = model_runner()
+    data = CosyVoice3SGLangRequestData(stream_metadata={"stream": True})
+    request = SimpleNamespace(request_id="stream", data=data)
+    speech = [7] * (AR_INITIAL_FLUSH_TOKENS - 5)
+    assert feed_tokens(runner, request, speech + [1, 2, 28]) == []
+    runner.on_speculative_tokens(request, [29, 55, 248, 494, 8, EOS_ID])
+    runner.on_request_finished(request.request_id, data)
+
+    first = runner.outbox.get_nowait()
+    last = runner.outbox.get_nowait()
+    assert first.data.tolist() == speech + [1, 2, 28, 29, 55]
+    assert last.data.tolist() == [8]
+    assert first.data.dtype == last.data.dtype == torch.long
+    assert data.output_codes == speech + [1, 2, 28, 29, 55, 248, 494, 8]
     assert runner.outbox.empty()
 
 
