@@ -43,11 +43,11 @@ RealtimeSettings MakeRealtimeSettings(int first_decode_ms,
   settings.max_segment_samples = SamplesOf(max_segment_seconds);
   if (settings.first_decode_samples <= 0 ||
       settings.decode_interval_samples <= 0 ||
-      settings.max_segment_samples <= 0 ||
+      max_segment_seconds < kMinChunkLimitSeconds ||
       max_segment_seconds > kModelWindowSeconds) {
     throw std::invalid_argument(
-        "the realtime cadence must be positive and the longest segment at "
-        "most 35 s");
+        "the realtime cadence must be positive and the longest segment "
+        "between 2 and 35 s");
   } else {
   }
   return settings;
@@ -179,7 +179,7 @@ void Cohere2RealtimeSession::Append(const nlohmann::json &audio) {
 }
 
 Cohere2RealtimeSession::Decode
-Cohere2RealtimeSession::TakeFinal(int sample_count) {
+Cohere2RealtimeSession::TakeFinal(size_t sample_count) {
   Decode decode;
   decode.options = DecodeOptions();
   decode.kind = Kind::kFinal;
@@ -210,7 +210,7 @@ Cohere2RealtimeSession::NextDecode() {
   }
   Decode decode;
   if (is_full) {
-    decode = TakeFinal(settings_.max_segment_samples);
+    decode = TakeFinal(LiveCut(segment_, settings_.max_segment_samples));
   } else if (!segment_is_audible_ ||
              length < static_cast<size_t>(settings_.first_decode_samples) ||
              (previewed_samples_ > 0 &&
@@ -333,9 +333,10 @@ void Cohere2RealtimeSession::Flush() {
         flushing_ = false;
         return;
       } else if (length > static_cast<size_t>(settings_.max_segment_samples)) {
-        decode = TakeFinal(settings_.max_segment_samples);
+        decode = TakeFinal(
+            CutChunks(segment_, settings_.max_segment_samples).front().second);
       } else {
-        decode = TakeFinal(static_cast<int>(length));
+        decode = TakeFinal(length);
       }
       decoding_ = true;
     }

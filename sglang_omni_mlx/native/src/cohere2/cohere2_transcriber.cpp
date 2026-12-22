@@ -28,6 +28,11 @@ constexpr size_t kChunkEnergyWindowSamples = omni_common::kSampleRate / 10;
 constexpr size_t kMinTailSamples = 4 * omni_common::kSampleRate;
 // SentencePiece's word boundary, U+2581.
 constexpr std::string_view kWordBoundary = "\xE2\x96\x81";
+
+size_t SearchSamples(size_t max_chunk_samples) {
+  return std::min(max_chunk_samples / 4, kChunkSearchSamples);
+}
+
 } // namespace
 
 Cohere2Transcriber::Cohere2Transcriber(
@@ -101,10 +106,15 @@ std::string LanguageCode(const std::string &language) {
 std::vector<std::pair<size_t, size_t>>
 CutChunks(const std::vector<float> &samples, size_t max_chunk_samples) {
   return omni_common::BoundedEnergyCutChunks(
-      samples, max_chunk_samples,
-      std::min(max_chunk_samples / 4, kChunkSearchSamples),
+      samples, max_chunk_samples, SearchSamples(max_chunk_samples),
       kChunkEnergyWindowSamples,
       std::min(max_chunk_samples / 4, kMinTailSamples));
+}
+
+size_t LiveCut(const std::vector<float> &samples, size_t max_chunk_samples) {
+  return omni_common::QuietestAudioPosition(
+      samples, max_chunk_samples - SearchSamples(max_chunk_samples),
+      max_chunk_samples, kChunkEnergyWindowSamples);
 }
 
 std::vector<int>
@@ -155,7 +165,7 @@ void Cohere2Options::Validate() const {
   } else if (!std::isfinite(temperature) || temperature < 0) {
     throw std::invalid_argument("temperature must be nonnegative");
   } else if (!std::isfinite(chunk_duration_seconds) ||
-             chunk_duration_seconds < 2 ||
+             chunk_duration_seconds < kMinChunkLimitSeconds ||
              chunk_duration_seconds > kModelWindowSeconds) {
     throw std::invalid_argument(
         "chunk_duration must be between 2 and 35 seconds");

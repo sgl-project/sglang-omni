@@ -134,7 +134,7 @@ def test_a_load_without_a_checkpoint_reports_failed(
         ("cohere2_transcribe_server", ("--transcript-mode", "bad"), "--transcript-mode must be verbatim or clean"),
         ("cohere2_transcribe_server", ("--first-decode-ms", "0"), "invalid realtime interval"),
         ("cohere2_transcribe_server", ("--decode-interval-ms", "-1"), "invalid realtime interval"),
-        ("cohere2_transcribe_server", ("--max-segment-seconds", "36"), "at most 35 s"),
+        ("cohere2_transcribe_server", ("--max-segment-seconds", "36"), "between 2 and 35 s"),
         ("cohere2_transcribe_server", ("--max-segment-seconds", "1s"), "invalid value for --max-segment-seconds"),
         ("qwen3_asr_server", ("--max-segment-seconds", "0"), "--max-segment-seconds must span one sample"),
         ("qwen3_asr_server", ("--max-segment-seconds", "0.00001"), "--max-segment-seconds must span one sample"),

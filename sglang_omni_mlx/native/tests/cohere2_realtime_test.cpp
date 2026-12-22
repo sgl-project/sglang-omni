@@ -209,6 +209,25 @@ void ChunksEndAtQuietPoints() {
   }
 }
 
+// More audio than one segment waits behind a decode when done arrives: the
+// flush cuts it as a long recording is cut.
+void FlushCutsLongAudio() {
+  std::vector<float> audio = Tone(32);
+  std::fill_n(audio.begin() + 26 * kSecond, kSecond / 2, 0.0f);
+  Harness h(audio);
+  h.before_decode = [](int call, const std::atomic<bool> &cancel) {
+    while (call == 0 && !cancel.load()) {
+      std::this_thread::sleep_for(100us);
+    }
+  };
+  h.SendAudio(0, kTenth);
+  WaitFor([&] { return h.started.load() == 1; }, "the first preview");
+  h.AppendOne(kTenth, 32 * kSecond);
+  h.Send({{"type", "transcription.done"}});
+  Require(h.Texts(true) == std::vector<std::string>{"416800", "95200"},
+          "the finals end at the quiet point and cover the audio");
+}
+
 void PreviewCadence() {
   Harness h(Tone(40));
   Require(h.Last().value("type", "") == "transcription_session.updated",
@@ -235,11 +254,15 @@ void NoPreviewBeforeAudibleAudio() {
 }
 
 void FinalAtTheLongestSegment() {
-  Harness h(Tone(40));
-  h.Append(0, 32 * kSecond);
+  std::vector<float> audio = Tone(40);
+  std::fill_n(audio.begin() + 27 * kSecond, kSecond / 2, 0.0f);
+  Harness h(audio);
+  h.Append(0, 30 * kSecond - kTenth);
+  Require(h.Segments(true).empty(), "no final before 30 s");
+  h.Append(30 * kSecond - kTenth, 32 * kSecond);
   std::vector<std::string> finals = h.Texts(true);
-  Require(finals == std::vector<std::string>{"480000"},
-          "one final of exactly 30 s once the segment reached 30 s");
+  Require(finals == std::vector<std::string>{"432800"},
+          "at 30 s one final up to the quiet point at 27 s");
   Require(h.Segments(true)[0].at("segment_id") == 0,
           "the first final is segment 0");
   // Previews after the cut are of segment 1 and start at the cut.
@@ -247,8 +270,8 @@ void FinalAtTheLongestSegment() {
   Require(last_preview.at("segment_id") == 1, "later previews are segment 1");
   Require(!h.Send({{"type", "transcription.done"}}), "done ends the session");
   finals = h.Texts(true);
-  Require(finals == std::vector<std::string>{"480000", "32000"},
-          "the rest (2 s) is finalized at done");
+  Require(finals == std::vector<std::string>{"432800", "79200"},
+          "the rest, from the cut on, is finalized at done");
   const nlohmann::json completed = h.Last();
   Require(completed.value("type", "") == "transcription.completed",
           "done sends transcription.completed");
@@ -345,7 +368,8 @@ void SettingsRefused() {
     }
   };
   Require(!refused(100, 1000, 35.0), "a 35 s segment is the model's window");
-  Require(refused(100, 1000, 36.0), "a segment over 35 s is refused");
+  Require(refused(100, 1000, 36.0) && refused(100, 1000, 1.0),
+          "a segment outside 2 to 35 s is refused");
   Require(refused(0, 1000, 30.0) && refused(100, 0, 30.0) &&
               refused(100, 1000, 0.0),
           "a cadence that is not positive is refused");
@@ -380,6 +404,7 @@ void RefusedEvents() {
 int main() {
   const std::vector<std::pair<const char *, void (*)()>> scenarios = {
       {"chunks end at quiet points", ChunksEndAtQuietPoints},
+      {"flush cuts long audio", FlushCutsLongAudio},
       {"preview cadence", PreviewCadence},
       {"no preview before audible audio", NoPreviewBeforeAudibleAudio},
       {"final at the longest segment", FinalAtTheLongestSegment},

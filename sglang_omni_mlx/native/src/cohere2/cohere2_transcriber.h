@@ -16,6 +16,7 @@ namespace cohere2_transcribe {
 
 inline constexpr float kSilentPeak = 1e-3f;
 inline constexpr float kModelWindowSeconds = 35.0f;
+inline constexpr float kMinChunkLimitSeconds = 2.0f;
 
 struct Cohere2Options {
   // As LanguageCode takes it.
@@ -46,6 +47,10 @@ std::string LanguageCode(const std::string &language);
 // For a shorter limit each is at most a quarter of it.
 std::vector<std::pair<size_t, size_t>>
 CutChunks(const std::vector<float> &samples, size_t max_chunk_samples);
+
+// Where live audio that has reached max_chunk_samples is cut, what follows it
+// still unknown: the quietest point CutChunks would search.
+size_t LiveCut(const std::vector<float> &samples, size_t max_chunk_samples);
 
 class Cohere2Transcriber {
 public:

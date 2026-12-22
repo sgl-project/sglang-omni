@@ -24,12 +24,13 @@ struct RealtimeSettings {
   // audible, then one each time it has grown by decode_interval_samples.
   int first_decode_samples = 0;
   int decode_interval_samples = 0;
-  // A segment is finalized when it has this much audio.
+  // A segment that reaches this much audio is finalized up to a quiet point
+  // before it (LiveCut).
   int max_segment_samples = 0;
 };
 
 // Settings from milliseconds and seconds; throws std::invalid_argument for a
-// cadence that is not positive or a segment longer than the model's 35 s.
+// cadence that is not positive or a longest segment outside 2 to 35 s.
 RealtimeSettings MakeRealtimeSettings(int first_decode_ms,
                                       int decode_interval_ms,
                                       double max_segment_seconds);
@@ -66,7 +67,7 @@ private:
   std::optional<Decode> NextDecode();
   // The segment's first sample_count samples as its final decode; the rest
   // opens the next segment (mutex_ held).
-  Decode TakeFinal(int sample_count);
+  Decode TakeFinal(size_t sample_count);
   Cohere2Options DecodeOptions() const;
   omni_server::Transcription Job(const Decode &decode) const;
   // Queues decode on the worker; its completion publishes and starts the next
