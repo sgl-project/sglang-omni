@@ -663,6 +663,8 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.deferred_request_payloads = {}
     scheduler.pending_request_builds = {}
     scheduler.pending_request_admissions = {}
+    scheduler.pending_results = None
+    scheduler.queued_result_aborts = None
     scheduler.pending_stream_ingress = {}
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
@@ -684,6 +686,9 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.normalize_req_token_arrays = OmniScheduler.normalize_req_token_arrays
     scheduler.prepare_request_limits = MethodType(
         OmniScheduler.prepare_request_limits, scheduler
+    )
+    scheduler.handle_abort_before_row_cleanup = MethodType(
+        OmniScheduler.handle_abort_before_row_cleanup, scheduler
     )
     scheduler.abort = MethodType(OmniScheduler.abort, scheduler)
     scheduler.session_controller = Mock()

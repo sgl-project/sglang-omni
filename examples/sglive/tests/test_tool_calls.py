@@ -139,6 +139,140 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         bearer = "Bearer test-token"
         self.assertEqual(headers, [bearer, None, bearer, bearer, None])
 
+    async def test_vision_executor_endpoint(self) -> None:
+        """Only the screenshot executor goes to VISION_BASE_URL with VISION_API_KEY."""
+        requests = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append((str(request.url), request.headers.get("authorization")))
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.tabs = Tabs([AsyncMock()])
+        with (
+            patch.dict(
+                os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
+            ),
+            patch.object(server, "VISION_URL", "https://vision.example.org/v1"),
+            patch.object(server, "VISION_REASONING", "low"),
+            patch.object(server, "EXECUTOR_MODEL", "test"),
+            patch.object(server, "VISION_MODEL", "test"),
+        ):
+            for vision in (True, False):
+                gateway.pending = asyncio.create_task(
+                    gateway.begin_task("test", None, vision=vision)
+                )
+                await gateway.pending
+                agent = gateway.executor
+                self.assertEqual(agent.reasoning, "low" if vision else None)
+                transport = httpx.MockTransport(respond)
+                async with httpx.AsyncClient(transport=transport) as client:
+                    _ = [part async for part in agent.deltas(client, "image", "test")]
+        self.assertEqual(
+            requests,
+            [
+                (
+                    "https://vision.example.org/v1/chat/completions",
+                    "Bearer vision-key",
+                ),
+                (f"{server.EXECUTOR_URL}/chat/completions", "Bearer executor-key"),
+            ],
+        )
+
+    async def test_reasoning_effort(self) -> None:
+        """A reasoning effort replaces the thinking switch and widens max_tokens for the thinking."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            if "tools" in body:
+                function = {"name": "key", "arguments": '{"key":"Enter"}'}
+                call = {"index": 0, "id": "a", "type": "function", "function": function}
+                return httpx.Response(
+                    200, text=event({"tool_calls": [call]}, "tool_calls")
+                )
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for reasoning in (None, "low"):
+            agent = Executor(
+                "https://example.org/v1",
+                "test",
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+                reasoning=reasoning,
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+                _ = [
+                    item
+                    async for item in agent.ask_tools_model(client, "test", "", "image")
+                ]
+        plain, reasoned = bodies[:2], bodies[2:]
+        for before, after in zip(plain, reasoned):
+            self.assertIn("chat_template_kwargs", before)
+            self.assertNotIn("reasoning_effort", before)
+            expected = {
+                key: value
+                for key, value in before.items()
+                if key != "chat_template_kwargs"
+            }
+            expected.update(
+                reasoning_effort="low",
+                max_tokens=before["max_tokens"] + executor.REASONING_TOKENS,
+            )
+            self.assertEqual(after, expected)
+
+    async def test_thinking_is_sent_back_with_its_tool_call(self) -> None:
+        """DeepSeek's API rejects the second step when the thinking behind the first call is missing."""
+        for reasoning in ("low", None):
+            replies = []
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                messages = json.loads(request.content)["messages"]
+                replies.extend(m for m in messages if m["role"] == "assistant")
+                name, arguments = (
+                    ("answer", '{"content":"finished"}')
+                    if replies
+                    else ("key", '{"key":"ArrowLeft"}')
+                )
+                function = {"name": name, "arguments": arguments}
+                call = {"index": 0, "id": "a", "type": "function", "function": function}
+                deltas = [
+                    {"reasoning_content": "Move "},
+                    {"reasoning_content": "left."},
+                    {"tool_calls": [call]},
+                ]
+                stream = "".join(event(delta) for delta in deltas)
+                return httpx.Response(200, text=stream + "data: [DONE]\n\n")
+
+            agent = Executor(
+                "https://example.org/v1",
+                "test",
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+                reasoning=reasoning,
+            )
+            agent.may_act.set()
+            client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            with (
+                patch.object(executor, "STYLE", "tools"),
+                patch.object(executor, "DESKTOP", False),
+                patch.object(httpx, "AsyncClient", return_value=client),
+                patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
+                patch.object(executor, "looks_same", return_value=False),
+            ):
+                self.assertEqual(await agent.run("Move left"), "finished")
+            self.assertEqual(len(replies), 1)
+            self.assertEqual(
+                replies[0].get("reasoning_content"),
+                "Move left." if reasoning else None,
+            )
+
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
         call = {
@@ -416,7 +550,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         ):
             result = await agent.run("Edit the field")
         self.assertEqual(result, "finished")
-        page.keyboard.type.assert_awaited_once_with("a\nb")
+        page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
@@ -561,6 +695,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_drag_dispatches_browser_pointer_sequence_and_ends_step(self) -> None:
         page = AsyncMock()
+        shot = io.BytesIO()
+        Image.new("RGB", (128, 80)).save(shot, "JPEG")
         page.evaluate.return_value = ["", False, False]
         agent = Executor(
             "https://example.org/v1",
@@ -595,7 +731,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             patch.object(executor, "DESKTOP", False),
             patch.object(executor, "SETTLE_S", 0),
             patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
+            patch.object(agent, "screenshot", return_value=shot.getvalue()),
             patch.object(executor, "looks_same", return_value=False),
         ):
             result = await agent.run("Move Lunch")

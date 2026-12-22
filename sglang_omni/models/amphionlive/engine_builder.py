@@ -341,7 +341,10 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         self.adapter.bind_scheduler(scheduler)
         if not resolved_view(scheduler.server_args).disable_cuda_graph:
             self.runner.capture_header_fusion()
-            if self.spec.is_hybrid_backbone and self.max_open_sessions > 1:
+            if (
+                self.window.sliding_window_mode == "basic"
+                and self.max_open_sessions > 1
+            ):
                 self.capture_audio_windows()
             else:
                 pass

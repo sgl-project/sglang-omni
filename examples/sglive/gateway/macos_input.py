@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
+from collections.abc import Callable
 from typing import Protocol
 
 import Quartz as Q
@@ -60,6 +62,9 @@ EVENT_MASK = sum(
     )
 )
 MARKER = int.from_bytes(b"SGLive", "big")
+# The same pace as the Windows backend.
+HOVER_S = 0.15
+HOLD_S = 0.08
 
 
 def post(event: Q.CGEventRef) -> None:
@@ -80,17 +85,42 @@ def keypress(combo: str) -> None:
         post(event)
 
 
-def click(x: float, y: float, double: bool) -> None:
+def type_characters(text: str) -> None:
+    """Press one key per character, whatever the keyboard layout."""
+    for character in text:
+        for down in (True, False):
+            event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+            Q.CGEventSetFlags(event, 0)
+            Q.CGEventKeyboardSetUnicodeString(event, len(character), character)
+            post(event)
+
+
+async def click(
+    x: float, y: float, double: bool, before_press: Callable[[], None]
+) -> None:
+    """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
         Q.CGEventCreateMouseEvent(
             None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
         )
     )
+    # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one. A hover and
+    # a held press make the click visible.
+    await asyncio.sleep(HOVER_S)
+    before_press()
+
+    def button(kind: int, count: int) -> None:
+        event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
+        Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
+        post(event)
+
     for count in range(1, 3 if double else 2):
-        for kind in (Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp):
-            event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
-            Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
-            post(event)
+        button(Q.kCGEventLeftMouseDown, count)
+        try:
+            await asyncio.sleep(HOLD_S)
+        finally:
+            # A task cancelled during the hold must not leave the button down.
+            button(Q.kCGEventLeftMouseUp, count)
 
 
 def drag(
