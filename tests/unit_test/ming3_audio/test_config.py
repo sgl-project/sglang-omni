@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ming 3 audio placement defaults and explicit tensor parallelism."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +14,11 @@ from sglang_omni.models.ming3_audio.config import Ming3AudioPipelineConfig
 @dataclass
 class FakeServerArgs:
     tp_size: int
+    cuda_graph_config: SimpleNamespace = field(
+        default_factory=lambda: SimpleNamespace(
+            prefill=SimpleNamespace(backend="disabled")
+        )
+    )
 
 
 @dataclass

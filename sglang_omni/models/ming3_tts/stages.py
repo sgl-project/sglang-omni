@@ -67,6 +67,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     get_prefill_cuda_graph_backend,
     operator_selected_prefill_backend,
     prefill_graph_fallback,
+    refuse_breakable_prefill_cuda_graph,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.reference_encoder import (
@@ -641,6 +642,8 @@ def create_tts_engine_executor(
         server_args = build_sglang_server_args(
             checkpoint, context_length=max_seq_len, **overrides
         )
+    elif not dense:
+        refuse_breakable_prefill_cuda_graph(server_args, "Ming 3 TTS")
     else:
         pass
     worker, tree_cache, request_pool, token_pool, model_config = (

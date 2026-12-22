@@ -40,6 +40,9 @@ from sglang_omni.modules.ming_audio.thinker import (
 )
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
+from sglang_omni.scheduling.generation_batch_policy import (
+    refuse_breakable_prefill_cuda_graph,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
@@ -220,6 +223,7 @@ def create_thinker_executor(
         server_args = build_sglang_server_args(
             model_path, context_length=max_seq_len, **overrides
         )
+        refuse_breakable_prefill_cuda_graph(server_args, "Ming 3 ASR")
         worker, tree_cache, request_pool, token_pool, model_config = (
             create_sglang_infrastructure(
                 server_args,
