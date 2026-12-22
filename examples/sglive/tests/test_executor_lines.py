@@ -29,6 +29,7 @@ def run_script(
     events: list[dict] | None = None,
     *,
     requested_clicks: int | None = None,
+    group_width: int = 1,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
@@ -54,7 +55,9 @@ def run_script(
                     events.append(event)
 
             runner = Executor("", "local", Tabs([page]), emit, lambda action: True)
-            runner.requested_clicks = requested_clicks
+            runner.click_count = (
+                (requested_clicks, group_width) if requested_clicks else None
+            )
             runner.may_act.set()
             try:
                 answer = await asyncio.wait_for(runner.run("request"), timeout=30)
@@ -502,7 +505,8 @@ def test_no_effect_only_exempts_the_requested_click(
                 assert "NO EFFECT" in texts[3]
         else:
             assert answer is None
-            assert len(texts) == expected
+            assert len(runner.metrics) == expected
+            assert len(texts) == runner.metrics[-1].step + 1
 
     click = "click 500 500 Pad\n"
     replies = (["click 100 100 Pad\n"] if prefix else []) + [click * batch] * 8
@@ -541,8 +545,73 @@ def test_alternating_clicks_do_not_consume_a_single_target_total(
 
     run_script(
         monkeypatch,
-        ["click 250 500 Left\nclick 750 500 Right\n"] * 4 + ["done finished"],
+        [
+            "click 250 500 Left\nclick 750 500 Right\n",
+            "click 250 500 Left\nclick 850 500 Another\n",
+        ]
+        * 2
+        + ["done finished"],
         check,
         '<body style="height:100vh"></body>',
         requested_clicks=4,
+    )
+
+
+@pytest.mark.parametrize(
+    "width,total,replies,expected",
+    [
+        (1, 2, ["AAAB"], "AA"),
+        (2, 2, ["AB", "ABAB"], "ABAB"),
+        (2, 3, ["A", "BA", "B", "ABA"], "ABABAB"),
+        (3, 2, ["ABC", "ABCABC"], "ABCABC"),
+    ],
+)
+def test_stop_at_the_last_click_in_the_last_round(
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    total: int,
+    replies: list[str],
+    expected: str,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == expected
+        assert answer == f"Dispatched {len(expected)} clicks."
+        assert not runner.expected_clicks
+
+    points = {"A": 150, "B": 500, "C": 850}
+    lines = [
+        "".join(f"click {points[letter]} 500 {letter}\n" for letter in reply)
+        for reply in replies
+    ]
+    run_script(
+        monkeypatch,
+        lines,
+        check,
+        "<body style='margin:0;height:100vh' onclick='window.presses+=String.fromCharCode(65+Math.floor(3*event.clientX/innerWidth))'><script>window.presses=String()</script></body>",
+        requested_clicks=total,
+        group_width=width,
+    )
+
+
+@pytest.mark.parametrize("last", ["click 850 500 Other", "click 500 500 Different"])
+def test_changed_group_drops_the_count(
+    monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert not runner.expected_clicks
+        assert len(runner.metrics) == 5
+
+    run_script(
+        monkeypatch,
+        [
+            "click 150 500 A\nclick 500 500 B",
+            "click 150 500 A\n" + last,
+            "click 150 500 A",
+            "done finished",
+        ],
+        check,
+        '<body style="height:100vh"></body>',
+        requested_clicks=2,
+        group_width=2,
     )

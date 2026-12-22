@@ -738,7 +738,10 @@ class Executor:
     prefill: FramePrefill | None = None
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
-    requested_clicks: int | None = None
+    # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
+    click_count: tuple[int, int] | None = None
+    # Empty unless another complete group is requested and its first round has been observed.
+    expected_clicks: tuple[tuple[int, int, str], ...] = field(default=(), init=False)
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -1408,12 +1411,14 @@ class Executor:
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
-        repeated_clicks = 0
-        first_click = None
         previous_shot = None
         clicked_at = None
         outcome = ""
         guessed = ""
+        dispatched = 0
+        pattern: list[tuple[int, int, str, str]] = []
+        click_context = None
+        self.expected_clicks = ()
         if self.http is not None:
             client_context = nullcontext(self.http)
         else:
@@ -1494,7 +1499,9 @@ class Executor:
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
                     and "NO EFFECT" in history[-1]
-                    and repeated_clicks != len(history)
+                    and not (
+                        len(self.expected_clicks) == 1 and dispatched == len(history)
+                    )
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
@@ -1671,25 +1678,63 @@ class Executor:
                                 **metric.__dict__,
                             }
                         )
-                        # A count applies only to an uninterrupted run of identical, non-sensitive clicks.
-                        # Count dispatches, not steps or application effects.
-                        if (
-                            self.requested_clicks
-                            and len(history) == repeated_clicks + 1
-                            and action["action"] == "click"
-                            and not action.get("disabled")
-                            and not self.irreversible
-                            and "FAILED" not in history[-1]
-                        ):
-                            click = (self.page, fence, action)
-                            if first_click is None:
-                                first_click = click
-                            if click == first_click:
-                                repeated_clicks += 1
-                                if repeated_clicks == self.requested_clicks:
-                                    answer = f"Dispatched {repeated_clicks} clicks."
-                                    await self.emit({"type": "done", "answer": answer})
-                                    return answer
+                        if self.click_count is not None:
+                            rounds, width = self.click_count
+                            context = (self.page, fence if DESKTOP else self.page.url)
+                            if click_context is None:
+                                click_context = context
+                            else:
+                                pass
+                            if (
+                                context != click_context
+                                or self.irreversible
+                                or action.get("disabled")
+                                or "FAILED" in history[-1]
+                                or len(history) != len(self.metrics)
+                                or action["action"] not in ("click", "wait")
+                            ):
+                                self.click_count = None
+                            elif action["action"] == "click":
+                                point = (
+                                    action["x"],
+                                    action["y"],
+                                    action.get("element", ""),
+                                    action.get("target", ""),
+                                )
+                                if dispatched < width:
+                                    pattern.append(point)
+                                    if (
+                                        len(pattern) == width
+                                        and width > 1
+                                        and len({point[:2] for point in pattern}) == 1
+                                    ):
+                                        self.click_count = None
+                                    else:
+                                        pass
+                                elif point != pattern[dispatched % width]:
+                                    self.click_count = None
+                                else:
+                                    pass
+                                dispatched += 1
+                            else:
+                                pass
+                            self.expected_clicks = ()
+                            if self.click_count and dispatched == rounds * width:
+                                answer = f"Dispatched {dispatched} clicks."
+                                await self.emit({"type": "done", "answer": answer})
+                                return answer
+                            elif (
+                                self.click_count
+                                and dispatched
+                                and dispatched % width == 0
+                            ):
+                                self.expected_clicks = tuple(
+                                    (x, y, name) for x, y, name, _ in pattern
+                                )
+                            else:
+                                pass
+                        else:
+                            pass
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or "FAILED" in history[-1]:

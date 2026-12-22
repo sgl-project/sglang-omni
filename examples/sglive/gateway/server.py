@@ -320,7 +320,7 @@ class Gateway:
         vision: bool,
         executor: Executor | None = None,
         draft=None,
-        requested_clicks: int | None = None,
+        click_count: tuple[int, int] | None = None,
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
@@ -342,7 +342,7 @@ class Gateway:
             self.ask_confirm,
             http=self.http,
         )
-        self.executor.requested_clicks = requested_clicks
+        self.executor.click_count = click_count
         self.executor.may_act.set()
 
     async def handle_utterance(
@@ -447,7 +447,7 @@ class Gateway:
                     vision=look,
                     executor=executor if look else None,
                     draft=draft,
-                    requested_clicks=route.get("requested_clicks") if look else None,
+                    click_count=route.get("click_count") if look else None,
                 )
                 if not run or draft is not None:
                     task = self.look_task(text)
