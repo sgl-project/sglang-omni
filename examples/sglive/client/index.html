@@ -14,6 +14,10 @@
   .box { background: #1c1c1c; border-radius: 6px; padding: 8px; }
   #log { flex: 1; overflow: auto; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
   #confirm { display: none; background: #5d4037; padding: 12px; border-radius: 8px; }
+  #silent { background: #5d4037; padding: 12px; border-radius: 8px; }
+  #devices label { display: flex; gap: 8px; align-items: center; margin-top: 4px; white-space: nowrap; }
+  #devices label[hidden] { display: none; }
+  #devices select { font: inherit; flex: 1; min-width: 0; }
   table { border-collapse: collapse; width: 100%; } td { padding: 2px 6px; border-bottom: 1px solid #333; }
   .you { color: #81d4fa; } .front { color: #a5d6a7; } .err { color: #ef9a9a; }
 #tabs { display: flex; gap: 4px; margin-bottom: 4px; }
@@ -25,6 +29,8 @@
 <div id="side">
   <button id="stop">■ 急停 STOP (Esc)</button>
   <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span></div>
+  <div id="silent" hidden></div>
+  <div id="devices" hidden><label>麦克风 <select id="microphone"></select></label><label id="speakerRow">扬声器 <select id="speaker"></select></label></div>
   <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
   <div id="confirm"><div id="confirmText"></div><button id="yes">确认</button> <button id="no">取消</button></div>
   <div class="box"><b>任务</b> <span id="task">—</span></div>
@@ -37,7 +43,9 @@ const $ = (id) => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
-let marks = [], playCtx = null, playAt = 0, confirmationId;
+// A working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
+const SILENT_AFTER_S = 3;
+let marks = [], playCtx = null, playAt = 0, confirmationId, micStream = null, micCtx = null;
 $("screen").onload = () => {
   const { naturalWidth: width, naturalHeight: height } = $("screen");
   if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
@@ -68,7 +76,7 @@ function draw() {
 draw();
 
 function playPcm(b64) {
-  playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
+  if (!playCtx) { playCtx = new AudioContext({ sampleRate: 24000 }); useSpeaker(); }
   const raw = atob(b64);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -123,17 +131,55 @@ $("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirm
 $("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: false })); $("confirm").style.display = "none"; };
 $("textform").onsubmit = (e) => { e.preventDefault(); ws.send(JSON.stringify({ type: "text", text: $("text").value })); $("text").value = ""; };
 
-$("mic").onclick = async () => {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  const ctx = new AudioContext({ sampleRate: 16000 });
-  const node = ctx.createScriptProcessor(2048, 1, 1);
-  node.onaudioprocess = (e) => {
-    const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-    if (ws.readyState === 1) ws.send(pcm.buffer);
+function useSpeaker() {
+  if (localStorage.speaker) playCtx?.setSinkId(localStorage.speaker).catch((error) => log("扬声器打不开：" + error.message, "err"));
+}
+
+async function listDevices() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const show = (select, kind, chosen) => {
+    select.replaceChildren(...devices.filter((device) => device.kind === kind).map((device) => new Option(device.label, device.deviceId)));
+    select.value = chosen;
   };
-  ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
-  $("mic").disabled = true; $("mic").textContent = "🎤 正在听";
-};
+  show($("microphone"), "audioinput", micStream?.getAudioTracks()[0].getSettings().deviceId);
+  show($("speaker"), "audiooutput", localStorage.speaker || "default");
+  $("speakerRow").hidden = !("setSinkId" in AudioContext.prototype);
+  // Without the microphone permission the browser hides the names.
+  $("devices").hidden = !devices.some((device) => device.label);
+}
+
+async function listen() {
+  $("mic").disabled = $("microphone").disabled = true;
+  const open = (exact) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  // OverconstrainedError: the saved microphone is unplugged, so the browser picks one.
+  const stream = await open(localStorage.microphone)
+    .catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error))
+    .catch((error) => { $("status").textContent = `麦克风打不开：${error.name} ${error.message}`; });
+  if (stream) {
+    micStream?.getTracks().forEach((track) => track.stop());
+    micCtx?.close();
+    micStream = stream;
+    micCtx = new AudioContext({ sampleRate: 16000 });
+    const node = micCtx.createScriptProcessor(2048, 1, 1);
+    let silentS = 0;
+    $("silent").textContent = `「${stream.getAudioTracks()[0].label}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`;
+    node.onaudioprocess = (e) => {
+      const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
+      for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
+      if (ws.readyState === 1) ws.send(pcm.buffer);
+      silentS = f.some((sample) => sample !== 0) ? 0 : silentS + e.inputBuffer.duration;
+      $("silent").hidden = silentS < SILENT_AFTER_S;
+    };
+    micCtx.createMediaStreamSource(stream).connect(node); node.connect(micCtx.destination);
+    $("mic").textContent = "🎤 正在听";
+  }
+  $("mic").disabled = micStream !== null;
+  $("microphone").disabled = false;
+  await listDevices();
+}
+
+$("mic").onclick = () => { navigator.mediaDevices.ondevicechange = listDevices; return listen(); };
+$("microphone").onchange = () => { localStorage.microphone = $("microphone").value; return listen(); };
+$("speaker").onchange = () => { localStorage.speaker = $("speaker").value; useSpeaker(); };
 </script>
 </html>

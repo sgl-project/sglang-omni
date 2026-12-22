@@ -1,4 +1,4 @@
-"""Regression tests for resetting the SGLive client playback clock on stop."""
+"""Regression tests for the SGLive client: the playback clock on stop, and the microphone and speaker choice."""
 
 import json
 import re
@@ -35,6 +35,7 @@ const makeElement = (id) => ({
   canvas: { width: 1280, height: 800 },
   prepend(child) { this.children.unshift(child); },
   appendChild(child) { this.children.push(child); },
+  replaceChildren(...children) { this.children = children; },
   get lastChild() {
     const arr = this.children;
     return arr.length ? { remove() { arr.pop(); } } : null;
@@ -83,7 +84,18 @@ class FakeAudioContext {
     this.closed = 0;
     this.starts = [];
     this.destination = {};
+    this.sinks = [];
     contexts.push(this);
+  }
+  async setSinkId(id) {
+    this.sinks.push(id);
+  }
+  createScriptProcessor() {
+    this.processor = { connect() {} };
+    return this.processor;
+  }
+  createMediaStreamSource() {
+    return { connect() {} };
   }
   close() {
     this.closed += 1;
@@ -114,6 +126,7 @@ const sandbox = {
     createElement: (tag) => makeElement(tag),
   },
   location: { host: "localhost:8000" },
+  localStorage: {},
   WebSocket: FakeWebSocket,
   AudioContext: FakeAudioContext,
   addEventListener(type, fn) {
@@ -226,6 +239,57 @@ console.log(JSON.stringify({
 }));
 """
 
+DEVICES_JS = r"""
+const plugged = ["default", "usb"];
+const requested = [];
+const tracks = [];
+sandbox.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
+sandbox.navigator = { mediaDevices: {
+  enumerateDevices: async () => plugged.flatMap((deviceId) => ["audioinput", "audiooutput"].map((kind) => ({ kind, deviceId, label: deviceId }))),
+  async getUserMedia({ audio }) {
+    const wanted = audio.deviceId.exact;
+    requested.push(wanted ?? null);
+    if (wanted && !plugged.includes(wanted)) throw Object.assign(new Error(""), { name: "OverconstrainedError" });
+    const track = { label: wanted ?? "default", stopped: false, stop() { this.stopped = true; }, getSettings: () => ({ deviceId: track.label }) };
+    tracks.push(track);
+    return { getTracks: () => [track], getAudioTracks: () => [track] };
+  },
+} };
+
+const hear = (sample, seconds) => {
+  const { processor } = contexts.filter((context) => context.processor).at(-1);
+  for (let heard = 0; heard < seconds; heard += 0.128) {
+    processor.onaudioprocess({ inputBuffer: { duration: 0.128, getChannelData: () => new Float32Array(2048).fill(sample) } });
+  }
+  return getElement("silent").hidden ? null : getElement("silent").textContent;
+};
+sandbox.WebSocket.prototype.send = () => {};
+
+(async () => {
+  const out = {};
+  await getElement("mic").onclick();
+  out.quietRoom = hear(1 / 32768, 10);
+  out.briefSilence = hear(0, 2);
+  out.dead = hear(0, 4);
+
+  getElement("microphone").value = "usb";
+  await getElement("microphone").onchange();
+  out.afterSwitch = [hear(0.1, 1), getElement("microphone").value, tracks.map((track) => track.stopped)];
+
+  getElement("speaker").value = "usb";
+  getElement("speaker").onchange();
+  sendAudio(0.1);
+  getElement("stop").onclick();
+  sendAudio(0.1);
+  out.sinks = contexts.filter((context) => context.sampleRate === 24000).map((context) => context.sinks);
+
+  plugged.pop();
+  await getElement("mic").onclick();
+  out.afterUnplug = [requested, getElement("microphone").value];
+  console.log(JSON.stringify(out));
+})();
+"""
+
 
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
@@ -239,6 +303,18 @@ class ClientPlaybackClockTest(unittest.TestCase):
             text=True,
         )
         return json.loads(proc.stdout)
+
+    def test_a_dead_microphone_is_named_and_can_be_replaced(self) -> None:
+        """A virtual default microphone delivered only zeros while the page kept saying it was listening."""
+        result = self.run_client_harness(DEVICES_JS)
+        self.assertIsNone(result["quietRoom"])
+        self.assertIsNone(result["briefSilence"])
+        self.assertIn("「default」", result["dead"])
+        self.assertEqual(result["afterSwitch"], [None, "usb", [True, False]])
+        # Every reply after a stop gets a new AudioContext, which must go to the chosen speaker too.
+        self.assertEqual(result["sinks"], [["usb"], ["usb"]])
+        # The saved microphone was unplugged: it is asked for, then the browser's default is opened.
+        self.assertEqual(result["afterUnplug"], [[None, "usb", "usb", None], "default"])
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(LOCAL_STOP_JS)
