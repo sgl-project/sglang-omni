@@ -393,6 +393,8 @@ LINE_COMMANDS = (
     "done",
     "ignore",
 )
+# The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
+COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
 DRAG_CONTROL_LINE = re.compile(
     r"^#(\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+.*)?$", re.IGNORECASE
 )
@@ -555,6 +557,7 @@ def parse_action(line: str) -> dict:
     line = next(
         part for part in line.strip().strip("`").splitlines() if part.strip()
     ).strip()
+    line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
     if kind in ("click", "double") and rest.startswith("#"):
@@ -1212,10 +1215,15 @@ class Executor:
                     await self.page.mouse.up()
         elif kind == "type":
             if not DESKTOP:
-                await self.page.keyboard.press("Control+a")
+                await self.page.keyboard.press("ControlOrMeta+a")
             await self.page.keyboard.type(action["text"])
         elif kind == "append":
-            await self.page.keyboard.press("Control+End")
+            if DESKTOP:
+                await self.page.keyboard.press("Control+End")
+            else:
+                # Control+End does not move the caret on a Mac; ArrowRight leaves a selection at its end.
+                await self.page.keyboard.press("ControlOrMeta+a")
+                await self.page.keyboard.press("ArrowRight")
             await self.page.keyboard.type(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
