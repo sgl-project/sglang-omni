@@ -1,0 +1,3 @@
+> {"text":"what is the weather like","type":"text"}
+< {"type": "user_text", "text": "what is the weather like", "partial": false}
+< {"type": "ignored", "text": "what is the weather like"}

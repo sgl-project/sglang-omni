@@ -1,0 +1,7 @@
+> {"text":"send the form","type":"text"}
+< {"type": "user_text", "text": "send the form", "partial": false}
+< {"type": "task", "text": "send the form", "route": "look"}
+< {"type": "confirm_request", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "id": 2, "desktop": false}
+> {"id":2,"ok":true,"type":"confirm"}
+< {"type": "action", "t": 1797926816.619408, "px": [294.40000000000003, 576.0], "step": 0, "model_ms": 202.09312500082888, "exec_ms": 2.51695799670415, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 2, "p50": 259.2, "p90": 282.4}, "action_interval_ms": {"n": 1, "p50": 6.6, "p90": 6.6}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 3, "p50": 1.0, "p90": 18.7}, "model_ms": {"n": 3, "p50": 201.8, "p90": 202.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 3, "p50": 0, "p90": 0}}}
+< {"type": "done", "answer": "Sent."}

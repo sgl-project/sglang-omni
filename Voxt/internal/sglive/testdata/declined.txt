@@ -1,0 +1,6 @@
+> {"text":"send the form","type":"text"}
+< {"type": "user_text", "text": "send the form", "partial": false}
+< {"type": "task", "text": "send the form", "route": "look"}
+< {"type": "confirm_request", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "id": 1, "desktop": false}
+> {"id":1,"ok":false,"type":"confirm"}
+< {"type": "declined", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}}

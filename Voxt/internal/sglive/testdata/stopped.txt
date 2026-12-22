@@ -1,0 +1,6 @@
+> {"text":"start the long job","type":"text"}
+< {"type": "user_text", "text": "start the long job", "partial": false}
+< {"type": "task", "text": "start the long job", "route": "look"}
+< {"type": "action", "t": 1797926819.4642482, "px": null, "step": 0, "model_ms": 206.4997499983292, "exec_ms": 1500.2816249980242, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "wait"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 4, "p50": 259.2, "p90": 1728.8}, "action_interval_ms": {"n": 1, "p50": 6.6, "p90": 6.6}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 6, "p50": 1.5, "p90": 18.7}, "model_ms": {"n": 5, "p50": 201.8, "p90": 206.5}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 5, "p50": 0, "p90": 0}}}
+> {"type":"stop"}
+< {"type": "stopped", "reason": "button", "gateway_ms": 0.23, "summary": {"speech_end_to_first_action_ms": {"n": 4, "p50": 259.2, "p90": 1728.8}, "action_interval_ms": {"n": 1, "p50": 6.6, "p90": 6.6}, "interrupt_to_stop_ms": {"n": 1, "p50": 0.2, "p90": 0.2}, "asr_ms": null, "route_ms": {"n": 6, "p50": 1.5, "p90": 18.7}, "model_ms": {"n": 5, "p50": 201.8, "p90": 206.5}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 5, "p50": 0, "p90": 0}}}

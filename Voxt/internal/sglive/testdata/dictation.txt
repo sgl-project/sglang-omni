@@ -1,0 +1,9 @@
+> {"text":"开始听写","type":"text"}
+< {"type": "user_text", "text": "开始听写", "partial": false}
+< {"type": "dictation", "on": true}
+> {"text":"今天天气不错","type":"text"}
+< {"type": "user_text", "text": "今天天气不错", "partial": false}
+< {"type": "action", "t": 1797926824.3586, "px": null, "step": 0, "model_ms": 0.0, "exec_ms": 17.177624999021646, "prompt_tokens": null, "action": {"action": "type_text", "text": "今天天气不错"}, "summary": {"speech_end_to_first_action_ms": {"n": 9, "p50": 236.1, "p90": 1728.8}, "action_interval_ms": {"n": 3, "p50": 3.7, "p90": 6.6}, "interrupt_to_stop_ms": {"n": 3, "p50": 0.2, "p90": 1.6}, "asr_ms": null, "route_ms": {"n": 10, "p50": 1.2, "p90": 18.7}, "model_ms": {"n": 12, "p50": 201.9, "p90": 206.6}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 9, "p50": 0, "p90": 66}}}
+> {"text":"结束听写","type":"text"}
+< {"type": "user_text", "text": "结束听写", "partial": false}
+< {"type": "dictation", "on": false}

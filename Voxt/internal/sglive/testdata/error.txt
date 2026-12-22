@@ -1,0 +1,4 @@
+> {"text":"ask the broken model","type":"text"}
+< {"type": "user_text", "text": "ask the broken model", "partial": false}
+< {"type": "task", "text": "ask the broken model", "route": "look"}
+< {"type": "error", "message": "HTTPStatusError: Server error '500 Internal Server Error' for url 'http://127.0.0.1:52730/v1/chat/completions'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/500"}
