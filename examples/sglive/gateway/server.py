@@ -84,7 +84,7 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 # Rare names that speech recognition tends to mangle; the executor restores them.
-VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
+VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
