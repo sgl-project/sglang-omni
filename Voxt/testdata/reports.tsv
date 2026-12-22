@@ -138,3 +138,5 @@ report	fix	symptom	level	check
 #5532	#5532	Dismiss a folded task panel without losing history or follow-ups	L	TestTaskPanelDismissCapsule
 #5532	#5532	Hide the folded capsule without disabling voice follow-ups	L	TestTaskCapsuleSetting
 #5532	#5532	Keep approval prompts available when the task capsule is off	L	TestTaskCapsuleOffAllowsApproval
+#5532	#5532	Show temporary results and failures with the task capsule off	L	TestTaskResultNotice
+#5532	#5532	Open the chosen result without losing other grouped replies	L	TestTaskResultOpen

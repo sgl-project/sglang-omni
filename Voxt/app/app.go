@@ -165,6 +165,7 @@ func (a *app) quit() {
 	a.closeOverlay()  // overlay.go
 	a.closeBoxWindow()
 	a.closeTaskPanel()
+	a.destroyTaskResults()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.destroyMeetingOverlay()
 	a.destroyMeetingAsk()

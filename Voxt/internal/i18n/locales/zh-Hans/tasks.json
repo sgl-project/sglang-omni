@@ -1,4 +1,7 @@
 {
+  "Task completed": "任务已完成",
+  "Task failed": "任务未完成",
+  "Open task": "打开任务",
   "Copy link": "复制链接",
   "Right-click to copy link": "右键复制链接",
   "The original model is no longer available. Start a new task instead.": "原来的模型已不可用。请将这段话设为新任务。",

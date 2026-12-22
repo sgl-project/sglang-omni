@@ -1,0 +1,126 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+)
+
+func TestTaskResultNotice(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setTaskCapsule(false)
+	item := r.begin("weather")
+	answer(a, item, "Sunny\nFull forecast")
+	n := &a.panel.result
+	if len(n.rows) != 1 || n.rows[0].detail != "Sunny" || a.panelVisible() || a.panel.keyed || !item.unseen {
+		t.Fatalf("notice %+v, open %t", n, a.panel.open)
+	}
+	area := mygo.Rectangle{X: -1600, Y: 32, Width: 1600, Height: 900}
+	frame := taskResultFrame(area, 1)
+	if frame.X+frame.Width-layout.Pad != -16 || frame.Y+layout.Pad != 48 {
+		t.Fatal(frame)
+	}
+	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}) }, frame.Width, frame.Height)
+	frames(tt)
+	r.wait(time.Second)
+	tt.Move(float32(frame.Width/2), float32(frame.Height/2))
+	frames(tt)
+	r.wait(5 * time.Second)
+	if !n.hovered || len(n.rows) != 1 {
+		t.Fatal("expired on hover")
+	}
+	tt.Move(-10, -10)
+	frames(tt)
+	r.wait(1900 * time.Millisecond)
+	if len(n.rows) != 1 {
+		t.Fatal("did not preserve remaining time")
+	}
+	r.wait(100 * time.Millisecond)
+	if len(n.rows) != 0 || a.panelVisible() || !item.unseen {
+		t.Fatalf("after timeout: rows=%v hovered=%v unread=%v", n.rows, n.hovered, item.unseen)
+	}
+	r.change(item, func(s *harness.Snapshot) { s.State = harness.Failed; s.Reason = harness.ReasonNetwork })
+	if len(n.rows) != 1 || !n.rows[0].failed || n.rows[0].detail == "" {
+		t.Fatalf("failure %+v", n)
+	}
+	r.wait(5 * time.Second)
+	if len(n.rows) != 1 {
+		t.Fatal("failure expired early")
+	}
+	frames(tt)
+	tt.Move(float32(frame.Width/2), float32(frame.Height/2))
+	frames(tt)
+	click(t, tt, "Close")
+	if len(n.rows) != 0 || a.panel.open || a.task(item.id) == nil || !item.unseen {
+		t.Fatal("close changed the task")
+	}
+}
+
+func TestTaskResultOpen(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setTaskCapsule(false)
+	first, second := r.begin("weather"), r.begin("news")
+	answer(a, first, "Sunny")
+	r.wait(2 * time.Second)
+	answer(a, second, "Today")
+	r.wait(time.Second)
+	n := &a.panel.result
+	if len(n.rows) != 2 {
+		t.Fatalf("group lost: %+v", n.rows)
+	}
+	frame := taskResultFrame(mygo.Rectangle{Width: 1440, Height: 900}, 2)
+	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}) }, frame.Width, frame.Height)
+	frames(tt)
+	click(t, tt, "Sunny")
+	if !a.panel.open || a.panel.current != first.id || len(n.rows) != 1 || n.rows[0].id != second.id {
+		t.Fatalf("open=%v current=%q rows=%+v", a.panel.open, a.panel.current, n.rows)
+	}
+	a.panelShowTask(second.id)
+	if len(n.rows) != 0 {
+		t.Fatal("viewed task still advertised")
+	}
+	r.change(second, func(s *harness.Snapshot) { s.State = harness.Failed })
+	if len(n.rows) != 0 {
+		t.Fatal("duplicate notice on visible task")
+	}
+	a.panelFold()
+	a.setTaskCapsule(true)
+	r.change(first, func(s *harness.Snapshot) { s.State = harness.Failed })
+	if len(n.rows) != 0 {
+		t.Fatal("duplicate notice with capsule")
+	}
+}
+
+func TestTaskResultExpiry(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setTaskCapsule(false)
+	item := r.begin("private request")
+	item.private = true
+	answer(a, item, "private reply")
+	n := &a.panel.result
+	if len(n.rows) != 1 || n.rows[0].title != "" || n.rows[0].detail != "" {
+		t.Fatal("private task preview")
+	}
+	r.wait(time.Second)
+	r.change(item, func(s *harness.Snapshot) { s.State = harness.Failed })
+	r.wait(6*time.Second - time.Millisecond)
+	if len(n.rows) != 1 {
+		t.Fatal("older timer cleared a new failure")
+	}
+	r.wait(time.Millisecond)
+	if len(n.rows) != 0 {
+		t.Fatal("failure persisted")
+	}
+	answer(a, item, "Another answer")
+	a.setTaskCapsule(true)
+	if len(n.rows) != 0 {
+		t.Fatal("capsule and notice both visible")
+	}
+}

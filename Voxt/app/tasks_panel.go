@@ -49,6 +49,7 @@ type taskPanel struct {
 	question   int             // the question the number keys answer
 	micSession string          // A click in the card keeps the original insertion target.
 	win        taskPanelWindow
+	result     taskResultNotice
 }
 
 func (p *taskPanel) overList() bool {
@@ -274,6 +275,9 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	}
 	if old.State != snap.State || !old.Started.Equal(snap.Started) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
+		if item.unseen && !a.prefs.Features.TaskCapsule && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
+			a.addTaskResult(item)
+		}
 	}
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {

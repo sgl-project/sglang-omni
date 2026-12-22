@@ -1,0 +1,159 @@
+package main
+
+import (
+	"slices"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"strings"
+)
+
+// One transient window for recent replies. Its lifetime is independent of
+// the panel selection, unread state and keyboard focus.
+type taskResultNotice struct {
+	win        *mygo.Window
+	rows       []taskResultRow
+	hovered    bool
+	remaining  time.Duration
+	deadline   time.Time
+	generation uint64
+}
+
+func (a *app) addTaskResult(item *taskItem) {
+	n := &a.panel.result
+	row := taskResultRow{id: item.id, title: oneLine(item.title()), failed: item.snap.State == harness.Failed}
+	if row.failed {
+		row.detail = taskFailure(i18n.CurrentTranslator(), item.snap, item.model.Provider != "").Text
+	} else if !item.private {
+		row.detail, _, _ = strings.Cut(strings.TrimSpace(item.snap.Result), "\n")
+	}
+	if item.private {
+		row.title = ""
+	}
+	n.rows = slices.DeleteFunc(n.rows, func(r taskResultRow) bool { return r.id == item.id })
+	n.rows = append(n.rows, row)
+	if len(n.rows) > 3 {
+		n.rows = slices.Delete(n.rows, 0, len(n.rows)-3)
+	}
+	n.remaining = 3 * time.Second
+	if slices.ContainsFunc(n.rows, func(r taskResultRow) bool { return r.failed }) {
+		n.remaining = 6 * time.Second
+	}
+	a.armTaskResult()
+	a.drawTaskResults()
+}
+
+func (a *app) armTaskResult() {
+	n := &a.panel.result
+	n.generation++
+	if n.hovered {
+		return
+	}
+	gen := n.generation
+	n.deadline = a.now().Add(n.remaining)
+	a.later(n.remaining, func() {
+		if gen == n.generation {
+			a.clearTaskResults()
+		}
+	})
+}
+
+func (a *app) hoverTaskResult(over bool) {
+	n := &a.panel.result
+	if len(n.rows) == 0 || n.hovered == over {
+		return
+	}
+	n.hovered = over
+	if over {
+		n.remaining = max(0, n.deadline.Sub(a.now()))
+	}
+	a.armTaskResult()
+}
+
+func (a *app) dismissTaskResults() {
+	gen := a.panel.result.generation
+	a.post(func() {
+		if a.panel.result.generation == gen {
+			a.clearTaskResults()
+		}
+	})
+}
+
+func (a *app) openTaskResult(id string) {
+	a.post(func() {
+		if slices.ContainsFunc(a.panel.result.rows, func(row taskResultRow) bool { return row.id == id }) {
+			a.panelShowTask(id)
+			a.pruneTaskResults()
+		}
+	})
+}
+
+func (a *app) pruneTaskResults() {
+	n := &a.panel.result
+	if len(n.rows) == 0 {
+		return
+	}
+	if !a.prefs.Features.TasksOn || a.prefs.Features.TaskCapsule || a.quitting || a.tasksWatched() {
+		a.clearTaskResults()
+		return
+	}
+	before := len(n.rows)
+	n.rows = slices.DeleteFunc(n.rows, func(row taskResultRow) bool {
+		item := a.task(row.id)
+		return item == nil || !slices.Contains(a.panel.ids, row.id) || item.snap.State != harness.Waiting && item.snap.State != harness.Failed || a.panel.current == row.id && a.panel.open && a.panelVisible()
+	})
+	if len(n.rows) == 0 {
+		a.clearTaskResults()
+	} else if len(n.rows) != before {
+		a.drawTaskResults()
+	}
+}
+
+func (a *app) clearTaskResults() {
+	n := &a.panel.result
+	n.rows = nil
+	n.hovered = false
+	n.generation++
+	if n.win != nil {
+		n.win.Hide()
+	}
+}
+
+func (a *app) destroyTaskResults() {
+	n := &a.panel.result
+	a.clearTaskResults()
+	if n.win != nil {
+		n.win.Destroy()
+		n.win = nil
+	}
+}
+
+func taskResultFrame(area mygo.Rectangle, count int) mygo.Rectangle {
+	w := min(meetingAskFaceW, area.Width-32) + 2*layout.Pad
+	return mygo.Rectangle{X: area.X + area.Width - 16 + layout.Pad - w, Y: area.Y + 16 - layout.Pad, Width: w, Height: count*meetingAskFaceH + 2*layout.Pad}
+}
+
+func (a *app) drawTaskResults() {
+	if !a.overlayNative() {
+		return
+	}
+	n := &a.panel.result
+	frame := taskResultFrame(a.overlayArea(), len(n.rows))
+	if n.win == nil {
+		content := taskResultsContent(func() []taskResultRow { return n.rows }, a, func() meetingOverlayFaceStyle {
+			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
+		})
+		opts := floatingWindowOptions("Voxt", frame.Width, frame.Height, content)
+		opts.HoverWhileInactive = true
+		opts.Vibrancy = mygo.VibrancyHUD
+		n.win = mygo.NewWindow(opts)
+	}
+	n.win.SetContentBounds(frame)
+	n.win.SetVibrancyStyle(floatingVibrancyStyle(meetingAskRadius, a.prefs.Overlay.Dark))
+	n.win.SetContentProtection(true)
+	n.win.Invalidate()
+	showFloating(n.win, frame.X, frame.Y)
+}

@@ -90,6 +90,7 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 
 // syncTaskPanel shows, hides, places and focuses the panel's window. Main thread.
 func (a *app) syncTaskPanel() {
+	a.pruneTaskResults()
 	pw := &a.panel.win
 	available := a.panelAvailable()
 	if available {
