@@ -1211,6 +1211,11 @@ class OmniScheduler(Generic[RequestDataT]):
             raise ValueError(
                 "speculative sessions require synchronous decoding; disable enable_async_decode"
             )
+        elif get_spec().speculative_dflash_draft_kv_ring:
+            raise ValueError(
+                "speculative sessions require one draft KV row per target token; "
+                "unset SGLANG_ENABLE_DFLASH_DRAFT_KV_RING"
+            )
         elif self.spec_algorithm == SpeculativeAlgorithm.DFLASH:
             draft_runner = self.draft_worker.draft_model_runner
             draft_layers = self.draft_worker.draft_model.layers

@@ -326,6 +326,7 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
         "enable_overlap",
         "enable_multi_layer_eagle",
         "speculative_draft_window_size",
+        "speculative_dflash_draft_kv_ring",
         "message",
     ),
     [
@@ -334,14 +335,24 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
             False,
             False,
             None,
+            False,
             "DFLASH and EAGLE3 drafts, not DSPARK$",
         ),
-        (SpeculativeAlgorithm.EAGLE3, True, False, None, "synchronous"),
+        (SpeculativeAlgorithm.EAGLE3, True, False, None, False, "synchronous"),
+        (
+            SpeculativeAlgorithm.DFLASH,
+            False,
+            False,
+            None,
+            True,
+            "one draft KV row per target token",
+        ),
         (
             SpeculativeAlgorithm.EAGLE3,
             False,
             True,
             None,
+            False,
             "single-runner EAGLE3 draft",
         ),
         (
@@ -349,6 +360,7 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
             False,
             False,
             16,
+            False,
             "without draft windowing",
         ),
     ],
@@ -359,15 +371,17 @@ def test_a_session_stage_refuses_a_draft_it_cannot_keep(
     enable_overlap: bool,
     enable_multi_layer_eagle: bool,
     speculative_draft_window_size: int | None,
+    speculative_dflash_draft_kv_ring: bool,
     message: str,
 ) -> None:
-    """Other algorithms, overlap, multi-runner EAGLE and windowed drafts are refused at startup, each naming its cause."""
+    """Other algorithms, overlap, a draft KV ring, multi-runner EAGLE and windowed drafts are refused at startup, each naming its cause."""
     pools = SessionPools()
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.get_spec",
         lambda: SimpleNamespace(
             enable_multi_layer_eagle=enable_multi_layer_eagle,
             speculative_draft_window_size=speculative_draft_window_size,
+            speculative_dflash_draft_kv_ring=speculative_dflash_draft_kv_ring,
         ),
     )
     scheduler = object.__new__(OmniScheduler)
@@ -427,7 +441,10 @@ def test_a_session_stage_keeps_only_a_draft_its_history_cut_can_move(
     pools = SessionPools()
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.get_spec",
-        lambda: SimpleNamespace(speculative_draft_window_size=None),
+        lambda: SimpleNamespace(
+            speculative_draft_window_size=None,
+            speculative_dflash_draft_kv_ring=False,
+        ),
     )
     draft_pool = MHATokenToKVPool(
         64, draft_page_size, torch.float32, 1, HEAD_DIM, 1, "cpu", False
