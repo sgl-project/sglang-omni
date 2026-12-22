@@ -497,7 +497,16 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
         browser?.close();
         browser = undefined;
     };
-    ctx.effect(() => close, 'voxt.task-browser');
+    // A turn can finish without the SDK aborting the pending tool call.
+    let turn = new AbortController();
+    const end = () => {
+        turn.abort();
+        turn = new AbortController();
+        close();
+        selected = undefined;
+        missing = false;
+    };
+    ctx.effect(() => end, 'voxt.task-browser');
     ctx.tools.register(
         defineTool({
             name: 'voxt_browser',
@@ -530,33 +539,37 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 if (['click', 'fill'].includes(args.action) && (!args.element || !args.label))
                     throw Error('Read the page first and identify a labeled control');
                 if (args.action === 'fill' && !args.value?.trim()) throw Error('Missing field text');
+                const signal = AbortSignal.any([exec.signal, turn.signal]);
                 busy = true;
                 try {
-                    exec.signal.throwIfAborted();
+                    signal.throwIfAborted();
                     const approve = async (reason) => {
-                        exec.signal.throwIfAborted();
+                        signal.throwIfAborted();
                         const decision = await ctx.waterfall(
                             scopeTarget(exec.agent, exec.agent),
                             'approval/request',
                             {
                                 agent: exec.agent,
-                                signal: exec.signal,
+                                signal,
                                 toolName: 'voxt_browser',
                                 callId: exec.callId,
                                 reason,
                             },
                             () => Promise.resolve('unavailable'),
                         );
-                        exec.signal.throwIfAborted();
+                        signal.throwIfAborted();
                         if (reason === 'voxt-browser-missing') throw Error('No compatible background browser. Stop here. Do not retry or install software.');
                         if (decision !== 'allowed-once') throw Error('Browser action declined. Stop here.');
                     };
                     if (!browser && args.action === 'open') {
                         if (missing) throw Error('No compatible background browser. Stop here.');
-                        selected = await detect();
+                        const target = await detect();
+                        signal.throwIfAborted();
+                        selected = target;
                         if (selected?.safari) {
                             await approve('voxt-browser-safari');
-                            await openSafari(url.href, exec.signal, run);
+                            signal.throwIfAborted();
+                            await openSafari(url.href, signal, run);
                             return 'Asked Safari to open the page in the background. Stop here. There is no isolated page to read or control.';
                         }
                         if (!selected) {
@@ -573,12 +586,12 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         )
                     ) {
                         const timer = setTimeout(close, 25000);
-                        exec.signal.addEventListener('abort', close, { once: true });
+                        signal.addEventListener('abort', close, { once: true });
                         try {
                             review = await browser?.preview(args);
                         } finally {
                             clearTimeout(timer);
-                            exec.signal.removeEventListener('abort', close);
+                            signal.removeEventListener('abort', close);
                         }
                         if (!review || Buffer.byteLength(review) > 65000)
                             throw Error(
@@ -586,22 +599,28 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             );
                     }
                     await approve(review ? 'voxt-mail-send:' + review : 'voxt-browser-action');
+                    signal.throwIfAborted();
                     browser ??= await launchBrowser(false, selected);
                     try {
-                        const result = await browser.run(args, exec.signal, review);
+                        signal.throwIfAborted();
+                        const result = await browser.run(args, signal, review);
+                        signal.throwIfAborted();
                         if (!result?.login) return result;
                         if (mailLogin(new URL(url.origin + '/'), url.origin, true) !== result.login)
                             throw Error('Unrecognized mailbox. Stop here.');
                         close();
                         await approve('voxt-mail-login');
+                        signal.throwIfAborted();
                         browser = await launchBrowser(true, selected);
                         try {
-                            await browser.run({ action: 'open', url: result.login }, exec.signal);
-                            exec.signal.addEventListener('abort', close, { once: true });
+                            signal.throwIfAborted();
+                            await browser.run({ action: 'open', url: result.login }, signal);
+                            signal.throwIfAborted();
+                            signal.addEventListener('abort', close, { once: true });
                             const timeout = setTimeout(close, 300000);
                             let mailbox;
                             try {
-                                mailbox = await waitForMailbox(browser, url.origin, exec.signal);
+                                mailbox = await waitForMailbox(browser, url.origin, signal);
                             } finally {
                                 clearTimeout(timeout);
                             }
@@ -614,10 +633,10 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             close();
                             throw error;
                         } finally {
-                            exec.signal.removeEventListener('abort', close);
+                            signal.removeEventListener('abort', close);
                         }
                     } catch (error) {
-                        if (exec.signal.aborted || error.message === 'Task browser closed') close();
+                        if (signal.aborted || error.message === 'Task browser closed') close();
                         throw error;
                     }
                 } finally {
@@ -626,9 +645,5 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
             },
         }),
     );
-    return () => {
-        close();
-        selected = undefined;
-        missing = false;
-    };
+    return end;
 }

@@ -137,7 +137,8 @@ test('Safari requests background opening for the approved URL and never attaches
         async () => ({ safari: true }),
         async (...call) => calls.push(call),
     );
-    const exec = { agent: { session: { header: {} } }, callId: 'one', signal: new AbortController().signal };
+    const controller = new AbortController();
+    const exec = { agent: { session: { header: {} } }, callId: 'one', signal: controller.signal };
     const args = { action: 'open', url: 'https://example.invalid/path?q=demo#part' };
     await assert.rejects(tool.execute(args, exec), /declined/);
     assert.deepEqual(calls, []);
@@ -145,7 +146,55 @@ test('Safari requests background opening for the approved URL and never attaches
     await assert.rejects(tool.execute({ ...args, url: 'file:///tmp/example' }, exec), /HTTP/);
     assert.match(await tool.execute(args, exec), /Safari.*in the background/);
     await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
+    const signal = calls[0][2].signal;
+    assert.equal(signal.aborted, false);
+    controller.abort();
+    assert.equal(signal.aborted, true);
     assert.deepEqual(calls, [
-        ['/usr/bin/open', ['-g', '-a', '/Applications/Safari.app', args.url], { signal: exec.signal, timeout: 10000 }],
+        ['/usr/bin/open', ['-g', '-a', '/Applications/Safari.app', args.url], { signal, timeout: 10000 }],
     ]);
+});
+
+test('ending a turn invalidates pending approvals and late browser launches', async () => {
+    for (const stage of ['approval', 'safari', 'launch']) {
+        const actions = [];
+        let tool;
+        const waiting = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const pause = async () => {
+            waiting.resolve();
+            await release.promise;
+        };
+        const end = registerBrowser(
+            {
+                effect() {},
+                tools: { register(t) { tool = t; } },
+                waterfall: async () => {
+                    if (stage !== 'launch') await pause();
+                    return 'allowed-once';
+                },
+            },
+            (x) => x,
+            (x) => x,
+            async () => {
+                actions.push('launch');
+                if (stage === 'launch') await pause();
+                return { run: async () => actions.push('navigate'), close: () => actions.push('close') };
+            },
+            async () => (stage === 'safari' ? { safari: true } : { path: 'mock' }),
+            async () => actions.push('safari'),
+        );
+        const exec = { agent: { session: { header: {} } }, callId: 'open', signal: new AbortController().signal };
+        const args = { action: 'open', url: 'https://example.invalid/' };
+        const pending = tool.execute(args, exec);
+        await waiting.promise;
+        end();
+        release.resolve();
+        await assert.rejects(pending, { name: 'AbortError' });
+        assert.deepEqual(actions, stage === 'launch' ? ['launch', 'close'] : []);
+        await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
+        await tool.execute(args, exec);
+        assert.equal(actions.at(-1), stage === 'safari' ? 'safari' : 'navigate');
+        end();
+    }
 });

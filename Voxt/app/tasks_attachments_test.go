@@ -38,12 +38,18 @@ func TestTaskDropRemovalAndInvalidFiles(t *testing.T) {
 	}
 	frames(tt)
 	click(t, tt, "Remove files")
-	a.tasks.selection.files = &taskFiles{names: "pending.pdf"}
+	path := filepath.Join(t.TempDir(), "pending.txt")
+	if err := os.WriteFile(path, []byte("removed text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finishRead := holdTaskPosts(a)
+	a.attachTaskFiles("", []string{path})
 	a.sendTask()
 	if len(*runs) != 0 {
 		t.Fatal("pending file did not block send")
 	}
 	a.removeTaskFiles()
+	finishRead()
 	send(t, a, tt, "summarize")
 	if (*runs)[0].said[0].context != "" {
 		t.Fatal("removed file leaked")
@@ -70,7 +76,7 @@ func TestTaskFileLimits(t *testing.T) {
 func TestTaskAttachmentStaysWithDraft(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	first := send(t, a, tt, "first")
-	answer(a, first, "done")
+	answer(a, first, devExamples()["todos"])
 	second := send(t, a, tt, "second")
 	answer(a, second, "done")
 	a.talkToTask(first.id)
@@ -78,12 +84,18 @@ func TestTaskAttachmentStaysWithDraft(t *testing.T) {
 	if err := os.WriteFile(path, []byte("private text"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	finishRead := holdTaskPosts(a)
 	a.attachTaskFiles(first.id, []string{path})
 	a.talkToTask(second.id)
+	finishRead()
 	if a.tasks.to != second.id || a.tasks.selection.files != nil {
 		t.Fatal("file moved to another draft")
 	}
-	a.talkToTask(first.id)
+	// Continuing checklist items must not prefill a restored file-only draft.
+	a.prepareDeveloperFollowUp(first.id, "next item")
+	if a.tasks.to != first.id || a.tasksUI.draft != "" {
+		t.Fatal("checklist instructions were paired with a parked attachment")
+	}
 	if !strings.Contains(taskContext(a.tasks.selection), "private text") {
 		t.Fatal("file lost on return")
 	}

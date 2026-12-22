@@ -35,7 +35,7 @@ func (a *app) prepareDeveloperFollowUp(id, items string) {
 		return
 	}
 	a.talkToTask(id)
-	if a.tasks.to != id || a.tasksUI.draft != "" || a.tasks.selection.Text != "" {
+	if a.tasks.to != id || a.tasksUI.draft != "" || a.tasks.selection.Text != "" || a.tasks.selection.files != nil {
 		return
 	}
 	a.tasksUI.draft = i18n.T("Continue with these items:") + "\n" + items

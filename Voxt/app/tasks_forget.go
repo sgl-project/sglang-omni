@@ -61,7 +61,10 @@ func (a *app) pruneTasks(now time.Time) bool {
 		}
 		end := item.snap.Ended
 		tooOld := !end.IsZero() && end.Before(cutoff)
-		if (tooOld || kept >= limit) && item.atRest() && !item.inserting && item.services == nil && item.waitingDraft == nil {
+		// A file can still be loading before the first keystroke. Protect the
+		// active editor just like a parked draft until it is cleared or sent.
+		activeDraft := a.tasks.to == item.id && (a.tasksUI.draft != "" || a.tasks.selection.files != nil || a.tasks.selection.Text != "")
+		if (tooOld || kept >= limit) && item.atRest() && !item.inserting && item.services == nil && item.waitingDraft == nil && !activeDraft {
 			expired = append(expired, item)
 			continue
 		}

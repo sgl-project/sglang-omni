@@ -16,6 +16,7 @@ import (
 type taskMailEdit struct {
 	id, source string
 	turn       time.Time
+	revision   uint64
 	draft      taskMailDraft
 	editing    bool
 	recovered  bool
@@ -70,8 +71,19 @@ func (a *app) updateTaskMail(e taskMailEdit, compose bool) {
 	if item == nil || !item.atRest() || item.inserting || e.source != item.snap.Result || !e.turn.Equal(item.snap.Started) {
 		return
 	}
+	// The page and floating panel can hold different snapshots of the same
+	// turn. Reject a stale editor before it can replace newer recipients or
+	// open the composer while another view is still editing.
+	current := item.currentMail()
+	var revision uint64
+	if current != nil {
+		revision = current.revision
+	}
+	if e.revision != revision {
+		return
+	}
 	if e.recovered {
-		if current := item.currentMail(); current == nil || !current.recovered {
+		if current == nil || !current.recovered {
 			return
 		}
 	} else {
@@ -81,8 +93,8 @@ func (a *app) updateTaskMail(e taskMailEdit, compose bool) {
 		}
 	}
 	if compose {
-		current := item.currentAnswer()
-		if current.Result == nil || current.Result.Mail == nil || *current.Result.Mail != e.draft {
+		answer := item.currentAnswer()
+		if e.editing || current != nil && current.editing || answer.Result == nil || answer.Result.Mail == nil || *answer.Result.Mail != e.draft {
 			return
 		}
 		link := taskMailComposeURL(e.draft)
@@ -95,6 +107,7 @@ func (a *app) updateTaskMail(e taskMailEdit, compose bool) {
 		}
 		return
 	}
+	e.revision++
 	item.mailEdit = &e
 }
 

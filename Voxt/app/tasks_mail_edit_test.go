@@ -83,7 +83,16 @@ func TestTaskMailRecoveryAfterFailedFollowUp(t *testing.T) {
 	}
 	next := *got
 	next.draft.Body = "Revised locally"
+	next.draft.To = "revised@example.invalid"
 	a.updateTaskMail(next, false)
+	// A delayed callback from the other view has the same task, source and
+	// turn but predates the recipient change.
+	stale := *got
+	stale.draft.Subject = "Late change"
+	a.updateTaskMail(stale, false)
+	if latest := item.currentMail(); latest == nil || latest.draft != next.draft {
+		t.Fatal("stale same-turn edit replaced revised recipients")
+	}
 	a.updateTaskMail(e, false)
 	if item.currentAnswer().pasteText() != next.draft.Body {
 		t.Fatal("stale edit callback")
