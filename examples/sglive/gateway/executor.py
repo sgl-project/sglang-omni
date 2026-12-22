@@ -359,7 +359,7 @@ class FramePrefill:
         """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
         reply = await self.client.get(
             f"{self.base_url}/loads",
-            headers=executor_headers(),
+            headers=executor_headers(self.key_variable),
             timeout=LOADS_TIMEOUT_S,
         )
         try:

@@ -57,12 +57,11 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         )
 
         def handle(request: httpx.Request) -> httpx.Response:
-            self.assertEqual(request.headers["Authorization"], "Bearer key")
+            self.bearers.append(request.headers.get("authorization"))
             if request.method == "GET":
                 self.assertEqual(request.url.path, "/v1/loads")
                 return loads
             bodies.append(json.loads(request.content))
-            self.bearers.append(request.headers.get("authorization"))
             return reply("x" if bodies[-1]["max_tokens"] == 1 else next(steps))
 
         transport = httpx.MockTransport(handle)
@@ -92,6 +91,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         bodies, metrics = await self.run_task(prefill=True)
         warm = [body for body in bodies if body["max_tokens"] == 1]
         steps = [body for body in bodies if body["max_tokens"] != 1]
+        self.assertEqual(self.bearers, ["Bearer key"] * 7)
         # One warm request a settle, since the page shows the same frame all through it.
         self.assertEqual(len(warm), 2)
         self.assertEqual(len(steps), 3)
@@ -110,7 +110,8 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             )
         warm = [body for body in bodies if body["max_tokens"] == 1]
         steps = [body for body in bodies if body["max_tokens"] != 1]
-        self.assertEqual(self.bearers, ["Bearer vision-key"] * 5)
+        # Note (Jiaxin Deng): a load check with the wrong key gets a 401, which counts as idle.
+        self.assertEqual(self.bearers, ["Bearer vision-key"] * 7)
         self.assertEqual(len(warm), 2)
         for before, after in zip(warm, steps[1:]):
             self.assertEqual(after["reasoning_effort"], "low")
