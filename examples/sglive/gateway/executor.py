@@ -636,6 +636,10 @@ def same_target(a: dict, b: dict) -> bool:
         )
 
 
+class Unanswered(PlaywrightError):
+    """The app did not answer in time, so the action may have been done."""
+
+
 @dataclass
 class Tabs:
     """The tabs of the isolated browser and which one is in front; shared by the gateway and every executor."""
@@ -1521,6 +1525,12 @@ class Executor:
                                 clicked_at = self.pixel(action)
                             history.append(line)
                             results.append(f"{line}   ok")
+                        except Unanswered:
+                            history.append(
+                                f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
+                                "check this screenshot before doing it again"
+                            )
+                            results.append(history[-1])
                         except PlaywrightError as exc:
                             if self.irreversible and self.irreversible[-1] is action:
                                 self.irreversible.pop()
@@ -1552,7 +1562,9 @@ class Executor:
                         )
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or "FAILED" in history[-1]:
+                        if action["action"] in ENDS_STEP or any(
+                            word in history[-1] for word in ("FAILED", "UNSURE")
+                        ):
                             break
                 if DUMP_DIR:
                     with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:

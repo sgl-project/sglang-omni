@@ -12,6 +12,7 @@ import AppKit
 import ApplicationServices as AX
 import objc
 from ApplicationServices import AXUIElementRef
+from gateway.executor import Unanswered
 from playwright.async_api import Error as PlaywrightError
 
 ROLES = {
@@ -158,7 +159,11 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         or (not error and "AXPress" not in (actions or ()))
     ):
         return False
-    if error or AX.AXUIElementPerformAction(element, "AXPress") != AX.kAXErrorSuccess:
+    if not error:
+        error = AX.AXUIElementPerformAction(element, "AXPress")
+        if error == AX.kAXErrorCannotComplete:
+            raise Unanswered("The app did not answer AXPress; look again before acting")
+    if error:
         raise PlaywrightError("Could not verify AXPress; look again before acting")
     return True
 
@@ -183,6 +188,8 @@ def insert(element: AXUIElementRef, text: str) -> bool:
         return True
     if error in (AX.kAXErrorAttributeUnsupported, AX.kAXErrorNotImplemented):
         return False
+    if error == AX.kAXErrorCannotComplete:
+        raise Unanswered("The app did not answer the text insertion; not repeating it")
     raise PlaywrightError(f"Text insertion failed ({error}); not repeating it")
 
 
