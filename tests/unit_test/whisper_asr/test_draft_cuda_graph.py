@@ -14,6 +14,7 @@ from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.sampling.logit_bias import LogitBiasRows
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.sampling.sampling_params import TOP_K_ALL
 from torch import nn
 from transformers import WhisperConfig
@@ -221,7 +222,7 @@ def round_batch(
         ],
         sampling_info=SimpleNamespace(
             logit_bias=None if logit_bias is None else bias_rows(logit_bias),
-            is_all_greedy=is_greedy,
+            facts=SamplingFacts(all_greedy=is_greedy),
             top_ks=torch.full((num_requests,), 1 if is_greedy else TOP_K_ALL),
             temperatures=torch.ones(num_requests, 1),
         ),

@@ -376,7 +376,7 @@ class ChainSampler:
     def __init__(self, batch: ScheduleBatch) -> None:
         sampling_info = batch.sampling_info
         self.logit_bias = sampling_info.logit_bias
-        self.is_all_greedy = bool(sampling_info.is_all_greedy)
+        self.is_all_greedy = sampling_info.facts.all_greedy
         self.greedy_rows = None if self.is_all_greedy else sampling_info.top_ks <= 1
         self.temperatures = sampling_info.temperatures.view(-1, 1)
         timestamp_rows: list[int] = []

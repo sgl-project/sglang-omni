@@ -18,6 +18,7 @@ from sglang.srt.layers.attention.flashinfer_backend import (
 )
 from sglang.srt.mem_cache.kv.alloc.id_space import IdSpaceKind
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.sampling.sampling_params import TOP_K_ALL
 from torch import nn
 from transformers import WhisperConfig
@@ -406,7 +407,7 @@ def chain_batch(
     return SimpleNamespace(
         sampling_info=SimpleNamespace(
             logit_bias=None,
-            is_all_greedy=all(greedy),
+            facts=SamplingFacts(all_greedy=all(greedy)),
             top_ks=torch.tensor([1 if row else TOP_K_ALL for row in greedy]),
             temperatures=torch.tensor(
                 [[1.0 if row else temperature] for row in greedy]

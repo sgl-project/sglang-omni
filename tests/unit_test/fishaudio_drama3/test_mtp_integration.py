@@ -1429,7 +1429,6 @@ def schedule_batch_of(forward_mode: ForwardMode) -> ScheduleBatch:
     schedule_batch = Mock(spec=ScheduleBatch)
     schedule_batch.forward_mode = forward_mode
     schedule_batch.is_prefill_only = False
-    schedule_batch.sampling_info.penalizer_orchestrator = None
     schedule_batch.copy.return_value = schedule_batch
     return schedule_batch
 
