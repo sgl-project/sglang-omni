@@ -906,6 +906,29 @@ def test_a_click_on_a_playing_video_or_an_animated_canvas_gets_through(
     run_script(monkeypatch, script, check, content, reply_s=0.1)
 
 
+# Drawn over a still canvas or video, which fills the page and takes no part in the click.
+OVER_PICTURE = """<body style="margin:0"><PICTURE width=1280 height=800 style="display:block"></PICTURE>
+<TAG style="position:absolute;left:100px;top:100px;width:200px;height:80px;background:#fee"
+onclick="window.clicks=(window.clicks||0)+1"></TAG></body>"""
+
+
+@pytest.mark.parametrize("picture", ["canvas", "video"])
+@pytest.mark.parametrize("tag", ["div", "img", "div role=menuitem"])
+def test_what_is_drawn_over_a_canvas_or_a_video_is_clicked(
+    monkeypatch: pytest.MonkeyPatch, picture: str, tag: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert "SKIPPED" not in texts[1]
+
+    content = (
+        OVER_PICTURE.replace("PICTURE", picture)
+        .replace("</TAG>", f"</{tag.split()[0]}>")
+        .replace("TAG", tag)
+    )
+    run_script(monkeypatch, ["click 156 175\n", "done"], check, content)
+
+
 def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:
     original, reads = Executor.focused, 0
 

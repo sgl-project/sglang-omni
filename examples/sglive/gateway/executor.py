@@ -510,6 +510,7 @@ CONTROL_JS = (
     "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,r.textContent);return own(e)+'|'+(r?row.get(r):'')};"
     "const open=(e,r,p)=>e.contains(document.elementFromPoint(...(p||[r.x+r.width/2,r.y+r.height/2])));"
     # A video or a canvas is a control too: it is known by its place, as its picture changes all the time.
+    # It is one only where the click lands on it, not on something drawn over it.
     f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable],video,canvas')];"
 )
 LAYOUT_JS = (
@@ -527,7 +528,8 @@ LAYOUT_JS = (
 IN_PLACE_JS = (
     f"([layout,points,eased])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
-    "const found=points.map(([aim,land])=>{const [c,,old,opened,name]=layout.filter(([,r])=>on(r,...aim))"
+    "const found=points.map(([aim,land])=>{const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
+    "(!e.matches('video,canvas')||e===document.elementFromPoint(...land)))"
     ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return null;"
     "const rect=e=>e.getBoundingClientRect();const was=new Map(layout.map(([e,,t])=>[e,t]));"
     "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
