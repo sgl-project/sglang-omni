@@ -108,16 +108,8 @@ def test_upstream_builds_identical_rows_for_a_text_only_batch(
         extend_lens=[tokens],
         prefix_lens=[0],
     )
-    forward_batch = SimpleNamespace(
-        seq_lens_cpu=torch.tensor([tokens]),
-        mrope_positions=None,
-    )
 
-    ForwardBatch._compute_mrope_positions_extend(  # noqa: leading-underscore  # upstream name
-        forward_batch, SimpleNamespace(device="cpu"), batch
-    )
-
-    built = forward_batch.mrope_positions
+    built = ForwardBatch.extend_mrope_positions_cpu(batch, torch.tensor([tokens]))
     assert built.shape == (3, tokens)
     assert torch.equal(built[0], built[1])
     assert torch.equal(built[0], built[2])
