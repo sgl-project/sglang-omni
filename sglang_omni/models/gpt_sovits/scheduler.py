@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import threading
 from itertools import islice
 
 import torch
@@ -453,15 +452,8 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         defer_running_cleanup: bool = True,
         batch_to_abort: ScheduleBatch | None = None,
     ) -> None:
-        # note (XXXXRT666): an off-thread cancellation must not retire a sibling while the decode loop is releasing its KV row.
-        if (
-            self.scheduler_thread_id is not None
-            and self.scheduler_thread_id != threading.get_ident()
-        ):
-            if self.is_entry_rank:
-                self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
-            else:
-                pass
+        # note (XXXXRT666): sibling KV rows may still be retiring on the decode thread.
+        if self.handle_abort_before_row_cleanup(request_id):
             return
         else:
             pass
