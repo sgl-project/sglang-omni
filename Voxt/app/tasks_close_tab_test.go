@@ -78,3 +78,28 @@ func TestTaskPanelCloseTabSpacing(t *testing.T) {
 		t.Fatal("hover moved the close button")
 	}
 }
+
+func TestTaskPanelDismissCapsule(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	first, second := r.begin("one"), r.begin("two")
+	answer(a, first, "ready")
+	frames(r.tt)
+	if _, found := r.tt.Find("Close"); found {
+		t.Fatal("offered dismissal while another task was running")
+	}
+	answer(a, second, "done")
+	a.panelShowTask(first.id)
+	a.tasks.to, a.tasksUI.draft, a.panel.draft = first.id, "unsent", true
+	a.panelFold()
+	frames(r.tt)
+	click(t, r.tt, "Close")
+	if a.panelVisible() || a.panel.open || a.task(first.id) != first || a.task(second.id) != second {
+		t.Fatal("capsule remained or history was removed")
+	}
+	a.navigate(tasksPath)
+	a.panelShowTask(first.id)
+	if a.tasks.to != first.id || a.tasksUI.draft != "unsent" {
+		t.Fatal("dismissal lost the draft")
+	}
+}

@@ -56,7 +56,10 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 		}
 		return a.taskPanelModel(time.Now()), true
 	}, a, &a.tasksUI, a.taskPanelLook)
-	w = mygo.NewWindow(taskPanelWindowOptions(content, fullscreen))
+	options := taskPanelWindowOptions(content, fullscreen)
+	// The capsule accepts clicks and drags without taking the editor's keyboard.
+	options.NonActivating = !pw.card
+	w = mygo.NewWindow(options)
 	pw.w, pw.fullscreenPanel = w, fullscreen
 	w.SetVisibleOnAllWorkspaces(true)
 	w.OnMove(func() {

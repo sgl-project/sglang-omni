@@ -156,3 +156,28 @@ func (a *app) closeTaskTab(id string) {
 		a.panelDrop(id)
 	})
 }
+
+// A single capsule represents all panel tabs. Leave history and parked
+// follow-ups intact, and never hide work that needs a response or a Stop button.
+func (a *app) dismissTaskCapsule() {
+	ids := slices.Clone(a.panel.ids)
+	a.post(func() {
+		p := &a.panel
+		if p.open || !slices.Equal(p.ids, ids) || a.tasks.sending || a.sess.State.Live() || a.taskVoiceOnCard() {
+			return
+		}
+		for _, item := range a.panelTasks() {
+			if !item.atRest() {
+				return
+			}
+		}
+		if !a.parkTaskDraft() {
+			return
+		}
+		a.showTaskDraft(waitingTaskDraft{})
+		a.tasks.to = ""
+		p.ids, p.current = nil, ""
+		p.keyed, p.hover, p.selected, p.fromList = false, false, false, false
+		a.overlaySync()
+	})
+}
