@@ -32,7 +32,7 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 					text(item.Value, 26, color).FontWeight(600)
 				case "place":
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.Compass.Linear).Size(17, 17).TextColor(k.Accent).Shrink(0)
+						ui.Icon(c, icons.MapPoint.Bold).Size(16, 16).TextColor(k.Accent).Shrink(0)
 						text(item.Title, 16, color).FontWeight(600).Grow(1)
 					})
 					ui.Row(c).Gap(9).AlignItems(ui.Center).Wrap().Children(func() {
