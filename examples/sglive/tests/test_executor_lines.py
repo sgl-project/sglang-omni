@@ -406,14 +406,9 @@ def test_a_click_on_a_control_that_never_stops_moving_gets_through(
     monkeypatch: pytest.MonkeyPatch, control: bool
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
-        if control:
-            # After one skip, the button is known to be the same one in the same place, so its spinner is only pixels.
-            assert await page.evaluate("window.clicks || 0") >= 1
-            assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
-        else:
-            # Nothing tells what a moving place without a control is, so the click is never done on a guess.
-            assert answer == "gave up" and len(texts) == executor.SKIPS_IN_A_ROW
-            assert await page.evaluate("window.clicks || 0") == 0
+        # After one skip, what is under the point is known to be the same in the same place: its spinner is only pixels.
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+        assert await page.evaluate("window.clicks || 0") >= 1
         assert runner.handles == []
 
     gives_up(monkeypatch)
@@ -952,6 +947,95 @@ def test_what_covers_part_of_a_control_is_clicked_only_if_it_was_seen(
         content += "<script>cover.hidden=true;cover.style.display='none';setTimeout(()=>cover.style.display='block',400)</script>"
     script = ["click 359 162\n"] * (2 if late else 1) + ["done"]
     run_script(monkeypatch, script, check, content, reply_s=0.8 if late else 0)
+
+
+@pytest.mark.parametrize(
+    "cover",
+    [
+        '<a href="javascript:void(0)" ONCLICK><img style="ICON"></a>',
+        '<label for=other ONCLICK><i style="ICON"></i></label><input type=checkbox id=other style="position:absolute;top:400px">',
+        '<button style="width:4px;height:4px;padding:0;border:0" ONCLICK><i style="ICON"></i></button>',
+    ],
+    ids=["link", "label", "button"],
+)
+def test_an_icon_that_sticks_out_of_its_control_is_clicked(
+    monkeypatch: pytest.MonkeyPatch, cover: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "SKIPPED" not in texts[1]
+        assert await page.evaluate("window.clicks || 0") == 1
+
+    content = """<body style="margin:0"><input style="position:absolute;left:100px;top:100px;width:400px;height:60px">
+<div style="position:absolute;left:440px;top:110px;font-size:4px;line-height:4px">COVER</div></body>"""
+    icon = "position:absolute;left:0;top:0;width:40px;height:40px;background:#fee"
+    content = content.replace("COVER", cover).replace("ICON", icon)
+    content = content.replace("ONCLICK", 'onclick="window.clicks=(window.clicks||0)+1"')
+    run_script(monkeypatch, ["click 359 175\n", "done"], check, content)
+
+
+BOX = "position:absolute;left:100px;top:100px;width:200px;height:60px"
+CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
+
+
+@pytest.mark.parametrize(
+    "content, change, clicked",
+    [
+        (
+            f'<div style="{BOX}" {CLICKED}>Stop</div><p id=t style="position:absolute;left:205px;top:110px;margin:0;font-size:30px">000</p>',
+            "n => { t.textContent = '888'.slice(n - 1) + '111' }",
+            True,
+        ),
+        (
+            f'<table style="{BOX}"><tr {CLICKED}><td id=t style="font-size:40px;text-align:center">$10</table>',
+            "n => { t.textContent = '$' + ['88', '11', '74'][n - 1] }",
+            True,
+        ),
+        (
+            f'<canvas id=t style="{BOX}"></canvas><div style="{BOX}" {CLICKED}></div>',
+            "n => { const c = t.getContext('2d'); c.fillStyle = ['red', 'lime', 'blue'][n % 3]; c.fillRect(0, 0, 999, 999) }",
+            True,
+        ),
+        # The row shows another item each time: its plain Delete is that item's.
+        (
+            f'<ul><li style="{BOX}"><b id=t style="font-size:30px">first row</b> <div {CLICKED} style="position:absolute;inset:0">Delete</div></li></ul>',
+            "n => { t.textContent = ['WWWWWWW', 'iiiiiii iiii', 'MMMMMMM'][n - 1] }",
+            False,
+        ),
+        # The rows move up each time: another plain Delete is under the point.
+        (
+            f'<div id=t style="position:absolute;left:100px;top:100px">'
+            + "".join(
+                f'<div style="display:flex;height:60px"><div {CLICKED} style="width:110px">Delete</div>'
+                f'<b style="font-size:40px">{name}</b></div>'
+                for name in ("WWW", "iii", "MMM", "...", "XXX")
+            )
+            + "</div>",
+            "() => { t.firstElementChild.remove() }",
+            False,
+        ),
+    ],
+    ids=["stopwatch", "price", "canvas", "another-item", "moved-up"],
+)
+def test_what_is_not_a_control_is_clicked_on_the_look_after_a_skip(
+    monkeypatch: pytest.MonkeyPatch, content: str, change: str, clicked: bool
+) -> None:
+    original, looks = Executor.step_text, 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        # The page changes beside or under the point after every screenshot.
+        if looks <= 3:
+            await self.page.evaluate(change, looks)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "SKIPPED" in texts[1]
+        assert await page.evaluate("window.clicks || 0") == clicked
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 156 162\n"] * 2 + ["done"], check, content)
 
 
 def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:

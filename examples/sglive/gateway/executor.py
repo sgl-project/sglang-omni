@@ -512,12 +512,17 @@ CONTROL_JS = (
     # A video or a canvas is a control too: it is known by its place, as its picture changes all the time.
     # It is one only where the click lands on it, not on something drawn over it.
     f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable],video,canvas')];"
+    # An element that holds others is known by its row alone: its text is all of theirs.
+    "const mark=e=>{const r=e.closest(ROWS);if(r&&!row.has(r))row.set(r,r.textContent);"
+    "return (e.childElementCount?'':own(e))+'|'+(r?row.get(r):'')};"
 )
-# seen: every element that was drawn, as only the pixels can tell what one that covers a control looked like.
+# seen: every element that was drawn, with its place and its text with its row's. What lies over a control, or is none
+# that is listed, is known by these.
 LAYOUT_JS = (
     f"()=>{{{CONTROL_JS}const layout=all().map(c=>{{const r=c.getBoundingClientRect();"
     "return [c,r,text(c),open(c,r),own(c)]});"
-    "layout.seen=new Set([...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length));return layout}"
+    "layout.seen=new Map([...document.querySelectorAll('body,body *')].filter(e=>e.getClientRects().length)"
+    ".map(e=>[e,[e.getBoundingClientRect(),mark(e)]]));return layout}"
 )
 # Whether the control under each point is still there and can be clicked where the click lands: false if not, null if
 # there is no control to tell by. A point is where the model aimed and where the snap put it. A control drawn anew, or a
@@ -527,13 +532,15 @@ LAYOUT_JS = (
 # of digits alone is a clock or a count. A parent that only stands for a row is taken less strictly: digits may always
 # change in it, and once eased any of its text.
 # A control a click could reach goes before one that only lies there, such as a row its list has cut off.
-# Null also if something that is not a control, such as an icon over the end of a field, covered it all along.
+# What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
+# click lands on the element that was there, with the same text but for digits.
 IN_PLACE_JS = (
     f"([layout,points,eased])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
-    "const found=points.map(([aim,land])=>{const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
+    "const found=points.map(([aim,land])=>{const cover=document.elementFromPoint(...land),before=layout.seen.get(cover);"
+    "const still=!!before&&on(before[0],...land)&&bare(mark(cover))===bare(before[1]);const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
     "(!e.matches('video,canvas')||e===document.elementFromPoint(...land)))"
-    ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return null;"
+    ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return still||null;"
     "const rect=e=>e.getBoundingClientRect();const was=new Map(layout.map(([e,,t])=>[e,t]));"
     "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
     "const same=c.isConnected&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
@@ -544,8 +551,7 @@ IN_PLACE_JS = (
     "(e.isConnected||drawn.has(t))&&[aim,land].some(p=>on(rect(e.isConnected?e:drawn.get(t)),...p)))?false:null;"
     "const there=now.filter(e=>[aim,land].some(p=>on(rect(e),...p)));"
     "if(there.some(e=>!opened||open(e,rect(e),on(rect(e),...land)?land:null)))return true;"
-    f"const cover=document.elementFromPoint(...land),other=cover&&cover.closest('{CONTROLS}');"
-    "return layout.seen.has(cover)&&there.some(e=>on(rect(e),...land)&&(!other||other.contains(e)))?null:false});"
+    "return still&&there.some(e=>on(rect(e),...land))});"
     "return found.includes(false)?false:found.includes(null)?null:true}"
 )
 FOCUSED_FIELD_JS = (
