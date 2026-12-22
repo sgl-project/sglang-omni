@@ -1,0 +1,18 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/arkasr.html",
+      "title": "ARK-ASR-3B",
+      "added": 54,
+      "removed": 48
+    },
+    {
+      "page": "developer_reference/mlx/long_audio.html",
+      "title": "ASR long-recording measurements",
+      "added": 1,
+      "removed": 1
+    }
+  ],
+  "added": [],
+  "removed": []
+}
