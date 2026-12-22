@@ -293,6 +293,7 @@ class Gateway:
         await self.broadcast({**attempt, "state": "connecting"})
         if self.task or self.pending:
             await self.stop("browser")
+        browser = None
         try:
             if engine == ATTACH:
                 if urlsplit(address).hostname not in LOOPBACK:
@@ -320,6 +321,8 @@ class Gateway:
             else:
                 raise ValueError(f"unsupported browser {engine!r}")
         except Exception as exc:
+            if browser:
+                await browser.close()
             if startup:
                 raise
             await self.broadcast(
@@ -1011,7 +1014,7 @@ class Gateway:
             await asyncio.sleep(1)
 
     async def frame_loop(self) -> None:
-        front_ms = None
+        front_ms = front = None
         shown = None
         while True:
             await asyncio.sleep(0.2)
@@ -1039,7 +1042,10 @@ class Gateway:
                     }
                 )
             # Frames are spaced in audio time: with the microphone off they all fell in one audio unit, and the front
-            # refused them ("unit frame count exceeds limit"). Audio time going back means a new front session.
+            # refused them ("unit frame count exceeds limit"). A new front session, seen by its socket or by audio time
+            # going back, gets the current frame at once.
+            if self.front is not front:
+                front, front_ms = self.front, None
             if self.front and (
                 front_ms is None
                 or self.mic_ms < front_ms
@@ -1221,7 +1227,7 @@ def local_client(socket: WebSocket) -> bool:
 
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    if DESKTOP and (not local_client(socket) or gateway.desktop_connected):
+    if not local_client(socket) or (DESKTOP and gateway.desktop_connected):
         await socket.close(code=1008)
         return
     gateway.desktop_connected = DESKTOP

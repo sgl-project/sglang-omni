@@ -98,7 +98,9 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
         ]
 
     async def client(self, *messages: dict) -> AsyncMock:
-        socket = AsyncMock()
+        socket = AsyncMock(
+            client=Mock(host="127.0.0.1"), headers={}, url=Mock(hostname="localhost")
+        )
         socket.receive.side_effect = [
             *(
                 {"type": "websocket.receive", "text": json.dumps(message)}
@@ -122,6 +124,18 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session["front"])
         self.assertFalse(session["front_ready"])
         self.assertTrue(self.gateway.fresh_client)
+
+    async def test_other_origins_are_refused_in_browser_mode(self) -> None:
+        socket = AsyncMock(
+            client=Mock(host="127.0.0.1"),
+            headers={"host": "127.0.0.1:8900", "origin": "http://other.example"},
+            url=Mock(hostname="127.0.0.1"),
+        )
+        socket.receive.return_value = {"type": "websocket.disconnect"}
+        with patch.object(server, "gateway", self.gateway):
+            await server.client_socket(socket)
+        socket.close.assert_awaited_once_with(code=1008)
+        socket.accept.assert_not_awaited()
 
     async def test_launching_a_browser_replaces_the_tabs(self) -> None:
         await self.client(
@@ -164,6 +178,13 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
         self.engine.launch.side_effect = RuntimeError("no display")
         with self.assertRaises(RuntimeError):
             await self.gateway.open_browser("chromium", "about:blank", startup=True)
+
+    async def test_failed_launch_closes_the_new_browser(self) -> None:
+        self.page.goto.side_effect = RuntimeError("net::ERR_NAME_NOT_RESOLVED")
+        await self.gateway.open_browser("chromium", "nowhere.invalid")
+        self.browser.close.assert_awaited_once()
+        self.old_browser.close.assert_not_awaited()
+        self.assertIs(self.gateway.browser, self.old_browser)
 
     async def test_failed_navigation_keeps_the_session(self) -> None:
         self.old_page.goto.side_effect = RuntimeError("net::ERR_NAME_NOT_RESOLVED")
@@ -341,6 +362,19 @@ class LiveSessionTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.mic_ms = 0.0
         await asyncio.sleep(0.3)
         self.assertEqual(stamps(), [0.0, 4000.0, 0.0])
+
+    async def test_reopened_front_gets_the_screen_at_once(self) -> None:
+        self.old_page.screenshot.return_value = b"\xff\xd8frame"
+        self.old_page.title.return_value = "Form"
+        self.gateway.clients.add(Mock())
+        first = self.gateway.front = Mock(send=AsyncMock())
+        loop = asyncio.create_task(self.gateway.frame_loop())
+        self.addAsyncCleanup(asyncio.gather, loop, return_exceptions=True)
+        self.addCleanup(loop.cancel)
+        await self.until(lambda: first.send.await_count)
+        second = self.gateway.front = Mock(send=AsyncMock())
+        await self.until(lambda: second.send.await_count)
+        self.assertEqual(self.gateway.mic_ms, 0.0)
 
     async def front_sessions(self, *fronts: FakeFront) -> None:
         self.gateway.clients.add(Mock())
