@@ -719,12 +719,20 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("content", ["AXGroup", "AXWebArea"])
 def test_controls_with_the_same_name_are_numbered_top_to_bottom(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
     """The prompt lists only #N, role and name, so two "Call mom" links must come in the order the screen shows."""
     tree = {
-        "window": {"AXRole": "AXWindow", "AXChildren": ["top", "bottom"]},
+        "window": {"AXRole": "AXWindow", "AXChildren": ["toolbar", "content"]},
+        # The browser's own link is the highest, but a page's links are listed before it.
+        "toolbar": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 8, 125, 26),
+        },
+        "content": {"AXRole": content, "AXChildren": ["top", "bottom"]},
         # The top row wraps its link in a span, so a breadth-first walk reaches the bottom link first.
         "top": {"AXRole": "AXGroup", "AXChildren": ["span"]},
         "span": {"AXRole": "AXGroup", "AXChildren": ["link1"]},
@@ -756,7 +764,10 @@ def test_controls_with_the_same_name_are_numbered_top_to_bottom(
     links = [
         c["element"] for c in ax.controls(1, (0, 0, 800, 600)) if c["role"] == "link"
     ]
-    assert links == ["link1", "link2"]
+    if content == "AXWebArea":
+        assert links == ["link1", "link2", "toolbar"]
+    else:
+        assert links == ["toolbar", "link1", "link2"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
