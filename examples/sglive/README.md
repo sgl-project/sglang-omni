@@ -43,6 +43,7 @@ Environment:
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 * Set `EXECUTOR_STYLE=tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
 * Set `EXECUTOR_PREFILL=1` to prefill screenshots while a click settles. In browser mode, in line style, with a non-Claude model, the executor sends each new frame with the next step's prompt and `max_tokens=1`, keeping at most two in flight. The next step that sends one of those frames reuses its KV cache.
+* Set `EXECUTOR_STYLE=tick` to hand every request, word for word, to the streaming tick policy instead of the router and screenshot executor: it watches a phone-sized page as video and decides every 0.2 s (see [Tick executor](#tick-executor)). `TICK_BASE_URL` and `TICK_MODEL` name its server (default `http://127.0.0.1:28904/v1`, `gui-duplex-agent-tick`). Browser only.
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window (with the status bar of [Desktop setup](#desktop-setup)), `DUMP_DIR` to keep screenshots and the action log.
@@ -51,6 +52,36 @@ Environment:
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server).
+
+## Tick executor
+
+The screenshot executor works in turns: screenshot, reply, act, look again. What appears and is gone between two
+screenshots never reaches it. The tick executor (`gateway/tick.py`) runs a policy trained for a live screen,
+[gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120), a
+Qwen3-VL-4B fine-tune. Every 0.2 s the page's newest screencast frame joins a window of the last 4. When the previous
+request has returned, the policy gets the request, its event log (earlier actions and memos with their times) and the
+window, and answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a short note</MEMO>`; otherwise the tick is
+skipped. The reply is streamed and the action runs as soon as `</ANSWER>` arrives, while the memo is still decoding.
+The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.
+
+```bash
+python -m sglang.launch_server --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
+    --served-model-name gui-duplex-agent-tick --dtype bfloat16 --mem-fraction-static 0.3 \
+    --context-length 65536 --max-running-requests 16 --host 127.0.0.1 --port 28904
+EXECUTOR_STYLE=tick START_URL="file://$PWD/testpage/call.html" python -m uvicorn gateway.server:app --port 8900
+```
+
+Without the gateway, on any page:
+
+```bash
+python -m gateway.tick "The courier will call any second now. Answer the call." \
+    --start-url testpage/call.html --base-url http://127.0.0.1:28904/v1 --out episode.json
+```
+
+`testpage/call.html` rings `?at=` milliseconds after it loads (3000 by default) and can be answered only while the
+call is on screen, `?for=` milliseconds (1200). `bench/tick_vs_turn.py` plays it with the tick policy and the
+turn-based executor at the same time over several seeds and records them side by side; `testpage/code.html`, a
+sign-in code shown for a moment, is its other page.
 
 ## Desktop setup
 

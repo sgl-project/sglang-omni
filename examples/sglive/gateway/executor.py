@@ -22,6 +22,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
+from gateway.tick import PHONE_VIEWPORT, TickPolicy, phone_context
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -37,7 +38,22 @@ DESKTOP = os.environ.get("DESKTOP") == "1"
 MACOS = DESKTOP and sys.platform == "darwin"
 COMPUTER = "Mac" if MACOS else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
-VIEWPORT = {"width": 1280, "height": 800}
+# "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
+# note (luojiaxuan): "tick" drives the streaming tick policy of gateway.tick on a phone-sized page.
+STYLE = os.environ.get("EXECUTOR_STYLE", "line")
+if STYLE == "tick" and DESKTOP:
+    raise RuntimeError(
+        "EXECUTOR_STYLE=tick drives a phone-sized browser page and has no desktop mode"
+    )
+VIEWPORT = (
+    dict(zip(("width", "height"), PHONE_VIEWPORT))
+    if STYLE == "tick"
+    else {"width": 1280, "height": 800}
+)
+# note (luojiaxuan): the isolated browser's context; the tick policy sees the phone screen it was trained on.
+CONTEXT = phone_context() if STYLE == "tick" else {"viewport": VIEWPORT}
+# note (luojiaxuan): a tick task stops after this many seconds on its clock if the policy has not completed it.
+TICK_LIMIT_S = 120.0
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
@@ -95,8 +111,6 @@ are: key N, then click its target (an enemy, or your own character for a skill o
 can afford, key e ends the turn; then wait."""
 IGNORED = "ignored"
 
-# "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
-STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 SETTLE_S = 0.4
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
@@ -1307,6 +1321,8 @@ class Executor:
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
+        if STYLE == "tick":
+            return await self.run_tick(task)
         history: list[str] = []
         previous_shot = None
         clicked_at = None
@@ -1581,6 +1597,60 @@ class Executor:
                 outcome = "\n".join(results)
         return None
 
+    async def run_tick(self, task: str) -> str | None:
+        """Plays task with the tick policy until it completes, TICK_LIMIT_S passes, or the gateway stops it."""
+        policy = TickPolicy(self.base_url, self.model, headers=executor_headers())
+
+        async def gate(action: dict) -> bool:
+            return await self.allowed(gated(action), None)
+
+        async def on_action(action: dict, rec: dict) -> None:
+            point = action.get("point") or action.get("point1")
+            # note (luojiaxuan): the usage that carries prompt_tokens arrives after the action has started.
+            metric = StepMetric(
+                rec["tick"], rec["answer_s"] * 1000, rec["exec_s"] * 1000, None, action
+            )
+            self.metrics.append(metric)
+            await self.emit(
+                {
+                    "type": "action",
+                    "t": time.time(),
+                    "px": self.pixel({"x": point[0], "y": point[1]}) if point else None,
+                    **metric.__dict__,
+                }
+            )
+
+        episode = policy.episode(
+            self.page,
+            task,
+            limit_s=TICK_LIMIT_S,
+            stopped=self.stopped,
+            gate=gate,
+            on_action=on_action,
+        )
+        await episode.play()
+        record = episode.record()
+        if self.stopped.is_set():
+            return None
+        answer = record["answer"] or (
+            "Done."
+            if record["completed"]
+            else f"Not finished after {TICK_LIMIT_S:g} s."
+        )
+        await self.emit({"type": "done", "answer": answer})
+        return answer
+
+
+def gated(action: dict) -> dict:
+    """A tick policy action in the executor's own action format, for the confirmation gate."""
+    kind = action["action"]
+    point = action.get("point")
+    if kind in ("CLICK", "DOUBLE_TAP", "LONGPRESS") and point:
+        return {"action": "click", "x": point[0], "y": point[1]}
+    elif kind == "TYPE":
+        return {"action": "type", "text": str(action.get("value", ""))}
+    return {"action": kind.lower()}
+
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
@@ -1613,7 +1683,7 @@ async def main() -> None:
     async with async_playwright() as playwright:
         # Fresh profile every launch: no cookies or logins from the user's own browser.
         browser = await playwright.chromium.launch(headless=not args.headed)
-        page = await browser.new_page(viewport=VIEWPORT)
+        page = await browser.new_page(**CONTEXT)
         await page.goto(args.start_url)
         await Executor(args.base_url, args.model, Tabs([page]), emit, confirm).run(
             args.task

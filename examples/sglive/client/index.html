@@ -44,6 +44,8 @@ $("screen").onload = () => {
     overlay.canvas.width = width;
     overlay.canvas.height = height;
     $("stage").style.aspectRatio = width + " / " + height;
+    // note (luojiaxuan): a portrait screen (the tick style's phone page) is fitted to the window's height too.
+    $("stage").style.width = `min(100%, 1280px, calc((100vh - 48px) * ${width} / ${height}))`;
     marks = [];
   }
 };
