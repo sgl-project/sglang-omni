@@ -63,9 +63,12 @@ add_library(common STATIC
   src/common/audio.cpp
   src/common/audio_chunks.cpp
   src/common/campplus.cpp
+  src/common/campplus_weights.cpp
   src/common/dflash_draft.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
+  src/common/gpu_clock.cpp
+  src/common/kaldi_fbank.cpp
   src/common/kv_cache.cpp
   src/common/layers.cpp
   src/common/nemo_features.cpp
@@ -73,9 +76,11 @@ add_library(common STATIC
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
   src/common/reference_audio.cpp
+  src/common/sanm_encoder.cpp
   src/common/text.cpp
   src/common/tokenizer.cpp
   src/common/transcription.cpp
+  src/common/whisper_encoder.cpp
   src/common/worker.cpp)
 target_include_directories(common PUBLIC src)
 target_link_libraries(common PUBLIC mlx nlohmann_json::nlohmann_json pcre2-8-static
@@ -89,9 +94,9 @@ set_source_files_properties(src/common/npz.cpp src/common/reference_audio.cpp
 # cosyvoice3.
 set_source_files_properties(src/common/campplus.cpp
   PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-# Note (Mengwei Liu): energy cuts retain Cohere's and MOSS's separate float
-# operations.
-set_source_files_properties(src/common/audio_chunks.cpp
+# Note (wilsonzheng0327): the Kaldi mel filters and the Hamming window keep the
+# rounding they had in campplus and sensevoice_asr.
+set_source_files_properties(src/common/kaldi_fbank.cpp
   PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # Note (XXXXRT666): the relative position table keeps the rounding it had in
 # parakeet_asr and nemotron_asr.
@@ -139,6 +144,13 @@ add_executable(qwen3_asr_server src/qwen3_asr/qwen3_asr_server.cpp src/silero_va
   src/sortformer/sortformer_service.cpp)
 target_link_libraries(qwen3_asr_server PRIVATE qwen3_asr asr_service silero_vad sortformer)
 
+add_executable(qwen3_asr_auto_language_test EXCLUDE_FROM_ALL
+  ci/qwen3_asr_auto_language_test.cpp)
+target_link_libraries(qwen3_asr_auto_language_test PRIVATE qwen3_asr omni_service)
+target_compile_options(qwen3_asr_auto_language_test PRIVATE -Wall -Wextra)
+set_target_properties(qwen3_asr_auto_language_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
 add_executable(silero_vad_probe tools/silero_vad_probe.cpp)
 target_link_libraries(silero_vad_probe PRIVATE silero_vad)
 
@@ -163,6 +175,27 @@ foreach(runtime_file ${MLX_RUNTIME_FILES})
   file(REAL_PATH "${runtime_file}" resolved_file)
   install(FILES "${resolved_file}" DESTINATION bin)
 endforeach()
+
+# Haru: full-duplex spoken dialogue on /v1/realtime (a Qwen3.5 backbone, the
+# VibeVoice codec and a MeanFlow head), and the tool its golden runs.
+add_library(haru STATIC
+  src/haru/haru_config.cpp
+  src/haru/haru_model.cpp
+  src/haru/haru_codec.cpp
+  src/haru/haru_head.cpp
+  src/haru/haru_session.cpp
+  src/haru/haru_audio.cpp
+  src/haru/haru_realtime.cpp)
+target_link_libraries(haru PUBLIC omni_service)
+target_compile_options(haru PRIVATE -Wall -Wextra)
+add_executable(haru_server src/haru/haru_server.cpp)
+target_link_libraries(haru_server PRIVATE haru asr_service)
+add_executable(haru_session_probe tools/haru_session_probe.cpp)
+target_link_libraries(haru_session_probe PRIVATE haru)
+set_target_properties(haru_server haru_session_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS haru_server haru_session_probe RUNTIME DESTINATION bin)
 
 # Note (khazic): Whisper: whisper_server, with qwen3_asr_server's API without realtime, and
 # its parity tool. Both reuse the WAV decoder, form parser and byte-level
@@ -210,10 +243,15 @@ add_executable(moss_transcribe_diarize_server src/moss/moss_transcribe_diarize_s
 target_link_libraries(moss_transcribe_diarize_server PRIVATE moss_asr asr_service)
 add_executable(moss_transcribe tools/moss_transcribe.cpp)
 target_link_libraries(moss_transcribe PRIVATE moss_asr)
-set_target_properties(moss_transcribe_diarize_server moss_transcribe PROPERTIES
+add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
+target_link_libraries(meeting_voice_encoder PRIVATE common)
+add_executable(moss_model_test EXCLUDE_FROM_ALL tests/moss_model_test.cpp)
+target_link_libraries(moss_model_test PRIVATE moss_asr)
+target_compile_options(moss_model_test PRIVATE -Wall -Wextra)
+set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test meeting_voice_encoder PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
-install(TARGETS moss_transcribe_diarize_server moss_transcribe RUNTIME DESTINATION bin)
+install(TARGETS moss_transcribe_diarize_server moss_transcribe meeting_voice_encoder RUNTIME DESTINATION bin)
 # Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
 # and Qwen3-ASR's checkpoint loading, with its own server and parity tool.
 add_library(nemotron_asr STATIC src/nemotron/nemotron_model.cpp src/nemotron/nemotron_transcriber.cpp
@@ -258,6 +296,36 @@ set_target_properties(sensevoice_server sensevoice_transcribe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
 install(TARGETS sensevoice_server sensevoice_transcribe RUNTIME DESTINATION bin)
+
+# Note (AzizbekMuminoff): ARK-ASR: arkasr_server, with qwen3_asr_server's API
+# without realtime, and its parity tool; the decoder is the shared Qwen3
+# decoder run as Qwen2, and the front end is the shared Whisper log-mel.
+add_library(arkasr STATIC src/arkasr/arkasr_model.cpp src/arkasr/arkasr_transcriber.cpp)
+target_link_libraries(arkasr PUBLIC common)
+target_compile_options(arkasr PRIVATE -Wall -Wextra)
+add_executable(arkasr_server src/arkasr/arkasr_server.cpp)
+target_link_libraries(arkasr_server PRIVATE arkasr asr_service)
+add_executable(arkasr_transcribe tools/arkasr_transcribe.cpp)
+target_link_libraries(arkasr_transcribe PRIVATE arkasr)
+set_target_properties(arkasr_server arkasr_transcribe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS arkasr_server arkasr_transcribe RUNTIME DESTINATION bin)
+
+# Note (wilsonzheng0327): Fun-ASR-Nano: funasr_server, with qwen3_asr_server's
+# API without realtime, and its parity tool; the encoder is SenseVoice's
+# shared SAN-M encoder and the decoder the shared Qwen3 decoder.
+add_library(funasr_asr STATIC src/funasr/funasr_model.cpp src/funasr/funasr_transcriber.cpp)
+target_link_libraries(funasr_asr PUBLIC common)
+target_compile_options(funasr_asr PRIVATE -Wall -Wextra)
+add_executable(funasr_server src/funasr/funasr_server.cpp)
+target_link_libraries(funasr_server PRIVATE funasr_asr asr_service)
+add_executable(funasr_transcribe tools/funasr_transcribe.cpp)
+target_link_libraries(funasr_transcribe PRIVATE funasr_asr)
+set_target_properties(funasr_server funasr_transcribe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS funasr_server funasr_transcribe RUNTIME DESTINATION bin)
 
 # AuK's reference front end uses the same SoX resampler revision as python-soxr.
 FetchContent_Declare(
@@ -370,6 +438,7 @@ install(TARGETS qwen3_tts_server qwen3_tts_synthesize RUNTIME DESTINATION bin)
 add_library(cosyvoice3 STATIC src/cosyvoice3/cosyvoice3_vocoder.cpp
   src/cosyvoice3/cosyvoice3_audio.cpp
   src/cosyvoice3/cosyvoice3_speech_tokenizer.cpp
+  src/cosyvoice3/cosyvoice3_dspark.cpp
   src/cosyvoice3/cosyvoice3_model.cpp)
 target_link_libraries(cosyvoice3 PUBLIC common)
 target_compile_options(cosyvoice3 PRIVATE -Wall -Wextra -ffp-contract=off)
@@ -456,11 +525,112 @@ set_target_properties(fish_s2_pro_server fish_s2_pro_synthesize PROPERTIES
   INSTALL_RPATH "@loader_path")
 install(TARGETS fish_s2_pro_server fish_s2_pro_synthesize RUNTIME DESTINATION bin)
 
+# GPT-SoVITS v2Pro, v2ProPlus, v5dev and v5turbo: gpt_sovits_server, with the
+# CUDA server's /v1/audio/speech API, and its parity tool. The text frontend
+# (Chinese and English grapheme to phoneme, G2PW, BERT) is its own library.
+add_library(gpt_sovits_text STATIC
+  src/gpt_sovits/gpt_sovits_symbols.cpp
+  src/gpt_sovits/gpt_sovits_segmenter.cpp
+  src/gpt_sovits/gpt_sovits_pinyin.cpp
+  src/gpt_sovits/gpt_sovits_bert.cpp
+  src/gpt_sovits/gpt_sovits_g2pw.cpp
+  src/gpt_sovits/gpt_sovits_chinese_normalization.cpp
+  src/gpt_sovits/gpt_sovits_tone_sandhi.cpp
+  src/gpt_sovits/gpt_sovits_chinese.cpp
+  src/gpt_sovits/gpt_sovits_english_normalization.cpp
+  src/gpt_sovits/gpt_sovits_english.cpp
+  src/gpt_sovits/gpt_sovits_text.cpp)
+target_link_libraries(gpt_sovits_text PUBLIC common PRIVATE OpenCC::OpenCC)
+target_compile_options(gpt_sovits_text PRIVATE -Wall -Wextra)
+add_library(gpt_sovits STATIC
+  src/gpt_sovits/gpt_sovits_checkpoint.cpp
+  src/gpt_sovits/gpt_sovits_reference.cpp
+  src/gpt_sovits/gpt_sovits_speaker.cpp
+  src/gpt_sovits/gpt_sovits_semantic.cpp
+  src/gpt_sovits/gpt_sovits_spectral_convolution.cpp
+  src/gpt_sovits/gpt_sovits_modules.cpp
+  src/gpt_sovits/gpt_sovits_vits.cpp
+  src/gpt_sovits/gpt_sovits_dit.cpp
+  src/gpt_sovits/gpt_sovits_v5.cpp
+  src/gpt_sovits/gpt_sovits_model.cpp)
+target_link_libraries(gpt_sovits PUBLIC gpt_sovits_text)
+target_compile_options(gpt_sovits PRIVATE -Wall -Wextra)
+# Its request parsing, which stub_server shares.
+add_library(gpt_sovits_request STATIC src/gpt_sovits/gpt_sovits_request.cpp)
+target_link_libraries(gpt_sovits_request PUBLIC gpt_sovits speech_service)
+target_compile_options(gpt_sovits_request PRIVATE -Wall -Wextra)
+add_executable(gpt_sovits_server src/gpt_sovits/gpt_sovits_server.cpp)
+target_link_libraries(gpt_sovits_server PRIVATE gpt_sovits_request)
+target_compile_options(gpt_sovits_server PRIVATE -Wall -Wextra)
+add_executable(gpt_sovits_synthesize tools/gpt_sovits_synthesize.cpp)
+target_link_libraries(gpt_sovits_synthesize PRIVATE gpt_sovits)
+target_compile_options(gpt_sovits_synthesize PRIVATE -Wall -Wextra)
+set_target_properties(gpt_sovits_server gpt_sovits_synthesize PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS gpt_sovits_server gpt_sovits_synthesize RUNTIME DESTINATION bin)
+# The dictionaries the Chinese frontend reads: those of jieba_fast and pypinyin
+# as text, and the files OpenCC's converters load.
+FetchContent_Declare(
+  jieba_fast
+  URL https://files.pythonhosted.org/packages/87/6f/9c22f7b0ecc043f8e7d324e30767fdc9ce8d3cf5fd66e60823dd2b84432e/jieba_fast-0.53.tar.gz
+  URL_HASH SHA256=e92089d52faa91d51b6a7c1e6e4c4c85064a0e36f6a29257af2254b9e558ddd0)
+FetchContent_Declare(
+  pypinyin
+  URL https://files.pythonhosted.org/packages/b9/7b/4cabc76fcc21c3c7d5c671d8783984d30ac9d3bb387c4ba784fca3cdfa3a/pypinyin-0.55.0-py2.py3-none-any.whl
+  URL_HASH SHA256=d53b1e8ad2cdb815fb2cb604ed3123372f5a28c6f447571244aca36fc62a286f)
+FetchContent_Declare(
+  opencc
+  URL https://github.com/BYVoid/OpenCC/releases/download/ver.1.4.2/opencc-1.4.2-opencc-src.tar.xz
+  URL_HASH SHA256=a1862de88b38bb825ce73b4852be4159668b83a1a0821249c749769df79b5018
+  EXCLUDE_FROM_ALL)
+# Note (XXXXRT666): the first Python on PATH, where build_runtime.sh puts its own,
+# not a macOS framework's or an active Conda environment's. OpenCC's build runs
+# it too.
+set(Python3_FIND_FRAMEWORK LAST)
+set(Python3_FIND_VIRTUALENV STANDARD)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+FetchContent_MakeAvailable(jieba_fast pypinyin opencc)
+set(GPT_SOVITS_TEXT_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/gpt_sovits_text_data")
+set(OPENCC_CONVERTER_FILES
+  "${opencc_SOURCE_DIR}/data/config/t2s.json"
+  "${opencc_SOURCE_DIR}/data/config/s2tw.json")
+foreach(dictionary CJK_Compatibility_Ideographs TSPhrases TSCharactersExt TSCharacters
+    STPhrases STPhrases_GeneratedFromRegionalPhrases STCharacters TWVariantsPhrases TWVariants)
+  list(APPEND OPENCC_CONVERTER_FILES "${opencc_BINARY_DIR}/data/${dictionary}.ocd2")
+endforeach()
+# Note (XXXXRT666): another version of a package is extracted under the same
+# path, so a file of each is what tells the dictionaries are out of date.
+add_custom_command(
+  OUTPUT "${GPT_SOVITS_TEXT_DATA_DIR}.stamp"
+  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gpt_sovits_text_data.py"
+    --jieba "${jieba_fast_SOURCE_DIR}/jieba_fast" --pypinyin "${pypinyin_SOURCE_DIR}/pypinyin"
+    --output "${GPT_SOVITS_TEXT_DATA_DIR}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${GPT_SOVITS_TEXT_DATA_DIR}/opencc"
+  COMMAND "${CMAKE_COMMAND}" -E copy ${OPENCC_CONVERTER_FILES} "${GPT_SOVITS_TEXT_DATA_DIR}/opencc"
+  COMMAND "${CMAKE_COMMAND}" -E touch "${GPT_SOVITS_TEXT_DATA_DIR}.stamp"
+  DEPENDS scripts/gpt_sovits_text_data.py
+    "${jieba_fast_SOURCE_DIR}/jieba_fast/dict.txt"
+    "${pypinyin_SOURCE_DIR}/pypinyin/pinyin_dict.json"
+    "${pypinyin_SOURCE_DIR}/pypinyin/phrases_dict.json"
+    Dictionaries ${OPENCC_CONVERTER_FILES}
+  VERBATIM)
+add_custom_target(gpt_sovits_text_data ALL DEPENDS "${GPT_SOVITS_TEXT_DATA_DIR}.stamp")
+install(DIRECTORY "${GPT_SOVITS_TEXT_DATA_DIR}" DESTINATION bin)
+install(FILES licenses/NOTICE DESTINATION share/licenses/gpt_sovits)
+install(FILES "${pypinyin_SOURCE_DIR}/pypinyin-0.55.0.dist-info/licenses/LICENSE.txt"
+  DESTINATION share/licenses/gpt_sovits RENAME pypinyin-MIT.txt)
+install(FILES "${opencc_SOURCE_DIR}/deps/marisa-0.3.1/COPYING.md"
+  DESTINATION share/licenses/gpt_sovits RENAME marisa-trie-BSD.md)
+install(FILES "${opencc_SOURCE_DIR}/deps/darts-clone-0.32h/COPYING.md"
+  DESTINATION share/licenses/gpt_sovits RENAME darts-clone-BSD.md)
+install(FILES ../../LICENSE DESTINATION share/licenses/gpt_sovits RENAME Apache-2.0.txt)
+
 # The protocol tests' stand-in server (tests/stub_server.cpp); built only on
 # request and never installed.
 add_executable(stub_server EXCLUDE_FROM_ALL tests/stub_server.cpp)
 target_link_libraries(stub_server PRIVATE speech_service ming3_audio_service
-  ming_tts_request)
+  ming_tts_request gpt_sovits_request)
 target_compile_options(stub_server PRIVATE -Wall -Wextra)
 set_target_properties(stub_server PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
@@ -471,10 +641,67 @@ target_compile_options(audio_chunk_test PRIVATE -Wall -Wextra)
 set_target_properties(audio_chunk_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
+# The GPT-SoVITS text frontend up to its models; no checkpoint, its argument is
+# gpt_sovits_text_data, run by mac-ci's native job.
+add_executable(gpt_sovits_text_test EXCLUDE_FROM_ALL tests/gpt_sovits_text_test.cpp)
+target_link_libraries(gpt_sovits_text_test PRIVATE gpt_sovits_text)
+target_compile_options(gpt_sovits_text_test PRIVATE -Wall -Wextra)
+set_target_properties(gpt_sovits_text_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+add_dependencies(gpt_sovits_text_test gpt_sovits_text_data)
+
+add_executable(gpt_sovits_generator_test EXCLUDE_FROM_ALL tests/gpt_sovits_generator_test.cpp)
+target_link_libraries(gpt_sovits_generator_test PRIVATE gpt_sovits)
+target_compile_options(gpt_sovits_generator_test PRIVATE -Wall -Wextra)
+set_target_properties(gpt_sovits_generator_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
+target_link_libraries(dflash_draft_test PRIVATE common)
+target_compile_options(dflash_draft_test PRIVATE -Wall -Wextra)
+set_target_properties(dflash_draft_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+# The reference cache the voice-cloning models share; no checkpoint, run by
+# mac-ci's native job.
+add_executable(reference_cache_test EXCLUDE_FROM_ALL tests/reference_cache_test.cpp)
+target_link_libraries(reference_cache_test PRIVATE common)
+target_compile_options(reference_cache_test PRIVATE -Wall -Wextra)
+set_target_properties(reference_cache_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(cosyvoice3_dspark_test EXCLUDE_FROM_ALL tests/cosyvoice3_dspark_test.cpp)
+target_link_libraries(cosyvoice3_dspark_test PRIVATE cosyvoice3)
+target_compile_options(cosyvoice3_dspark_test PRIVATE -Wall -Wextra)
+set_target_properties(cosyvoice3_dspark_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)
+target_link_libraries(tokenizer_preference_test PRIVATE common)
+target_compile_options(tokenizer_preference_test PRIVATE -Wall -Wextra)
+set_target_properties(tokenizer_preference_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+# MOSS realtime scheduling (first-preview gate, preview preemption) and its
+# timing lines; no checkpoint, run by mac-ci's native job.
+add_executable(moss_realtime_test EXCLUDE_FROM_ALL tests/moss_realtime_test.cpp)
+target_link_libraries(moss_realtime_test PRIVATE moss_asr)
+target_compile_options(moss_realtime_test PRIVATE -Wall -Wextra)
+set_target_properties(moss_realtime_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
 # Compares NEXTN with plain decoding on a small checkpoint
 # (tests/test_ming3_mtp.py); built only on request and never installed.
 add_executable(ming3_mtp_probe EXCLUDE_FROM_ALL tests/ming3_mtp_probe.cpp)
 target_link_libraries(ming3_mtp_probe PRIVATE ming3_audio)
 target_compile_options(ming3_mtp_probe PRIVATE -Wall -Wextra)
 set_target_properties(ming3_mtp_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+# Checks ARK-ASR's request budget, windowing and DFlash draft on small
+# checkpoints (tests/test_arkasr_probe.py); built only on request and never installed.
+add_executable(arkasr_probe EXCLUDE_FROM_ALL tests/arkasr_probe.cpp)
+target_link_libraries(arkasr_probe PRIVATE arkasr)
+target_compile_options(arkasr_probe PRIVATE -Wall -Wextra)
+set_target_properties(arkasr_probe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")

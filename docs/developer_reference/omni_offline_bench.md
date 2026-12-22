@@ -18,13 +18,13 @@ Every metric is a JSON field. Paths are under the run directory `$OUT`.
 | File | Fields |
 |---|---|
 | `videoamme/videoamme_results.json` | Accuracy `summary.accuracy` (0 to 1), failed requests `summary.failed`, prompt tokens `per_sample[].prompt_tokens` by `sample_id`, and the speed fields below under `speed.` |
-| `seedtts/speed_results.json` | Failed requests `summary.failed_requests`, prompt tokens `per_request[].prompt_tokens` by `id`, output tokens `per_request[].completion_tokens`, and the speed fields below under `summary.` |
+| `seedtts/c16/speed_results.json` | Failed requests `summary.failed_requests`, prompt tokens `per_request[].prompt_tokens` by `id`, output tokens `per_request[].completion_tokens`, and the speed fields below under `summary.` |
 | Speed fields | Throughput `throughput_qps` (req/s), latency `latency_mean_s` and `latency_p95_s` (s), `rtf_mean`, audio duration mean `audio_duration_mean_s` (s), audio throughput `audio_throughput_s_per_s` (seconds of audio per second) |
 | `videoamme/wer_summary.json` | The WER fields below, at top level |
-| `seedtts/wer_results.json` | The WER fields below, under `summary.` |
+| `seedtts/c16/wer_results.json` | The WER fields below, under `summary.` |
 | WER fields | WER `wer_corpus` (a fraction, 0.005 is 0.5 points), samples above 50% WER `n_above_50_pct_wer`, WER corpus without those samples `wer_below_50_corpus` (the CI metric), unscored samples `skipped` |
-| `seedtts/similarity_results.json` | SIM `summary.speaker_similarity_mean` (cosine × 100), `summary.skipped` |
-| `seedtts/utmos_results.json` | UTMOS `summary.utmos_mean` (1 to 5), `summary.skipped` |
+| `seedtts/c16/similarity_results.json` | SIM `summary.speaker_similarity_mean` (cosine × 100), `summary.skipped` |
+| `seedtts/c16/utmos_results.json` | UTMOS `summary.utmos_mean` (1 to 5), `summary.skipped` |
 
 Higher is better for Accuracy, throughput, SIM and UTMOS. Lower is better for latency, RTF and WER. Audio throughput shows whether a req/s change comes with shorter or longer speech.
 
@@ -87,7 +87,7 @@ docker run -d --init --ipc host --cap-add=SYS_PTRACE \
     -v "$BENCH_DIR/results:/results" \
     -v "$BENCH_DIR/sglang-omni:/sglang-omni" \
     --name omni-bench \
-    hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a \
+    zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef \
     sleep infinity
 ```
 
@@ -209,15 +209,15 @@ timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep
 Run the client. As in CI, WER is computed later from the ASR server.
 
 ```bash
-python - --model minicpmo --port 8000 --repo-id zhaochenyang20/Video_AMME_ci --max-samples 10 \
-    --video-fps 2 --video-max-frames 128 --video-max-pixels 401408 --max-tokens 256 --temperature 0 \
-    --timeout-s 500 --max-concurrency 16 --enable-audio --output-dir "$OUT/videoamme" <<'PY'
-import argparse, asyncio
-from benchmarks.eval import benchmark_omni_videoamme as m
-parser = argparse.ArgumentParser()
-m.add_video_eval_args(parser, repo_help="")
-cfg = m.video_eval_config_from_args(parser.parse_args())
-asyncio.run(m.run_videoamme_eval(cfg, compute_wer=False))
+python - <<PY
+import asyncio
+from benchmarks.tasks.video_understanding import VideoEvalConfig, run_videoamme_eval
+config = VideoEvalConfig(
+    model="minicpmo", port=8000, repo_id="zhaochenyang20/Video_AMME_ci", max_samples=10,
+    video_fps=2, video_max_frames=128, video_max_pixels=401408, max_tokens=256, temperature=0.0,
+    timeout_s=500, max_concurrency=16, enable_audio=True, output_dir="$OUT/videoamme",
+)
+asyncio.run(run_videoamme_eval(config, compute_wer=False))
 PY
 ```
 
@@ -245,9 +245,9 @@ timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep
 Run the client:
 
 ```bash
-python -m benchmarks.eval.benchmark_omni_seedtts --generate-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow --model minicpmo --port 8000 \
-    --voice-clone --reference-audio-field audio.ref_audio --max-concurrency 16 \
+python -m benchmarks run omni/seedtts-en \
+    --model minicpmo \
+    --voice-clone --reference-audio-field audio.ref_audio --concurrency 16 \
     --output-dir "$OUT/seedtts"
 ```
 
@@ -273,9 +273,9 @@ timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep
 seed-tts WER:
 
 ```bash
-python -m benchmarks.eval.benchmark_omni_seedtts --transcribe-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow --model minicpmo --port 8000 \
-    --asr-concurrency 4 --output-dir "$OUT/seedtts"
+python -m benchmarks score "$OUT/seedtts" --metrics wer \
+    --asr-base-url http://127.0.0.1:8000 \
+    --asr-concurrency 4
 ```
 
 Video-AMME Talker WER, with the function CI stage 10 calls:
@@ -301,10 +301,8 @@ timeout 600 bash -c 'until [ "$(nvidia-smi -i 0 --query-gpu=memory.used --format
 SIM and UTMOS:
 
 ```bash
-python -m benchmarks.eval.benchmark_omni_seedtts --similarity-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow --model minicpmo --output-dir "$OUT/seedtts"
-python -m benchmarks.eval.benchmark_omni_seedtts --utmos-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow --model minicpmo --output-dir "$OUT/seedtts"
+python -m benchmarks score "$OUT/seedtts" --metrics similarity
+python -m benchmarks score "$OUT/seedtts" --metrics utmos
 ```
 
 ### Check coverage and collect the metrics
@@ -318,8 +316,8 @@ import numpy as np
 import soundfile as sf
 d = sys.argv[1]
 J = lambda p: json.load(open(f"{d}/{p}"))
-v, vw, s = J("videoamme/videoamme_results.json"), J("videoamme/wer_summary.json"), J("seedtts/speed_results.json")
-w, sim, u = (J(f"seedtts/{n}_results.json")["summary"] for n in ("wer", "similarity", "utmos"))
+v, vw, s = J("videoamme/videoamme_results.json"), J("videoamme/wer_summary.json"), J("seedtts/c16/speed_results.json")
+w, sim, u = (J(f"seedtts/c16/{n}_results.json")["summary"] for n in ("wer", "similarity", "utmos"))
 m = {"videoamme.accuracy": v["summary"]["accuracy"], "videoamme.failed": v["summary"]["failed"],
      "seedtts.failed": s["summary"]["failed_requests"], "seedtts.sim": sim["speaker_similarity_mean"],
      "seedtts.sim_skipped": sim["skipped"], "seedtts.utmos": u["utmos_mean"], "seedtts.utmos_skipped": u["skipped"],
@@ -328,7 +326,7 @@ for k in ["throughput_qps", "latency_mean_s", "latency_p95_s", "rtf_mean", "audi
     m[f"videoamme.{k}"], m[f"seedtts.{k}"] = v["speed"][k], s["summary"][k]
 for k in ["wer_corpus", "wer_below_50_corpus", "n_above_50_pct_wer", "skipped"]:
     m[f"videoamme.wer.{k}"], m[f"seedtts.wer.{k}"] = vw[k], w[k]
-audio = [sf.read(p) for p in sorted(glob.glob(f"{d}/*/audio/*.wav"))]
+audio = [sf.read(p) for p in sorted(glob.glob(f"{d}/videoamme/audio/*.wav") + glob.glob(f"{d}/seedtts/c16/audio/*.wav"))]
 rates = sorted({int(r) for _, r in audio})
 m["audio.files"] = len(audio)
 m["audio.empty_or_nan"] = sum(int(a.size == 0 or bool(np.isnan(a).any())) for a, _ in audio)
@@ -341,7 +339,7 @@ coverage = (len(v["per_sample"]) == v["summary"]["total_samples"] == vw["evaluat
             and len(s["per_request"]) == s["summary"]["completed_requests"] == w["evaluated"] == sim["evaluated"] == u["evaluated"] == 1088
             and len({r["id"] for r in s["per_request"]}) == 1088
             and len(glob.glob(f"{d}/videoamme/audio/*.wav")) == 10
-            and len(glob.glob(f"{d}/seedtts/audio/*.wav")) == 1088)
+            and len(glob.glob(f"{d}/seedtts/c16/audio/*.wav")) == 1088)
 print("coverage.complete", coverage)
 json.dump({"metrics": m, "rates": rates, "complete": clean and coverage}, open(f"{d}/metrics.json", "w"))
 print("RUN_COMPLETE" if clean and coverage else "RUN_INCOMPLETE")
@@ -437,7 +435,7 @@ The #2532 run used MPS. The commands on this page do not.
 - **The first start is slow.** A start with an empty compile cache takes much longer than a warm start. One run starts three servers.
 - **Video-AMME Talker is one batch.** Ten requests do not fill 16 slots, so its throughput is mostly the completion time of that one batch. Small changes in one request move it.
 - **seed-tts output length varies.** The client samples at temperature 0.7 without a seed, as CI does. One long output can move throughput at concurrency 16 a lot. Check `seedtts.completion_tokens_sum` before reading a throughput change. Passing `--seed 0` controls sampling variation, but does not guarantee identical outputs under concurrent scheduling. Record the seed and output lengths. CI sends no seed, so that setting differs from CI.
-- **CI differs from these runs.** CI wraps each stage in `.github/scripts/run_flaky_pytest.sh`, which runs a failed stage up to 3 times. The local test block does not, so a stage that fails only sometimes shows up here. CI gives the GPU pair 28 logical CPUs. This page gives it 56. Omni CI draws MiniCPM-o or Qwen3-Omni at random; the `run-minicpm-o-4.5` label, with `run-omni-ci`, selects MiniCPM-o.
+- **CI differs from these runs.** CI wraps each stage in `.github/scripts/run_flaky_pytest.sh`, which runs a failed stage up to 3 times. The local test block does not, so a stage that fails only sometimes shows up here. CI gives the GPU pair 28 logical CPUs. This page gives it 56. Omni CI draws MiniCPM-o or Qwen3-Omni at random; the `run-minicpm-o-4.5` label selects MiniCPM-o.
 - **Stages may fail on main.** A stage can fail on main. Run it on an earlier commit to tell an existing failure from a new one.
 - **Some datasets are CI subsets.** `Video_AMME_ci`, `Video_MME_ci`, `seed-tts-eval-50-arrow`, `mmmu-ci-50` and `mmsu-ci-2000` are CI subsets hosted on Hugging Face. Their results are not full benchmark estimates.
 - **Some CI subsets are not pinned.** `seed-tts-eval-50-arrow`, `mmmu-ci-50` and `mmsu-ci-2000` load at whatever revision is cached. When this page was written, Hugging Face main was `351f38c8d5ea36deda18dd9218645cda8f5c91b3`, `ff72fd69cc7e0719e04a0ddb12d160de89c6fefe` and `5ae6ed4343a89566be6dd90023d529f1bd97802d`.

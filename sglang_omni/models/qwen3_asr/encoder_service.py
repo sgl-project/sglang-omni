@@ -26,7 +26,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem, MultimodalInputFormat
+from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.multimodal.modality import MultimodalInputFormat
 from sglang.srt.utils import create_device_stream, device_stream_context
 from transformers import WhisperFeatureExtractor
 
@@ -151,6 +152,9 @@ class Qwen3ASRPreLMEncoderService(
             max_size=cache_max_entries,
             max_bytes=cache_max_bytes,
             cache_device="cpu",
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.namespace = cache_namespace
         self.max_batch_size = max(int(max_batch_size), 1)

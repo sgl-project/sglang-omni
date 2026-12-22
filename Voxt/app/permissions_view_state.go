@@ -1,0 +1,108 @@
+package main
+
+import (
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
+)
+
+// System Settings panes.
+const (
+	privacyMicrophone    = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+	privacyAccessibility = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+	privacySpeech        = "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+	privacyAudioCapture  = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
+)
+
+type permissionRowViewState struct {
+	PermissionID string `json:"permission_id"`
+	SettingsURL  string `json:"settings_url"`
+	Status       string `json:"status"`
+	Allowed      bool   `json:"allowed"`
+	Known        bool   `json:"known"`
+	Tip          string `json:"tip,omitempty"` // the status's tooltip when not Known
+	Ask          bool   `json:"ask"`
+	Open         bool   `json:"open"`
+	// Checking: System Audio Recording's self-test runs, so a spinner is the status's icon.
+	Checking bool `json:"checking,omitempty"`
+}
+
+type permissionsViewState struct {
+	AskRequired       bool                   `json:"ask_required"`
+	Microphone        permissionRowViewState `json:"microphone"`
+	Accessibility     permissionRowViewState `json:"accessibility"`
+	SystemAudio       permissionRowViewState `json:"system_audio"`
+	SpeechRecognition permissionRowViewState `json:"speech_recognition"`
+}
+
+type permissionsStateInput struct {
+	Microphone        permission.State
+	Accessibility     bool
+	SpeechRecognition permission.State
+	SystemAudio       string // settings.Setup.SystemAudio
+	Checking          bool   // System Audio Recording's self-test runs
+}
+
+func buildPermissionsViewState(translator *i18n.Translator, input permissionsStateInput) permissionsViewState {
+	microphoneText, microphoneAllowed := permissionStatusText(translator, input.Microphone)
+	accessibilityText := translator.T("Not allowed")
+	if input.Accessibility {
+		accessibilityText = translator.T("Allowed")
+	}
+	speechText, speechAllowed := permissionStatusText(translator, input.SpeechRecognition)
+	return permissionsViewState{
+		AskRequired: input.Microphone == permission.NotDetermined || !input.Accessibility,
+		Microphone: permissionRowViewState{
+			PermissionID: proto.PermissionMicrophone, SettingsURL: privacyMicrophone,
+			Status: microphoneText, Allowed: microphoneAllowed, Known: true,
+			Ask: input.Microphone == permission.NotDetermined, Open: !microphoneAllowed,
+		},
+		Accessibility: permissionRowViewState{
+			PermissionID: proto.PermissionAccessibility, SettingsURL: privacyAccessibility,
+			Status: accessibilityText, Allowed: input.Accessibility, Known: true,
+			Ask: !input.Accessibility, Open: !input.Accessibility,
+		},
+		SystemAudio: systemAudioPermission(translator, input.SystemAudio, input.Checking),
+		SpeechRecognition: permissionRowViewState{
+			PermissionID: proto.PermissionSpeechRecognition, SettingsURL: privacySpeech,
+			Status: speechText, Allowed: speechAllowed, Known: true,
+			Ask: input.SpeechRecognition == permission.NotDetermined, Open: !speechAllowed,
+		},
+	}
+}
+
+// systemAudioPermission is the System Audio Recording row from what Voxt
+// last found (settings.Setup.SystemAudio). No call reads this permission:
+// Ask and Check again run the helper's self-test. When the test could not
+// tell, the row says Voxt asked and leaves System Settings as the way.
+// checking: the test runs now, and the row keeps what it said until then.
+func systemAudioPermission(translator *i18n.Translator, found string, checking bool) permissionRowViewState {
+	row := permissionRowViewState{PermissionID: proto.PermissionSystemAudio, SettingsURL: privacyAudioCapture, Known: true, Checking: checking}
+	switch found {
+	case "":
+		row.Status, row.Ask = translator.T("Not asked yet"), true
+	case proto.PermGranted:
+		row.Status, row.Allowed = translator.T("Allowed"), true
+	case proto.PermDenied:
+		row.Status, row.Open = translator.T("Not allowed"), true
+	default:
+		row.Status, row.Known, row.Open = translator.T("Asked: check System Settings"), false, true
+		row.Tip = translator.T("If you allowed it when macOS asked, it is on. No prompt means macOS asked before. Check it in System Settings.")
+	}
+	return row
+}
+
+func permissionStatusText(translator *i18n.Translator, state permission.State) (string, bool) {
+	switch state {
+	case permission.Granted:
+		return translator.T("Allowed"), true
+	case permission.Denied:
+		return translator.T("Not allowed"), false
+	case permission.Restricted:
+		return translator.T("Restricted by your organisation"), false
+	case permission.NotDetermined:
+		return translator.T("Not asked yet"), false
+	default:
+		return translator.T("Unknown"), false
+	}
+}

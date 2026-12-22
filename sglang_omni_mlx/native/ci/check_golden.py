@@ -6,7 +6,8 @@ exact outputs per chip; other chips are gated on error rates within tolerance.
 Silero VAD and Sortformer golden files are checked within kernel tolerances.
 Voxtral TTS and Fish S2-Pro golden files hold seeded speech requests' codes,
 exact per chip.
-A request with draft_model_path ({"model": repo}) decodes with that DFlash draft.
+A request with draft_model_path ({"model": repo}) decodes with that draft:
+DFlash for the ASR models, DSpark for Fun-CosyVoice3.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ TranscribeCorpus = Callable[[Path, Path, dict, dict[str, dict]], dict[str, dict]
 import cosyvoice3_golden
 import fish_s2_pro_golden
 import fishaudio_drama3_golden
+import haru_golden
 import music3_golden
 import qwen3_tts_golden
 import sortformer_golden
@@ -74,9 +76,8 @@ def quality(manifest: dict[str, dict], texts: dict[str, str]) -> dict[str, float
         for clip_id, text in texts.items():
             clip = manifest[clip_id]
             if keep(clip):
-                lang = "en" if clip["lang"] == "en" else "zh"
-                reference = tokens(clip["reference"], lang)
-                errors += Levenshtein.distance(reference, tokens(text, lang))
+                reference = tokens(clip["reference"])
+                errors += Levenshtein.distance(reference, tokens(text))
                 total += len(reference)
             else:
                 pass
@@ -90,6 +91,18 @@ def spoken_text(text: str, model_kind: str | None) -> str:
         return " ".join(MOSS_TAG.sub(" ", text).split())
     else:
         return text
+
+
+def clip_metrics(
+    manifest: dict[str, dict], clips: dict[str, dict], model_kind: str | None
+) -> dict[str, float]:
+    return quality(
+        manifest,
+        {
+            clip_id: spoken_text(outputs["text"], model_kind)
+            for clip_id, outputs in clips.items()
+        },
+    )
 
 
 def transcribe(
@@ -168,8 +181,17 @@ def report(lines: list[str], failures: list[str]) -> None:
     sys.exit(1 if failures else 0)
 
 
+def transcribed_controls(
+    clips: dict, clip_ids: list[str], model_kind: str | None
+) -> int:
+    return sum(
+        any(char.isalnum() for char in spoken_text(clips[clip_id]["text"], model_kind))
+        for clip_id in clip_ids
+    )
+
+
 def check(
-    golden: dict, device: str, results: dict, metrics: dict
+    golden: dict, device: str, results: dict, metrics: dict, manifest: dict[str, dict]
 ) -> tuple[list[str], list[str]]:
     """Returns (report lines, failures)."""
     devices = golden["devices"]
@@ -200,8 +222,11 @@ def check(
             )
         else:
             pass
+        reference_metrics = clip_metrics(
+            manifest, reference["clips"], golden.get("model_kind")
+        )
         for name, value in metrics.items():
-            delta = (value - reference["metrics"][name]) * 100
+            delta = (value - reference_metrics[name]) * 100
             if abs(delta) > tolerance["metric_pp"]:
                 failures.append(f"{name} is {delta:+.2f} pp from {reference_device}'s")
             else:
@@ -228,6 +253,38 @@ def check(
             lines.append(
                 f"| {name} | {baseline:.2%} | {value:.2%} | {(value - baseline) * 100:+.2f} pp |"
             )
+    for stratum in ("silence", "noise"):
+        clip_ids = [key for key, clip in manifest.items() if clip["stratum"] == stratum]
+        if not clip_ids:
+            continue
+        else:
+            pass
+        missing = [
+            key
+            for key in clip_ids
+            if key not in results or key not in reference["clips"]
+        ]
+        if missing:
+            failures.append(
+                f"Missing {stratum} controls in runtime or golden: {', '.join(missing)}"
+            )
+            continue
+        else:
+            pass
+        recorded = transcribed_controls(
+            reference["clips"], clip_ids, golden.get("model_kind")
+        )
+        observed = transcribed_controls(results, clip_ids, golden.get("model_kind"))
+        lines.append(
+            f"\n{stratum.capitalize()} clips with transcribed words: {observed}/{len(clip_ids)} "
+            f"({reference_device} golden: {recorded}/{len(clip_ids)})"
+        )
+        if observed > recorded:
+            failures.append(
+                f"More {stratum} clips transcribed than {reference_device}: {observed} > {recorded}"
+            )
+        else:
+            pass
     return lines, failures
 
 
@@ -257,10 +314,7 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
                 pass
         else:
             pass
-        golden["devices"][outputs["device"]] = {
-            "metrics": outputs["metrics"],
-            "clips": outputs["clips"],
-        }
+        golden["devices"][outputs["device"]] = {"clips": outputs["clips"]}
         write_golden(arguments.golden, golden)
         print(f"added {outputs['device']} to {arguments.golden}")
         return
@@ -317,17 +371,21 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
             arguments.runtime_bin, arguments.data_root, golden, chip()
         )
         metrics = {}
+    elif golden.get("kind") == "haru":
+        results = {
+            case_id: haru_golden.synthesize(
+                arguments.runtime_bin,
+                model_directory(arguments.data_root, golden["model"]),
+                case,
+            )
+            for case_id, case in golden["cases"].items()
+        }
+        metrics = {}
     else:
         results = transcribe_corpus(
             arguments.runtime_bin, arguments.data_root, golden, manifest
         )
-        metrics = quality(
-            manifest,
-            {
-                clip_id: spoken_text(row["text"], golden.get("model_kind"))
-                for clip_id, row in results.items()
-            },
-        )
+        metrics = clip_metrics(manifest, results, golden.get("model_kind"))
     device = chip()
 
     if arguments.outputs:
@@ -348,7 +406,7 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
     else:
         pass
     if arguments.write:
-        golden["devices"][device] = {"metrics": metrics, "clips": results}
+        golden["devices"][device] = {"clips": results}
         write_golden(arguments.golden, golden)
         print(f"wrote {len(results)} clips for {device} to {arguments.golden}")
         return
@@ -356,10 +414,12 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
         pass
     if golden.get("kind") in SPEECH_SYNTHESIZERS:
         report(*speech_golden.check(golden, device, results))
+    elif golden.get("kind") == "haru":
+        report(*haru_golden.check(golden, device, results))
     elif golden.get("kind") == "cosyvoice3":
         report(*cosyvoice3_golden.check(golden, device, results))
     else:
-        report(*check(golden, device, results, metrics))
+        report(*check(golden, device, results, metrics, manifest))
 
 
 def transcribe_qwen3_asr(

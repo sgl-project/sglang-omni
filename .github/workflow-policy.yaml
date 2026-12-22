@@ -1,0 +1,29 @@
+# Repo-side review guard for workflows that declare policy-restricted triggers
+# (any event outside issue_comment, push, release, schedule, workflow_call,
+# and workflow_dispatch, such as pull_request, pull_request_target,
+# workflow_run, and merge_group).
+#
+# This file does not query live GitHub Actions Policies. Before merging any
+# addition or trigger change here, confirm the matching repository Actions
+# Policies allowlist in GitHub Settings. Workflows using only unrestricted
+# events do not belong in this file.
+cancel-pr-workflow-on-merge.yaml: [pull_request_target]
+docs-check.yaml: [pull_request]
+docs-preview.yaml: [pull_request_target, workflow_run]
+lint.yaml: [merge_group, pull_request]
+mac-ci.yaml: [pull_request_target]
+mac-metal-ci.yaml: [pull_request_target]
+omni-ci.yaml: [pull_request_target]
+omni-cpu-ci.yaml: [pull_request_target]
+omni-npu-ci.yaml: [pull_request_target]
+omni-xpu-ci.yaml: [pull_request_target]
+playground-test.yaml: [pull_request]
+pr-ci-stage-suggestion.yml: [pull_request_target]
+pr-description.yml: [pull_request]
+pr-documentation-labeler.yml: [pull_request_target]
+release-docker-npu-nightly.yml: [pull_request]
+rust-router.yml: [pull_request]
+test-layout.yaml: [pull_request]
+voxt-beta.yaml: [pull_request]
+voxt-release.yaml: [pull_request]
+voxtnew-ci.yaml: [pull_request]

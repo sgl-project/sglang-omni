@@ -10,12 +10,14 @@ same on an accelerator-less host.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.model_executor.cuda_graph_config import Backend
-from sglang.srt.utils import common as sglang_common
+from sglang.srt.utils import device as sglang_device
 
 from sglang_omni.scheduling.generation_batch_policy import (
     get_decode_cuda_graph_max_bs,
@@ -42,6 +44,8 @@ DEFAULT_TORCHINDUCTOR_CACHE_DIRECTORY = str(
 def isolate_torch_compile_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """CI exports the compile default, and the builder writes the cache directory."""
     monkeypatch.delenv("SGLANG_OMNI_TORCH_COMPILE_DEFAULT", raising=False)
+    monkeypatch.delenv("SGLANG_CACHE_DIR", raising=False)
+    monkeypatch.delenv("SGLANG_JIT_CACHE_DIR", raising=False)
     monkeypatch.delenv("TORCHINDUCTOR_CACHE_DIR", raising=False)
 
 
@@ -165,6 +169,41 @@ def test_gpu_compat_env_defaults_pin_torchinductor_cache_directory_when_unset() 
     apply_gpu_compat_env_defaults(env)
 
     assert env["TORCHINDUCTOR_CACHE_DIR"] == DEFAULT_TORCHINDUCTOR_CACHE_DIRECTORY
+    assert "SGLANG_JIT_CACHE_DIR" not in env
+
+
+def test_gpu_compat_defaults_only_the_native_jit_cache_under_a_mounted_root(
+    tmp_path: Path,
+) -> None:
+    environment = {
+        "FLASHINFER_USE_CUDA_NORM": "0",
+        "FLASHINFER_CUDA_ARCH_LIST": "9.0a",
+        "SGLANG_CACHE_DIR": str(tmp_path),
+    }
+
+    apply_gpu_compat_env_defaults(environment)
+
+    assert environment["SGLANG_JIT_CACHE_DIR"] == str(tmp_path / "jit")
+    assert "TORCHINDUCTOR_CACHE_DIR" not in environment
+    assert "TRITON_CACHE_DIR" not in environment
+    assert "FLASHINFER_WORKSPACE_BASE" not in environment
+
+
+def test_cli_import_uses_the_mounted_root_for_an_empty_jit_cache_directory(
+    tmp_path: Path,
+) -> None:
+    environment = {
+        **os.environ,
+        "SGLANG_CACHE_DIR": str(tmp_path),
+        "SGLANG_JIT_CACHE_DIR": "",
+    }
+    probe = "import os, sglang_omni.cli; print(os.environ['SGLANG_JIT_CACHE_DIR'])"
+
+    directory = subprocess.check_output(
+        [sys.executable, "-c", probe], env=environment, text=True, timeout=60
+    )
+
+    assert directory.strip() == str(tmp_path / "jit")
 
 
 @pytest.mark.parametrize(
@@ -178,12 +217,12 @@ def test_gpu_compat_env_defaults_match_sglang_flashinfer_arch(
 ) -> None:
     monkeypatch.setattr(gpu_compat, "get_compute_capability", lambda *_: capability)
     monkeypatch.setattr(
-        sglang_common.torch.cuda, "get_device_capability", lambda *_: capability
+        sglang_device.torch.cuda, "get_device_capability", lambda *_: capability
     )
-    monkeypatch.setattr(sglang_common, "is_flashinfer_available", lambda: True)
+    monkeypatch.setattr(sglang_device, "is_flashinfer_available", lambda: True)
     # note (Junnan Li): setenv registers the key, so the value set_cuda_arch writes is undone.
     monkeypatch.setenv("FLASHINFER_CUDA_ARCH_LIST", "")
-    sglang_common.set_cuda_arch()
+    sglang_device.set_cuda_arch()
 
     assert get_gpu_compat_env_defaults({"FLASHINFER_USE_CUDA_NORM": "0"}) == {
         "FLASHINFER_CUDA_ARCH_LIST": os.environ["FLASHINFER_CUDA_ARCH_LIST"]

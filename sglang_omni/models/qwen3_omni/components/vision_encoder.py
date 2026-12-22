@@ -25,6 +25,7 @@ from sglang_omni.models.qwen3_omni.components.vision_compat import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.interface import JointRopeInplaceKernel
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.utils.hf import instantiate_module
 
 
@@ -112,8 +113,19 @@ def instantiate_visual(
             fa4_on_blackwell=True,
         )
         with no_init_weights():
+            if type(current_platform) is XPUOmniPlatform:
+                head_dimension = vision_config.hidden_size // vision_config.num_heads
+                joint_rope_kernel = current_platform.get_joint_rope_inplace_kernel(
+                    rotary_dimension=head_dimension
+                )
+            elif current_platform.device_type == "npu":
+                # The Ascend wrapper rounds the coefficients to the Q/K dtype
+                # before rotating, while vision's native path stays in FP32.
+                joint_rope_kernel = None
+            else:
+                joint_rope_kernel = current_platform.get_joint_rope_inplace_kernel()
             return Qwen3OmniVisionEncoder._from_config(  # noqa: leading-underscore  # Transformers construction API
                 vision_config,
-                joint_rope_kernel=current_platform.get_joint_rope_inplace_kernel(),
+                joint_rope_kernel=joint_rope_kernel,
                 packed_attention=packed_attention,
             )

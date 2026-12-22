@@ -44,6 +44,9 @@ class GenerationMetadata:
     generated_token_count: int
     language: str | None
     finish_reason: str
+    verify_round_count: int = 0
+    proposed_draft_token_count: int = 0
+    accepted_draft_token_count: int = 0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -74,8 +77,8 @@ class TranscriptScore:
 
 
 def score(reference: str, hypothesis: str, language: str) -> TranscriptScore:
-    reference_tokens = tokens(reference, language)
-    hypothesis_tokens = tokens(hypothesis, language)
+    reference_tokens = tokens(reference)
+    hypothesis_tokens = tokens(hypothesis)
     operations = Levenshtein.editops(reference_tokens, hypothesis_tokens)
     deleted_reference_token_run_lengths = [
         block.src_end - block.src_start
