@@ -4,12 +4,17 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import time
 from collections.abc import Iterator
 
 import pytest
-from test_model_servers import ModelServer, realtime_events
+from test_model_servers import (
+    ModelServer,
+    check_disconnect_stops_the_decode,
+    realtime_events,
+)
 from test_server_api import DATA_ROOT, RUNTIME_BIN, clip, long_wav, pcm16, sse_events
 from websockets.sync.client import connect
 
@@ -78,14 +83,28 @@ def test_cohere2_detects_the_language_without_a_hint(
 def test_cohere2_cuts_long_audio_at_its_quietest_points(
     cohere2_server: ModelServer,
 ) -> None:
+    fields = {
+        "language": "en",
+        "stream": "true",
+        "include_generation_metadata": "true",
+    }
+    status, body = cohere2_server.post_form(fields, clip("0344_en_long"))
+    assert status == 200
+    whole = sse_events(body)[0]["text"].split()
     status, body = cohere2_server.post_form(
-        {"language": "en", "chunk_duration": "10"}, clip("0344_en_long")
+        {**fields, "chunk_duration": "10"}, clip("0344_en_long")
     )
     assert status == 200
-    text = json.loads(body)["text"]
-    assert len(text.split()) > 1
+    done = sse_events(body)[0]
+    chunk_texts = done["generation_metadata"]["window_texts"]
+    # At least a minute of speech in chunks of at most 10 s.
+    assert len(chunk_texts) >= 6
+    assert all(text.strip() for text in chunk_texts)
     # English chunks are joined with a space, not a line break.
-    assert "\n" not in text
+    assert done["text"] == " ".join(chunk_texts)
+    # Cuts at quiet points keep the words 35 s chunks give.
+    matcher = difflib.SequenceMatcher(None, whole, done["text"].split())
+    assert matcher.ratio() > 0.8
 
 
 @pytest.mark.parametrize(
@@ -100,21 +119,17 @@ def test_cohere2_rejects_a_bad_field(
     assert field in json.loads(body)["detail"]
 
 
-def test_cohere2_accepts_both_transcript_modes(
+def test_cohere2_disconnected_stream_stops_its_decode(
     cohere2_server: ModelServer,
 ) -> None:
-    for mode in ("verbatim", "clean"):
-        status, body = cohere2_server.post_form(
-            {"language": "zh", "transcript_mode": mode}, clip("0152_zh_short")
-        )
-        assert status == 200
-        assert json.loads(body)["text"].strip()
+    check_disconnect_stops_the_decode(cohere2_server, long_wav(900))
 
 
 def test_cohere2_realtime_finalizes_segments_and_completes(
     cohere2_server: ModelServer,
 ) -> None:
-    # 40 s: one segment cut at the 30 s limit, then the rest at the commit.
+    # 40 s: one segment cut at a quiet point before the 30 s limit, then the rest
+    # at the commit.
     events = realtime_events(cohere2_server, pcm16_of(long_wav(40)), {"language": "en"})
     finals = [
         event

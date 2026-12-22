@@ -1015,19 +1015,18 @@ def test_funasr_invalid_requests_are_rejected(
     assert "detail" in json.loads(body)
 
 
-def test_funasr_disconnected_stream_stops_its_decode(
-    funasr_server: ModelServer,
-) -> None:
+def check_disconnect_stops_the_decode(server: ModelServer, wav: bytes) -> None:
+    """A stream closed two seconds into decoding wav leaves the server idle."""
     boundary = uuid.uuid4().hex
     body = (
         (
             f'--{boundary}\r\nContent-Disposition: form-data; name="stream"\r\n\r\ntrue\r\n'
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n'
         ).encode()
-        + long_wav(600)
+        + wav
         + f"\r\n--{boundary}--\r\n".encode()
     )
-    connection = http.client.HTTPConnection("127.0.0.1", funasr_server.port, timeout=30)
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
     connection.request(
         "POST",
         "/v1/audio/transcriptions",
@@ -1037,19 +1036,23 @@ def test_funasr_disconnected_stream_stops_its_decode(
     response = connection.getresponse()
     assert response.status == 200
     time.sleep(2.0)
-    assert json.loads(funasr_server.request("GET", "/health")[1])["request_states"] == {
+    assert json.loads(server.request("GET", "/health")[1])["request_states"] == {
         "running": 1
     }
     closed_at = time.monotonic()
     response.close()
     connection.close()
-    while (
-        json.loads(funasr_server.request("GET", "/health")[1])["request_states"] != {}
-    ):
+    while json.loads(server.request("GET", "/health")[1])["request_states"] != {}:
         assert (
             time.monotonic() - closed_at < 2.0
         ), "the decode kept running after its client left"
         time.sleep(0.05)
+
+
+def test_funasr_disconnected_stream_stops_its_decode(
+    funasr_server: ModelServer,
+) -> None:
+    check_disconnect_stops_the_decode(funasr_server, long_wav(600))
 
 
 def test_funasr_uses_the_published_dflash_draft() -> None:

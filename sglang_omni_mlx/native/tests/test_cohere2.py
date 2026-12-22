@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """cohere2_transcribe_server on a small checkpoint that writes the same words for every chunk.
 
-The decoder's attention is all zero, so each next token follows from the
-current one alone: the prompt's language token gives that language's word,
-then w0 to w7, then the end of text. What a request returns therefore shows
-how many chunks it was cut into, the language its prompt named and the budget
-its chunks had.
+Each next token follows from the current one: the prompt's language token
+gives that language's word, then w0 to w7, then the end of text. The decoder's
+attention sees <|clean|> alone, and only the prompt is short enough for it to
+win: clean transcripts start with clean in place of the language's word. What
+a request returns therefore shows how many chunks it was cut into, the
+language or mode its prompt named and the budget its chunks had.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from pathlib import Path
 import pytest
 from checkpoint_files import write_safetensors
 from native_server import VOXT_SAMPLE_RATE, SupervisedServer, sse_payloads
+from test_realtime_protocol import append_event, receive_event
+from websockets.sync.client import connect
 
 LANGUAGES = ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")  # fmt: skip
 SPECIAL_TOKENS = [
@@ -35,7 +38,7 @@ SPECIAL_TOKENS = [
     *(f"<|{language}|>" for language in LANGUAGES),
 ]
 CHUNK_WORDS = [f"w{index}" for index in range(8)]
-WORDS = ["▁", "▁detected", *(f"▁{word}" for word in (*LANGUAGES, *CHUNK_WORDS))]
+WORDS = ["▁", *(f"▁{word}" for word in ("detected", "clean", *LANGUAGES, *CHUNK_WORDS))]  # fmt: skip
 # One quantization group, so the decoder is quantized as the released one is.
 DECODER_WIDTH = 64
 VOCABULARY = [*SPECIAL_TOKENS, *WORDS]
@@ -155,9 +158,22 @@ def write_checkpoint(directory: Path) -> None:
         constant(f"{layer}.{attention}.o_proj.weight", 0, DECODER_WIDTH, DECODER_WIDTH)
         for norm in ("q_norm", "k_norm"):
             constant(f"{layer}.{attention}.{norm}.weight", 1, HEAD_WIDTH)
+    # The attention is uniform, so <|clean|> adds its value over the number of
+    # tokens: more than the current token's 1 over the prompt's 6, less over 7.
+    clean = TOKEN_IDS["<|clean|>"]
+    normed_value = math.sqrt(DECODER_WIDTH)
+    tensors[f"{layer}.self_attention.v_proj.weight"][1][clean] = 1.0
+    tensors[f"{layer}.self_attention.o_proj.weight"][1][clean * DECODER_WIDTH] = (
+        6.5 / normed_value
+    )
     identity(f"{layer}.ffn.gate_proj.weight")
     identity(f"{layer}.ffn.up_proj.weight")
-    next_tokens = {"<|unklang|>": "▁detected", "▁detected": f"▁{CHUNK_WORDS[0]}"}
+    next_tokens = {
+        "<|unklang|>": "▁detected",
+        "▁detected": f"▁{CHUNK_WORDS[0]}",
+        "<|clean|>": "▁clean",
+        "▁clean": f"▁{CHUNK_WORDS[0]}",
+    }
     for language in LANGUAGES:
         next_tokens[f"<|{language}|>"] = f"▁{language}"
         next_tokens[f"▁{language}"] = f"▁{CHUNK_WORDS[0]}"
@@ -270,3 +286,38 @@ def test_a_language_the_model_does_not_take_gets_400(
     response = cohere2_server.post_form({"language": language}, tone_wav(1))
     assert response.status == 400
     assert f"Unsupported language: '{language}'" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("transcript_mode", "first_word"), [("verbatim", "en"), ("clean", "clean")]
+)
+def test_a_transcript_mode_reaches_the_prompt(
+    cohere2_server: SupervisedServer, transcript_mode: str, first_word: str
+) -> None:
+    response = cohere2_server.post_form(
+        {"language": "en", "transcript_mode": transcript_mode}, tone_wav(1)
+    )
+    assert response.json()["text"] == " ".join((first_word, *CHUNK_WORDS))
+
+
+@pytest.mark.parametrize(
+    ("session", "first_word"),
+    [
+        ({}, "detected"),
+        ({"language": "zh-CN"}, "zh"),
+        ({"language": None}, "detected"),
+        ({"transcript_mode": "clean"}, "clean"),
+    ],
+)
+def test_realtime_session_fields_reach_the_prompt(
+    cohere2_server: SupervisedServer, session: dict[str, object], first_word: str
+) -> None:
+    with connect(f"ws://127.0.0.1:{cohere2_server.port}/v1/realtime") as websocket:
+        websocket.send(json.dumps({"type": "session.update", "session": session}))
+        assert receive_event(websocket)["type"] == "transcription_session.updated"
+        websocket.send(append_event(tone_pcm(1)))
+        websocket.send(json.dumps({"type": "transcription.done"}))
+        event = receive_event(websocket)
+        while event["type"] != "transcription.completed":
+            event = receive_event(websocket)
+    assert event["text"] == " ".join((first_word, *CHUNK_WORDS))
