@@ -14,6 +14,8 @@
 namespace cohere2_transcribe {
 
 namespace mx = mlx::core;
+using omni_common::MergeHeads;
+using omni_common::SplitHeads;
 
 namespace {
 
@@ -136,19 +138,6 @@ omni_common::WeightMap LoadWeights(const std::filesystem::path &model_directory,
     }
   }
   return weights;
-}
-
-// [batch, heads, length, width] to [batch, length, heads * width].
-mx::array MergeHeads(const mx::array &x) {
-  return mx::reshape(mx::transpose(x, {0, 2, 1, 3}),
-                     {x.shape(0), x.shape(2), x.shape(1) * x.shape(3)});
-}
-
-// [batch, length, heads * width] to [batch, heads, length, width].
-mx::array SplitHeads(const mx::array &x, int head_count) {
-  return mx::transpose(mx::reshape(x, {x.shape(0), x.shape(1), head_count,
-                                       x.shape(2) / head_count}),
-                       {0, 2, 1, 3});
 }
 
 } // namespace
