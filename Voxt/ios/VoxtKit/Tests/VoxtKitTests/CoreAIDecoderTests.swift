@@ -1,4 +1,7 @@
 #if canImport(VoxtLocal)
+#if canImport(CoreAI)
+import CoreAI
+#endif
 import Foundation
 import Testing
 @testable import VoxtKit
@@ -35,6 +38,29 @@ import Testing
         #expect(sure.allSatisfy { got[$0] == want.next[$0] })
         #expect(throws: (any Error).self) { try d.verify(rows[0..<25], start: 0) }
         #expect(throws: (any Error).self) { try d.prefill(rows[...], start: 20) }
+    }
+
+    /// iOS can drop a compiled model and keep its cache entry. An emptied entry stands in for that.
+    @Test func aBrokenCacheEntryIsCompiledAgain() throws {
+        guard #available(iOS 27.0, macOS 27.0, *) else { return }
+        let fm = FileManager.default
+        // Core AI's own folder, not an API: if its layout changes, the #require below says so.
+        let cache = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false).appendingPathComponent("coreai-cache")
+        func compiled() -> Set<URL> {
+            Set((fm.enumerator(at: cache, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
+                .filter { $0.lastPathComponent == "main-this.odix" && $0.path.contains("/\(ProcessInfo.processInfo.processName)/") })
+        }
+        for p in try fm.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil) where p.pathExtension == "aimodel" {
+            try AIModelCache.default.deleteEntries(for: p)
+        }
+        let before = compiled()
+        _ = try CoreAIDecoder(models: Self.folder, theta: 5_000_000)
+        let mine = compiled().subtracting(before)
+        try #require(mine.count == 3, "Core AI keeps its compiled models somewhere else now")
+        for f in mine { try Data().write(to: f) }
+        let d = try CoreAIDecoder(models: Self.folder, theta: 5_000_000)
+        #expect(try mine.allSatisfy { try !Data(contentsOf: $0).isEmpty })
+        #expect(try d.decode([Float16](repeating: 0, count: 64), pos: 0) >= 0)
     }
 
     @Test(arguments: [(1, [1]), (24, [24]), (25, [24, 1]), (65, [64, 1]), (89, [64, 24, 1]), (152, [64, 64, 24])])
