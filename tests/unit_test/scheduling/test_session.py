@@ -643,6 +643,8 @@ def test_context_exhaustion_releases_append_unit() -> None:
         rid=request_id,
         origin_input_ids=[1] * 8191,
         origin_input_ids_unpadded=[1] * 8191,
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=SimpleNamespace(max_new_tokens=1),
     )
     unit = SessionUnit(
@@ -776,6 +778,7 @@ def speculative_admission_scheduler(
         evictable_size=lambda: 0,
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda: 0,
     )
     scheduler.session_controller = Mock()
     scheduler.session_bridge = None

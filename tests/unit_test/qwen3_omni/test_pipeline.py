@@ -3039,6 +3039,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.tree_cache = SimpleNamespace(
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda: 0,
     )
     scheduler.request_builder = lambda payload: talker
 

@@ -217,6 +217,7 @@ def init_request_limit_state(scheduler: OmniScheduler) -> None:
     scheduler.tree_cache = SimpleNamespace(
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda: 0,
     )
 
 
@@ -3184,6 +3185,8 @@ def test_unset_max_tokens_is_accepted_for_every_admitted_prompt_length() -> None
         req = SimpleNamespace(
             rid=f"req-{input_tokens}",
             origin_input_ids=[0] * input_tokens,
+            multimodal_inputs=None,
+            bidir_prefix_len=-1,
             sampling_params=SimpleNamespace(max_new_tokens=None, min_new_tokens=0),
         )
         req_data = SimpleNamespace(req=req, max_new_tokens=None)
@@ -7234,6 +7237,8 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
         rid="req-ok",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,
@@ -7281,6 +7286,8 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
         rid="req-near-capacity",
         origin_input_ids=[1] * 9,
         origin_input_ids_unpadded=[1] * 9,
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,
@@ -7344,6 +7351,8 @@ def test_omni_scheduler_rejects_custom_request_over_context() -> None:
         rid="req-long",
         origin_input_ids=[1, 2, 3, 4, 5],
         origin_input_ids_unpadded=[1, 2, 3, 4, 5],
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=SimpleNamespace(max_new_tokens=10, min_new_tokens=0),
         output_ids=[],
     )
@@ -7411,6 +7420,8 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
         rid="req-long",
         origin_input_ids=[1, 2, 3, 4, 5],
         origin_input_ids_unpadded=[1, 2, 3, 4, 5],
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=SimpleNamespace(max_new_tokens=10, min_new_tokens=0),
         output_ids=[],
     )
