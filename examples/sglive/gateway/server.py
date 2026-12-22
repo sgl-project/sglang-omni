@@ -25,7 +25,15 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
-from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.executor import (
+    DESKTOP,
+    IGNORED,
+    MACOS,
+    VIEWPORT,
+    Executor,
+    Tabs,
+    released_on_cancel,
+)
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, instant, route_request
@@ -84,7 +92,7 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 # Rare names that speech recognition tends to mangle; the executor restores them.
-VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
+VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
@@ -413,6 +421,8 @@ class Gateway:
                     self.ask_confirm,
                     http=self.http,
                 )
+                # Read first: if the front window cannot be read, no run has been started that nothing would end.
+                planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 run = asyncio.create_task(executor.run(self.look_task(text)))
@@ -442,6 +452,12 @@ class Gateway:
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
+                # A step planned on a window that is no longer in front would be cancelled; plan again instead.
+                if run and DESKTOP and self.tabs.page.foreground() != planned_on:
+                    executor.stopped.set()
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+                    executor = run = None
                 await self.begin_task(
                     text,
                     since,
@@ -560,7 +576,8 @@ class Gateway:
         elif kind == "type_text":
             await page.keyboard.type(action["text"])
         elif kind == "press_key":
-            await page.keyboard.press(action["key"])
+            async with released_on_cancel(page):
+                await page.keyboard.press(action["key"])
         elif kind == "open_app":
             await page.open_app(action["name"])
         elif kind == "switch_tab":
