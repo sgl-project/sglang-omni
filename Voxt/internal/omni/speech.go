@@ -70,12 +70,12 @@ func anySpeech(t VADTuning) VADTuning {
 // writes words for such audio: its context when it has one, else words of
 // its own ("Okay."); it does not once the request has speech (#5224).
 // False without Silero, when it fails, and when it has not answered within
-// the runtime's StallTimeout.
+// vad.ModelTimeout: Stop waits for the answer about the tail.
 func (a *ASR) speechFree(ctx context.Context, pcm []byte) bool {
 	if a.vad == nil {
 		return false
 	}
-	vadContext, cancel := context.WithTimeout(ctx, a.rt.cfg.StallTimeout)
+	vadContext, cancel := context.WithTimeout(ctx, vad.ModelTimeout)
 	segs, err := a.vad.speechTimed(vadContext, 0, pcm, sampleRate, anySpeech(*a.vad.spec.VAD))
 	cancel()
 	if err != nil {

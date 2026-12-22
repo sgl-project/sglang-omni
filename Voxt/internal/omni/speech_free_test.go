@@ -12,6 +12,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni/omnitest"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // qwenWithVAD is the fake's Qwen3-ASR with Silero.
@@ -173,7 +174,7 @@ func TestSpeechFreeParts(t *testing.T) {
 
 	t.Run("when Silero does not answer", func(t *testing.T) {
 		gate := newPieceTestGate(t)
-		f := newFake(t, omnitest.Opts{Text: "p{n}", GateURL: gate.server.URL}, func(c *Config) { c.StallTimeout = 300 * time.Millisecond })
+		f := newFake(t, omnitest.Opts{Text: "p{n}", GateURL: gate.server.URL}, nil)
 		a := qwenWithVAD(t, f)
 		type result struct {
 			text string
@@ -184,8 +185,8 @@ func TestSpeechFreeParts(t *testing.T) {
 			res, err := a.Transcribe(ctx, file(silence(2*time.Second)))
 			done <- result{res.Text, err}
 		}()
-		// The voice activity request is never answered: once the runtime's
-		// StallTimeout is over, the recording is recognised as before.
+		// The voice activity request is never answered: once vad.ModelTimeout
+		// is over, the recording is recognised as before.
 		if held := gate.next(t); held.eventKind != "vad" {
 			t.Fatalf("the first request is %q, want the voice activity one", held.eventKind)
 		}
@@ -195,6 +196,42 @@ func TestSpeechFreeParts(t *testing.T) {
 			t.Errorf("%q, %v, want the recording recognised", r.text, r.err)
 		}
 		f.waitLogged(t, "looking for speech before recognising")
+	})
+
+	t.Run("Stop while Silero is asked about a piece", func(t *testing.T) {
+		gate := newPieceTestGate(t)
+		f := newFake(t, omnitest.Opts{Text: "p{n}", GateURL: gate.server.URL}, nil)
+		st, err := piecesASR(t, f).Open(ctx, stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pcm := speechAndPauses(3)
+		if err := st.Send(pcm); err != nil {
+			t.Fatal(err)
+		}
+		for _, question := range []string{"where to cut", "whether the piece has speech"} {
+			held := gate.next(t)
+			if held.eventKind != "vad" {
+				t.Fatalf("%q is asked, want the voice activity request on %s", held.eventKind, question)
+			}
+			if question == "where to cut" {
+				held.allow()
+			}
+		}
+		// The piece is not claimed yet: Stop drops the question, and the
+		// Final takes the whole recording.
+		began := time.Now()
+		if err := st.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		request := gate.waitForFinal(t)
+		if took := time.Since(began); request.sampleCount != len(pcm)/2 || took >= vad.ModelTimeout {
+			t.Errorf("a Final of %d samples after %v, want all %d without waiting for Silero", request.sampleCount, took, len(pcm)/2)
+		}
+		request.allow()
+		if evs := drain(t, st); evs[len(evs)-1].Text != "p1" {
+			t.Errorf("events %+v", evs)
+		}
 	})
 
 	t.Run("a dictation the preview heard", func(t *testing.T) {
