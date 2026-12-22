@@ -33,6 +33,7 @@ from sglang_omni.models.dots_tts.request_builders import build_native_request
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import INTERRUPT, control_type
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
@@ -69,6 +70,7 @@ class SpeechAdapter(ARSessionAdapter):
         eos_threshold: float,
         ode_steps: int,
     ) -> None:
+        self.scheduler: OmniScheduler | None = None
         self.runner: SpeechRunner = runner
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.voices: AmphionLiveVoiceCache = voices
@@ -114,6 +116,14 @@ class SpeechAdapter(ARSessionAdapter):
             seed=None,
         )
         self.sessions[session_identity] = SpeechSession(state)
+        self.sync_coalesce_target()
+
+    def sync_coalesce_target(self) -> None:
+        if self.scheduler is not None:
+            count = len(self.sessions)
+            self.scheduler.prefill_coalesce_requests = count if count > 1 else 0
+        else:
+            pass
 
     def release(self, session: SpeechSession) -> None:
         if session.reply is not None:
@@ -124,6 +134,7 @@ class SpeechAdapter(ARSessionAdapter):
 
     def close(self, session_identity: SessionIdentity) -> None:
         session = self.sessions.pop(session_identity, None)
+        self.sync_coalesce_target()
         if session is not None:
             self.release(session)
         else:

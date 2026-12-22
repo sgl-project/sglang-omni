@@ -48,6 +48,8 @@ class SpeechEngineBuilder(DotsTTSEngineBuilder):
     def extra_scheduler_kwargs(self) -> DotsSchedulerExtras:
         return {
             **super().extra_scheduler_kwargs(),
+            "prefill_coalesce_wait_ms": 12.0,
+            "prefill_coalesce_when_idle": True,
             "stream_output_builder": build_stream_output,
         }
 
@@ -144,5 +146,10 @@ def create_speech_engine(
             **(server_args_overrides or {}),
         },
     )
+    assert isinstance(builder.session_adapter, SpeechAdapter)
+    if scheduler.tp_size == 1:
+        builder.session_adapter.scheduler = scheduler
+    else:
+        pass
     scheduler.inbox = SpeechInbox(builder.model_runner.request_data)
     return scheduler
