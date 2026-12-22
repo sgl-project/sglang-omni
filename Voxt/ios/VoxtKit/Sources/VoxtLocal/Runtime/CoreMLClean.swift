@@ -9,7 +9,7 @@ import llama
 // up to draftK tokens copied from the user text in one call, as LlamaClean does; the output stays plain greedy.
 // Directory: dec_<a>-<b>.mlmodelc (x4b.sh, compiled) and embed.f16 ([vocab x hidden] float16, export_embed.py).
 final class CoreMLClean {
-    let decoder: CoreMLDecoder
+    let decoder: any CleanDecoder
     let vocabModel: OpaquePointer, vocab: OpaquePointer
     let template: String
     let embed: Data
@@ -27,7 +27,7 @@ final class CoreMLClean {
     var tailDraft = 0
 
     init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0) throws {
-        decoder = try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode)
+        decoder = try Self.decoder(models, mode: mode)
         guard draftK == 0 || (draftK < decoder.q && decoder.canVerify) else {
             throw LlamaClean.fail("draftK \(draftK) needs a tokens head and fewer than \(decoder.q) drafts")
         }
@@ -49,6 +49,17 @@ final class CoreMLClean {
     }
 
     deinit { llama_model_free(vocabModel) }
+
+    /// Core AI (iOS 27) when the folder holds its packages, else Core ML.
+    private static func decoder(_ models: URL, mode: CoreMLDecoder.Load) throws -> any CleanDecoder {
+        if FileManager.default.fileExists(atPath: models.appendingPathComponent("head.aimodel").path) {
+            #if canImport(CoreAI)
+            if #available(iOS 27.0, macOS 27.0, *) { return try CoreAIDecoder(models: models, theta: 5_000_000) }
+            #endif
+            throw LlamaClean.fail("these models need iOS 27")
+        }
+        return try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode)
+    }
 
     func row(_ id: llama_token) -> [Float16] {
         let h = decoder.hidden
