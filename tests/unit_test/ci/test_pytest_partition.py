@@ -684,6 +684,53 @@ def test_pytest_partition_reports_hard_to_discover_failure_exactly_once(
         assert shard.returncode == int(ran_failure), f"{shard.stdout}\n{shard.stderr}"
 
 
+@pytest.mark.parametrize(
+    "hook_path", ["tests/conftest.py", "tests/sub/conftest.py", "selection_plugin.py"]
+)
+def test_pytest_partition_preserves_full_collection_selection(
+    tmp_path: Path, hook_path: str
+) -> None:
+    """Selecting alternate items per shard silently replaced a failing test with a pass."""
+    is_wrapper = hook_path == "selection_plugin.py"
+    extra_arguments = ["-p", "selection_plugin"] if is_wrapper else []
+    decorator = (
+        "import pytest\n@pytest.hookimpl(hookwrapper=True)\n" if is_wrapper else ""
+    )
+    before_selection = "    yield\n" if is_wrapper else ""
+    workspace, stub_root, durations_file = setup_workspace(
+        tmp_path,
+        {
+            hook_path: (
+                f"{decorator}def pytest_collection_modifyitems(config, items):\n"
+                f"{before_selection}"
+                "    config.hook.pytest_deselected(items=items[1::2])\n"
+                "    items[:] = items[::2]\n"
+            ),
+            "tests/test_a.py": "def test_a(): pass\n",
+            "tests/test_b.py": "def test_b(): pass\ndef test_c(): assert False\n",
+        },
+    )
+    baseline = run_pytest_subprocess(
+        workspace, stub_root, ["tests/", *extra_arguments], tmp_path / "baseline.xml"
+    )
+    shards = run_partition_shards(
+        workspace,
+        stub_root,
+        durations_file,
+        2,
+        tmp_path,
+        "selection",
+        allow_empty_partition=is_wrapper,
+        extra_arguments=extra_arguments,
+    )
+
+    assert baseline.returncode == pytest.ExitCode.TESTS_FAILED
+    assert Counter(
+        case for shard in shards for case in shard.executed_cases
+    ) == Counter(baseline.executed_cases)
+    assert sorted(shard.returncode for shard in shards) == [0, 1]
+
+
 def test_pytest_partition_surfaces_import_error_in_assigned_shard(
     tmp_path: Path,
 ) -> None:

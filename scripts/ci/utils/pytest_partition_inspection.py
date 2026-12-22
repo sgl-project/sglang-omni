@@ -20,7 +20,12 @@ OWN_PLUGIN_MODULES = frozenset(
     {"pytest_partition", "scripts.ci.utils.pytest_partition"}
 )
 CUSTOM_COLLECTOR_HOOK_NAMES = frozenset(
-    {"pytest_collect_file", "pytest_collect_directory", "pytest_pycollect_makemodule"}
+    {
+        "pytest_collect_file",
+        "pytest_collect_directory",
+        "pytest_collection_modifyitems",
+        "pytest_pycollect_makemodule",
+    }
 )
 MODULE_PLUGIN_NAMES = frozenset({"pytest_plugins", "__getattr__"})
 DYNAMIC_BIND_CALLS = frozenset(
@@ -215,12 +220,22 @@ def module_exposes_hook(
     def resolve_local(module_name: str, level: int = 0) -> Path | None:
         return resolve_module_path(module_name, local_roots, module_path, level)
 
+    function_hooks = target_hooks
+    for statement in tree.body:
+        match statement:
+            case ast.Assign(
+                targets=[ast.Name(id="PYTEST_PARTITION_ITEM_LOCAL")],
+                value=ast.Constant(value=True),
+            ) if target_hooks is not None:
+                function_hooks = target_hooks - {"pytest_collection_modifyitems"}
+                break
+
     for statement in module_scope_statements(tree.body):
         if isinstance(
             statement, (ast.FunctionDef, ast.AsyncFunctionDef)
         ) and is_tracked(statement.name):
             found_symbol = True
-            if matches_hook_name(statement.name, target_hooks) or (
+            if matches_hook_name(statement.name, function_hooks) or (
                 target_hooks is not None
                 and (
                     bool(statement.decorator_list)
@@ -324,7 +339,7 @@ def module_exposes_hook(
 
 
 def has_active_custom_collector_hooks(config: pytest.Config) -> bool:
-    """Detect currently registered hooks that can emit non-standard items."""
+    """Detect registered hooks that can change collection or selection."""
     return any(
         isinstance(
             caller := vars(config.pluginmanager.hook).get(hook_name),
@@ -344,7 +359,7 @@ def has_custom_collector_hooks(
     conftest_paths: Collection[Path],
     search_roots: Sequence[Path],
 ) -> bool:
-    """Detect active or conftest-defined hooks that can emit non-standard items."""
+    """Detect active or conftest-defined hooks that can change collection or selection."""
     visited: set[tuple[Path, str | None]] = set()
     return has_active_custom_collector_hooks(config) or any(
         module_exposes_hook(

@@ -774,6 +774,10 @@ def parse_omni_ci_model(option_value: str) -> str:
         raise pytest.UsageError(str(exc)) from exc
 
 
+# note (onedaydayy): TTS stage selection depends only on each item's markers, so shards can filter files before import.
+PYTEST_PARTITION_ITEM_LOCAL = True
+
+
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
