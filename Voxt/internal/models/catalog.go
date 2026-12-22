@@ -74,6 +74,7 @@ const (
 	ASRCohere       = "asr.cohere"
 	ASRNemotron     = "asr.nemotron"
 	ASRMoss         = "asr.moss"
+	ASRXASR         = "asr.xasr"
 	// The Whisper tokenizers, from OpenAI's repos (the MLX conversions
 	// have none).
 	AuxWhisperLarge = "aux.whisper-large-v3"
@@ -342,6 +343,19 @@ var catalog = []Model{
 		Files: []File{
 			{"config.json", 159605, "f30c7bc469fc01fd5483172b4d7c75075030ddb60f347589c44e216b0a5ea9b6", false},
 			{"model.safetensors", 755598923, "a64a4da048e7d28dde4cd4ff61ce59308a63314bb5563e73e06c24aae50ea941", true},
+		},
+	},
+	{
+		ID: ASRXASR, Name: "X-ASR Zipformer (int8)", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
+		Family: "xasr", Quant: "int8",
+		Repo: "Qun1023/x-asr-zipformer-int8-onnx", Revision: "fedf94d12b93452d446e15899e335d65aa61bf01",
+		Files: []File{
+			{"bpe.model", 119265, "f87a38025a5fdd1e4e9591f6a44bb81295097ce0b80df6f4ab9f44e52c64ca5f", true},
+			{"bpe.vocab", 69594, "28fc94d67aae53d8c58010fcfb16fc8c2f8dd263e03f3490c98210e354e8f914", false},
+			{"decoder-epoch-99-avg-1.onnx", 11309084, "72f47405d3c1033bebccbef82f90071e7b4ba3e71b9c986f2b74244b25723aed", true},
+			{"encoder_v2_fast.int8.onnx", 159473415, "47aba386d125cf2e6c82c629ea8e7efca5a6e14cad0390b61c19bbf5577d41c8", true},
+			{"joiner-epoch-99-avg-1.int8.onnx", 2581422, "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3", true},
+			{"tokens.txt", 58806, "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c", false},
 		},
 	},
 	{

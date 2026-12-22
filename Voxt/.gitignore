@@ -17,6 +17,8 @@ mygo_windows_*.syso
 # The Omni runtime: its build tree is under build/; the staged copy mygo
 # ships, and the sources scripts/mac.sh syncs on the Mac
 /resources/darwin-arm64/omni/
+/resources/linux-amd64/omni/
+/resources/windows-amd64/omni/
 /.omni-native/
 
 # The SGLive gateway with its Python (scripts/build-sglive.sh), and the sources scripts/mac.sh syncs on the Mac
