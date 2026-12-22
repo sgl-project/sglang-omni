@@ -1,6 +1,7 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
 import asyncio
+import io
 import json
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from fastapi import WebSocket
 from gateway import executor, server
 from gateway.executor import Executor, Tabs
 from gateway.server import Gateway, local_client
+from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
@@ -714,3 +716,107 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
                 {"action": "drag", "x": 200, "y": 250, "to_x": 700, "to_y": 500},
             )
         )
+
+
+def white_frame() -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (1280, 1024), "white").save(output, "JPEG")
+    return output.getvalue()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "answer,again",
+    [("kAXErrorCannotComplete", True), ("kAXErrorInvalidUIElement", False)],
+)
+def test_a_press_the_app_did_not_answer_is_not_reported_as_failed(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, answer: str, again: bool
+) -> None:
+    """A button that opens a dialog often answers too late, after it has sent the mail."""
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        yield "click #1\nenter\n" if len(texts) < 3 else "done sent"
+
+    async def act(target, action: dict, control: dict | None = None) -> None:
+        desktop.actions.append(action["action"])
+        ax.press_control(control, 50, 50, False)
+
+    async def elements(target) -> list[dict]:
+        return [
+            {
+                "role": "button",
+                "name": "Send",
+                "state": "",
+                "rect": (0, 0, 100, 100),
+                "element": 1,
+            }
+        ]
+
+    monkeypatch.setattr(ax, "hit", lambda x, y: 1)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: True)
+    monkeypatch.setattr(ax, "label", lambda element: "Send")
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+    )
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementPerformAction", lambda element, name: getattr(ax.AX, answer)
+    )
+    monkeypatch.setattr(desktop, "act", act)
+    monkeypatch.setattr(desktop, "elements", elements, raising=False)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    target = macos.Target(7, 9, (0, 0, 1000, 800), 1, (0, 0, 1000, 800), 3)
+    monkeypatch.setattr(desktop, "foreground", lambda: target)
+    monkeypatch.setattr(
+        desktop, "screenshot", AsyncMock(return_value=white_frame()), raising=False
+    )
+    monkeypatch.setattr(desktop, "in_place", lambda *_: True, raising=False)
+    confirm = AsyncMock(return_value=True)
+    runner = Executor("", "local", Tabs([desktop]), AsyncMock(), confirm)
+    runner.may_act.set()
+    asyncio.run(runner.run("send it"))
+    # The Enter planned after the press is not done either way.
+    assert desktop.actions == ["click", "click"]
+    asked = [call.args[0].get("again", False) for call in confirm.await_args_list]
+    assert asked == [False, again]
+    assert ("may have been done" in texts[1]) == again
+    assert ("FAILED" in texts[1]) != again
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_button_that_was_never_pressed_is_a_failed_press(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ax, "hit", lambda x, y: 1)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: True)
+    monkeypatch.setattr(ax, "label", lambda element: "Send")
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (ax.AX.kAXErrorCannotComplete, None),
+    )
+    with pytest.raises(PlaywrightError) as caught:
+        ax.press_control({"name": "Send", "element": 1}, 50, 50, False)
+    assert not isinstance(caught.value, executor.Unanswered)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_text_the_app_did_not_answer_for_may_have_been_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementIsAttributeSettable", lambda element, name, out: (0, True)
+    )
+    for answer, unsure in (
+        (ax.AX.kAXErrorCannotComplete, True),
+        (ax.AX.kAXErrorFailure, False),
+    ):
+        monkeypatch.setattr(
+            ax.AX, "AXUIElementSetAttributeValue", lambda element, name, text: answer
+        )
+        with pytest.raises(PlaywrightError) as caught:
+            ax.insert(1, "hello")
+        assert isinstance(caught.value, executor.Unanswered) == unsure
