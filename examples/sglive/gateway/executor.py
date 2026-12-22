@@ -664,6 +664,10 @@ def same_target(a: dict, b: dict) -> bool:
         )
 
 
+class Unanswered(PlaywrightError):
+    """The app did not answer in time, so the action may have been done."""
+
+
 def same_action(a: dict, b: dict) -> bool:
     """Whether two planned actions are the same input: equal text, option, key or distance, at the same point."""
     names = ("x", "y", "element")
@@ -1429,6 +1433,16 @@ class Executor:
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
                 fence = self.page.foreground() if DESKTOP else None
+                for _ in range(10):
+                    if not MACOS or fence.display_id:
+                        break
+                    # display 0: the window is still sliding onto a display
+                    await asyncio.sleep(0.1)
+                    fence = self.page.foreground()
+                if MACOS and not fence.display_id:
+                    raise PlaywrightError(
+                        "The front window is on no display; action cancelled"
+                    )
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
                     self.image_size = fence.image_size
@@ -1645,6 +1659,12 @@ class Executor:
                                 clicked_at = self.pixel(action)
                             history.append(line)
                             results.append(f"{line}   ok")
+                        except Unanswered:
+                            history.append(
+                                f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
+                                "check this screenshot before doing it again"
+                            )
+                            results.append(history[-1])
                         except PlaywrightError as exc:
                             if self.irreversible and self.irreversible[-1] is action:
                                 self.irreversible.pop()
@@ -1677,7 +1697,9 @@ class Executor:
                         )
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or "FAILED" in history[-1]:
+                        if action["action"] in ENDS_STEP or any(
+                            word in history[-1] for word in ("FAILED", "UNSURE")
+                        ):
                             break
                 if DUMP_DIR:
                     with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
