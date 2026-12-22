@@ -64,6 +64,39 @@ Table 4 compares the layouts under [Tensor Parallelism](tuning.md#tensor-paralle
 
 The two RTX 5090 tensor-parallel rows above predate enabling Triton codebook and head sampling on compute capability 12.0.
 
+## Single RTX 5090 Streaming
+
+The shipped RTX 5090 profile uses the default overlap decoder at c8; stateful
+decode is not enabled. Measured with all 1,088 SeedTTS English prompts,
+streaming and cloning each prompt's own reference, on one RTX 5090:
+
+| Concurrency | Overlap throughput (audio s/s) | Mean first audio |
+|---:|---:|---:|
+| 1 | 7.15 | 74 ms |
+| 8 | 27.41 | 109 ms |
+
+*Table 5. Drama 3 int4 overlap streaming throughput and mean time to first
+audio on one RTX 5090.*
+
+Quality on the same prompts, one run:
+
+| Metric | Overlap |
+|---|---:|
+| WER (corpus) | 1.95% |
+| WER, excluding samples above 50% | 1.79% |
+| Speaker similarity | 63.15 |
+| UTMOS | 3.895 |
+
+*Table 6. Drama 3 int4 quality on SeedTTS English, one RTX 5090.*
+
+The stateful decoder measured within run-to-run noise at c1/c8 (7.12 vs 7.15
+audio s/s at c1, 27.16 vs 27.41 at c8) while costing ~1.7 GiB and a separate
+vocoder process; it is therefore not shipped. At c16 stateful improves the
+first-audio p99 (0.29 s vs 4.83 s), but that requires a separate c16 budget
+(16 requests, vocoder 0.15, `max_new_tokens` 1000). Rare requests can end at
+the first frame (`Drama 3 generated no audio frames`, HTTP 500); the overlap
+path showed this in 0-1 of 1,088 requests per run.
+
 ## Native MLX Parity and Performance
 
 The numerical reference for the [native MLX server](platforms.md) is mlx-audio 0.6.2 (`f6d5da9`: `mlx_audio/tts/models/fish_drama3` and `mlx_audio/codec/models/fish_s1_dac`) on the same checkpoint and MLX 0.32.3; `native/licenses/fishaudio_drama3-MIT.txt` holds its license. The native runtime runs the gated delta rule on MLX's `mx::fast::gated_delta_update`, where mlx-audio runs its own Metal kernel, and the two round their bf16 outputs differently. With mlx-audio's gated delta step on the same MLX primitive and the same seed (given to `fishaudio_drama3_synthesize`), the native runtime samples the same codes and decodes the same PCM16 samples on every seeded test request.

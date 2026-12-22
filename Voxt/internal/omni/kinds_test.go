@@ -347,8 +347,27 @@ func TestMossDiarize(t *testing.T) {
 func TestMossDiarizeTokenLimit(t *testing.T) {
 	f := newFake(t, omnitest.Opts{Segments: true, TokenLimit: true}, withServers(t, "moss_transcribe_diarize_server"))
 	a := f.asr(t, ASRMoss)
-	if _, err := a.Diarize(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm"}); asr.KindOf(err) != asr.KindServer {
+	res, err := a.Diarize(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm"})
+	if asr.KindOf(err) != asr.KindServer {
 		t.Fatalf("token-limit error %v", err)
+	}
+	// What the model wrote before the cut comes with the error.
+	if len(res.Segments) != 2 || res.Segments[0].Text != "first" {
+		t.Errorf("cut answer's segments %+v", res.Segments)
+	}
+}
+
+// TestMossDiarizeTagsOnly: an answer cut at the budget that holds only
+// timestamps and speaker labels (MOSS over a chime in a silent track) is
+// no speech, not a failed piece.
+func TestMossDiarizeTagsOnly(t *testing.T) {
+	text := "[0.00][S01][0.20][0.20][S02][0.30][0.30][S03][0.40][0.40][S04][0.50][0.50][S05][0.60][0.60][S06][0."
+	for _, limit := range []bool{true, false} { // the budget ended it, or the server's loop guard did
+		f := newFake(t, omnitest.Opts{Text: text, TokenLimit: limit}, withServers(t, "moss_transcribe_diarize_server"))
+		res, err := f.asr(t, ASRMoss).Diarize(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm"})
+		if err != nil || res.Text != "" || len(res.Segments) != 0 {
+			t.Fatalf("tags-only answer (cut at the budget: %v): %+v, %v", limit, res, err)
+		}
 	}
 }
 

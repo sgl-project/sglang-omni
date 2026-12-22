@@ -18,6 +18,7 @@ import torch
 
 from sglang_omni.scheduling.pre_lm_encoder import PreLMEncoderServiceBase, QueueEntry
 from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.utils.device import has_device_streams
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
@@ -62,7 +63,11 @@ class BatchedAudioEncoderService(
         self.dtype = adaptor_reference.dtype
         self.hidden_size = int(model.config.text_config.hidden_size)
         self.device_module = torch.get_device_module(self.device)
-        self.stream = self.device_module.Stream(device=self.device)
+        self.stream = (
+            self.device_module.Stream(device=self.device)
+            if has_device_streams(self.device)
+            else None
+        )
         self.cache = StageOutputCache(
             max_size=_CACHE_MAX_ENTRIES,
             max_bytes=_CACHE_MAX_BYTES,
@@ -195,7 +200,10 @@ class BatchedAudioEncoderService(
         return False
 
     def synchronize_batch(self) -> None:
-        self.stream.synchronize()
+        if self.stream is not None:
+            self.stream.synchronize()
+        else:
+            pass
 
     def cache_embedding(
         self,
@@ -283,7 +291,7 @@ class BatchedAudioEncoderService(
         )
 
     def recover_after_failure(self, exc: Exception) -> None:
-        if not isinstance(exc, torch.OutOfMemoryError):
+        if not isinstance(exc, torch.OutOfMemoryError) or self.stream is None:
             return
         else:
             pass
