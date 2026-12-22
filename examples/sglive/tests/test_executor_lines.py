@@ -409,6 +409,8 @@ def test_a_button_that_changes_after_every_look_is_not_pressed_on_the_second(
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.pressed") == pressed
         assert answer == ("gave up" if pressed is None else "")
+        # The second look was out of date as well.
+        assert "SKIPPED" in texts[2]
 
     monkeypatch.setattr(Executor, "step_text", step_text)
     gives_up(monkeypatch)
