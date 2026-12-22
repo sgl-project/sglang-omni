@@ -71,11 +71,13 @@ def upload_prompt(
     return host.to(device, non_blocking=True)
 
 
-def causal_hop_frames(item: FlowBatchInput, *, token_mel_ratio: int) -> int:
-    """Mel frames a causal hop over item solves, prompt included."""
-    return (
-        int(item.prompt_token.shape[1]) + int(item.token.shape[1]) - PRE_LOOKAHEAD_LEN
-    ) * token_mel_ratio
+def solved_frames(item: FlowBatchInput, *, is_final: bool, token_mel_ratio: int) -> int:
+    """Mel frames a hop or a last chunk over item solves, prompt included."""
+    token_count = int(item.prompt_token.shape[1]) + int(item.token.shape[1])
+    if is_final:
+        return token_count * token_mel_ratio
+    else:
+        return (token_count - PRE_LOOKAHEAD_LEN) * token_mel_ratio
 
 
 @dataclass
@@ -115,7 +117,7 @@ class LaunchedStep:
     have advanced; its audio is read at its completion."""
 
     participants: list[tuple[str, CosyVoice3StreamState]]
-    plan: Literal["causal_window", "leftover"]
+    is_final: list[bool]
     samples: HiftStepSamples
 
 
@@ -417,8 +419,10 @@ class FunCosyVoice3StreamingVocoderScheduler(
         """Pool blocks the prefix warmup holds at its follow-up hop, for both CFG
         twins."""
         _, follow_up_hop = self.prefix_warmup_hop_inputs()
-        frames = causal_hop_frames(
-            follow_up_hop, token_mel_ratio=self.vocoder.flow.token_mel_ratio
+        frames = solved_frames(
+            follow_up_hop,
+            is_final=False,
+            token_mel_ratio=self.vocoder.flow.token_mel_ratio,
         )
         return 2 * -(-frames // BLOCK_FRAMES)
 
@@ -428,18 +432,21 @@ class FunCosyVoice3StreamingVocoderScheduler(
         first_hop, follow_up_hop = self.prefix_warmup_hop_inputs()
         token_mel_ratio = self.vocoder.flow.token_mel_ratio
         cache = self.vocoder.prefix_cache_rows(
-            causal_hop_frames(first_hop, token_mel_ratio=token_mel_ratio)
+            solved_frames(first_hop, is_final=False, token_mel_ratio=token_mel_ratio)
         )
         if cache is None:
             return
         else:
             pass
         try:
-            self.vocoder.hop_batch_prefix([first_hop], [cache])
+            self.vocoder.hop_batch_prefix([first_hop], [cache], [False])
             if self.vocoder.grow_prefix_cache(
-                cache, causal_hop_frames(follow_up_hop, token_mel_ratio=token_mel_ratio)
+                cache,
+                solved_frames(
+                    follow_up_hop, is_final=False, token_mel_ratio=token_mel_ratio
+                ),
             ):
-                self.vocoder.hop_batch_prefix([follow_up_hop], [cache])
+                self.vocoder.hop_batch_prefix([follow_up_hop], [cache], [False])
             else:
                 pass
         finally:
@@ -718,10 +725,15 @@ class FunCosyVoice3StreamingVocoderScheduler(
             if head_decode == "fallback":
                 return ranked[:1]
             else:
+                # note (XXXXRT): rows past a cached prefix differ only in how far they attend, so hops and last chunks share a step; without the pool each needs its own Flow call.
+                if self.vocoder.flow.prefix_pool is None:
+                    step_decodes = {head_decode}
+                else:
+                    step_decodes = {"causal_window", "leftover"}
                 peers = [
                     (request_id, state)
                     for request_id, state in ranked
-                    if state.next_decode() == head_decode
+                    if state.next_decode() in step_decodes
                 ]
                 return peers[: self.max_batch_size]
 
@@ -739,34 +751,18 @@ class FunCosyVoice3StreamingVocoderScheduler(
             request_id, _ = participants[0]
             self.complete_stream_request(request_id, self.finish_stream(request_id))
             return None
-        elif plan == "leftover":
-            items = [
-                FlowBatchInput(
-                    token=torch.tensor(
-                        state.tokens, dtype=torch.int32, pin_memory=pin_memory
-                    ).unsqueeze(0),
-                    prompt_token=state.prompt_token,
-                    prompt_feat=state.prompt_feat,
-                    embedding=state.embedding,
-                )
-                for _, state in participants
-            ]
-            logger.info(f"Fun-CosyVoice3 leftover Flow batch size={len(items)}")
-            mels = self.vocoder.leftover_batch(items)
-            samples = self.hift_step(participants, mels, is_final=True)
-            for (_, state), offset in zip(
-                participants, samples.emitted_samples, strict=True
-            ):
-                state.speech_offset = offset
-                state.is_final_launched = True
-            return LaunchedStep(participants=participants, plan=plan, samples=samples)
         else:
+            is_final = [state.next_decode() == "leftover" for _, state in participants]
             items = [
                 FlowBatchInput(
                     token=torch.tensor(
-                        state.tokens[
-                            : state.token_offset + state.hop_len + PRE_LOOKAHEAD_LEN
-                        ],
+                        (
+                            state.tokens
+                            if final
+                            else state.tokens[
+                                : state.token_offset + state.hop_len + PRE_LOOKAHEAD_LEN
+                            ]
+                        ),
                         dtype=torch.int32,
                         pin_memory=pin_memory,
                     ).unsqueeze(0),
@@ -774,22 +770,33 @@ class FunCosyVoice3StreamingVocoderScheduler(
                     prompt_feat=state.prompt_feat,
                     embedding=state.embedding,
                 )
-                for _, state in participants
+                for (_, state), final in zip(participants, is_final, strict=True)
             ]
-            logger.info(f"Fun-CosyVoice3 causal Flow batch size={len(items)}")
-            mels = self.hop_batch_with_prefix(participants, items)
-            samples = self.hift_step(participants, mels, is_final=False)
+            logger.info(
+                f"Fun-CosyVoice3 Flow batch size={len(items)} finals={sum(is_final)}"
+            )
+            mels = self.flow_step(participants, items, is_final)
+            samples = self.hift_step(participants, mels, is_final)
             now = self.clock()
-            for (_, state), new_samples, offset in zip(
-                participants, samples.new_samples, samples.emitted_samples, strict=True
+            for (_, state), final, new_samples, offset in zip(
+                participants,
+                is_final,
+                samples.new_samples,
+                samples.emitted_samples,
+                strict=True,
             ):
+                state.speech_offset = offset
+                if final:
+                    state.is_final_launched = True
+                    continue
+                else:
+                    pass
                 # note (ratish): playback starts with the launch of the first samples, so
                 # the next selection, made before their completion, ranks the stream started.
                 if new_samples.numel() > 0 and state.first_emit_at is None:
                     state.first_emit_at = now
                 else:
                     pass
-                state.speech_offset = offset
                 state.token_offset += state.hop_len
                 state.hop_len = next_stream_hop_len(
                     state.hop_len,
@@ -800,20 +807,22 @@ class FunCosyVoice3StreamingVocoderScheduler(
                     state.ready_since = now
                 else:
                     state.ready_since = None
-            return LaunchedStep(participants=participants, plan=plan, samples=samples)
+            return LaunchedStep(
+                participants=participants, is_final=is_final, samples=samples
+            )
 
     def complete_step(self, launched: LaunchedStep) -> list[str]:
         """Read a launched step's audio and send it: a hop's chunk, or a final's last
         chunk and then its result. Streams cleared since the launch get nothing."""
         try:
             deltas = launched.samples.wait()
-            for (request_id, state), delta in zip(
-                launched.participants, deltas, strict=True
+            for (request_id, state), final, delta in zip(
+                launched.participants, launched.is_final, deltas, strict=True
             ):
                 is_cleared = self.stream_states.get(request_id) is not state
                 if is_cleared or self.is_aborted(request_id):
                     continue
-                elif launched.plan == "leftover":
+                elif final:
                     state.leftover = delta
                     self.complete_stream_request(
                         request_id, self.finish_stream(request_id)
@@ -834,28 +843,30 @@ class FunCosyVoice3StreamingVocoderScheduler(
             )
         return []
 
-    def hop_batch_with_prefix(
+    def flow_step(
         self,
         participants: list[tuple[str, CosyVoice3StreamState]],
         items: list[FlowBatchInput],
+        is_final: list[bool],
     ) -> list[torch.Tensor]:
         """Flow for the step: rows with room in the prefix pool run over their
-        new frames against their cached prefix, the rest over their whole
-        history as one plain call."""
-        if self.vocoder.flow.prefix_pool is None:
-            return self.vocoder.hop_batch(items)
-        else:
-            pass
+        new frames against their cached prefix, the other hops and last chunks over
+        their whole history as one plain call each."""
         cached: list[int] = []
         caches: list[tuple[PrefixCacheRow, PrefixCacheRow]] = []
-        plain: list[int] = []
-        token_mel_ratio = self.vocoder.flow.token_mel_ratio
-        for index, ((_, state), item) in enumerate(
-            zip(participants, items, strict=True)
+        plain_hops: list[int] = []
+        plain_finals: list[int] = []
+        flow = self.vocoder.flow
+        for index, ((_, state), item, final) in enumerate(
+            zip(participants, items, is_final, strict=True)
         ):
-            total_frames = causal_hop_frames(item, token_mel_ratio=token_mel_ratio)
+            total_frames = solved_frames(
+                item, is_final=final, token_mel_ratio=flow.token_mel_ratio
+            )
             cache = state.flow_cache
-            if cache is None:
+            if flow.prefix_pool is None:
+                cache = None
+            elif cache is None:
                 cache = self.vocoder.prefix_cache_rows(total_frames)
             elif not self.vocoder.grow_prefix_cache(cache, total_frames):
                 # Note (Jiaxin Deng): a row the pool cannot hold runs over its
@@ -865,40 +876,48 @@ class FunCosyVoice3StreamingVocoderScheduler(
             else:
                 pass
             state.flow_cache = cache
-            if cache is None:
-                plain.append(index)
-            else:
+            if cache is not None:
                 cached.append(index)
                 caches.append(cache)
-        mels: list[torch.Tensor | None] = [None] * len(items)
+            elif final:
+                plain_finals.append(index)
+            else:
+                plain_hops.append(index)
+        mels: dict[int, torch.Tensor] = {}
         if cached:
             outputs = self.vocoder.hop_batch_prefix(
-                [items[index] for index in cached], caches
+                [items[index] for index in cached],
+                caches,
+                [is_final[index] for index in cached],
             )
-            for index, mel in zip(cached, outputs, strict=True):
-                mels[index] = mel
+            mels.update(zip(cached, outputs, strict=True))
         else:
             pass
-        if plain:
-            outputs = self.vocoder.hop_batch([items[index] for index in plain])
-            for index, mel in zip(plain, outputs, strict=True):
-                mels[index] = mel
+        if plain_hops:
+            outputs = self.vocoder.hop_batch([items[index] for index in plain_hops])
+            mels.update(zip(plain_hops, outputs, strict=True))
         else:
             pass
-        return [mel for mel in mels if mel is not None]
+        if plain_finals:
+            outputs = self.vocoder.leftover_batch(
+                [items[index] for index in plain_finals]
+            )
+            mels.update(zip(plain_finals, outputs, strict=True))
+        else:
+            pass
+        return [mels[index] for index in range(len(items))]
 
     def hift_step(
         self,
         participants: list[tuple[str, CosyVoice3StreamState]],
         mels: list[torch.Tensor],
-        *,
-        is_final: bool,
+        is_final: list[bool],
     ) -> HiftStepSamples:
         """Append each participant's new mel frames to its history and run one
         HiFT call over the step."""
         rows: list[HiftStepRow] = []
         token_mel_ratio = self.vocoder.flow.token_mel_ratio
-        for (_, state), mel in zip(participants, mels, strict=True):
+        for (_, state), mel, final in zip(participants, mels, is_final, strict=True):
             new_frames = mel[:, :, state.token_offset * token_mel_ratio :].detach()
             if state.hift_mel is None:
                 state.hift_mel = new_frames
@@ -910,7 +929,7 @@ class FunCosyVoice3StreamingVocoderScheduler(
                 HiftStepRow(
                     history=state.hift_mel,
                     emitted_samples=state.speech_offset,
-                    is_final=is_final,
+                    is_final=final,
                 )
             )
         return self.vocoder.hift_step(rows)

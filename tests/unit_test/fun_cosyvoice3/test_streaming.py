@@ -1074,6 +1074,38 @@ def test_finals_share_one_non_streaming_flow_batch() -> None:
     assert scheduler.stream_states == {}
 
 
+@pytest.mark.parametrize(("has_prefix_pool", "step_count"), [(True, 1), (False, 2)])
+def test_a_last_chunk_and_a_hop_share_a_step_with_the_prefix_pool(
+    has_prefix_pool: bool, step_count: int
+) -> None:
+    _, scheduler = make_scheduler()
+    scheduler.handle_streaming_new_request("req-a", stream_payload("req-a"))
+    scheduler.ingest_stream_item("req-a", item(list(range(30))))
+    assert serve(scheduler) == 1
+    drain(scheduler)
+    if has_prefix_pool:
+        # No row finds room, so the last chunk and the hop each keep their own Flow call.
+        scheduler.vocoder.flow.prefix_pool = object()
+        scheduler.vocoder.prefix_cache_rows = lambda total_frames: None
+    else:
+        assert scheduler.vocoder.flow.prefix_pool is None
+    scheduler.handle_streaming_new_request("req-b", stream_payload("req-b"))
+    scheduler.ingest_stream_item("req-b", item(list(range(28))))
+    scheduler.handle_stream_done("req-a")
+
+    assert serve(scheduler) == step_count
+    messages = drain(scheduler)
+    assert [(m.request_id, m.type) for m in messages] == [
+        ("req-a", "stream"),
+        ("req-a", "result"),
+        ("req-b", "stream"),
+    ]
+    assert waveform(messages[0].data).shape[0] == (
+        (30 - TOKEN_HOP_LEN) * TOKEN_MEL_RATIO + scheduler.vocoder.hift_hold_frames
+    )
+    assert set(scheduler.stream_states) == {"req-b"}
+
+
 def test_a_wide_row_shares_one_step_with_short_rows_at_their_own_lengths() -> None:
     flow, scheduler = make_scheduler()
     scheduler.clock = Clock()

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
@@ -199,18 +200,24 @@ class PrefixCudaGraphRunner:
         mel_conditioning: torch.Tensor,
         new_frames: list[int],
         caches: list[tuple[PrefixCacheRow, PrefixCacheRow]],
+        is_final: Sequence[bool] = (),
     ) -> torch.Tensor | None:
-        """The solve replayed from the smallest tier holding the step's new frames;
-        None above the largest tier."""
+        """The solve replayed from the smallest tier holding the step's new frames and
+        rows; None above the largest tier."""
         frame_count = sum(new_frames)
-        tier = bisect.bisect_left(self.tier_frames, frame_count)
-        if tier == len(self.tier_frames):
+        # note (XXXXRT): a final can add fewer frames than the shortest hop, so its rows can outnumber the slots of the tier its frames fit.
+        tier = max(
+            bisect.bisect_left(self.tier_frames, frame_count),
+            bisect.bisect_left(
+                self.layouts, len(new_frames), key=lambda layout: layout.row_slots
+            ),
+        )
+        if tier >= len(self.tier_frames):
             return None
         else:
             captured = self.captured[tier]
         row_count = len(new_frames)
         row_slots = captured.layout.row_slots
-        assert row_count <= row_slots, "every row adds at least the shortest hop"
         assert (
             noise.dtype == self.frame_dtype
             and speaker_embeddings.dtype == self.speaker_dtype
@@ -238,6 +245,7 @@ class PrefixCudaGraphRunner:
             padding_block=self.pool.padding_block,
             chunk_size=chunk_size,
             device=self.device,
+            is_final=[*is_final, *is_final],
         )
         contexts: list[torch.Tensor] = []
         for row in twin_caches:

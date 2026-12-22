@@ -1020,3 +1020,118 @@ def test_whole_history_graph_replays_equal_the_eager_solve(
             )
         for lengths in ((900, 900, 400), (20, 20, 20, 20)):
             assert runner.run(**step_inputs(lengths), lengths=lengths) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("totals", [(150, 70), (20, 30, 10, 26)])
+def test_final_attention_with_and_without_a_cached_prefix(
+    totals: tuple[int, ...],
+) -> None:
+    """A final attends both ways, even beside a causal hop or in a short row."""
+    estimator = make_estimator()
+    device = torch.device("cuda", torch.cuda.current_device())
+    dtype = torch.bfloat16
+    pool = PrefixKVPool(
+        layer_num=LAYERS,
+        euler_steps=10,
+        head_num=HEADS,
+        head_dim=HEAD_DIM,
+        capacity_frames=64 * BLOCK_FRAMES,
+        device=device,
+        dtype=dtype,
+    )
+    torch.manual_seed(1)
+    frames = sum(totals)
+    unit = torch.linspace(0, 1, 11, device=device)
+    inputs = dict(
+        noise=torch.randn(1, frames, CHANNELS, device=device),
+        time_span=1 - torch.cos(unit * 0.5 * torch.pi),
+        mu=torch.randn(1, frames, CHANNELS, device=device),
+        speaker_embeddings=torch.randn(
+            len(totals), CHANNELS, device=device, dtype=dtype
+        ),
+        mel_conditioning=torch.randn(1, frames, CHANNELS, device=device),
+        new_frames=list(totals),
+    )
+
+    def fresh_caches() -> list[tuple[PrefixCacheRow, PrefixCacheRow]]:
+        caches = [(PrefixCacheRow(), PrefixCacheRow()) for _ in totals]
+        for pair, total in zip(caches, totals, strict=True):
+            assert grow_rows(pool, list(pair), [total, total])
+        return caches
+
+    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+        estimator.build_modulations(inputs["time_span"], dtype)
+        twin_rows = pack_rows(list(totals) * 2, device)
+        expected = solve_flow_euler_packed(
+            estimator,
+            inputs["noise"],
+            inputs["time_span"],
+            inputs["mu"],
+            inputs["speaker_embeddings"],
+            inputs["mel_conditioning"],
+            twin_rows,
+            estimator.row_attention(twin_rows, streaming=False, dtype=dtype),
+            estimator.rope_angles(max(totals)),
+            cfg_rate=0.7,
+        )
+        eager = solve_flow_euler_prefix(
+            estimator,
+            pool,
+            **inputs,
+            caches=fresh_caches(),
+            cfg_rate=0.7,
+            is_final=[True] * len(totals),
+        )
+        causal = solve_flow_euler_prefix(
+            estimator, pool, **inputs, caches=fresh_caches(), cfg_rate=0.7
+        )
+        backend = current_platform.get_device_graph_backend(device)
+        assert backend is not None
+        runner = PrefixCudaGraphRunner(
+            estimator,
+            pool,
+            graphs=SolveGraphCapture(backend, device=device, autocast_dtype=dtype),
+            frame_dtype=torch.float32,
+            speaker_dtype=dtype,
+            cfg_rate=0.7,
+            mel_channels=CHANNELS,
+            speaker_channels=CHANNELS,
+            max_rows=4,
+            hop_frames=2 * CHUNK,
+            min_hop_frames=CHUNK,
+            max_frames=1024,
+        )
+        runner.capture()
+        replayed = runner.run(
+            **inputs, caches=fresh_caches(), is_final=[True] * len(totals)
+        )
+    assert replayed is not None
+    final_error = (eager - expected).abs().mean()
+    assert final_error < 0.05 * expected.abs().mean()
+    assert (replayed - expected).abs().mean() < 0.05 * expected.abs().mean()
+    if max(totals) > CHUNK:
+        assert (causal - expected).abs().mean() > 5 * final_error
+    else:
+        return
+
+    @torch.inference_mode()
+    def follow_up(is_final: list[bool]) -> torch.Tensor:
+        caches = fresh_caches()
+        assert runner.run(**inputs, caches=caches) is not None
+        for pair, total in zip(caches, totals, strict=True):
+            assert pair[0].committed_frames > 0
+            end = pair[0].committed_frames + total
+            assert grow_rows(pool, list(pair), [end, end])
+        result = runner.run(**inputs, caches=caches, is_final=is_final)
+        assert result is not None
+        for pair in caches:
+            release_rows(pool, list(pair))
+        return result
+
+    hops = follow_up([False, False])
+    finals = follow_up([True, True])
+    mixed = follow_up([False, True])
+    assert not torch.equal(hops, finals)
+    assert torch.equal(mixed[:, : totals[0]], hops[:, : totals[0]])
+    assert torch.equal(mixed[:, totals[0] :], finals[:, totals[0] :])
