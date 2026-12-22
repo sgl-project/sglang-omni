@@ -766,26 +766,28 @@ class Executor:
     def page(self) -> Page:
         return self.tabs.page
 
-    async def stop_loading(self) -> None:
-        """The browser's own stop button. While a site does not answer, screenshots and page.evaluate wait for it."""
+    async def stop_loading(self) -> bool:
+        """The browser's own stop button; whether it was pressed. While a site does not answer, screenshots and page.evaluate wait for it."""
         page = self.page
         try:
             await asyncio.wait_for(page.evaluate("1"), timeout=0.25)
             # The page can be used, and stopping would cancel its own requests, such as a save.
-            return
+            return False
         except asyncio.TimeoutError:
             pass
         except PlaywrightError:
-            return
+            return False
 
-        late = False
+        late = sent = False
 
         async def send() -> None:
+            nonlocal sent
             session = await page.context.new_cdp_session(page)
             try:
                 # By now the next request may be opening a page, and the stop would cancel that.
                 if not late:
                     await session.send("Page.stopLoading")
+                    sent = True
                 else:
                     pass
             finally:
@@ -795,6 +797,7 @@ class Executor:
         sending.add_done_callback(lambda done: done.cancelled() or done.exception())
         await asyncio.wait([sending], timeout=0.25)
         late = True
+        return sent
 
     async def screenshot(self) -> bytes:
         if MACOS:
@@ -809,8 +812,10 @@ class Executor:
                     self.tabs.follow()
                 else:
                     await asyncio.sleep(0.2)
-        await self.stop_loading()
-        self.load_stopped = True
+        if await self.stop_loading():
+            self.load_stopped = True
+        else:
+            pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def ask_tools_model(
@@ -1497,13 +1502,18 @@ class Executor:
                 if (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
-                    and "NO EFFECT" in history[-1]
+                    and ("NO EFFECT" in history[-1] or STOPPED_NOTE in history[-1])
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
                         {
                             "type": "done",
-                            "answer": f"Stuck: '{history[-1].split('   ')[0]}' has no effect.",
+                            "answer": f"Stuck: '{history[-1].split('   ')[0]}' "
+                            + (
+                                "opens a page that does not answer."
+                                if STOPPED_NOTE in history[-1]
+                                else "has no effect."
+                            ),
                         }
                     )
                     return None

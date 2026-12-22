@@ -126,6 +126,52 @@ def test_a_hung_link_leaves_the_old_page_usable(
     asyncio.run(run())
 
 
+def test_a_link_that_hangs_every_time_ends_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    screenshot, looks = Page.screenshot, 0
+
+    async def quick(self, **kwargs) -> bytes:
+        return await screenshot(self, **{**kwargs, "timeout": 100})
+
+    async def deltas(self, client, image: str, text: str):
+        nonlocal looks
+        looks += 1
+        yield "click 100 100 Next\n"
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (_, page, gateway, start):
+            monkeypatch.setattr(Page, "screenshot", quick)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            await asyncio.wait_for(start(), timeout=20)
+            assert looks == 3
+            answer = gateway.broadcast.await_args.args[0]["answer"]
+            assert "Stuck" in answer and "no effect" not in answer
+
+    asyncio.run(run())
+
+
+def test_a_page_that_opened_is_not_said_to_have_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with browsing(monkeypatch) as (_, page, gateway, start):
+            screenshot = page.screenshot
+
+            async def late(**kwargs) -> bytes:
+                # The page answers, but it cannot be captured in time.
+                if "timeout" in kwargs:
+                    raise PlaywrightError("Timeout")
+                return await screenshot(**kwargs)
+
+            await start("done ok")
+            monkeypatch.setattr(page, "screenshot", late)
+            await gateway.executor.screenshot()
+            assert not gateway.executor.load_stopped
+
+    asyncio.run(run())
+
+
 def test_a_follow_up_request_keeps_the_page_that_is_opening(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
