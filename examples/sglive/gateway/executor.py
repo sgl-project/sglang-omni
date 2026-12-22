@@ -31,7 +31,7 @@ from gateway.tool_calls import (
     tool_parameters,
 )
 from PIL import Image, ImageChops, ImageStat
-from playwright.async_api import ElementHandle
+from playwright.async_api import BrowserContext, ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -550,6 +550,11 @@ FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
 
+STOPPED_NOTE = (
+    "LOADING STOPPED: the site took too long to answer, so its page did not open. It may have received the request: "
+    "do not submit again before you have checked"
+)
+
 
 def name_words(name: str) -> list[str]:
     return [word for word in NAME_WORD.findall(name.lower()) if word not in GENERIC]
@@ -717,10 +722,58 @@ class Tabs:
 
     pages: list[Page]
     index: int = 0
+    # Windows that pages opened since the last look.
+    opened: list[Page] = field(default_factory=list, init=False)
+    # The page each of the windows came from, which is in front again once the window closes.
+    openers: dict[Page, Page] = field(default_factory=dict, init=False)
 
     @property
     def page(self) -> Page:
         return self.pages[self.index]
+
+    def watch(self, context: BrowserContext) -> None:
+        context.on("page", self.add)
+
+    async def add(self, page: Page) -> None:
+        try:
+            # A window opened with a size of its own; clicks are scaled by VIEWPORT.
+            await page.set_viewport_size(VIEWPORT)
+            # Playwright cannot capture a new window before it has loaded; until then the opener stays in front.
+            await page.wait_for_load_state(timeout=0)
+            opener = await page.opener()
+        except PlaywrightError:
+            return
+        if opener in self.pages or opener in self.openers:
+            self.openers[page] = opener
+        else:
+            pass
+        self.opened.append(page)
+
+    def follow(self) -> None:
+        """Brings a newly opened window to the front and drops the closed ones. Called before the look that the next action is based on, so an action goes to the page that the model saw."""
+        front = self.page
+        while self.opened:
+            page = self.opened.pop(0)
+            # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
+            self.openers.setdefault(page, front)
+            self.pages.append(page)
+            front = page
+        while front in self.openers and front.is_closed():
+            front = self.openers[front]
+        self.pages = [
+            page
+            for page in self.pages
+            if page not in self.openers or not page.is_closed()
+        ]
+        for page in [page for page in self.openers if page.is_closed()]:
+            opener = self.openers.pop(page)
+            # A window that the closed one opened goes back to where the closed one would have.
+            for child, parent in self.openers.items():
+                if parent is page:
+                    self.openers[child] = opener
+                else:
+                    pass
+        self.index = self.pages.index(front)
 
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
@@ -792,6 +845,8 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # The last screenshot was possible only after the page's loading was stopped.
+    load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
 
@@ -803,6 +858,40 @@ class Executor:
     def page(self) -> Page:
         return self.tabs.page
 
+    async def stop_loading(self) -> bool:
+        """The browser's own stop button; whether it was pressed. While a site does not answer, screenshots and page.evaluate wait for it."""
+        page = self.page
+        try:
+            await asyncio.wait_for(page.evaluate("1"), timeout=0.25)
+            # The page can be used, and stopping would cancel its own requests, such as a save.
+            return False
+        except asyncio.TimeoutError:
+            pass
+        except PlaywrightError:
+            return False
+
+        late = sent = False
+
+        async def send() -> None:
+            nonlocal sent
+            session = await page.context.new_cdp_session(page)
+            try:
+                # By now the next request may be opening a page, and the stop would cancel that.
+                if not late:
+                    # The reply may come after the wait below has ended.
+                    sent = True
+                    await session.send("Page.stopLoading")
+                else:
+                    pass
+            finally:
+                await session.detach()
+
+        sending = asyncio.ensure_future(send())
+        sending.add_done_callback(lambda done: done.cancelled() or done.exception())
+        await asyncio.wait([sending], timeout=0.25)
+        late = True
+        return sent
+
     async def screenshot(self) -> bytes:
         if MACOS:
             return await self.page.screenshot()
@@ -812,7 +901,14 @@ class Executor:
                 await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
                 return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
             except PlaywrightError:
-                await asyncio.sleep(0.2)
+                if self.page.is_closed():
+                    self.tabs.follow()
+                else:
+                    await asyncio.sleep(0.2)
+        if await self.stop_loading():
+            self.load_stopped = True
+        else:
+            pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def ask_tools_model(
@@ -1339,9 +1435,17 @@ class Executor:
         if CLICK_MARK:
             await self.mark(None)
         if kind == "goto":
-            await self.page.goto(
-                action["url"], wait_until="domcontentloaded", timeout=15000
-            )
+            before = self.page.url
+            try:
+                await self.page.goto(
+                    action["url"], wait_until="domcontentloaded", timeout=15000
+                )
+            except PlaywrightError:
+                if self.page.url == before:
+                    await self.stop_loading()
+                else:
+                    pass
+                raise
         elif kind == "click":
             await self.page.mouse.click(*self.pixel(action))
             if CLICK_MARK:
@@ -1469,6 +1573,8 @@ class Executor:
         clicked_at: tuple[int, int] | None,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        if self.load_stopped and history:
+            return STOPPED_NOTE
         note = no_effect(sample, previous, history)
         if (
             note
@@ -1519,6 +1625,10 @@ class Executor:
             for step in range(MAX_STEPS):
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
+                if not DESKTOP:
+                    self.tabs.follow()
+                else:
+                    pass
                 fence = self.page.foreground() if DESKTOP else None
                 for _ in range(10):
                     if not MACOS or fence.display_id:
@@ -1595,17 +1705,23 @@ class Executor:
                         self.messages[-1]["content"] += "\n" + note
                     else:
                         outcome += "\n" + note
+                self.load_stopped = False
                 previous_shot = sample
                 if (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
-                    and "NO EFFECT" in history[-1]
+                    and ("NO EFFECT" in history[-1] or STOPPED_NOTE in history[-1])
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
                         {
                             "type": "done",
-                            "answer": f"Stuck: '{history[-1].split('   ')[0]}' has no effect.",
+                            "answer": f"Stuck: '{history[-1].split('   ')[0]}' "
+                            + (
+                                "opens a page that does not answer."
+                                if STOPPED_NOTE in history[-1]
+                                else "has no effect."
+                            ),
                         }
                     )
                     return None
@@ -1860,9 +1976,9 @@ async def main() -> None:
         browser = await playwright.chromium.launch(headless=not args.headed)
         page = await browser.new_page(viewport=VIEWPORT)
         await page.goto(args.start_url)
-        await Executor(args.base_url, args.model, Tabs([page]), emit, confirm).run(
-            args.task
-        )
+        tabs = Tabs([page])
+        tabs.watch(page.context)
+        await Executor(args.base_url, args.model, tabs, emit, confirm).run(args.task)
         print(
             "FORM STATE:",
             await page.evaluate(
