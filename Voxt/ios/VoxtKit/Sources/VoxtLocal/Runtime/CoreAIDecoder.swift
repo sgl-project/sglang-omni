@@ -127,23 +127,29 @@ final class CoreAIDecoder: CleanDecoder {
         try? cache.setResourceValues(values)
     }
 
-    /// The rows each call takes: large calls while more than q rows are left, then one that returns tokens.
-    static func split(_ n: Int, sizes: [Int], q: Int) -> [Int] {
-        var left = n, out: [Int] = []
-        while left > q { out.append(min(sizes.last!, left - 1)); left -= out.last! }
-        return out + [left]
-    }
+    /// The rows each prefill call takes: as few calls as the largest size allows.
+    static func split(_ n: Int, most: Int) -> [Int] { stride(from: 0, to: n, by: most).map { min(most, n - $0) } }
 
     func reset() {}  // attention reads only positions before the current one, and those are written again first
 
     func prefill(_ rows: ArraySlice<[Float16]>, start: Int) throws -> Int {
         guard !rows.isEmpty, start + rows.count <= maxLen else { throw CoreMLDecoder.fail("prefill of \(rows.count) at \(start) does not fit \(maxLen)") }
-        var at = rows.startIndex, next = 0
-        for n in Self.split(rows.count, sizes: sizes, q: q) {
-            next = try step(rows[at..<at + n], start: start + at - rows.startIndex, all: false).last ?? 0
+        var at = rows.startIndex, next: Int?
+        for n in Self.split(rows.count, most: sizes.last!) {
+            next = try step(rows[at..<at + n], start: start + at - rows.startIndex, all: false).last
             at += n
         }
-        return next
+        return try next ?? token(after: (rows.count - 1) % sizes.last!)
+    }
+
+    /// The token after one row of a call too large for the head: the smallest head reads that row alone, so the layers do not run again.
+    private func token(after row: Int) throws -> Int {
+        let from = entries[sizes.last!]!.steps.last!.outputs[0].1, head = entries[sizes[0]]!.steps.last!, x = head.inputs[0].1
+        x.clear()
+        for c in 0..<hidden { x.p[c * x.strides[1]] = from.p[c * from.strides[1] + row] }
+        try Self.blocking { try await head.run() }
+        let l = entries[sizes[0]]!.logits!
+        return CoreMLDecoder.argmax(l.p, l.shape[1])
     }
 
     func decode(_ row: [Float16], pos: Int) throws -> Int { try verify([row][...], start: pos)[0] }

@@ -34,6 +34,9 @@ import Testing
         #expect(sure.count > 25)
 
         #expect(try d.prefill(rows[...], start: 0) == want.next[44])  // 40 rows, then 5
+        for i in sure where (24..<40).contains(i) {  // one call that is too large for the head
+            #expect(try d.prefill(rows[...i], start: 0) == want.next[i])
+        }
         var got = try d.verify(rows[0..<24], start: 0) + d.verify(rows[24..<45], start: 24)
         #expect(sure.allSatisfy { got[$0] == want.next[$0] })
         // rejected drafts: wrong rows after row 20 are written over, as CoreMLClean does
@@ -84,10 +87,10 @@ import Testing
         #expect(try d.decode([Float16](repeating: 0, count: 64), pos: 0) >= 0)
     }
 
-    @Test(arguments: [(1, [1]), (24, [24]), (25, [24, 1]), (65, [64, 1]), (89, [64, 24, 1]), (152, [64, 64, 24])])
-    func theLastCallAlwaysReturnsTokens(rows: Int, calls: [Int]) {
+    @Test(arguments: [(1, [1]), (24, [24]), (25, [25]), (64, [64]), (65, [64, 1]), (184, [64, 64, 56])])
+    func aPromptTakesTheFewestCalls(rows: Int, calls: [Int]) {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
-        #expect(CoreAIDecoder.split(rows, sizes: [8, 24, 64], q: 24) == calls)
+        #expect(CoreAIDecoder.split(rows, most: 64) == calls)
     }
     #endif
 
