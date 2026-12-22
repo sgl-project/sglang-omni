@@ -223,7 +223,27 @@ AutoRound quantization provides:
 
 Only the Thinker's routed experts are quantized. Attention, dense layers, the audio and vision encoders, Talker, and code2wav stay in BF16, so this recipe serves text only.
 
-**Checkpoint.** Export the Thinker's expert `gate_proj`, `up_proj`, and `down_proj` as compressed-tensors `mxfp4-pack-quantized` with `expert_layout: split` and group size 32. E8M0 scales must be stored as `uint8`. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently.
+**Checkpoint.** Export the Thinker's expert `gate_proj`, `up_proj`, and `down_proj` as compressed-tensors `mxfp4-pack-quantized` with `expert_layout: split` and group size 32. E8M0 scales must be stored as `uint8`. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently. It also rejects packed weights or scales that are not `uint8`, instead of casting them.
+
+Name `config_groups.*.targets` and `ignore` relative to the Thinker (`model.layers...`). Omni strips a leading `thinker.` prefix from plain names and from `re:thinker\.` or `re:.*thinker\.` patterns. A pattern that makes the prefix optional, such as `(?:thinker\.)?`, is kept as is. The validated checkpoint uses:
+
+```json
+"quantization_config": {
+  "quant_method": "compressed-tensors",
+  "format": "mxfp4-pack-quantized",
+  "expert_layout": "split",
+  "ignore": ["re:(?!(?:thinker\\.)?model\\.layers\\.\\d+\\.mlp\\.experts\\.\\d+\\.(gate|up|down)_proj$).*"],
+  "config_groups": {
+    "thinker_experts": {
+      "targets": ["re:(?:thinker\\.)?model\\.layers\\.\\d+\\.mlp\\.experts\\.\\d+\\.(gate|up|down)_proj$"],
+      "weights": {"num_bits": 4, "type": "float", "symmetric": true, "strategy": "group", "group_size": 32, "dynamic": false, "scale_dtype": "torch.uint8"},
+      "input_activations": null
+    }
+  }
+}
+```
+
+For W4A4, set `input_activations` to the same 4-bit float group-32 scheme with `"dynamic": true`.
 
 **Activation precision.**
 

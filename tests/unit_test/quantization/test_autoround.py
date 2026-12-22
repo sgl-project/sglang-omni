@@ -349,3 +349,55 @@ class TestStageModuleExclusions:
 
         assert normalize_stage_module_exclusions(quant_config, "tts.", "model") is False
         assert quant_config["modules_to_not_convert"] == ["vpm", "lm_head"]
+
+
+class TestNormalizeCompressedTensorsNames:
+    """Tests for stripping the stage prefix from compressed-tensors names."""
+
+    def make_config(self, targets: list[str], ignore: list[str]) -> dict:
+        return {
+            "quant_method": "compressed-tensors",
+            "config_groups": {"experts": {"targets": targets}},
+            "ignore": ignore,
+        }
+
+    def test_compressed_tensors_triggers_normalization(self) -> None:
+        assert needs_quant_config_normalization({"quant_method": "compressed-tensors"})
+
+    @pytest.mark.parametrize(
+        ("entry", "expected"),
+        [
+            (
+                "thinker.model.layers.0.mlp.experts.0.gate_proj",
+                "model.layers.0.mlp.experts.0.gate_proj",
+            ),
+            (
+                r"re:thinker\.model\.layers\.\d+\.mlp\.experts\..*",
+                r"re:model\.layers\.\d+\.mlp\.experts\..*",
+            ),
+            (r"re:.*thinker\.model\.layers\..*", r"re:.*model\.layers\..*"),
+            (
+                r"re:(?:thinker\.)?model\.layers\..*",
+                r"re:(?:thinker\.)?model\.layers\..*",
+            ),
+            ("Linear", "Linear"),
+        ],
+    )
+    def test_strips_thinker_prefix_from_targets_and_ignore(
+        self, entry: str, expected: str
+    ) -> None:
+        quant_config = self.make_config([entry], [entry])
+        model_config = make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        normalize_quant_config(model_config)
+
+        assert quant_config["config_groups"]["experts"]["targets"] == [expected]
+        assert quant_config["ignore"] == [expected]
+
+    def test_talker_prefix_left_alone_for_thinker_stage(self) -> None:
+        quant_config = self.make_config([], ["talker.model.layers.0.mlp"])
+        model_config = make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        normalize_quant_config(model_config)
+
+        assert quant_config["ignore"] == ["talker.model.layers.0.mlp"]

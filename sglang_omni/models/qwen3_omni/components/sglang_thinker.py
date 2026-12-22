@@ -524,6 +524,15 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                             )
                         elif param is None:
                             continue
+                        elif (
+                            name.endswith(".weight_packed")
+                            and param.dtype == torch.uint8
+                            and loaded_weight.dtype != torch.uint8
+                        ):
+                            raise ValueError(
+                                f"Thinker expert tensor {name} must be uint8 packed FP4 "
+                                f"bytes for {mapped}, got {loaded_weight.dtype}"
+                            )
                         elif is_byte_scale and param.dtype != torch.uint8:
                             raise ValueError(
                                 f"Thinker expert scale {name} needs a uint8 parameter, "

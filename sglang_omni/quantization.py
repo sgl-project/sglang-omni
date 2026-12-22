@@ -206,7 +206,7 @@ def needs_quant_config_normalization(
 ) -> bool:
     """True when the checkpoint's method uses stage-local per-block quant names."""
     method = quant_method_name(quant_dict)
-    return method == "auto-round"
+    return method in ("auto-round", "compressed-tensors")
 
 
 def strip_stage_prefix(pattern: str, plain_prefix: str, escaped_prefix: str) -> str:
@@ -287,6 +287,61 @@ def normalize_block_name_to_quantize(
         normalized_blocks if was_list else ",".join(normalized_blocks)
     )
     return True
+
+
+def strip_compressed_tensors_name(
+    entry: object, plain_prefix: str, escaped_prefix: str
+) -> object:
+    """Strip the stage prefix from one compressed-tensors target or ignore entry."""
+    if not isinstance(entry, str):
+        return entry
+    elif entry.startswith("re:"):
+        return "re:" + strip_stage_prefix(entry[3:], plain_prefix, escaped_prefix)
+    elif entry.startswith(plain_prefix):
+        return entry[len(plain_prefix) :]
+    else:
+        return entry
+
+
+def normalize_compressed_tensors_names(
+    quant_config: dict[str, object], stage_prefix: str
+) -> bool:
+    """Strip stage_prefix from config_groups targets and the ignore list.
+
+    Patterns that make the prefix optional, such as (?:thinker\\.)?model,
+    do not start with the prefix and are kept unchanged.
+    """
+    escaped_prefix = stage_prefix.replace(".", r"\.")
+    changed = False
+
+    def _strip_list(entries: object) -> object:
+        nonlocal changed
+        if not isinstance(entries, list):
+            return entries
+        else:
+            pass
+        stripped = [
+            strip_compressed_tensors_name(entry, stage_prefix, escaped_prefix)
+            for entry in entries
+        ]
+        changed = changed or stripped != entries
+        return stripped
+
+    ignore = quant_config.get("ignore")
+    if isinstance(ignore, list):
+        quant_config["ignore"] = _strip_list(ignore)
+    else:
+        pass
+    config_groups = quant_config.get("config_groups")
+    if isinstance(config_groups, dict):
+        for group in config_groups.values():
+            if isinstance(group, dict) and isinstance(group.get("targets"), list):
+                group["targets"] = _strip_list(group["targets"])
+            else:
+                pass
+    else:
+        pass
+    return changed
 
 
 def load_writable_quant_config(
@@ -439,7 +494,8 @@ def normalize_quant_config(model_config: ModelConfig) -> None:
 
     blocks_changed = normalize_block_name_to_quantize(quant_config, stage_prefix)
     extra_changed = normalize_extra_config_keys(quant_config, stage_prefix)
-    if not (blocks_changed or extra_changed):
+    names_changed = normalize_compressed_tensors_names(quant_config, stage_prefix)
+    if not (blocks_changed or extra_changed or names_changed):
         return
     else:
         pass

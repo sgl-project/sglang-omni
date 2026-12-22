@@ -212,3 +212,23 @@ def test_split_packed_weight_rejects_non_byte_fused_runtime_name() -> None:
                 )
             ],
         )
+
+
+@pytest.mark.parametrize("runtime_suffix", ["weight_packed", "weight"])
+def test_split_packed_weight_rejects_float_checkpoint_tensor(
+    runtime_suffix: str,
+) -> None:
+    param = torch.nn.Parameter(torch.empty(1, dtype=torch.uint8), requires_grad=False)
+    param.weight_loader = Mock()
+    thinker = SimpleNamespace(
+        config=SimpleNamespace(num_experts=2),
+        root_config=PretrainedConfig(),
+        named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_{runtime_suffix}", param)],
+    )
+
+    with pytest.raises(ValueError, match="must be uint8 packed FP4 bytes"):
+        Qwen3OmniThinkerForCausalLM.load_weights(
+            thinker,
+            [(f"{EXPERT_PREFIX}.1.down_proj.weight_packed", torch.zeros(1))],
+        )
+    param.weight_loader.assert_not_called()
