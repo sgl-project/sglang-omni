@@ -692,3 +692,108 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
         TURN_END_UNIT,
         TURN_END_UNIT + 1,
     ], "31-token units pass 200 tokens at units 6 and 10, each rollover keeps two units, and the next turn starts empty"
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("rows", [1, 2, 4])
+def test_npu_talker_graph_fused_paged_attention(
+    monkeypatch: pytest.MonkeyPatch, rows: int
+) -> None:
+    if paged_mtp_attention_decode is None or not torch.npu.is_available():
+        pytest.skip("Needs Ascend and the paged attention kernel")
+    else:
+        pass
+    device = torch.device("npu", torch.npu.current_device())
+    if (
+        torch.npu.get_device_name(device) != "Ascend910_9382"
+        or npu_talker_attention.fused_attention is None
+    ):
+        pytest.skip("Needs the Ascend910_9382 decode profile")
+    else:
+        pass
+    generator = torch.Generator().manual_seed(381)
+    keys, values = torch.randn(2, 33, 128, 12, 64, generator=generator).bfloat16()
+    device_keys = keys.to(device)
+    device_values = values.to(device)
+    query = torch.randn(rows, 12, 64, generator=generator).bfloat16().to(device)
+    tables = torch.zeros((rows, 33), device=device, dtype=torch.int32)
+    lengths = torch.zeros(rows, device=device, dtype=torch.int64)
+    backend = SimpleNamespace(
+        token_to_kv_pool=SimpleNamespace(
+            get_key_buffer=lambda index: device_keys,
+            get_value_buffer=lambda index: device_values,
+        ),
+        req_to_token_pool=None,
+        page_size=128,
+        max_context_len=4097,
+        forward_metadata=SimpleNamespace(block_tables=tables, seq_lens=lengths),
+    )
+    layer = SimpleNamespace(
+        tp_q_head_num=12, tp_k_head_num=12, qk_head_dim=64, scaling=0.125, layer_id=0
+    )
+    monkeypatch.delenv("SGLANG_OMNI_NPU_TALKER_FUSED_ATTENTION", raising=False)
+    assert not TalkerPagedAttention(backend, rows).use_fused_attention
+    monkeypatch.setenv("SGLANG_OMNI_NPU_TALKER_FUSED_ATTENTION", "1")
+    assert TalkerPagedAttention(backend, rows).use_fused_attention == (rows == 1)
+    fused = Mock(wraps=npu_talker_attention.fused_attention)
+    monkeypatch.setattr(npu_talker_attention, "fused_attention", fused)
+
+    def decode() -> torch.Tensor:
+        attention = TalkerPagedAttention(backend, rows)
+        return attention.forward(query, None, None, layer, None, False).view_as(query)
+
+    stream = torch.npu.Stream()
+    stream.wait_stream(torch.npu.current_stream())
+    with torch.npu.stream(stream):
+        decode()
+    stream.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, stream=stream):
+        captured = decode()
+    assert fused.call_count == (2 if rows == 1 else 0)
+    for length in [0, 1, 127, 128, 129, 256, 258, 2048, 4097, 0]:
+        page_order = torch.randperm(33, generator=generator, dtype=torch.int32)
+        sizes = [max(0, length - row * 43) for row in range(rows)]
+        tables.copy_(page_order.repeat(rows, 1))
+        lengths.copy_(torch.tensor(sizes))
+        graph.replay()
+        actual = captured.cpu().float()
+        reference_output = paged_mtp_attention_decode(
+            query=query,
+            k_cache=device_keys.view(-1, 128, 768),
+            v_cache=device_values.view(-1, 128, 768),
+            seq_lens=lengths.int(),
+            cu_q_lens=torch.arange(rows + 1, device=device, dtype=torch.int32),
+            block_tables=tables,
+            page_size=128,
+            num_q_heads=12,
+            num_kv_heads=12,
+            head_dim=64,
+            gamma=1,
+            softmax_scale=0.125,
+            max_kv_len=4097,
+        )
+        torch.testing.assert_close(
+            actual, reference_output.cpu().float(), rtol=0, atol=0
+        )
+        for row, size in enumerate(sizes):
+            if size == 0:
+                assert torch.count_nonzero(actual[row]) == 0
+                continue
+            else:
+                pass
+            key = keys[page_order].flatten(0, 1)[:size].float()
+            value = values[page_order].flatten(0, 1)[:size].float()
+            scores = (query[row].cpu().float() * key).sum(-1) * layer.scaling
+            reference = (scores.softmax(0).unsqueeze(-1) * value).sum(0)
+            torch.testing.assert_close(actual[row], reference, rtol=0.01, atol=0.002)
+    backend.forward_metadata.block_tables = tables.long()
+    assert not TalkerPagedAttention(backend, rows).use_fused_attention
+    backend.forward_metadata.block_tables = tables[:, :-1]
+    assert not TalkerPagedAttention(backend, rows).use_fused_attention
+    backend.forward_metadata.block_tables = tables
+    backend.page_size = 64
+    assert not TalkerPagedAttention(backend, rows).use_fused_attention
+    backend.page_size = 128
+    backend.max_context_len = 8192
+    assert not TalkerPagedAttention(backend, rows).use_fused_attention
