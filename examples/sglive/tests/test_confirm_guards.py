@@ -430,6 +430,46 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
     )
 
 
+def test_a_dropdown_on_a_busy_page_is_waited_for() -> None:
+    async def check(page) -> None:
+        await page.evaluate(
+            "()=>{setTimeout(()=>{const end=Date.now()+1500;while(Date.now()<end);},0)}"
+        )
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.evaluate("document.querySelector('select').value") == "B"
+
+    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+
+
+@pytest.mark.parametrize(
+    "shadow, text, asks",
+    [
+        (f'<button style="{PLACE}"><i>X</i><slot></slot></button>', "Delete", True),
+        (f'<button style="{PLACE}"><i>X</i><slot></slot></button>', "Open", False),
+        (
+            f'<div onclick="1" style="{PLACE}"><i>X</i><slot></slot></div>',
+            "Re: please send the invoice to the supplier",
+            False,
+        ),
+    ],
+)
+def test_the_text_in_a_slot_is_read_beside_an_icon(
+    shadow: str, text: str, asks: bool
+) -> None:
+    async def check(page) -> None:
+        await page.evaluate(
+            "html=>{document.querySelector('x-button').attachShadow({mode:'open'}).innerHTML=html}",
+            shadow,
+        )
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        click = {"action": "click", "x": 40, "y": 40}
+        assert await runner.allowed(click, None) is not asks
+
+    run_on_page(f"<x-button>{text}</x-button>", check)
+
+
 def test_a_frame_that_does_not_answer_is_asked_about() -> None:
     async def check(page) -> None:
         async def hang(reader, writer) -> None:

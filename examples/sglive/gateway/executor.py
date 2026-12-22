@@ -517,8 +517,10 @@ PRESSED_JS = (
     ".filter(n=>own(e,n)).flatMap(n=>["
     "n.getAttribute('aria-label'),n.getAttribute('title'),n.getAttribute('alt'),n.localName==='title'?n.textContent:'',"
     "...(n.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean).map(i=>n.getRootNode().getElementById(i)?.textContent)]);"
-    "const t=e=>e?[...new Set([e.innerText||e.value||[...e.querySelectorAll('slot')]"
-    ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent).join(' '),...said(e)]"
+    # innerText leaves out what a slot shows.
+    "const shown=e=>[e.innerText,...[...e.querySelectorAll('slot')].filter(n=>own(e,n))"
+    ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent)].map(s=>(s||'').trim()).filter(Boolean).join(' ');"
+    "const t=e=>e?[...new Set([shown(e)||e.value,...said(e)]"
     ".map(s=>String(s||'').trim()).filter(Boolean))].join(' '):'';"
     # A div made into a button by a script shows it by onclick, by taking the focus or by a pointer cursor. Its text
     # counts as a label only while it is as short as one; a field holds what the user typed. An icon inside inherits the
@@ -526,7 +528,7 @@ PRESSED_JS = (
     "const made=e=>{if(!e||e.matches('input,textarea,select')||e.isContentEditable)return null;"
     "for(;e&&e.localName!=='body';e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
-    "if((e.innerText||'').trim().length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
+    "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
@@ -1094,8 +1096,7 @@ class Executor:
     async def innermost(self, *point: float) -> ElementHandle | None:
         """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
         try:
-            # A frame whose site has not answered yet can be read only once it has.
-            async with asyncio.timeout(1):
+            async with asyncio.timeout(None) as limit:
                 frame = self.page
                 while True:
                     handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
@@ -1109,6 +1110,8 @@ class Executor:
                         )
                         point = (point[0] - left, point[1] - top)
                     frame = inner
+                    # A frame whose site has not answered yet can be read only once it has.
+                    limit.reschedule(asyncio.get_running_loop().time() + 1)
         except TimeoutError:
             raise PlaywrightError("The frame did not answer") from None
 
