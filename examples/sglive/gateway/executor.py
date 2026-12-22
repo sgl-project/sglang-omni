@@ -285,9 +285,42 @@ def parse_tool_call(content: str) -> dict:
     return tool_action(name, arguments)
 
 
+CONSTRAINED = os.environ.get("EXECUTOR_CONSTRAINED", "0") == "1"
+TEXT_PATTERN = r"[^\s][^\n]*"
+# Note (Wilson Zheng): no upper bound on the digits; with one, a stray 1200 would be cut to a valid click at 120 instead of missing.
+POINT_PATTERN = "[0-9]+ [0-9]+"
+# Note (Wilson Zheng): must cover every action the prompt lists; under EXECUTOR_CONSTRAINED the model cannot write a line that is missing here.
+LINE_PATTERNS = (
+    (
+        f"open {TEXT_PATTERN}",
+        f"(click|double) (#[0-9]+|{POINT_PATTERN}( {TEXT_PATTERN})?)",
+        f"drag (#[0-9]+ {POINT_PATTERN}|{POINT_PATTERN} {POINT_PATTERN}( {TEXT_PATTERN})?)",
+        f"(type|key) {TEXT_PATTERN}",
+        "scroll -?[0-9]+",
+        "enter|wait|ignore",
+    )
+    if DESKTOP
+    else (
+        f"click {POINT_PATTERN}( {TEXT_PATTERN})?",
+        f"drag {POINT_PATTERN} {POINT_PATTERN}( {TEXT_PATTERN})?",
+        f"select {POINT_PATTERN} {TEXT_PATTERN}",
+        f"(goto|type|append|key) {TEXT_PATTERN}",
+        "scroll -?[0-9]+",
+        "tab [0-9]+",
+        "enter|ignore",
+    )
+)
+LINE_PATTERN = "(" + "|".join(LINE_PATTERNS) + ")"
+# Up to MAX_LINES action lines; the last may be done, whose answer can span lines. A final newline is allowed, or a model that writes one would have to add another action.
+REPLY_PATTERN = (
+    rf"({LINE_PATTERN}\n){{0,{MAX_LINES - 1}}}"
+    rf"({LINE_PATTERN}|done( {TEXT_PATTERN}(\n[^\n]*)*)?)\n?"
+)
+
+
 def line_body(model: str, image: str, text: str) -> dict:
     """The request of one line-style step."""
-    return {
+    body = {
         "model": model,
         "temperature": 0,
         "max_tokens": 300,
@@ -305,6 +338,13 @@ def line_body(model: str, image: str, text: str) -> dict:
         "stream": True,
         "stream_options": {"include_usage": True, "continuous_usage_stats": True},
     }
+    if CONSTRAINED:
+        body["regex"] = REPLY_PATTERN
+        # Note (Wilson Zheng): DeepSeek's template reads thinking, not enable_thinking; left on, the pattern shaped the reasoning and the reply came back empty.
+        body["chat_template_kwargs"]["thinking"] = False
+    else:
+        pass
+    return body
 
 
 def data_url(shot: bytes) -> str:

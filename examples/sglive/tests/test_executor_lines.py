@@ -1,6 +1,11 @@
 """The screenshot executor's line commands, run against a local page with scripted model replies."""
 
 import asyncio
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -319,3 +324,76 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
 
     click = "click 900 900 empty space\n"
     run_script(monkeypatch, [click, click, "done"], check)
+
+
+CONSTRAINED_CHECK = """
+import json, re, sys
+from gateway import executor
+accepted, refused = json.load(sys.stdin)
+for reply in accepted:
+    assert re.fullmatch(executor.REPLY_PATTERN, reply), reply
+    for line in [reply] if reply.startswith("done") else reply.splitlines():
+        assert executor.is_command(line) and executor.parse_action(line), line
+for reply in refused:
+    assert not re.fullmatch(executor.REPLY_PATTERN, reply), reply
+words = {line.split(" ")[0] for line in executor.SYSTEM_PROMPT.splitlines() if re.match("[a-z]+( +[A-Z#]|$|  )", line)}
+documented = words & set(executor.LINE_COMMANDS)
+assert len(documented) > 9, documented
+for word in documented:
+    assert re.search(rf"\\b{word}\\b", executor.REPLY_PATTERN), word
+"""
+BOTH_MODES = [
+    "click 320 180 Submit",
+    "drag 1 2 3 4",
+    "type 你好 world",
+    "scroll -300\n",
+    "done",
+    "done first\n\nsecond",
+    "click 1 2 To\ntype a@b.c\nenter",
+]
+BROWSER_ONLY = ["goto https://a.b", "append x", "select 10 20 Large", "tab 2"]
+DESKTOP_ONLY = ["open TextEdit", "click #3", "double 1 2 icon", "drag #3 10 20", "wait"]
+NEVER = [
+    "",
+    "I will click it",
+    "type A\nB",
+    "type  ",
+    "click Submit",
+    "click 300, 324 Reply",
+    "select 10 20  ",
+    "scroll DY",
+    "\n".join(["enter"] * (executor.MAX_LINES + 1)),
+]
+
+
+@pytest.mark.parametrize(
+    "desktop,accepted,refused",
+    [
+        ("0", BOTH_MODES + BROWSER_ONLY, NEVER + DESKTOP_ONLY),
+        ("1", BOTH_MODES + DESKTOP_ONLY, NEVER + BROWSER_ONLY),
+    ],
+)
+def test_constrained_replies_are_the_documented_readable_ones(
+    desktop: str, accepted: list[str], refused: list[str]
+) -> None:
+    """A reply of "type A, newline, B" typed only A and dropped B; the pattern refuses it and keeps every documented action."""
+    # The mode is fixed at import, so each one needs its own process.
+    result = subprocess.run(
+        [sys.executable, "-c", CONSTRAINED_CHECK],
+        input=json.dumps([accepted, refused]),
+        env={**os.environ, "DESKTOP": desktop},
+        cwd=Path(executor.__file__).parent.parent,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("constrained", [False, True])
+def test_only_a_constrained_request_changes(
+    monkeypatch: pytest.MonkeyPatch, constrained: bool
+) -> None:
+    monkeypatch.setattr(executor, "CONSTRAINED", constrained)
+    body = executor.line_body("local", "image", "text")
+    assert ("regex" in body) == constrained
+    assert ("thinking" in body["chat_template_kwargs"]) == constrained
