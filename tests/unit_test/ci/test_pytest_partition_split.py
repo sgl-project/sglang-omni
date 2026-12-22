@@ -355,14 +355,23 @@ def test_oversized_file_with_transitive_session_fixture_stays_atomic(
     }
 
 
-def test_same_name_fixture_override_preserves_shared_state(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "outer_fixtures",
+    [
+        "def cache(): return []\n",
+        "def base(): return []\n@pytest.fixture\ndef cache(base): return base\n",
+    ],
+    ids=["same_name_parent", "parent_depends_on_module_fixture"],
+)
+def test_same_name_fixture_override_preserves_shared_state(
+    tmp_path: Path, outer_fixtures: str
+) -> None:
     """Splitting a module behind a same-name fixture override hid the second test's failure."""
     workspace, stub_root, durations_file = setup_split_workspace(
         tmp_path,
         {
             "tests/conftest.py": (
-                "import pytest\n@pytest.fixture(scope='module')\n"
-                "def cache(): return []\n"
+                "import pytest\n@pytest.fixture(scope='module')\n" + outer_fixtures
             ),
             "tests/test_large.py": (
                 "import pytest\n@pytest.fixture\n"

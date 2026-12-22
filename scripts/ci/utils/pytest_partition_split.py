@@ -260,6 +260,11 @@ def classify_file_split_mode(file_items: Sequence[pytest.Item], rootpath: Path) 
                 seen_fixtures.add(fixture_name)
             # note (onedaydayy): a fixture requesting its own name delegates to the next outer definition.
             definitions = fixture_definitions_by_name.get(fixture_name) or ()
+            if not definitions and fixture_name != "request":
+                # note (onedaydayy): pytest 8 leaves what an overridden outer definition requests out of this mapping, so a name without definitions can stand for a shared fixture.
+                return "file"
+            else:
+                pass
             for definition in reversed(definitions):
                 if definition.scope != "function" and is_repo_fixture(
                     definition, rootpath
