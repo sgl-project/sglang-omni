@@ -140,7 +140,7 @@ class ListenAhead:
         from gateway import server
 
         gateway = self.gateway
-        if server.STOP_WORDS.search(text):
+        if server.is_stop(text):
             self.reset()
             # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so a partial only holds the task;
             # the final transcript decides between stop and correction, as without listen ahead.
