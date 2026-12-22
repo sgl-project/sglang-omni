@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit ea5aa2f166e5. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 57466c4c186c. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -268,6 +268,10 @@
 <li class="toctree-l2"><a class="reference internal" href="dots_tts.html">dots.tts</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="firered_tts3.html">FireRedTTS3</a></li>
 </ul>
@@ -357,8 +361,13 @@
 <li class="toctree-l2"><a class="reference internal" href="zonos3.html">Zonos3</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="amphionlive.html">AmphionLive-1.0</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
@@ -660,7 +669,9 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#precision">Precision</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ar-context-and-sentence-batches">AR context and sentence batches</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#host-cpu-idle-states">Host CPU idle states</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#v5-block-cache">V5 block cache</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
 </ul>
             </nav>
         </div>
@@ -873,7 +884,7 @@ python<span class="w"> </span>-m<span class="w"> </span>nltk.downloader<span cla
 <td><p>v2 family only: SoVITS prior noise; 0 decodes deterministically. V5 checkpoints reject it with HTTP 400.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params.vocoder.sample_steps</span></code></p></td>
-<td><p>16 for v5dev with NVIDIA float16 graphs, 32 for other v5dev configurations, 4 for v5turbo</p></td>
+<td><p>16 for v5dev with NVIDIA float16 graphs and on the <a class="reference internal" href="#apple-silicon"><span class="std std-ref">native Apple Silicon server</span></a>, 32 for other v5dev configurations, 4 for v5turbo</p></td>
 <td><p>V5 accepts 1 to 128 Euler steps. More steps take longer. The v2 family rejects this option with HTTP 400.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params.vocoder.cfg_rate</span></code></p></td>
@@ -991,14 +1002,18 @@ python<span class="w"> </span>-m<span class="w"> </span>nltk.downloader<span cla
 <span class="w">  </span>--vocoder.factory.max_batch_size<span class="w"> </span><span class="m">4</span>
 </pre></div>
 </div>
-<p>On NVIDIA GPUs with compute capability 8.0 or later, the default single-worker float16 frontend replays the G2PW and Chinese BERT encoders for batches of up to eight contexts of at most 64 tokens each. The attention mask keeps every context separate. Longer contexts, larger batches and multiple frontend workers use the regular encoder calls. This capacity does not change the text splitting rules.</p>
-<p>With NVIDIA float16 model graphs, the default Triton attention backend and a standard float16 NHD KV cache with one token per slot, the text-to-semantic engine replays prefill for up to eight rows of at most 384 tokens each, counting phones and reference semantic tokens together. The engine chooses a 320- or 384-token graph. Larger prompts use packed rows. In both cases the kernel writes only valid tokens to the cache and applies the attention mask within each tile. Each row attends to all of its own phones and to semantic tokens up to the query position.</p>
-<p>With at least 32 AR slots and a backlog of at least eight sentences from the current document, the scheduler keeps decoding until at least eight slots are free before refilling. A different queued request or a shorter queue ends this hold. On the general prefill path, rows can use batched attention if the padded boolean mask fits in 9 MiB and its area is at most three times the sum of the per-row attention areas.</p>
+<p>On NVIDIA GPUs with compute capability 8.0 or later, the default single-worker float16 frontend replays the G2PW and Chinese BERT encoders for batches of up to eight contexts of at most 64 tokens each. The attention mask keeps every context separate. For V2 Pro and ProPlus the frontend also replays the ERes2NetV2 speaker encoder for references of up to 512 or 1,000 filter-bank frames, about 5 or 10 seconds, and masks the padding before each time convolution. Longer contexts or references, larger batches and multiple frontend workers use the regular encoder calls. This capacity does not change the text splitting rules.</p>
+<p>With NVIDIA float16 model graphs, the default Triton attention backend and a standard float16 NHD KV cache with one token per slot, the text-to-semantic engine replays prefill for 1, 2, 4, 6, 8 or 12 rows of at most 384 tokens each, counting phones and reference semantic tokens together. The engine chooses a 320- or 384-token graph. Larger prompts use packed rows. In both cases the kernel writes only valid tokens to the cache and applies the attention mask within each tile. Each row attends to all of its own phones and to semantic tokens up to the query position.</p>
+<p>With at least 32 AR slots and a backlog of at least eight sentences from the current document, the scheduler keeps decoding until at least eight slots are free before refilling. A different queued request or a shorter queue ends this hold. On CUDA with asynchronous decode, V2 Pro and ProPlus also group refills for a backlog of independent requests. With at least 32 AR slots, one to five of them free and at least six requests queued, the scheduler waits for six free slots if the first six queued requests are complete-WAV requests with a speaker embedding. A streaming request among them, a shorter queue or a split document in progress ends this hold. On the general prefill path, rows can use batched attention if the padded boolean mask fits in 9 MiB and its area is at most three times the sum of the per-row attention areas.</p>
 <p>Decode graph warmup compiles residual addition and LayerNorm together. Decode also applies ReLU in the feed-forward up projection. Graph capture and compilation add startup work and rounding can change the sampled tokens even with a fixed seed. The compiled sampler uses a fused Triton draw for batches with the standard 1,025-token vocabulary, <code class="docutils literal notranslate"><span class="pre">top_p=1</span></code> and <code class="docutils literal notranslate"><span class="pre">top_k</span></code> up to 16. It keeps ties at the cutoff, checks the penalized EOS and uses each row’s original token ids and position for seeded sampling. Other parameter combinations use the general sampler.</p>
 <p>On the default NVIDIA float16 Triton backend with one token per KV slot, the runner stacks the scheduler’s row indices, tokens, lengths and slots directly into one fixed graph input. One graph runs the 24 decoder layers and the top-k draw together. Up to 64 rows, each residual normalization feeds the next projection directly, including the next layer’s QKV projection. One to four rows use FP16 matrix-vector products with FP32 accumulation. Each attention head writes its current KV pair to its own slot, synchronizes within the block and reads the sequence from the request table. At 64 or more graph rows a block shares the index loads between two adjacent heads. Each head still attends to the entire sequence and computes its own softmax. Padded rows do not write KV or sampling state. Nucleus sampling, larger top-k requests and deterministic attention use the standard SGLang decode path.</p>
 <p>The standard Triton path can also replay decode metadata preparation for NVIDIA float16 decode graphs. Set <code class="docutils literal notranslate"><span class="pre">SGLANG_ENABLE_METADATA_GLUE_GRAPH=0</span></code> to disable only that replay. Setting <code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.cuda_graph</span> <span class="pre">false</span></code> disables the AR model graphs and keeps the standard prefill and decode operations. The frontend and vocoder manage their own graphs independently.</p>
-<p>For V2 Pro and ProPlus with NVIDIA float16 waveform graphs at speed 1, the float32 prior encoder and inverse flow replay at 1, 4, 8 or 16 rows with 192, 320 or 448 frames. The smallest frame bucket accepts up to 64 phones and the others up to 128. Each row draws noise only for its own frames. Longer and faster or slower requests use the regular operations. Relative attention projects the learned offsets only and still attends to all valid keys.</p>
-<p>On NVIDIA GPUs with compute capability 8.0 or later, the default waveform generator fuses the bias, residual, padding mask and activation. The final residual convolution in each additional branch accumulates into the running sum. For FP16 residual blocks with 16, 24, 32, 48 or 64 channels, a Triton kernel also computes the dilated or ordinary convolution. The 24- and 48-channel stages pack multiple filter taps into a tile. The other three widths use one tap per iteration. Wider stages use cuDNN. The first launch can take longer while Triton compiles these shapes. Short single-sentence batches replay CUDA graphs for 192, 320 or 448 latent frames at 50 Hz for V2 and 384, 640 or 896 mel frames at 100 Hz for V5. Each replay clears unused frames and copies only the requested output length. Very short clips under 32 frames, longer clips and multi-row batches use the ordinary length buckets.</p>
+<p>For V2 Pro and ProPlus with NVIDIA float16 waveform graphs at speed 1, the float32 prior encoder and inverse flow replay at 1, 4, 8 or 16 rows with 192, 320, 448 or 544 frames. The smallest frame bucket accepts up to 64 phones and the others up to 128. Each row draws noise only for its own frames. Longer and faster or slower requests use the regular operations. Relative attention projects the learned offsets only and still attends to all valid keys.</p>
+<p>On NVIDIA GPUs with compute capability 8.0 or later, the default waveform generator fuses the bias, residual, padding mask and activation. The final residual convolution in each additional branch accumulates into the running sum. For FP16 residual blocks with 16, 24, 32, 48 or 64 channels, a Triton kernel also computes the dilated or ordinary convolution. The 24- and 48-channel stages pack multiple filter taps into a tile. The other three widths use one tap per iteration. Wider stages use cuDNN. The first launch can take longer while Triton compiles these shapes. V2 Pro and ProPlus replay CUDA graphs for batches of one to eight sentences, up to the vocoder batch size, at 128, 192, 256, 320, 384, 448 or 544 latent frames at 50 Hz. Each row writes zeros past its own length, and the two Triton convolutions skip tiles that hold only padding. Other V2 models replay single sentences at the same frame counts. V5 replays single sentences at 384, 640 or 896 mel frames at 100 Hz. Each replay copies only the requested output length. Clips under 32 frames, longer clips and larger batches use the ordinary length buckets.</p>
+</section>
+<section id="host-cpu-idle-states">
+<h2>Host CPU idle states<a class="headerlink" href="#host-cpu-idle-states" title="Link to this heading">#</a></h2>
+<p>On hosts that let idle cores enter deep C-states such as Intel C6, each wakeup of a stage thread can take about 150 µs, so the GPU waits between steps. Disabling those states in firmware or with <code class="docutils literal notranslate"><span class="pre">cpupower</span> <span class="pre">idle-set</span> <span class="pre">-D</span> <span class="pre">10</span></code> is the preferred fix. Without root access, <code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.keep_cpus_awake</span> <span class="pre">true</span></code> starts one lowest-priority (SCHED_IDLE) busy process for each CPU the stage may run on. Serving threads preempt them at once, and they exit when the stage process does. Those CPUs stay at full load, so pin the server to the CPUs it should use, ideally one logical CPU per physical core, for example with <code class="docutils literal notranslate"><span class="pre">taskset</span></code>. Do not combine it with a CPU quota such as Kubernetes <code class="docutils literal notranslate"><span class="pre">limits.cpu</span></code> or <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">--cpus</span></code>. The busy processes spend the same quota and get the serving threads throttled, so the server refuses to start when its cgroup or a parent has one. Limit CPUs with a cpuset or <code class="docutils literal notranslate"><span class="pre">taskset</span></code> instead. The option is Linux only and off by default.</p>
 </section>
 <section id="v5-block-cache">
 <h2>V5 block cache<a class="headerlink" href="#v5-block-cache" title="Link to this heading">#</a></h2>
@@ -1041,6 +1056,81 @@ python<span class="w"> </span>-m<span class="w"> </span>nltk.downloader<span cla
 </tbody>
 </table>
 </div>
+</section>
+<section id="apple-silicon">
+<h2>Apple Silicon<a class="headerlink" href="#apple-silicon" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">gpt_sovits_server</span></code> from the native MLX runtime (<code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native</span></code>) serves the same <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> API on an Apple Silicon Mac, as one C++ process without PyTorch or Python. It reads the published Hugging Face repositories as they are: put an entry and the shared repositories it names side by side, or pass the entry’s snapshot in the Hugging Face cache.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sglang_omni_mlx/native/scripts/build_runtime.sh<span class="w"> </span>~/omni-runtime
+
+<span class="k">for</span><span class="w"> </span>name<span class="w"> </span><span class="k">in</span><span class="w"> </span>v2ProPlus<span class="w"> </span>s1v3<span class="w"> </span>chinese-roberta-wwm-ext-large<span class="w"> </span>chinese-hubert-base<span class="w"> </span>G2PW<span class="w"> </span>frontend<span class="w"> </span>ERes2NetV2<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>hf<span class="w"> </span>download<span class="w"> </span><span class="s2">"XXXXRT/GPT-SoVITS-</span><span class="nv">$name</span><span class="s2">"</span><span class="w"> </span>--local-dir<span class="w"> </span><span class="s2">"gpt-sovits/GPT-SoVITS-</span><span class="nv">$name</span><span class="s2">"</span>
+<span class="k">done</span>
+
+~/omni-runtime/bin/gpt_sovits_server<span class="w"> </span>--model-path<span class="w"> </span>gpt-sovits/GPT-SoVITS-v2ProPlus<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>XXXXRT/GPT-SoVITS-v2ProPlus<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--allowed-local-media-path<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">"</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">v2Pro</span></code> takes the same shared repositories; <code class="docutils literal notranslate"><span class="pre">v5turbo</span></code> and <code class="docutils literal notranslate"><span class="pre">v5dev</span></code> take <code class="docutils literal notranslate"><span class="pre">v5-vocoder</span></code> in place of <code class="docutils literal notranslate"><span class="pre">ERes2NetV2</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s2">"{\"input\": \"今天天气真好，我们去公园走走吧。\", \"ref_audio\": \"</span><span class="nv">$PWD</span><span class="s2">/reference.wav\",</span>
+<span class="s2">       \"ref_text\": \"What the reference recording says.\", \"seed\": 1}"</span><span class="w"> </span>-o<span class="w"> </span>cloned.wav
+</pre></div>
+</div>
+<p>The native server differs from the CUDA server in that:</p>
+<ul class="simple">
+<li><p>Reference audio is a WAV file of 3 to 10 seconds, sent as a base64 data URL (<code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> or <code class="docutils literal notranslate"><span class="pre">references[0].data</span></code>), or as a path or <code class="docutils literal notranslate"><span class="pre">file://</span></code> URL inside <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code>; http(s) URLs and other containers return 400. Its transcript is at most 510 characters.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code> is <code class="docutils literal notranslate"><span class="pre">wav</span></code> or <code class="docutils literal notranslate"><span class="pre">pcm</span></code>, and a stream is binary PCM: <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code> returns 400, and there is no <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/v1/audio/speech/{id}</span></code>. Audio keeps the model’s own rate, so <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> returns 400, as does a setting the loaded version does not take, such as <code class="docutils literal notranslate"><span class="pre">sample_steps</span></code> on v2ProPlus.</p></li>
+<li><p>The noise comes from MLX’s generator, so a seed repeats its speech here but does not give the CUDA server’s.</p></li>
+<li><p>Once <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> is spent, the rest of the text is not generated, and <code class="docutils literal notranslate"><span class="pre">prompt_tokens</span></code> counts only the sentences read.</p></li>
+<li><p>Requests run one at a time, the sentences of one text in batches (<code class="docutils literal notranslate"><span class="pre">--max-semantic-batch</span></code> and <code class="docutils literal notranslate"><span class="pre">--max-decode-batch</span></code>). <code class="docutils literal notranslate"><span class="pre">--max-queued-requests</span></code> (default 2) more wait; the rest get 503. A request not finished <code class="docutils literal notranslate"><span class="pre">--request-timeout-s</span></code> (default 600) seconds after it arrives is cancelled with 504, or its stream ends early, and so is one whose client disconnects.</p></li>
+<li><p>The text-to-semantic layers’ matrices are stored in 6 bits; <code class="docutils literal notranslate"><span class="pre">--semantic-bits</span> <span class="pre">16</span></code> keeps them in float16, which takes about 0.7 ms more per token of one sentence. The text and reference encoders, V5’s flow model and the waveform generator run in float16, and the rest of SoVITS in float32. <code class="docutils literal notranslate"><span class="pre">--full-precision</span></code> runs everything in float32.</p></li>
+<li><p>V5 computes the reference’s attention states at the first flow step of each chunk and reuses them at the later steps, also with <code class="docutils literal notranslate"><span class="pre">--full-precision</span></code>.</p></li>
+</ul>
+<p>Measured on an Apple M4 MacBook Air (32 GB) with a 6-second Chinese reference already encoded, cooling down before each run, as medians over four processes (two for v5dev and the long texts, one for v5dev’s long text):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Model</p></th>
+<th class="head"><p>One 4 s sentence</p></th>
+<th class="head"><p>First audio of a stream</p></th>
+<th class="head"><p>176 s of speech from 1,000 characters</p></th>
+<th class="head"><p>Real-time factor, long text</p></th>
+<th class="head"><p>Peak MLX memory</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>v2Pro</p></td>
+<td><p>0.26 s</p></td>
+<td><p>0.21 s</p></td>
+<td><p>6.1 s</p></td>
+<td><p>0.035</p></td>
+<td><p>2.0 GiB</p></td>
+</tr>
+<tr class="row-odd"><td><p>v2ProPlus</p></td>
+<td><p>0.31 s</p></td>
+<td><p>0.23 s</p></td>
+<td><p>8.7 s</p></td>
+<td><p>0.050</p></td>
+<td><p>2.3 GiB</p></td>
+</tr>
+<tr class="row-even"><td><p>v5turbo</p></td>
+<td><p>0.66 s</p></td>
+<td><p>0.50 s</p></td>
+<td><p>24.3 s</p></td>
+<td><p>0.138</p></td>
+<td><p>2.4 GiB</p></td>
+</tr>
+<tr class="row-odd"><td><p>v5dev</p></td>
+<td><p>1.76 s</p></td>
+<td><p>1.47 s</p></td>
+<td><p>82.0 s</p></td>
+<td><p>0.467</p></td>
+<td><p>2.4 GiB</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Loading takes about 0.3 s once macOS has the weights cached, and encoding a new reference about 0.15 s. The first run after installing a new build also compiles shaders, which adds about 2 s to its first request. A MacBook Air slows down after a few minutes of continuous synthesis: the v5dev long text took 103 s on a machine that was already hot.</p>
+<p>Transcribed back with Whisper large-v3, 24 Chinese, English and mixed sentences give error rates of 3.2% (v2Pro), 3.0% (v2ProPlus), 3.7% (v5turbo) and 3.6% (v5dev). Speaker similarity with ERes2NetV2 is 0.735, 0.692, 0.741 and 0.759. The CUDA server’s audio for the same sentences, scored the same way, gives 3.5%, 5.1% and 4.7% with similarities of 0.694, 0.749 and 0.762 for v2ProPlus, v5turbo and v5dev.</p>
 </section>
 </section>
 
@@ -1102,7 +1192,9 @@ python<span class="w"> </span>-m<span class="w"> </span>nltk.downloader<span cla
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#precision">Precision</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ar-context-and-sentence-batches">AR context and sentence batches</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#host-cpu-idle-states">Host CPU idle states</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#v5-block-cache">V5 block cache</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
 </ul>
   </nav></div>
 
@@ -1136,7 +1228,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 21, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>

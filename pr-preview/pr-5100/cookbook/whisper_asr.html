@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit ea5aa2f166e5. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 57466c4c186c. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -268,6 +268,10 @@
 <li class="toctree-l2"><a class="reference internal" href="dots_tts.html">dots.tts</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="firered_tts3.html">FireRedTTS3</a></li>
 </ul>
@@ -357,8 +361,13 @@
 <li class="toctree-l2"><a class="reference internal" href="zonos3.html">Zonos3</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="amphionlive.html">AmphionLive-1.0</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
@@ -654,6 +663,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#encoder-cuda-graph">Encoder CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#breakable-prefill-cuda-graph">Breakable Prefill CUDA Graph</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dense-prefill-cuda-graph">Dense Prefill CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-coalescing">Prefill Coalescing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#async-decode">Async Decode</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative Decoding</a></li>
@@ -697,7 +707,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span c
 </div>
 <p>Pipeline startup defaults to <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.50</span></code> on NPU and <code class="docutils literal notranslate"><span class="pre">0.85</span></code> elsewhere. Set <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.mem_fraction_static</span></code> in a pipeline YAML to override this budget; explicit values take precedence, including <code class="docutils literal notranslate"><span class="pre">0.85</span></code> on NPU. Direct Python calls to <code class="docutils literal notranslate"><span class="pre">create_sglang_whisper_asr_executor</span></code> bypass pipeline configuration and retain the original <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">float</span> <span class="pre">=</span> <span class="pre">0.85</span></code> default; pass <code class="docutils literal notranslate"><span class="pre">0.50</span></code> explicitly when needed.</p>
 <p>NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.</p>
-<p>The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.</p>
+<p>The encoder uses NPU SDPA; the encoder CUDA Graph and the dense prefill CUDA Graph described below apply to CUDA only.</p>
 </section>
 <section id="server-configuration">
 <h2>Server Configuration<a class="headerlink" href="#server-configuration" title="Link to this heading">#</a></h2>
@@ -781,6 +791,21 @@ enabled, override the ASR stage:</p>
 <span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">cuda_graph_backend_prefill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">disabled</span>
+</pre></div>
+</div>
+</section>
+<section id="dense-prefill-cuda-graph">
+<h2>Dense Prefill CUDA Graph<a class="headerlink" href="#dense-prefill-cuda-graph" title="Link to this heading">#</a></h2>
+<p>When the pre-LM encoder and the prefill CUDA Graph above are on, as they are by default, Whisper on CUDA also captures
+its whole decoder prefill as one CUDA Graph per batch size, so disabling the prefill graph disables this one too. A
+prefill batch replays it when every request has the default four-token prompt, no cached prefix and full encoder
+states, which is the shape of ordinary transcription and translation once the language is known. Any other batch, for
+example the language detection prefill that a request without a language sends first, one for srt or vtt timestamps,
+a longer prompt or logprobs, uses the breakable graph above. To turn off only the dense graph:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_dense_prefill_cuda_graph</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
 </pre></div>
 </div>
 </section>
@@ -1098,6 +1123,7 @@ supported; <code class="docutils literal notranslate"><span class="pre">stream=t
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">token_ids</span></code> and <code class="docutils literal notranslate"><span class="pre">token_logprobs</span></code> list the generated decoder tokens after the prompt (including the ending stop token when <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> is <code class="docutils literal notranslate"><span class="pre">stop</span></code>) and each token’s unrenormalized log-probability without the diversity bonus (with <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> other than 1, <code class="docutils literal notranslate"><span class="pre">token_logprobs</span></code> and <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> are the penalized values, matching Hugging Face’s beam scores); <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> equals their sum up to float32 rounding, and <code class="docutils literal notranslate"><span class="pre">score</span></code> is <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> divided by the number of generated tokens, which orders the list. Selection and stopping follow Hugging Face <code class="docutils literal notranslate"><span class="pre">generate</span></code> with <code class="docutils literal notranslate"><span class="pre">num_beams</span></code>, <code class="docutils literal notranslate"><span class="pre">length_penalty=1.0</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping=False</span></code>, and every beam gets Whisper’s suppress, begin-suppress and timestamp rules before selection. <code class="docutils literal notranslate"><span class="pre">beam_search_diversity_rate</span></code> adds <code class="docutils literal notranslate"><span class="pre">rate</span> <span class="pre">*</span> <span class="pre">parent_beam_index</span></code> to each candidate’s ranking, where <code class="docutils literal notranslate"><span class="pre">parent_beam_index</span></code> is the previous-step rank (from 0) of the beam the candidate extends, as TensorRT-LLM’s beam search kernel does; the returned log-probabilities exclude the diversity bonus. Set <code class="docutils literal notranslate"><span class="pre">beam_search_diversity_mode=rank</span></code> to add <code class="docutils literal notranslate"><span class="pre">rate</span> <span class="pre">*</span> <span class="pre">(rank_within_parent</span> <span class="pre">%</span> <span class="pre">beam_width)</span></code> instead, the rule #4331 first specified; which of the two transcribes better at a given rate depends on the model.</p>
 <p>Greedy and beam requests share one server and one decode step, and beam requests take the async-decode lookahead as greedy requests do. A beam step selects its candidates on the device when it launches and commits them after it resolves, so a group runs one more step after the step that finishes it, and that step is discarded. A decode step whose batch also holds a timestamped greedy request runs without the lookahead, as it does without beams.</p>
+<p>Pass <code class="docutils literal notranslate"><span class="pre">--asr.factory.enable_shared_beam_cross_attention</span> <span class="pre">true</span></code> (or set <code class="docutils literal notranslate"><span class="pre">enable_shared_beam_cross_attention:</span> <span class="pre">true</span></code> under <code class="docutils literal notranslate"><span class="pre">stages.asr.factory</span></code> in YAML; opt-in, off by default) on NVIDIA CUDA with FlashInfer in float16 or bfloat16 to read each beam group’s shared encoder K/V once per decode step across all active beams via a grouped Triton cross-attention kernel captured inside the existing decode CUDA graphs; outputs are not bitwise identical to the default FlashInfer per-beam decode path due to floating-point reduction order, enabling the flag also routes greedy decode rows through the grouped kernel (leaving high-concurrency greedy throughput near baseline), and unsupported setups fall back to standard cross-attention on non-CUDA/ROCm, non-FlashInfer, non-NHD or translated KV caches, float32/FP8/FP4 or mismatched-dtype KV caches, speculative servers, <code class="docutils literal notranslate"><span class="pre">SGLANG_ENABLE_METADATA_GLUE_GRAPH=1</span></code>, or <code class="docutils literal notranslate"><span class="pre">enable_torch_compile=true</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping</span></code> replace the two Hugging Face defaults above and behave like <code class="docutils literal notranslate"><span class="pre">generate</span></code>’s <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping</span></code>. <code class="docutils literal notranslate"><span class="pre">score</span></code> becomes <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> divided by the number of generated tokens raised to the length penalty, so <code class="docutils literal notranslate"><span class="pre">0</span></code> ranks by the raw log-probability. <code class="docutils literal notranslate"><span class="pre">false</span></code> stops once the best running beam, scored at its current length, cannot beat the worst finished hypothesis; <code class="docutils literal notranslate"><span class="pre">true</span></code> stops as soon as <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> hypotheses are finished; <code class="docutils literal notranslate"><span class="pre">never</span></code> scores the running beam at <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> instead when the length penalty is positive. TensorRT-LLM’s defaults, <code class="docutils literal notranslate"><span class="pre">length_penalty=0</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping=1</span></code>, are <code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty=0</span></code> and <code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping=true</span></code> here.</p>
 <p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> reaches beam requests the way TensorRT-LLM’s beam search and Hugging Face <code class="docutils literal notranslate"><span class="pre">generate</span></code> apply it: after the log-softmax, the log-probability of a token already in a beam’s sequence, decoder prompt included, is multiplied by the penalty, and the other tokens’ log-probabilities are left as they are. Greedy requests use SGLang’s penalty, which scales the logits before the softmax and counts generated tokens only.</p>
 <p>Beam search returns final transcripts only. These requests return HTTP 400 with <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 1: <code class="docutils literal notranslate"><span class="pre">stream=true</span></code>, <code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0, audio long enough to be split into chunks, <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>, and servers running speculative decoding. A <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 16 also returns 400. <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> carry <code class="docutils literal notranslate"><span class="pre">sglext.n_best</span></code>; <code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code> are plain text and return the best hypothesis only.</p>
@@ -1537,6 +1563,7 @@ contain Whisper special tokens.</p></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#encoder-cuda-graph">Encoder CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#breakable-prefill-cuda-graph">Breakable Prefill CUDA Graph</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dense-prefill-cuda-graph">Dense Prefill CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-coalescing">Prefill Coalescing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#async-decode">Async Decode</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative Decoding</a></li>
@@ -1582,7 +1609,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 21, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>

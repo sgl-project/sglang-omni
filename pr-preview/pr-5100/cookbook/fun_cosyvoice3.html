@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit ea5aa2f166e5. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 57466c4c186c. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -268,6 +268,10 @@
 <li class="toctree-l2"><a class="reference internal" href="dots_tts.html">dots.tts</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="firered_tts3.html">FireRedTTS3</a></li>
 </ul>
@@ -357,8 +361,13 @@
 <li class="toctree-l2"><a class="reference internal" href="zonos3.html">Zonos3</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="amphionlive.html">AmphionLive-1.0</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
@@ -786,6 +795,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:8000/v1/a
 </ul>
 <p>The speech tokenizer’s 968 MB of weights are loaded only to encode a reference that is not among the last 16 encoded, and freed after it, so a server that clones no new voice does not hold them. On an Apple M5 Max (128 GB, macOS 27.2, MLX 0.32.5), this lowers the server’s idle footprint from 2.33 GB to 1.36 GB and its peak over a mixed sequence of eight requests from 2.90 GB to 2.50 GB, with identical output. A new reference adds about 30 ms to the first audio (about 70 ms when the tokenizer’s file is no longer in the page cache), and a repeated one saves about 25 ms. On an Apple M4 MacBook Air (32 GB), a new reference adds about 40 ms, or 0.3 s when the file is no longer in the page cache, and a repeated one saves about 50 ms.</p>
 <p>Measured on an Apple M5 (24 GB, macOS 26.3.1), warm, over 8 utterances (76 s of audio): 0.2 s load, real-time factor 0.33, about 2.4 GB peak MLX memory (3.2 GB with a reference). With the same speech tokens, the legacy Python MLX implementation from <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/1964">#1964</a> takes RTF 0.36 on the same MLX build. Transcribed back with Qwen3-ASR-1.7B-8bit, 16 English corpus sentences give 0.62% WER and 16 Chinese ones 0.97% CER. Against the official ONNX front end, the native one gives identical reference speech tokens on 20 of 20 corpus clips (speaker embedding cosine 0.99999, prompt mel within 7e-4), and with the same seed identical cloned speech tokens; cloned output transcribes at 1.03% WER (English) and 5.83% CER (Chinese, mostly digits and Latin names), the same with either front end. Mac CI checks seven seeded requests’ speech tokens (English, Chinese, Chinese with instructions, a <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> cap, the default length limit, an English clone and a cross-lingual clone) against <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/ci/model_golden/fun-cosyvoice3-0.5b-2512.json</span></code>, and on every chip the mel of two of them vocoded from the recorded tokens, within a tolerance.</p>
+<p>Both <code class="docutils literal notranslate"><span class="pre">cosyvoice3_server</span></code> and <code class="docutils literal notranslate"><span class="pre">cosyvoice3_synthesize</span></code> also accept <code class="docutils literal notranslate"><span class="pre">--draft-model-path</span> <span class="pre">DIR</span> <span class="pre">[--draft-bits</span> <span class="pre">4|6|8]</span> <span class="pre">[--draft-policy</span> <span class="pre">adaptive|fixed]</span></code> to run the Apache-2.0 DSpark draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark</span></code></a> (<code class="docutils literal notranslate"><span class="pre">695fbc9d88a99389cbe70a26b81c5fc404dcc83a</span></code>), verifying 7 proposed speech tokens per step against the target’s exact distribution (including stop suppression, repetition penalty, top-k/top-p and the 10-token repetition-aware redraw). Measured on an Apple M4 (16 GB) with interleaved A/B/B/A runs on fresh processes under default sampling, <code class="docutils literal notranslate"><span class="pre">--draft-bits</span> <span class="pre">4</span> <span class="pre">--draft-policy</span> <span class="pre">fixed</span></code> lowers warm 6-utterance English+Chinese <code class="docutils literal notranslate"><span class="pre">cosyvoice3_server</span></code> end-to-end RTF from 0.272 to 0.245 (1.11x, startup 0.98 s to 1.13 s) and raises <code class="docutils literal notranslate"><span class="pre">cosyvoice3_synthesize</span></code> LLM throughput from 258 to 428 tokens/s (1.66x, 3.04 tokens/round, end-to-end RTF 0.286 to 0.244, 1.95 GB to 2.09 GB peak MLX memory).</p>
 <p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#fun-cosyvoice3-text-to-speech-single-xpu"><span class="std std-ref">Fun-CosyVoice3 XPU recipe</span></a>. On Intel XPU the stage also serves its DSpark draft by default; see <a class="reference internal" href="../other_platforms/installation_xpu.html#speculative-decoding-dflash-and-dspark-drafts"><span class="std std-ref">speculative decoding on XPU</span></a>.</p>
 </section>
 </section>
@@ -1207,10 +1217,9 @@ flow_merge_pad_budget_percent = 25
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>Gain over the same server without a draft, on one H200 with SGLang 0.5.23 and the default sampling, streamed, 400 SeedTTS utterances per language, two passes per load, A B B A on fresh servers. Each draft ran on its own GPU of one node against its own server without a draft, with <a class="reference download internal" download="" href="../_downloads/2b09674dacab02f3cb9dd422c6285215/fun_cosyvoice3_dspark.yaml"><span class="xref download myst"><code class="docutils literal notranslate"><span class="pre">examples/configs/fun_cosyvoice3_dspark.yaml</span></code></span></a> or the same file naming SpeechSpec’s path, and <code class="docutils literal notranslate"><span class="pre">tts-seedtts-zh</span></code> for Chinese. The sweep runs on the one GPU in <code class="docutils literal notranslate"><span class="pre">CUDA_VISIBLE_DEVICES</span></code> and ends every process left on it after each leg, so pick a GPU nothing else uses:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.speculative_sweep<span class="w"> </span><span class="se">\</span>
+<p>Gain over the same server without a draft, on one H200 with SGLang 0.5.23 and the default sampling, streamed, 400 SeedTTS utterances per language, two passes per load, A B B A on fresh servers. Each draft ran on its own GPU of one node against its own server without a draft, with <a class="reference download internal" download="" href="../_downloads/2b09674dacab02f3cb9dd422c6285215/fun_cosyvoice3_dspark.yaml"><span class="xref download myst"><code class="docutils literal notranslate"><span class="pre">examples/configs/fun_cosyvoice3_dspark.yaml</span></code></span></a> or the same file naming SpeechSpec’s path, and <code class="docutils literal notranslate"><span class="pre">tts/seedtts-zh</span></code> for Chinese. The sweep runs on the one GPU in <code class="docutils literal notranslate"><span class="pre">CUDA_VISIBLE_DEVICES</span></code> and ends every process left on it after each leg, so pick a GPU nothing else uses:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>ab<span class="w"> </span>tts/seedtts-en<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--draft-config<span class="w"> </span>examples/configs/fun_cosyvoice3_dspark.yaml<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--workload<span class="w"> </span>tts-seedtts-en<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/fun_cosyvoice3_dspark_en<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--repeats<span class="w"> </span><span class="m">2</span><span class="w"> </span>--max-samples<span class="w"> </span><span class="m">400</span><span class="w"> </span>--<span class="w"> </span>--stream
 </pre></div>
@@ -1714,7 +1723,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 21, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>

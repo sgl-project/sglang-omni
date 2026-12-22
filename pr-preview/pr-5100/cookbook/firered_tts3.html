@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit ea5aa2f166e5. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 57466c4c186c. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -268,6 +268,10 @@
 <li class="toctree-l2"><a class="reference internal" href="dots_tts.html">dots.tts</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 current active has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul class="current">
 <li class="toctree-l2 current active"><a class="current reference internal" href="#">FireRedTTS3</a></li>
 </ul>
@@ -357,8 +361,13 @@
 <li class="toctree-l2"><a class="reference internal" href="zonos3.html">Zonos3</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="amphionlive.html">AmphionLive-1.0</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
@@ -651,6 +660,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#variants">Variants</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning-base-and-instruct">Voice Cloning (Base and Instruct)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming">Streaming</a></li>
@@ -778,6 +788,62 @@
 <p>For Instruct or Speaker, use the matching <code class="docutils literal notranslate"><span class="pre">firered_tts3_instruct.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">firered_tts3_speaker.yaml</span></code> config and set <code class="docutils literal notranslate"><span class="pre">--model-name</span></code> to <code class="docutils literal notranslate"><span class="pre">FireRedTTS3-Instruct</span></code> or <code class="docutils literal notranslate"><span class="pre">FireRedTTS3-Speaker</span></code> to match the requests below. The Speaker example expects a complete compatible local checkpoint at <code class="docutils literal notranslate"><span class="pre">./models/FireRedTTS3-Speaker</span></code>; provide one there or pass its path with <code class="docutils literal notranslate"><span class="pre">--model-path</span></code>. The examples pin the variant so request validation and stage selection also work when a checkpoint is downloaded from a remote repository.</p>
 <p>Every GPU stage warms its cold-start paths at startup (encoders, DiT compile, CUDA graph capture, vocoder decode shapes), so the first served requests are already warm. The DiT compile for a concurrency bucket that warmup did not cover runs lazily on first use — a one-time ~45-85 s pause per process (~45 s with a warm torch-inductor FX cache, which persists across restarts).</p>
 <p>The examples below read local clips; allow their directories with <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code>, or fetch reference audio over HTTP with <code class="docutils literal notranslate"><span class="pre">--allowed-media-domain</span></code>.</p>
+</section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> as in the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>; FireRedTTS3 needs no extra packages on CPU. Until <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4733">#4733</a> lands, SGLang’s <code class="docutils literal notranslate"><span class="pre">init_cpu_threads_env</span></code> binds the calling stage thread to one core, and the threads the stages start after it inherit that mask, so a plain <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> was still not ready after 4 minutes. Start the server with the CPU engine and the unchanged example config in the background, and widen every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine’s memory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>FireRedTeam/FireRedTTS3-Base-HF<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>FireRedTTS3-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/firered_tts3_base.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--allowed-local-media-path<span class="w"> </span>docs/_static/audio<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="p">&amp;</span>
+<span class="nv">SERVER_PID</span><span class="o">=</span><span class="nv">$!</span>
+<span class="nv">NODE0_CPUS</span><span class="o">=</span><span class="k">$(</span>cat<span class="w"> </span>/sys/devices/system/node/node0/cpulist<span class="k">)</span>
+<span class="k">while</span><span class="w"> </span><span class="nb">kill</span><span class="w"> </span>-0<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span>pid<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="k">$(</span>pgrep<span class="w"> </span>-P<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span>task<span class="w"> </span><span class="k">in</span><span class="w"> </span>/proc/<span class="s2">"</span><span class="nv">$pid</span><span class="s2">"</span>/task/*<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">      </span>grep<span class="w"> </span>-qx<span class="w"> </span><span class="s1">$'Cpus_allowed_list:\t0'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$task</span><span class="s2">/status"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">        </span>taskset<span class="w"> </span>-cp<span class="w"> </span><span class="s2">"</span><span class="nv">$NODE0_CPUS</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">task</span><span class="p">##*/</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span>/dev/null
+<span class="w">    </span><span class="k">done</span>
+<span class="w">  </span><span class="k">done</span>
+<span class="w">  </span>sleep<span class="w"> </span><span class="m">2</span>
+<span class="k">done</span>
+</pre></div>
+</div>
+<p>For Instruct, pass <code class="docutils literal notranslate"><span class="pre">FireRedTeam/FireRedTTS3-Instruct-HF</span></code>, <code class="docutils literal notranslate"><span class="pre">--model-name</span> <span class="pre">FireRedTTS3-Instruct</span></code> and <code class="docutils literal notranslate"><span class="pre">examples/configs/firered_tts3_instruct.yaml</span></code> instead. The Speaker variant has not been validated on CPU.</p>
+<p>All four stages run on CPU in one process. The backbone decodes in bf16 on the <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> attention backend and the vocoder decodes eagerly, both without graphs. The DiT runs its eager fp32 Euler loop whatever <code class="docutils literal notranslate"><span class="pre">flow_mode</span></code> selects, because Flow graphs are captured only on CUDA and XPU. The solver, CFG and stop head are unchanged, and a fixed seed reproduces the same audio byte for byte.</p>
+<p>On CPU the talker caps its KV pool at <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> × 8192 tokens, which is 131,072 tokens or 14 GiB for the example configs. Without the cap the CPU engine would size the pool from free host RAM: about 80 GiB at the configs’ <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">0.20</span></code> on a Xeon 6980P. An explicit <code class="docutils literal notranslate"><span class="pre">--talker.engine.max_total_tokens</span></code>, or <code class="docutils literal notranslate"><span class="pre">--talker.engine.kv_cache_bytes</span> <span class="pre">4GiB</span></code> together with <code class="docutils literal notranslate"><span class="pre">--talker.engine.mem_fraction_static</span> <span class="pre">none</span></code>, takes precedence over the cap. The server peaks at about 23 GiB of resident memory.</p>
+<p>The <a class="reference internal" href="#voice-cloning-base-and-instruct"><span class="std std-ref">voice cloning</span></a>, <a class="reference internal" href="#streaming"><span class="std std-ref">streaming</span></a> and <a class="reference internal" href="#instruction-tasks-instruct"><span class="std std-ref">instruction task</span></a> requests below work unchanged against the CPU server, as do the <code class="docutils literal notranslate"><span class="pre">stage_params</span></code> in <a class="reference internal" href="#request-parameters"><span class="std std-ref">Request Parameters</span></a>. Speech has been validated on CPU in English, Chinese and German.</p>
+<p>Measured one request at a time with the affinity workaround above on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, on a host shared with other jobs:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head text-right"><p>Base</p></th>
+<th class="head text-right"><p>Instruct</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Server ready</p></td>
+<td class="text-right"><p>35 s</p></td>
+<td class="text-right"><p>36-38 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>RTF, voice cloning</p></td>
+<td class="text-right"><p>2.0-2.7</p></td>
+<td class="text-right"><p>2.1-2.2</p></td>
+</tr>
+<tr class="row-even"><td><p>Time to first audio, streaming voice cloning</p></td>
+<td class="text-right"><p>1.3-1.4 s</p></td>
+<td class="text-right"><p>1.0 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Peak resident memory</p></td>
+<td class="text-right"><p>23.1 GiB</p></td>
+<td class="text-right"><p>23.0 GiB</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Generation runs about two times slower than real time. The DiT’s Euler steps take about 87% of the talker time, so <code class="docutils literal notranslate"><span class="pre">n_timesteps:</span> <span class="pre">5</span></code> nearly halves RTF. Four concurrent requests raise throughput by about a third while each runs about three times as slow, and their audio drifts within the batched envelope described in <a class="reference internal" href="#known-limitations"><span class="std std-ref">Known Limitations</span></a>. VoiceDesign streams its first audio only after its text phase, 3.5-10 s in.</p>
 </section>
 <section id="synthesizing-speech">
 <h2>Synthesizing Speech<a class="headerlink" href="#synthesizing-speech" title="Link to this heading">#</a></h2>
@@ -1258,6 +1324,7 @@ ffmpeg<span class="w"> </span>-f<span class="w"> </span>s16le<span class="w"> </
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#variants">Variants</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning-base-and-instruct">Voice Cloning (Base and Instruct)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming">Streaming</a></li>
@@ -1303,7 +1370,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 21, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>

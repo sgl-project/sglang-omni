@@ -59,12 +59,12 @@
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="Other" href="companies/other.html" />
+    <link rel="next" title="Amphion" href="companies/amphion.html" />
     <link rel="prev" title="Zonos2" href="zonos2.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit ea5aa2f166e5. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 57466c4c186c. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -268,6 +268,10 @@
 <li class="toctree-l2"><a class="reference internal" href="dots_tts.html">dots.tts</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="firered_tts3.html">FireRedTTS3</a></li>
 </ul>
@@ -357,8 +361,13 @@
 <li class="toctree-l2 current active"><a class="current reference internal" href="#">Zonos3</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="amphionlive.html">AmphionLive-1.0</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
@@ -649,7 +658,7 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-start">Quick start</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-start-for-zonos3-mini">Quick start for ZONOS3-Mini</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#installation-requirements">Installation requirements</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#start-the-server-and-check-readiness">Start the server and check readiness</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#generate-output-wav-with-the-default-voice">Generate output.wav with the default voice</a></li>
@@ -657,9 +666,20 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice cloning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming">Streaming</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#common-options">Common options</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-mini-options">ZONOS3-Mini options</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-small">ZONOS3-Small</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-synthesis">Speech synthesis</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#transcription-translation-and-audio-chat">Transcription, translation and audio chat</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#request-options">Request options</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#text-only-serving-with-a-dflash-draft">Text-only serving with a DFlash draft</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#next-steps">Next steps</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#benchmark-results">Benchmark results</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#benchmark-results">Benchmark results</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-mini">ZONOS3-Mini</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-small-with-a-dflash-draft">ZONOS3-Small with a DFlash draft</a></li>
+</ul>
+</li>
 </ul>
             </nav>
         </div>
@@ -673,19 +693,39 @@
                   
   <section class="tex2jax_ignore mathjax_ignore" id="zonos3">
 <h1>Zonos3<a class="headerlink" href="#zonos3" title="Link to this heading">#</a></h1>
-<p><a class="reference external" href="https://huggingface.co/Zyphra/ZONOS3-Mini">Zonos3-Mini</a> is Zyphra’s text-to-speech model. Generate <strong>44.1 kHz</strong> speech with a default voice or clone a voice from reference audio through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> API.</p>
-<section id="quick-start">
-<h2>Quick start<a class="headerlink" href="#quick-start" title="Link to this heading">#</a></h2>
+<p>Zyphra’s Zonos3 models generate <strong>44.1 kHz</strong> speech through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> API, with a default voice or a voice cloned from reference audio.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Model</p></th>
+<th class="head"><p>Serves</p></th>
+<th class="head"><p>GPUs</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><a class="reference external" href="https://huggingface.co/Zyphra/ZONOS3-Mini">ZONOS3-Mini</a></p></td>
+<td><p>Speech synthesis and voice cloning</p></td>
+<td><p>One GPU</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://huggingface.co/Zyphra/ZONOS3-Small">ZONOS3-Small</a></p></td>
+<td><p>Speech and sound generation, transcription, translation and audio chat</p></td>
+<td><p>115 GB of bf16 weights: two H100s or one H200</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The quick start below uses Mini. For Small, see <a class="reference internal" href="#zonos3-small"><span class="std std-ref">ZONOS3-Small</span></a>.</p>
+<section id="quick-start-for-zonos3-mini">
+<h2>Quick start for ZONOS3-Mini<a class="headerlink" href="#quick-start-for-zonos3-mini" title="Link to this heading">#</a></h2>
 <p><a id="installation"></a></p>
 <section id="installation-requirements">
 <h3>Installation requirements<a class="headerlink" href="#installation-requirements" title="Link to this heading">#</a></h3>
-<p>Follow the <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">CUDA installation guide</span></a>, using a checkout that includes Zonos3 support. No additional model-specific dependencies are required. Your Hugging Face account must have access to <code class="docutils literal notranslate"><span class="pre">Zyphra-staging/Zonos3-Mini-Staging-Release</span></code>; authenticate the server environment before launching.</p>
+<p>Follow the <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">CUDA installation guide</span></a>, using a checkout that includes Zonos3 support. No additional model-specific dependencies are required. Make sure the server can download the model and authenticate with Hugging Face if needed.</p>
 <p><a id="launch-the-server"></a></p>
 </section>
 <section id="start-the-server-and-check-readiness">
 <h3>Start the server and check readiness<a class="headerlink" href="#start-the-server-and-check-readiness" title="Link to this heading">#</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--model-path<span class="w"> </span>Zyphra-staging/Zonos3-Mini-Staging-Release<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Zyphra/ZONOS3-Mini<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
@@ -712,7 +752,7 @@
 </section>
 <section id="voice-cloning">
 <h2>Voice cloning<a class="headerlink" href="#voice-cloning" title="Link to this heading">#</a></h2>
-<p>Add <code class="docutils literal notranslate"><span class="pre">references</span></code> to the same request to use a reference voice. <strong>No transcript is needed.</strong> Zonos3 accepts at most one reference clip, at least <strong>0.5 seconds</strong> long. By default, clips longer than <strong>60 seconds</strong> are truncated to their first 60 seconds.</p>
+<p>Add <code class="docutils literal notranslate"><span class="pre">references</span></code> to the same request to use a reference voice. <strong>No transcript is needed.</strong> ZONOS3-Mini accepts at most one reference clip, at least <strong>0.5 seconds</strong> long. By default, clips longer than <strong>60 seconds</strong> are truncated to their first 60 seconds.</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="s2">"SGLang-Omni is a great project!"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"references"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span>
@@ -727,11 +767,11 @@
 <h2>Streaming<a class="headerlink" href="#streaming" title="Link to this heading">#</a></h2>
 <p>Add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code> to either request above to receive audio while generation is still running.</p>
 <p>Use the shared <a class="reference internal" href="../basic_usage/tts.html#raw-wav-and-pcm"><span class="std std-ref">streaming examples</span></a> or <a class="reference internal" href="../basic_usage/tts.html#python-streaming-client"><span class="std std-ref">Python streaming client</span></a> with the request fields above. Zonos3 outputs <strong>44.1 kHz, signed 16-bit little-endian mono PCM</strong>. The Python client reads the sample rate from the response headers and supports this format.</p>
-<p>Streaming PCM can differ from non-streaming WAV even with the same seed. The default first chunk targets 0.8 s of audio; this is playback duration, not the wait for the first chunk.</p>
+<p>Streaming PCM can differ from non-streaming WAV even with the same seed. On Mini the first chunk targets 0.8 s of playback. Time to first audio depends on the server load.</p>
 <p><a id="generation-parameters"></a></p>
 </section>
-<section id="common-options">
-<h2>Common options<a class="headerlink" href="#common-options" title="Link to this heading">#</a></h2>
+<section id="zonos3-mini-options">
+<h2>ZONOS3-Mini options<a class="headerlink" href="#zonos3-mini-options" title="Link to this heading">#</a></h2>
 <p>Add these fields to the JSON request as needed:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
@@ -770,12 +810,125 @@
 </div>
 <p>Text, reference audio, and the generation budget must fit the server’s default 8192-row context window. The generation budget is an upper limit, not a requested audio duration. Shared fields are documented in <a class="reference internal" href="../basic_usage/tts.html#request-parameters"><span class="std std-ref">Request Parameters</span></a>.</p>
 </section>
+<section id="zonos3-small">
+<h2>ZONOS3-Small<a class="headerlink" href="#zonos3-small" title="Link to this heading">#</a></h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Zyphra/ZONOS3-Small<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The server picks the GPU layout from the visible devices:</p>
+<ul class="simple">
+<li><p><strong>Two H100s:</strong> the engine runs with tensor parallelism (TP=2) across both GPUs. Preprocessing runs on GPU 0 and the vocoder on GPU 1; pass <code class="docutils literal notranslate"><span class="pre">--preprocessing.gpu</span> <span class="pre">1</span> <span class="pre">--vocoder.gpu</span> <span class="pre">0</span></code> to swap them.</p></li>
+<li><p><strong>One H200:</strong> all three stages share GPU 0 (TP=1).</p></li>
+<li><p>To run on a single GPU with enough memory, expose only that device before starting the server. If you override tensor parallelism, set the engine device list and process placement together.</p></li>
+</ul>
+<p>Small also loads the <code class="docutils literal notranslate"><span class="pre">Zyphra/ZONOS3-Mini</span></code> autoencoder, so the server must reach it locally or through Hugging Face.</p>
+<section id="speech-synthesis">
+<h3>Speech synthesis<a class="headerlink" href="#speech-synthesis" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> works as for Mini, and <code class="docutils literal notranslate"><span class="pre">instructions</span></code> describes the voice or delivery. Small accepts several references. References that share a <code class="docutils literal notranslate"><span class="pre">speaker</span></code> number are clips of one voice, and a reference without <code class="docutils literal notranslate"><span class="pre">speaker</span></code> is speaker <code class="docutils literal notranslate"><span class="pre">k</span></code> for the <code class="docutils literal notranslate"><span class="pre">k</span></code>-th reference. Each clip counts up to 60 seconds and all references together up to 240 seconds.</p>
+<p>Small defaults to audio temperature <code class="docutils literal notranslate"><span class="pre">1.2</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> <code class="docutils literal notranslate"><span class="pre">240</span></code> and <code class="docutils literal notranslate"><span class="pre">top_p</span></code> <code class="docutils literal notranslate"><span class="pre">0.8</span></code>. Keep these defaults when starting out. Greedy audio decoding (<code class="docutils literal notranslate"><span class="pre">temperature=0</span></code>) or a lower <code class="docutils literal notranslate"><span class="pre">top_p</span></code> can keep selecting silence until the budget runs out, especially without a reference voice.</p>
+<p>Without <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code>, the server estimates a budget from the text: 4 seconds plus 1 second per 5 characters (wide characters count as 3 and spaces as 0.5), 2 seconds per bracket tag and each pause up to 5 seconds, up to the server limit of 2048 rows. Set <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> for a longer budget.</p>
+<p><code class="docutils literal notranslate"><span class="pre">reference_cfg</span></code>, <code class="docutils literal notranslate"><span class="pre">instruction_cfg</span></code> and <code class="docutils literal notranslate"><span class="pre">tag_cfg</span></code> apply classifier-free guidance toward the voice references, the descriptions and instructions, and the expressive bracket tags. Each takes a scale in <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">5]</span></code>, where <code class="docutils literal notranslate"><span class="pre">1</span></code>, the default, is off. Each active scale uses one more engine slot. If the server cannot start a guidance pass in the same prefill as its request, the request continues without that guidance and the server logs it.</p>
+</section>
+<section id="transcription-translation-and-audio-chat">
+<h3>Transcription, translation and audio chat<a class="headerlink" href="#transcription-translation-and-audio-chat" title="Link to this heading">#</a></h3>
+<p>Text tasks return text through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>, <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>, <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> and <code class="docutils literal notranslate"><span class="pre">/generate</span></code>. The shared <a class="reference internal" href="../basic_usage/asr.html"><span class="std std-doc">ASR</span></a>, <a class="reference internal" href="../basic_usage/audio_translations.html"><span class="std std-doc">audio translation</span></a> and <a class="reference internal" href="../basic_usage/omni.html"><span class="std std-doc">omni</span></a> guides show the request formats.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>Zyphra/ZONOS3-Small<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code> translates into English. For another language, send the clip to <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> with <code class="docutils literal notranslate"><span class="pre">&quot;stage_params&quot;:</span> <span class="pre">{&quot;preprocessing&quot;:</span> <span class="pre">{&quot;task&quot;:</span> <span class="pre">&quot;translate&quot;,</span> <span class="pre">&quot;target_language&quot;:</span> <span class="pre">&quot;French&quot;}}</span></code>.</p>
+<p><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> serves every task and defaults to <code class="docutils literal notranslate"><span class="pre">chat</span></code>. For audio chat, put the clip in an <code class="docutils literal notranslate"><span class="pre">input_audio</span></code> content part of the user message. For a task other than <code class="docutils literal notranslate"><span class="pre">chat</span></code> or <code class="docutils literal notranslate"><span class="pre">caption</span></code>, the last message carries the input text and its first <code class="docutils literal notranslate"><span class="pre">input_audio</span></code> part is the clip. Voice references go in <code class="docutils literal notranslate"><span class="pre">stage_params.preprocessing.references</span></code> as <code class="docutils literal notranslate"><span class="pre">{&quot;data&quot;:</span> <span class="pre">&lt;base64&gt;,</span> <span class="pre">&quot;media_type&quot;:</span> <span class="pre">&quot;audio/wav&quot;,</span> <span class="pre">&quot;text&quot;:</span> <span class="pre">&lt;optional</span> <span class="pre">transcript&gt;}</span></code>.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;,</span> <span class="pre">&quot;audio&quot;]</span></code>, text arrives as <code class="docutils literal notranslate"><span class="pre">delta.content</span></code> and audio as <code class="docutils literal notranslate"><span class="pre">delta.audio.data</span></code> chunks in the requested <code class="docutils literal notranslate"><span class="pre">audio.format</span></code> (<code class="docutils literal notranslate"><span class="pre">pcm</span></code> is 16-bit 44.1 kHz mono):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-N<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">  "stream": true, "modalities": ["text", "audio"], "audio": {"format": "pcm"},</span>
+<span class="s1">  "messages": [{"role": "user", "content": "The council will reconvene at dawn."}],</span>
+<span class="s1">  "stage_params": {"preprocessing": {"task": "tts", "descriptions": ["Deep, slow and authoritative"]}}</span>
+<span class="s1">}'</span>
+</pre></div>
+</div>
+<p>Multi-speaker text marks each turn with <code class="docutils literal notranslate"><span class="pre">[speaker:k]</span></code>, and reference <code class="docutils literal notranslate"><span class="pre">k</span></code> is the voice of speaker <code class="docutils literal notranslate"><span class="pre">k</span></code>.</p>
+</section>
+<section id="request-options">
+<h3>Request options<a class="headerlink" href="#request-options" title="Link to this heading">#</a></h3>
+<p>Small-specific options go in <code class="docutils literal notranslate"><span class="pre">stage_params.preprocessing</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Option</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">task</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tts</span></code>, <code class="docutils literal notranslate"><span class="pre">generate</span></code> (sound from a description in <code class="docutils literal notranslate"><span class="pre">input</span></code>), <code class="docutils literal notranslate"><span class="pre">continue_audio</span></code> (continue <code class="docutils literal notranslate"><span class="pre">audio</span></code>, or generate unprompted), <code class="docutils literal notranslate"><span class="pre">asr</span></code>, <code class="docutils literal notranslate"><span class="pre">translate</span></code>, <code class="docutils literal notranslate"><span class="pre">chat</span></code>, <code class="docutils literal notranslate"><span class="pre">caption</span></code>, <code class="docutils literal notranslate"><span class="pre">continue_text</span></code>. Defaults to <code class="docutils literal notranslate"><span class="pre">tts</span></code> for text input and to <code class="docutils literal notranslate"><span class="pre">chat</span></code> for a list of chat messages</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">descriptions</span></code></p></td>
+<td><p>Voice or style descriptions; <code class="docutils literal notranslate"><span class="pre">&quot;Create</span> <span class="pre">a</span> <span class="pre">voice:</span> <span class="pre">...&quot;</span></code> designs a voice</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">chunks</span></code></p></td>
+<td><p>Text arriving in pieces, each voiced as its own span; a chunk object may carry <code class="docutils literal notranslate"><span class="pre">ahead</span></code>, a preview of the words that follow</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">turns</span></code></p></td>
+<td><p>One exchange per speaker turn: <code class="docutils literal notranslate"><span class="pre">[{&quot;speaker&quot;:</span> <span class="pre">1,</span> <span class="pre">&quot;text&quot;:</span> <span class="pre">&quot;...&quot;},</span> <span class="pre">...]</span></code>, with one reference per speaker</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">history</span></code>, <code class="docutils literal notranslate"><span class="pre">speaker</span></code></p></td>
+<td><p>Earlier turns (<code class="docutils literal notranslate"><span class="pre">speaker</span></code>, <code class="docutils literal notranslate"><span class="pre">text</span></code>, and optionally the turn’s audio) and the target’s speaker number</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pauses</span></code></p></td>
+<td><p>Read <code class="docutils literal notranslate"><span class="pre">[pause:&lt;seconds&gt;]</span></code> in the text as a pause (synthesis), or mark pauses in the transcript (transcription)</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">audio</span></code>, <code class="docutils literal notranslate"><span class="pre">audio_chunks</span></code>, <code class="docutils literal notranslate"><span class="pre">transcripts</span></code>, <code class="docutils literal notranslate"><span class="pre">is_final</span></code></p></td>
+<td><p>The clip to transcribe, translate or continue; or audio arriving in pieces with the transcripts already produced</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code>, <code class="docutils literal notranslate"><span class="pre">speaker_labels</span></code>, <code class="docutils literal notranslate"><span class="pre">target_language</span></code></p></td>
+<td><p>Transcription instructions used as written, <code class="docutils literal notranslate"><span class="pre">[speaker:k]</span></code> labels, and the translation target</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">messages</span></code></p></td>
+<td><p>Chat turns: user text and audio, and the assistant’s earlier answers; text and clips keep their order</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">top_logprobs</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">N</span></code> in <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">100]</span></code>: each text token of a non-streamed <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> response reports its log-probability and the <code class="docutils literal notranslate"><span class="pre">N</span></code> likeliest tokens at temperature 1, in <code class="docutils literal notranslate"><span class="pre">choices[0].logprobs.content</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">min_seconds</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">continue_audio</span></code> and <code class="docutils literal notranslate"><span class="pre">generate</span></code>: the audio cannot end before this length</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">reference_cfg</span></code>, <code class="docutils literal notranslate"><span class="pre">instruction_cfg</span></code>, <code class="docutils literal notranslate"><span class="pre">tag_cfg</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tts</span></code> guidance scales in <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">5]</span></code>; see <a class="reference internal" href="#speech-synthesis"><span class="std std-ref">Speech synthesis</span></a></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="text-only-serving-with-a-dflash-draft">
+<h3>Text-only serving with a DFlash draft<a class="headerlink" href="#text-only-serving-with-a-dflash-draft" title="Link to this heading">#</a></h3>
+<p>A DFlash2 draft speeds up greedy text generation. The server downloads the pinned draft when you opt in:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Zyphra/ZONOS3-Small<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--tts_engine.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--tts_engine.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/Zonos3-Small-DFlash2-draft
+</pre></div>
+</div>
+<p>Speculative decoding is <strong>off by default</strong> because a drafted server serves only greedy text:</p>
+<ul class="simple">
+<li><p><strong>Supported:</strong> <code class="docutils literal notranslate"><span class="pre">asr</span></code>, <code class="docutils literal notranslate"><span class="pre">translate</span></code>, <code class="docutils literal notranslate"><span class="pre">chat</span></code>, <code class="docutils literal notranslate"><span class="pre">caption</span></code> and <code class="docutils literal notranslate"><span class="pre">continue_text</span></code>, with audio input. Text tasks default to temperature 0.</p></li>
+<li><p><strong>Rejected with HTTP 400:</strong> speech, sound, scripted text, guidance above 1, <code class="docutils literal notranslate"><span class="pre">top_logprobs</span></code> above 0 and text temperature above 0. There is no per-request fallback, so serve these from a separate server without a draft. A chat stream that has already sent its headers reports the error as an SSE event with <code class="docutils literal notranslate"><span class="pre">error.code</span></code> 400, followed by <code class="docutils literal notranslate"><span class="pre">[DONE]</span></code>.</p></li>
+<li><p><strong>Concurrency:</strong> a drafted engine runs at most 4 requests at once on one H200, 12 on two H100s and 32 on two H200s. Further requests wait in the queue.</p></li>
+<li><p><strong>Answers:</strong> greedy answers can differ slightly between ordinary and speculative decoding, as they already do across batch sizes.</p></li>
+</ul>
+<p>On a dedicated H200, append both flags below to run up to 12 requests at once. This uses more GPU memory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>--tts_engine.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.91<span class="w"> </span>--tts_engine.engine.max_running_requests<span class="w"> </span><span class="m">12</span>
+</pre></div>
+</div>
+<p>See <a class="reference internal" href="#zonos3-small-with-a-dflash-draft"><span class="std std-ref">ZONOS3-Small with a DFlash draft</span></a> for throughput.</p>
+</section>
+</section>
 <section id="next-steps">
 <h2>Next steps<a class="headerlink" href="#next-steps" title="Link to this heading">#</a></h2>
-<p>Use the shared <a class="reference internal" href="../basic_usage/tts.html#python"><span class="std std-ref">Python requests</span></a>, <a class="reference internal" href="../basic_usage/tts.html#openai-python-sdk"><span class="std std-ref">OpenAI Python SDK</span></a>, and <a class="reference internal" href="../basic_usage/tts.html#python-streaming-client"><span class="std std-ref">Python streaming client</span></a> examples with the checkpoint ID above. Remove the Qwen-specific <code class="docutils literal notranslate"><span class="pre">language</span></code> field; omit <code class="docutils literal notranslate"><span class="pre">voice</span></code> in HTTP requests or use <code class="docutils literal notranslate"><span class="pre">voice=&quot;default&quot;</span></code> in the SDK.</p>
+<p>Use the shared <a class="reference internal" href="../basic_usage/tts.html#python"><span class="std std-ref">Python requests</span></a>, <a class="reference internal" href="../basic_usage/tts.html#openai-python-sdk"><span class="std std-ref">OpenAI Python SDK</span></a>, and <a class="reference internal" href="../basic_usage/tts.html#python-streaming-client"><span class="std std-ref">Python streaming client</span></a> examples with the ID of the model you launched. Remove the Qwen-specific <code class="docutils literal notranslate"><span class="pre">language</span></code> field; omit <code class="docutils literal notranslate"><span class="pre">voice</span></code> in HTTP requests or use <code class="docutils literal notranslate"><span class="pre">voice=&quot;default&quot;</span></code> in the SDK.</p>
 </section>
 <section id="benchmark-results">
 <h2>Benchmark results<a class="headerlink" href="#benchmark-results" title="Link to this heading">#</a></h2>
+<section id="zonos3-mini">
+<h3>ZONOS3-Mini<a class="headerlink" href="#zonos3-mini" title="Link to this heading">#</a></h3>
 <p>SeedTTS EN voice cloning (1088 samples), one H100 per server, concurrency 16, default server and sampling settings, no request seed, scored with Qwen3-ASR-1.7B. Values are means of 30 passes: six per warm server on five GPUs. SIM is WavLM-large speaker similarity to the reference, in percentage points.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
@@ -848,7 +1001,92 @@
 </tbody>
 </table>
 </div>
-<p>These original measurements did not record an immutable checkpoint revision and have not been rerun for the staging checkpoint linked above.</p>
+<p>The original runs did not record an immutable checkpoint revision. Treat these figures as historical measurements for Mini.</p>
+</section>
+<section id="zonos3-small-with-a-dflash-draft">
+<h3>ZONOS3-Small with a DFlash draft<a class="headerlink" href="#zonos3-small-with-a-dflash-draft" title="Link to this heading">#</a></h3>
+<p>The DFlash2 draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft">wilsonzheng0327/Zonos3-Small-DFlash2-draft</a> with CUDA graphs and <code class="docutils literal notranslate"><span class="pre">max_tokens</span></code> 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine’s limit (4 on one H200 by default, 12 on two H100s), extra requests wait in the queue. Each cell is output tokens per second with the draft, and in parentheses the speedup over the same GPUs without one:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Workload</p></th>
+<th class="head"><p>GPUs</p></th>
+<th class="head"><p>1</p></th>
+<th class="head"><p>4</p></th>
+<th class="head"><p>8</p></th>
+<th class="head"><p>16</p></th>
+<th class="head"><p>32</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Chat</p></td>
+<td><p>1x H200, 4 requests (default)</p></td>
+<td><p>299 (2.09x)</p></td>
+<td><p>664 (1.81x)</p></td>
+<td><p>678 (1.29x)</p></td>
+<td><p>674 (1.17x)</p></td>
+<td><p>-</p></td>
+</tr>
+<tr class="row-odd"><td><p>Chat</p></td>
+<td><p>1x H200, 12 requests</p></td>
+<td><p>297 (2.07x)</p></td>
+<td><p>660 (1.80x)</p></td>
+<td><p>884 (1.68x)</p></td>
+<td><p>1102 (1.91x)</p></td>
+<td><p>-</p></td>
+</tr>
+<tr class="row-even"><td><p>ASR</p></td>
+<td><p>1x H200, 4 requests (default)</p></td>
+<td><p>350 (2.62x)</p></td>
+<td><p>672 (2.05x)</p></td>
+<td><p>729 (1.54x)</p></td>
+<td><p>722 (1.14x)</p></td>
+<td><p>-</p></td>
+</tr>
+<tr class="row-odd"><td><p>ASR</p></td>
+<td><p>1x H200, 12 requests</p></td>
+<td><p>344 (2.58x)</p></td>
+<td><p>669 (2.04x)</p></td>
+<td><p>896 (1.90x)</p></td>
+<td><p>1127 (1.77x)</p></td>
+<td><p>-</p></td>
+</tr>
+<tr class="row-even"><td><p>Chat</p></td>
+<td><p>2x H200</p></td>
+<td><p>372 (2.36x)</p></td>
+<td><p>917 (2.11x)</p></td>
+<td><p>1356 (2.10x)</p></td>
+<td><p>1950 (2.06x)</p></td>
+<td><p>2389 (3.18x)</p></td>
+</tr>
+<tr class="row-odd"><td><p>ASR</p></td>
+<td><p>2x H200</p></td>
+<td><p>404 (2.89x)</p></td>
+<td><p>852 (2.34x)</p></td>
+<td><p>1163 (2.18x)</p></td>
+<td><p>1575 (2.10x)</p></td>
+<td><p>1934 (1.97x)</p></td>
+</tr>
+<tr class="row-even"><td><p>Chat</p></td>
+<td><p>2x H100</p></td>
+<td><p>333 (2.22x)</p></td>
+<td><p>779 (1.96x)</p></td>
+<td><p>1081 (1.89x)</p></td>
+<td><p>1411 (1.77x)</p></td>
+<td><p>1300 (1.63x)</p></td>
+</tr>
+<tr class="row-odd"><td><p>ASR</p></td>
+<td><p>2x H100</p></td>
+<td><p>361 (2.64x)</p></td>
+<td><p>764 (2.22x)</p></td>
+<td><p>1076 (2.10x)</p></td>
+<td><p>1355 (1.92x)</p></td>
+<td><p>1349 (1.54x)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Without the draft, chat on two H200s at 32 clients runs slower than at 16 (752 and 947 tokens per second), which inflates that speedup. LibriSpeech WER is 2.2-2.3% with and without the draft on two GPUs.</p>
+</section>
 </section>
 </section>
 
@@ -873,11 +1111,11 @@
       </div>
     </a>
     <a class="right-next"
-       href="companies/other.html"
+       href="companies/amphion.html"
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">Other</p>
+        <p class="prev-next-title">Amphion</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
@@ -899,7 +1137,7 @@
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-start">Quick start</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-start-for-zonos3-mini">Quick start for ZONOS3-Mini</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#installation-requirements">Installation requirements</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#start-the-server-and-check-readiness">Start the server and check readiness</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#generate-output-wav-with-the-default-voice">Generate output.wav with the default voice</a></li>
@@ -907,9 +1145,20 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice cloning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming">Streaming</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#common-options">Common options</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-mini-options">ZONOS3-Mini options</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-small">ZONOS3-Small</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-synthesis">Speech synthesis</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#transcription-translation-and-audio-chat">Transcription, translation and audio chat</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#request-options">Request options</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#text-only-serving-with-a-dflash-draft">Text-only serving with a DFlash draft</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#next-steps">Next steps</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#benchmark-results">Benchmark results</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#benchmark-results">Benchmark results</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-mini">ZONOS3-Mini</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-small-with-a-dflash-draft">ZONOS3-Small with a DFlash draft</a></li>
+</ul>
+</li>
 </ul>
   </nav></div>
 
@@ -943,7 +1192,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 21, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>

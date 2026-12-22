@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 21, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit ea5aa2f166e5. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 57466c4c186c. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -268,6 +268,10 @@
 <li class="toctree-l2"><a class="reference internal" href="dots_tts.html">dots.tts</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="firered_tts3.html">FireRedTTS3</a></li>
 </ul>
@@ -357,8 +361,13 @@
 <li class="toctree-l2"><a class="reference internal" href="zonos3.html">Zonos3</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/amphion.html">Amphion</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="amphionlive.html">AmphionLive-1.0</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
@@ -956,7 +965,7 @@
 </tbody>
 </table>
 </div>
-<p><strong>Runtime.</strong> Follow the <a class="reference internal" href="../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a> with an SGLang build that includes <a class="reference external" href="https://github.com/sgl-project/sglang/pull/35441">sgl-project/sglang#35441</a>. The pinned SGLang release does not load this layout. Native W4A4 on CRI also requires a CRI-enabled <code class="docutils literal notranslate"><span class="pre">sglang-kernel-xpu</span></code> build that provides <code class="docutils literal notranslate"><span class="pre">torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm</span></code>.</p>
+<p><strong>Runtime.</strong> Follow the <a class="reference internal" href="../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a> with SGLang 1.0.1 or later, which includes the split MXFP4 loader from <a class="reference external" href="https://github.com/sgl-project/sglang/pull/35441">sgl-project/sglang#35441</a>. The SGLang 1.0.0 pin in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code> does not load this layout, but a plain upgrade to 1.0.1 is not enough yet: <a class="reference external" href="https://github.com/sgl-project/sglang/pull/52002">sgl-project/sglang#52002</a> removed <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penaltylib</span></code>, which the Thinker still imports through <code class="docutils literal notranslate"><span class="pre">sglang_omni/sampling/sampler_compile.py</span></code>. Serving these checkpoints requires the Omni compatibility port that moves to <code class="docutils literal notranslate"><span class="pre">sglang.srt.sampling.penalties</span></code>, which ships with the Omni SGLang 1.0.1 bump. Native W4A4 on CRI also requires a CRI-enabled <code class="docutils literal notranslate"><span class="pre">sglang-kernel-xpu</span></code> build that provides <code class="docutils literal notranslate"><span class="pre">torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm</span></code>.</p>
 <p><strong>Launch.</strong> Start from the <a class="reference internal" href="../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">multi-XPU text-only launch</span></a> and replace its model path, <code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span></code>, and <code class="docutils literal notranslate"><span class="pre">--thinker.gpu</span></code> values (keep <code class="docutils literal notranslate"><span class="pre">--thinker.process</span> <span class="pre">thinker</span></code>). Then add the remaining flags:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>--text-only<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s1">'[0, 1]'</span><span class="w"> </span><span class="se">\</span>
 --thinker.engine.attention_backend<span class="w"> </span>intel_xpu<span class="w"> </span>--thinker.engine.page_size<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
@@ -1105,7 +1114,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <li><p><strong>Sessions.</strong> The session profile takes either draft with synchronous decoding. With a SpeechSpec draft, its 8,192-token context bounds the whole conversation, so add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.max_seq_len</span> <span class="pre">8192</span> <span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to the session command along with the draft flags above.</p></li>
 </ul>
 <p>On Intel XPU our draft is opt-in and needs four Arc Pro B60 cards, with the image and audio encoders moved off the first one. Against the same launch without it, it served MMMU 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU 0.77-0.92x at 4 to 16. At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on the first card, with plain decoding at <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> 0.80 and the draft at 0.80 and 0.68. The <a class="reference internal" href="../other_platforms/installation_xpu.html#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">XPU guide</span></a> has the launch. The draft decodes synchronously and verifies greedily there, so a request that samples more than one token returns HTTP 400.</p>
-<p>DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks.eval.speculative_sweep</span></code> with <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> before it set <code class="docutils literal notranslate"><span class="pre">max_concurrency:</span> <span class="pre">4</span></code>). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/mmsu-ci-2000</span></code>. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">false</span></code>, the overlap row <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">true</span></code>, and the default row also <code class="docutils literal notranslate"><span class="pre">prefill_drain_below_batch_size:</span> <span class="pre">4096</span></code>, which drains every prefill at these loads.</p>
+<p>DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code> with <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> before it set <code class="docutils literal notranslate"><span class="pre">max_concurrency:</span> <span class="pre">4</span></code>). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/mmsu-ci-2000</span></code>. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">false</span></code>, the overlap row <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">true</span></code>, and the default row also <code class="docutils literal notranslate"><span class="pre">prefill_drain_below_batch_size:</span> <span class="pre">4096</span></code>, which drains every prefill at these loads.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Dataset</p></th>
@@ -1261,15 +1270,15 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </table>
 </div>
 <p>On MMMU, p95 latency is 47–60% lower with our draft, 39–56% lower with SpeechSpec’s DFlash and 32–75% higher with EAGLE3. Accuracy matched for every draft (MMMU 58.50–64.50%, MMSU 71.70–72.70%) and no request failed. Use <code class="docutils literal notranslate"><span class="pre">qwen3_omni_eagle3.yaml</span></code> to benchmark EAGLE3.</p>
-<p>The shared speculative sweep supports <code class="docutils literal notranslate"><span class="pre">omni-mmmu</span></code> (image input) and <code class="docutils literal notranslate"><span class="pre">omni-mmsu</span></code> (audio input), both with streamed text output. Use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_eagle3.yaml</span></code>; the sweep derives the matching no-draft configuration. For a small functional check:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.speculative_sweep<span class="w"> </span><span class="se">\</span>
+<p>The shared speculative sweep, <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">ab</span></code>, supports <code class="docutils literal notranslate"><span class="pre">omni/mmmu</span></code> (image input) and <code class="docutils literal notranslate"><span class="pre">omni/mmsu</span></code> (audio input), both with streamed text output. Use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_eagle3.yaml</span></code>; the sweep derives the matching no-draft configuration. For a small functional check:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>ab<span class="w"> </span>omni/mmmu<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--draft-config<span class="w"> </span>examples/configs/qwen3_omni_dflash.yaml<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--workload<span class="w"> </span>omni-mmmu<span class="w"> </span>--output-dir<span class="w"> </span>results/sweep/qwen3_omni_dflash_smoke<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--concurrencies<span class="w"> </span><span class="m">1</span>,2<span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--max-samples<span class="w"> </span><span class="m">4</span><span class="w"> </span>--order<span class="w"> </span>AB<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/sweep/qwen3_omni_dflash_smoke<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2<span class="w"> </span>--repeats<span class="w"> </span><span class="m">1</span><span class="w"> </span>--max-samples<span class="w"> </span><span class="m">4</span><span class="w"> </span>--order<span class="w"> </span>AB<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--skip-gpu-cleanup<span class="w"> </span>--<span class="w"> </span>--dataset-source<span class="w"> </span>zhaochenyang20/mmmu-ci-50<span class="w"> </span>--max-tokens<span class="w"> </span><span class="m">128</span>
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">--skip-gpu-cleanup</span></code> stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove <code class="docutils literal notranslate"><span class="pre">--max-samples</span></code>, <code class="docutils literal notranslate"><span class="pre">--concurrencies</span></code>, <code class="docutils literal notranslate"><span class="pre">--repeats</span></code>, <code class="docutils literal notranslate"><span class="pre">--order</span></code> and the client arguments after <code class="docutils literal notranslate"><span class="pre">--</span></code>. Use <code class="docutils literal notranslate"><span class="pre">--</span> <span class="pre">--dataset-source</span> <span class="pre">PATH</span></code> to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add <code class="docutils literal notranslate"><span class="pre">--prefix-cache</span></code> before <code class="docutils literal notranslate"><span class="pre">--</span></code>. Check the cached prompt token share in the report to verify reuse.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--skip-gpu-cleanup</span></code> stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove <code class="docutils literal notranslate"><span class="pre">--max-samples</span></code>, <code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>, <code class="docutils literal notranslate"><span class="pre">--repeats</span></code>, <code class="docutils literal notranslate"><span class="pre">--order</span></code> and the client arguments after <code class="docutils literal notranslate"><span class="pre">--</span></code>. Use <code class="docutils literal notranslate"><span class="pre">--</span> <span class="pre">--dataset-source</span> <span class="pre">PATH</span></code> to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add <code class="docutils literal notranslate"><span class="pre">--prefix-cache</span></code> before <code class="docutils literal notranslate"><span class="pre">--</span></code>. Check the cached prompt token share in the report to verify reuse.</p>
 <p>The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.</p>
 </section>
 <section id="known-limitations">
@@ -1399,7 +1408,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 21, 2026.
+  Last updated on Dec 22, 2026.
   <br/>
 </p>
   </div>
