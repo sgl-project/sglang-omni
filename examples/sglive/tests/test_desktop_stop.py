@@ -69,7 +69,10 @@ class Desktop:
     def hit(self, target: Target, action: dict) -> None:
         return None
 
-    async def act(self, target: Target, action: dict, control=None) -> None:
+    async def action_hits(self, target: Target, action: dict) -> tuple:
+        return (self.hit(target, action),)
+
+    async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))
 
 

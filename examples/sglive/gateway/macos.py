@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import AppKit
@@ -14,6 +16,7 @@ import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
+from gateway.bar import BarProcess
 from gateway.macos_input import (
     InputMonitor,
     click,
@@ -21,6 +24,7 @@ from gateway.macos_input import (
     keypress,
     scroll,
     type_characters,
+    window_frames,
 )
 from playwright.async_api import Error as PlaywrightError
 
@@ -214,6 +218,7 @@ async def open_app(name: str) -> None:
 
 class DesktopPage:
     url = "desktop://macos"
+    pointer_bar: BarProcess | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -357,7 +362,12 @@ class DesktopPage:
                 raise
 
     async def press_listed(
-        self, target: Target, action: dict, control: ax.Control, double: bool
+        self,
+        target: Target,
+        action: dict,
+        control: ax.Control,
+        double: bool,
+        still_ours: Callable[[], None],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
         try:
@@ -376,7 +386,7 @@ class DesktopPage:
             ]
             if not same:
                 raise
-        self.check(target)
+        still_ours()
         left, top, right, bottom = same[0]["rect"]
         width, height = target.size
         action.update(
@@ -387,47 +397,146 @@ class DesktopPage:
             same[0], *target.point(action["x"], action["y"]), double
         )
 
-    async def act(
-        self, target: Target, action: dict, control: ax.Control | None = None
-    ) -> None:
-        self.check(target)
-        kind = action["action"]
-        if kind == "open_app":
-            await open_app(action["name"])
-            await asyncio.sleep(SETTLE_S)
-        elif kind in ("type", "type_text"):
-            await self.type_text(target, action["text"])
-            await asyncio.sleep(KEY_SETTLE_S)
-        elif kind in ("key", "press_key", "enter"):
-            ax.check_input(ax.focus(target.pid))
-            key = "Enter" if kind == "enter" else action["key"]
-            keypress(key)
-            name = key.strip().lower()
-            fast = "+" not in name and name not in SLOW_KEYS
-            await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
-        elif kind in ("click", "double_click"):
-            double = kind == "double_click"
-            if control is None or not await self.press_listed(
-                target, action, control, double
-            ):
+    def panel_overlaps(
+        self, target: Target, action: dict, *, on_screen_only: bool = False
+    ) -> bool:
+        bar = self.pointer_bar
+        if bar is None:
+            return False
+        if action["action"] == "scroll":
+            point = Q.CGEventGetLocation(Q.CGEventCreate(None))
+            start = end = (point.x, point.y)
+        else:
+            start = target.point(action["x"], action["y"])
+            end = (
+                target.point(action["to_x"], action["to_y"])
+                if action["action"] == "drag"
+                else start
+            )
+        # A drag may cross the panel even when both endpoints are outside.
+        return any(
+            min(start[0], end[0]) < right
+            and max(start[0], end[0]) >= left
+            and min(start[1], end[1]) < bottom
+            and max(start[1], end[1]) >= top
+            for left, top, right, bottom in window_frames(
+                bar.process.pid, on_screen_only=on_screen_only
+            )
+        )
 
-                def still_ours() -> None:
+    @asynccontextmanager
+    async def pointer_guard(self, target: Target, action: dict) -> AsyncIterator[None]:
+        bar = self.pointer_bar
+        if (
+            bar is None
+            or action["action"] not in ("click", "double_click", "drag", "scroll")
+            or not self.panel_overlaps(target, action)
+        ):
+            yield
+            return
+        self.check(target)
+        focus_before_lock = self.focus(target)
+        try:
+            pointer_id = await bar.lock_pointer()
+        except TimeoutError as exc:
+            raise PlaywrightError(
+                "Desktop panel did not release pointer control"
+            ) from exc
+        try:
+            self.check(target)
+            if self.focus(target) != focus_before_lock:
+                raise PlaywrightError("Focused control or action target changed")
+            if self.panel_overlaps(target, action, on_screen_only=True):
+                raise PlaywrightError("Desktop panel is still visible")
+            yield
+        finally:
+            bar.unlock_pointer(pointer_id)
+
+    async def action_hits(
+        self, target: Target, action: dict
+    ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        hit_actions = (
+            (action, {"action": "click", "x": action["to_x"], "y": action["to_y"]})
+            if action["action"] == "drag"
+            else (action,)
+        )
+        async with self.pointer_guard(target, action):
+            return tuple(self.hit(target, entry) for entry in hit_actions)
+
+    async def act(
+        self,
+        target: Target,
+        action: dict,
+        control: ax.Control | None = None,
+        *,
+        may_act: asyncio.Event | None = None,
+        stopped: asyncio.Event | None = None,
+        expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
+    ) -> None:
+        kind = action["action"]
+
+        def still_ours() -> None:
+            if (
+                kind in ("click", "double_click")
+                and target.generation != self.monitor.generation
+            ):
+                raise PlaywrightError("User took control before click")
+            self.check(target)
+            if expected_hits is not None:
+                hit_actions = (
+                    (
+                        action,
+                        {"action": "click", "x": action["to_x"], "y": action["to_y"]},
+                    )
+                    if kind == "drag"
+                    else (action,)
+                )
+                if (
+                    tuple(self.hit(target, entry) for entry in hit_actions)
+                    != expected_hits
+                ):
+                    raise PlaywrightError("Action target changed before dispatch")
+            if (stopped is not None and stopped.is_set()) or (
+                may_act is not None and not may_act.is_set()
+            ):
+                raise PlaywrightError("Action interrupted by user input")
+
+        async with self.pointer_guard(target, action):
+            still_ours()
+            if kind == "open_app":
+                await open_app(action["name"])
+                await asyncio.sleep(SETTLE_S)
+            elif kind in ("type", "type_text"):
+                await self.type_text(target, action["text"])
+                await asyncio.sleep(KEY_SETTLE_S)
+            elif kind in ("key", "press_key", "enter"):
+                ax.check_input(ax.focus(target.pid))
+                key = "Enter" if kind == "enter" else action["key"]
+                keypress(key)
+                name = key.strip().lower()
+                fast = "+" not in name and name not in SLOW_KEYS
+                await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
+            elif kind in ("click", "double_click"):
+                double = kind == "double_click"
+                if control is None or not await self.press_listed(
+                    target, action, control, double, still_ours
+                ):
+                    still_ours()
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
-                    self.check(target)
-
-                still_ours()
-                await click(*target.point(action["x"], action["y"]), double, still_ours)
-        elif kind == "drag":
-            start_x, start_y = target.point(action["x"], action["y"])
-            end_x, end_y = target.point(action["to_x"], action["to_y"])
-            if target.generation != self.monitor.generation:
-                raise PlaywrightError("User took control before drag")
+                    await click(
+                        *target.point(action["x"], action["y"]), double, still_ours
+                    )
+            elif kind == "drag":
+                start_x, start_y = target.point(action["x"], action["y"])
+                end_x, end_y = target.point(action["to_x"], action["to_y"])
+                if target.generation != self.monitor.generation:
+                    raise PlaywrightError("User took control before drag")
+                else:
+                    drag(start_x, start_y, end_x, end_y)
+                await asyncio.sleep(SETTLE_S)
+            elif kind == "scroll":
+                scroll(action["dy"])
+                await asyncio.sleep(SETTLE_S)
             else:
-                drag(start_x, start_y, end_x, end_y)
-            await asyncio.sleep(SETTLE_S)
-        elif kind == "scroll":
-            scroll(action["dy"])
-            await asyncio.sleep(SETTLE_S)
-        else:
-            raise PlaywrightError(f"Unsupported macOS action {kind!r}")
+                raise PlaywrightError(f"Unsupported macOS action {kind!r}")

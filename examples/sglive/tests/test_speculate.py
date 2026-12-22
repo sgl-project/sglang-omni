@@ -54,7 +54,10 @@ class Desktop:
     def hit(self, target: Target, action: dict) -> None:
         return None
 
-    async def act(self, target: Target, action: dict, control=None) -> None:
+    async def action_hits(self, target: Target, action: dict) -> tuple:
+        return (self.hit(target, action),)
+
+    async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))
 
 
@@ -224,7 +227,50 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         final.set()
         await self.finish()
         self.page.keyboard.type.assert_awaited_once_with("hello")
+        self.assertEqual(
+            [event["partial"] for event in self.events("user_text")], [True, False]
+        )
+        started, completed = self.events("action_started"), self.events("action")
+        self.assertEqual(len(started), 1)
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(started[0]["action_id"], completed[0]["action_id"])
+        self.assertEqual(completed[0]["status"], "succeeded")
+        self.assertEqual(self.events("done")[-1]["status"], "completed")
         self.assert_no_leak()
+
+    async def test_action_feedback_distinguishes_execution_failure(self) -> None:
+        self.page.keyboard.type.side_effect = executor.PlaywrightError(
+            "Can't type here"
+        )
+        self.utterance("把名字填成 Ada")
+        await asyncio.wait_for(self.model_called.wait(), timeout=2)
+        self.route_gate.set()
+        await self.finish()
+        events = self.events("action")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["status"], "failed")
+        self.assertEqual(events[0]["message"], "Can't type here")
+        self.assertEqual(
+            self.events("action_started")[0]["action_id"], events[0]["action_id"]
+        )
+        self.assert_no_leak()
+
+    async def test_unfinished_tasks_report_terminal_failure(self) -> None:
+        for reply, status in (
+            ("I have no command.", "failed"),
+            ("type hello", "stuck"),
+        ):
+            with self.subTest(reply=reply):
+                await self.make_gateway(reply=reply)
+                with patch.object(executor, "MAX_STEPS", 1):
+                    self.utterance("把名字填成 Ada")
+                    await asyncio.wait_for(self.model_called.wait(), timeout=2)
+                    self.route_gate.set()
+                    await self.finish()
+                done = self.events("done")
+                self.assertEqual(len(done), 1)
+                self.assertEqual(done[0]["status"], status)
+                self.assert_no_leak()
 
     async def test_other_routes_discard_the_speculative_run(self) -> None:
         for route in ({"action": "ignore"}, {"action": "press_key", "key": "Tab"}):
@@ -237,10 +283,22 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                     self.route_gate.set()
                     await self.finish()
                     self.page.keyboard.type.assert_not_awaited()
-                    self.assertEqual(self.events("done"), [])
                     self.assertNotIn("finished", "\n".join(self.gateway.memory.lines()))
                     if route["action"] == "press_key":
                         self.page.keyboard.press.assert_awaited_once_with("Tab")
+                        self.assertEqual(
+                            self.events("done"),
+                            [
+                                {
+                                    "type": "done",
+                                    "status": "completed",
+                                    "answer": "",
+                                    "dictation": False,
+                                }
+                            ],
+                        )
+                    else:
+                        self.assertEqual(self.events("done"), [])
                     self.assertEqual(len(self.calls), 1)
                     self.assert_no_leak()
 

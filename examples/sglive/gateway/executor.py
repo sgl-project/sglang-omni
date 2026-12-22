@@ -933,6 +933,7 @@ class Executor:
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
+    approved_desktop_hits: tuple | None = None
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
@@ -1451,16 +1452,7 @@ class Executor:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        hit_actions = (
-            (action, {"action": "click", "x": action["to_x"], "y": action["to_y"]})
-            if action["action"] == "drag"
-            else (action,)
-        )
-        hits = (
-            tuple(self.page.hit(target, entry) for entry in hit_actions)
-            if MACOS
-            else ()
-        )
+        hits = await self.page.action_hits(target, action) if MACOS else ()
         risky_hit = next(
             (entry for entry in hits if entry and RISKY.search(entry[1])), None
         )
@@ -1476,11 +1468,7 @@ class Executor:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if (
-            MACOS
-            and sensitive
-            and tuple(self.page.hit(target, entry) for entry in hit_actions) != hits
-        ):
+        if MACOS and sensitive and await self.page.action_hits(target, action) != hits:
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
             raise PlaywrightError("Foreground window changed; action cancelled")
@@ -1494,6 +1482,7 @@ class Executor:
             and self.page.focus(target) != focus
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
+        self.approved_desktop_hits = hits if MACOS else None
         if sensitive and not action.get("disabled"):
             self.irreversible.append(action)
         return True
@@ -1836,6 +1825,8 @@ class Executor:
         clicked_at = None
         outcome = ""
         guessed = ""
+        action_id = 0
+        last_screen_action_id = None
         if self.http is not None:
             client_context = nullcontext(self.http)
         else:
@@ -1844,6 +1835,15 @@ class Executor:
             needs_settle = False
             skipped_step, skips = None, 0
             for step in range(MAX_STEPS):
+                if step and self.may_act.is_set():
+                    await self.emit(
+                        {
+                            "type": "phase",
+                            "phase": "verifying" if self.metrics else "observing",
+                        }
+                    )
+                else:
+                    pass
                 if needs_settle:
                     await self.settle(task, history, previous_shot, clicked_at)
                 if not DESKTOP:
@@ -1929,6 +1929,20 @@ class Executor:
                         self.messages[-1]["content"] += "\n" + note
                     else:
                         outcome += "\n" + note
+                    # Only a step with one successful action can attribute a screen comparison to that action.
+                    if last_screen_action_id is not None and note.startswith(
+                        "NO EFFECT:"
+                    ):
+                        await self.emit(
+                            {
+                                "type": "action_feedback",
+                                "action_id": last_screen_action_id,
+                                "status": "no_effect",
+                                "message": "The screen did not visibly change.",
+                            }
+                        )
+                    else:
+                        pass
                 self.load_stopped = False
                 previous_shot = sample
                 if (
@@ -1940,6 +1954,7 @@ class Executor:
                     await self.emit(
                         {
                             "type": "done",
+                            "status": "stuck",
                             "answer": f"Stuck: '{history[-1].split('   ')[0]}' "
                             + (
                                 "opens a page that does not answer."
@@ -2003,6 +2018,17 @@ class Executor:
                                     f"{line}   FAILED: there is no control #{action['id']}"
                                 )
                                 results.append(history[-1])
+                                action_id += 1
+                                await self.emit(
+                                    {
+                                        "type": "action_feedback",
+                                        "action_id": action_id,
+                                        "step": step,
+                                        "action": action,
+                                        "status": "failed",
+                                        "message": f"No control #{action['id']} exists on the screen.",
+                                    }
+                                )
                                 break
                             # The control's own name and centre replace anything the model would have guessed.
                             entry = self.table[action.pop("id") - 1]
@@ -2023,6 +2049,17 @@ class Executor:
                                 f"{line}   FAILED: not a valid command, write it exactly in one of the forms above"
                             )
                             results.append(history[-1])
+                            action_id += 1
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "step": step,
+                                    "action": action,
+                                    "status": "failed",
+                                    "message": "The model produced an invalid action.",
+                                }
+                            )
                             break
                         if (
                             step == 0
@@ -2043,7 +2080,19 @@ class Executor:
                             action["answer"] = guessed
                         if action["action"] in ("done", "ignore"):
                             await self.emit(
-                                {"type": "done", "answer": action.get("answer", "")}
+                                {
+                                    "type": "done",
+                                    "status": (
+                                        "completed"
+                                        if action["action"] == "done"
+                                        else "failed"
+                                    ),
+                                    "answer": (
+                                        action.get("answer", "")
+                                        if action["action"] == "done"
+                                        else "The model stopped without completing the task."
+                                    ),
+                                }
                             )
                             return action.get("answer")
                         # For the notes about a skipped action: without its coordinates, which a small model copies instead of
@@ -2058,6 +2107,17 @@ class Executor:
                         if DESKTOP and self.page.foreground() != fence:
                             history.append(f"SKIPPED: the active window {changed}")
                             results.append(history[-1])
+                            action_id += 1
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "step": step,
+                                    "action": action,
+                                    "status": "skipped",
+                                    "message": "The active window changed; the agent must look again.",
+                                }
+                            )
                             break
                         aim = self.pixel(action) if "x" in action else None
                         if (
@@ -2068,6 +2128,16 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
+                        action_id += 1
+                        # Emit before the final gate so notifying the UI cannot weaken the focus or confirmation checks.
+                        await self.emit(
+                            {
+                                "type": "action_started",
+                                "action_id": action_id,
+                                "step": step,
+                                "action": action.copy(),
+                            }
+                        )
                         # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
                         # take before every later action of a reply.
                         aimed = action["action"] in AIMED and "x" in action
@@ -2096,6 +2166,15 @@ class Executor:
                                 f"SKIPPED: the window or the keyboard focus {changed}"
                             )
                             results.append(history[-1])
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "action": action,
+                                    "status": "skipped",
+                                    "message": history[-1],
+                                }
+                            )
                             break
                         moved = recheck and await self.moved_on(
                             shot,
@@ -2127,9 +2206,20 @@ class Executor:
                                 )
                             history.append(f"SKIPPED: the screen {changed}")
                             results.append(history[-1])
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "action": action,
+                                    "status": "skipped",
+                                    "message": history[-1],
+                                }
+                            )
                             break
                         started = time.perf_counter()
                         clicked_at = None
+                        status = "succeeded"
+                        message = ""
                         try:
                             clicked = action["action"] in (
                                 "click",
@@ -2138,7 +2228,14 @@ class Executor:
                             )
                             needs_settle = clicked
                             if MACOS and action["action"] != "wait":
-                                await self.page.act(fence, action, entry)
+                                await self.page.act(
+                                    fence,
+                                    action,
+                                    entry,
+                                    may_act=self.may_act,
+                                    stopped=self.stopped,
+                                    expected_hits=self.approved_desktop_hits,
+                                )
                                 if clicked:
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
@@ -2157,6 +2254,8 @@ class Executor:
                             history.append(line)
                             results.append(f"{line}   ok")
                         except Unanswered:
+                            status = "uncertain"
+                            message = "The app did not answer in time."
                             history.append(
                                 f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
                                 "check this screenshot before doing it again"
@@ -2166,9 +2265,9 @@ class Executor:
                             if self.irreversible and self.irreversible[-1] is action:
                                 self.irreversible.pop()
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
-                            history.append(
-                                f"{line}   FAILED: {str(exc).splitlines()[0][:200]}"
-                            )
+                            status = "failed"
+                            message = str(exc).splitlines()[0][:200]
+                            history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
                         exec_ms = (time.perf_counter() - started) * 1000
                         focused = self.read_focus()
@@ -2190,6 +2289,9 @@ class Executor:
                                 "t": time.time(),
                                 "px": self.pixel(action) if "x" in action else None,
                                 "failed": "FAILED" in history[-1],
+                                "action_id": action_id,
+                                "status": status,
+                                "message": message,
                                 **metric.__dict__,
                             }
                         )
@@ -2199,6 +2301,11 @@ class Executor:
                             word in history[-1] for word in ("FAILED", "UNSURE")
                         ):
                             break
+                last_screen_action_id = (
+                    action_id
+                    if len(results) == 1 and results[0].endswith("   ok")
+                    else None
+                )
                 if DUMP_DIR:
                     with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
                         log.write(
@@ -2211,6 +2318,7 @@ class Executor:
                     await self.emit(
                         {
                             "type": "done",
+                            "status": "failed",
                             "answer": "The model wrote no command for this request.",
                         }
                     )
@@ -2234,6 +2342,13 @@ class Executor:
                         }
                     )
                 outcome = "\n".join(results)
+        await self.emit(
+            {
+                "type": "done",
+                "status": "stuck",
+                "answer": "The action limit was reached before the task was completed.",
+            }
+        )
         return None
 
 
