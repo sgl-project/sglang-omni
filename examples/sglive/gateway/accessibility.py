@@ -205,7 +205,13 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         raise ControlMoved("Control changed; look again")
     # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
     # That container does not cover it; a popup or another control at the point is not an ancestor.
-    if not (direct or labelled or (chain and contains(chain[0], element))):
+    # The page or window itself at the point means that the control has moved away.
+    around = (
+        bool(chain)
+        and attribute(chain[0], "AXRole") not in CONTAINERS
+        and contains(chain[0], element)
+    )
+    if not (direct or labelled or around):
         cover = (
             f"{attribute(chain[0], 'AXRole')} {label(chain[0])!r}"
             if chain

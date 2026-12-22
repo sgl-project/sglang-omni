@@ -888,10 +888,11 @@ def test_an_action_waits_for_the_screen_to_follow(
 @pytest.mark.parametrize(
     "fresh,clicked",
     [
-        ([("button", "Buy", 40)], (45, 45)),  # moved by a late layout
+        ([(10, "button", "Buy")], (45, 45)),  # moved by a late layout
+        ([(11, "button", "Buy"), (10, "button", "Buy")], (45, 45)),  # one per row
         ([], None),  # gone
-        ([("button", "Buy", 40), ("button", "Buy", 60)], None),  # which one?
-        ([("link", "Buy", 40)], None),  # something else of that name
+        ([(11, "button", "Buy")], None),  # gone, and another row has one too
+        ([(10, "button", "Sold")], None),  # renamed
     ],
 )
 def test_a_moved_control_is_read_again_once(
@@ -899,15 +900,14 @@ def test_a_moved_control_is_read_again_once(
 ) -> None:
     page, target, log = quartz_page
 
-    def control(role: str, name: str, at: int) -> ax.Control:
-        return ax.Control(
-            element=at, role=role, name=name, rect=(at, at, at + 10, at + 10), state=""
-        )
+    def control(element: int, role: str, name: str, at: int = 40) -> ax.Control:
+        rect = (at, at, at + 10, at + 10)
+        return ax.Control(element=element, role=role, name=name, rect=rect, state="")
 
     pressed = []
 
     def press(control, x, y, double) -> bool:
-        if control["element"] == 10:
+        if control["rect"][0] == 10:
             raise ax.ControlMoved("Control changed")
         pressed.append((x, y))
         return True
@@ -917,7 +917,7 @@ def test_a_moved_control_is_read_again_once(
         ax, "controls", lambda pid, display: [control(*row) for row in fresh]
     )
     action = {"action": "click", "x": 150, "y": 150}
-    run = page.act(target, action, control("button", "Buy", 10))
+    run = page.act(target, action, control(10, "button", "Buy", 10))
     if clicked:
         asyncio.run(run)
         assert pressed == [clicked]
@@ -929,17 +929,19 @@ def test_a_moved_control_is_read_again_once(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
-@pytest.mark.parametrize("point,accepted", [("toolbar", True), ("popup", False)])
+@pytest.mark.parametrize(
+    "point,accepted", [("toolbar", True), ("popup", False), ("page", False)]
+)
 def test_a_hit_on_the_container_of_a_control_is_not_a_cover(
     monkeypatch: pytest.MonkeyPatch, point: str, accepted: bool
 ) -> None:
     parents = {"field": "group", "group": "toolbar", "popup": "window"}
-    parents["toolbar"] = "window"
+    parents.update(toolbar="page", page="window")
 
     def attribute(element, key):
         return {
             "AXParent": parents.get(element),
-            "AXRole": {"popup": "AXList"}.get(element, "AXGroup"),
+            "AXRole": {"popup": "AXList", "page": "AXWebArea"}.get(element, "AXGroup"),
         }.get(key, True)
 
     monkeypatch.setattr(ax, "hit", lambda x, y: point)
@@ -956,7 +958,7 @@ def test_a_hit_on_the_container_of_a_control_is_not_a_cover(
     if accepted:
         assert ax.press_control(control, 5, 5, False) is False
     else:
-        with pytest.raises(ax.ControlMoved, match="covered by AXList 'Tips'"):
+        with pytest.raises(ax.ControlMoved, match="Control is covered by AX"):
             ax.press_control(control, 5, 5, False)
 
 

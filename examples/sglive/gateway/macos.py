@@ -337,13 +337,15 @@ class DesktopPage:
             )
         except ax.ControlMoved:
             found = await asyncio.to_thread(ax.controls, target.pid, target.display)
+            # Note (Jiaxin Deng): only the same element counts. Another one of that role and name can be the Delete of the
+            # next row, or a button of a page the model has not seen.
             same = [
                 item
                 for item in found
-                if (item["role"], item["name"]) == (control["role"], control["name"])
+                if (item["element"], item["role"], item["name"])
+                == (control["element"], control["role"], control["name"])
             ]
-            # Two of the same name (an Add button per row) leave open which one was meant.
-            if len(same) != 1:
+            if not same:
                 raise
         self.check(target)
         left, top, right, bottom = same[0]["rect"]
