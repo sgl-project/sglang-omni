@@ -4,6 +4,7 @@ import torch
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.model_executor.model_runner import ModelRunner
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.nemotron_h import NemotronHForCausalLM
 from sglang.srt.runtime_context import get_schedule
@@ -49,6 +50,12 @@ class NemotronVoiceChatForCausalLM(nn.Module):
 
     def get_input_embeddings(self) -> nn.Module:
         return self.llm.get_input_embeddings()
+
+    def precompile_kernels_after_loading(self) -> None:
+        self.llm.precompile_kernels_after_loading()
+
+    def prepare_before_cuda_graph_capture(self, model_runner: ModelRunner) -> None:
+        self.llm.prepare_before_cuda_graph_capture(model_runner)
 
     def forward(
         self, input_ids, positions, forward_batch, input_embeds=None, **omni_kwargs
