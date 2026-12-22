@@ -3029,8 +3029,8 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = contexts["talker_ar"] - 1
-    scheduler.max_req_input_len = scheduler.max_req_len - 1
+    scheduler.max_req_len = contexts["talker_ar"]
+    scheduler.max_req_input_len = scheduler.max_req_len - 3
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 2 * checkpoint_context
@@ -3048,7 +3048,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     assert scheduler.outbox.empty()
     assert list(scheduler.waiting_queue) == [talker.req]
     assert talker.max_new_tokens == (
-        scheduler.max_req_len - len(talker.req.origin_input_ids) + 1
+        scheduler.max_req_len - len(talker.req.origin_input_ids)
     )
 
 

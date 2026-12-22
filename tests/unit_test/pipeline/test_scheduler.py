@@ -1446,7 +1446,7 @@ def test_kv_capacity_error_names_its_stage_and_stays_a_bad_request(
     scheduler.draft_worker = None
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.max_total_num_tokens = 4096
-    scheduler.max_req_len = 4095
+    scheduler.max_req_len = 4096
     scheduler.page_size = 1
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=None)
@@ -3033,7 +3033,7 @@ def assert_refusal_is_a_caller_error(refusal: str) -> None:
 def test_speculative_reserve_rejection_names_the_reserve(monkeypatch) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
-    scheduler.max_req_len = 100
+    scheduler.max_req_len = 101
     scheduler.model_config = SimpleNamespace(context_len=200)
     scheduler.token_to_kv_pool_allocator = Mock()
     monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
@@ -3095,7 +3095,7 @@ def test_kv_capacity_rejection_names_the_setting_that_sets_the_limit(
     monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     scheduler.model_config = SimpleNamespace(context_len=context_len)
     scheduler.max_total_num_tokens = pool_tokens
-    scheduler.max_req_len = min(context_len, pool_tokens) - 1
+    scheduler.max_req_len = min(context_len, pool_tokens)
     scheduler.page_size = 1
     scheduler.token_to_kv_pool_allocator = Mock()
     monkeypatch.setattr(
@@ -3121,7 +3121,7 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
 ) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = None
-    scheduler.max_req_len = 3404
+    scheduler.max_req_len = 3405
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=1)
     scheduler.token_to_kv_pool_allocator = object.__new__(PureSWATokenToKVPoolAllocator)
@@ -3172,15 +3172,15 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
 def test_unset_max_tokens_is_accepted_for_every_admitted_prompt_length() -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.model_config = SimpleNamespace(context_len=64)
-    scheduler.max_req_len = scheduler.model_config.context_len - 1
-    scheduler.max_req_input_len = scheduler.max_req_len - 1
+    scheduler.max_req_len = scheduler.model_config.context_len
+    scheduler.max_req_input_len = scheduler.max_req_len - 3
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 1024
     init_sync_request_build_state(scheduler)
     init_request_limit_state(scheduler)
 
-    for input_tokens in range(1, scheduler.max_req_input_len):
+    for input_tokens in range(1, scheduler.max_req_input_len + 1):
         req = SimpleNamespace(
             rid=f"req-{input_tokens}",
             origin_input_ids=[0] * input_tokens,
@@ -3647,7 +3647,7 @@ def test_plain_fallback_accepts_requests_without_room_for_draft_reserve(
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.draft_worker = SimpleNamespace()
-    scheduler.max_req_len = 100
+    scheduler.max_req_len = 101
     scheduler.model_config = SimpleNamespace(context_len=200)
     scheduler.token_to_kv_pool_allocator = Mock()
     monkeypatch.setattr(
@@ -6030,7 +6030,8 @@ def test_omni_scheduler_initializes_window_memory(
 ) -> None:
     scheduler = construct_omni_scheduler(monkeypatch, is_hybrid_swa=is_hybrid_swa)
     assert scheduler.is_hybrid_swa is is_hybrid_swa
-    assert scheduler.max_req_len == 63
+    assert scheduler.max_req_len == 64
+    assert scheduler.max_req_input_len == 61
     if is_hybrid_swa:
         assert scheduler.full_tokens_per_layer == 0
         assert scheduler.swa_tokens_per_layer == 128
@@ -6138,7 +6139,7 @@ def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:
     assert scheduler.min_free_slots_delayer is None
     assert scheduler.max_queued_requests == 7
     assert scheduler.max_running_requests == 1
-    assert scheduler.max_req_len == 63
+    assert scheduler.max_req_len == 64
     assert runtime_context.parallel.pp_max_micro_batch_size == 1
     assert runtime_context.override_calls == [
         (
@@ -7220,8 +7221,8 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
@@ -7263,8 +7264,8 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 23
-    scheduler.max_req_input_len = 22
+    scheduler.max_req_len = 24
+    scheduler.max_req_input_len = 21
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 4
     scheduler.max_total_num_tokens = 24
@@ -7297,7 +7298,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
 
     input_tokens = len(req.origin_input_ids)
     paged_input_tokens = 12
-    assert input_tokens + requested_max_new_tokens - 1 == scheduler.max_req_len
+    assert input_tokens + requested_max_new_tokens == scheduler.max_req_len
     assert (
         paged_input_tokens + requested_max_new_tokens + scheduler.page_size
         >= scheduler.max_total_num_tokens
@@ -7323,8 +7324,8 @@ def test_omni_scheduler_rejects_custom_request_over_context() -> None:
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
@@ -7396,8 +7397,8 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.inbox = Queue()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
@@ -7455,8 +7456,8 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = 6
-    scheduler.max_req_input_len = 5
+    scheduler.max_req_len = 7
+    scheduler.max_req_input_len = 4
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128

@@ -1081,15 +1081,14 @@ def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
 
     reserve_tokens = 16 if with_draft else 0
     monkeypatch.setattr(omni_scheduler, "get_decode_ahead", lambda: reserve_tokens)
-    # The scheduler sets max_req_len to one token below the model context.
+    # The scheduler sets max_req_len to the model context.
     scheduler = SimpleNamespace(
         draft_worker=object() if with_draft else None,
         enable_plain_fallback=False,
         max_req_len=min(
             builder.context_length,
             overrides.get("max_total_tokens", builder.context_length),
-        )
-        - 1,
+        ),
     )
     # The request builder admits a prompt plus max_new_tokens up to one token below its context.
     full_context_request = SimpleNamespace(

@@ -112,7 +112,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             "fcfs", tree_cache, False, False, False
         )
         session_scheduler.max_running_requests = 4
-        session_scheduler.max_req_len = CONTEXT_LENGTH - 1
+        session_scheduler.max_req_len = CONTEXT_LENGTH
         session_scheduler.max_prefill_tokens = CONTEXT_LENGTH
         session_scheduler.chunked_prefill_size = None
         session_scheduler.model_config = DenseModelConfig(

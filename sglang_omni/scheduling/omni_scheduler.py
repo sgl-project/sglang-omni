@@ -770,10 +770,11 @@ class OmniScheduler(Generic[RequestDataT]):
         self.max_queued_requests = server_args.max_queued_requests
         effective_max_total_num_tokens = mr.effective_max_total_num_tokens
         self.max_req_len = min(
-            model_config.context_len - 1,
-            effective_max_total_num_tokens - 1,
+            model_config.context_len,
+            effective_max_total_num_tokens,
         )
-        self.max_req_input_len = self.max_req_len - 1
+        # note (ratish): the longest accepted prompt still has a budget of three tokens.
+        self.max_req_input_len = self.max_req_len - 3
         self.random_seed = tp_worker.random_seed
         self.device = tp_worker.device
         self.is_hybrid_swa = mr.is_hybrid_swa
@@ -2742,7 +2743,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 0,
                 self.max_req_len
                 - len(req.origin_input_ids)
-                + 1
                 - speculative_reserve_tokens,
             )
             if int(req.sampling_params.max_new_tokens) > available_new_tokens:
@@ -2849,7 +2849,7 @@ class OmniScheduler(Generic[RequestDataT]):
         request_capacity = (
             int(self.model_config.context_len) - 1
             if use_logical_context_limit
-            else int(self.max_req_len)
+            else int(self.max_req_len) - 1
         )
         if required_tokens <= request_capacity:
             return None
@@ -2934,7 +2934,7 @@ class OmniScheduler(Generic[RequestDataT]):
             )
             if (
                 required_tokens
-                <= self.max_req_len
+                <= self.max_req_len - 1
                 < required_tokens + get_decode_ahead()
             ):
                 fallback_reason = "speculative_kv_reserve"

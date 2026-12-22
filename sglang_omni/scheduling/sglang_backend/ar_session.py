@@ -626,10 +626,9 @@ class ARSessionBridge:
         )
         session = self.sessions[unit.session_identity.id]
         history_length = retained_history_length(native_session)
-        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
+        # note (ratish): the whole max_new_tokens is granted only while the prompt and the budget together fit max_req_len.
         history_capacity = (
             self.bridge_scheduler.max_req_len
-            + 1
             - len(adapter_request.origin_input_ids)
             - int(adapter_request.sampling_params.max_new_tokens or 0)
             - self.speculative_reserve_tokens

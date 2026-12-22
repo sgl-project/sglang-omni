@@ -198,8 +198,8 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
         scheduler = object.__new__(OmniScheduler)
         scheduler.disaggregation_mode = DisaggregationMode.NULL
         scheduler.max_new_tokens_limit = None
-        scheduler.max_req_len = CONTEXT_LENGTH - 1
-        scheduler.max_req_input_len = CONTEXT_LENGTH - 2
+        scheduler.max_req_len = CONTEXT_LENGTH
+        scheduler.max_req_input_len = CONTEXT_LENGTH - 3
         scheduler.max_total_num_tokens = max_total_tokens
         scheduler.kv_shard_widening = 1
         scheduler.page_size = page_size

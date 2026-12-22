@@ -610,7 +610,7 @@ class OmniBeamCoordinator(BeamCoordinator):
         requested = req.sampling_params.max_new_tokens
         return min(
             requested if requested is not None else self.max_req_len,
-            self.max_req_len - len(req.origin_input_ids) - 1 - MEMBER_LENGTH_MARGIN,
+            self.max_req_len - len(req.origin_input_ids) - 2 - MEMBER_LENGTH_MARGIN,
         )
 
     def attach_group(self, req: Req, settings: BeamSearchSettings) -> None:
