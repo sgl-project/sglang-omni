@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt import platforms as srt_platforms
 from sglang.srt.distributed.parallel_state import (
     destroy_distributed_environment,
     destroy_model_parallel,
@@ -279,8 +279,8 @@ def test_a_quantized_model_leaves_an_ignored_audio_encoder_unquantized(
 
 
 @pytest.mark.skipif(
-    os.environ.get("SGLANG_USE_CPU_ENGINE") != "1",
-    reason="SGLang picks its CPU layer kernels from SGLANG_USE_CPU_ENGINE at import time",
+    not srt_platforms.current_platform.is_cpu(),
+    reason="SGLang picks its CPU layer kernels from its own platform at import time",
 )
 def test_cpu_audio_path_emits_one_adapted_row_per_audio_token(
     cpu_audio_model: MossTranscribeDiarizeForConditionalGeneration,
