@@ -13,12 +13,13 @@ ROOT = Path(__file__).resolve().parents[3]
 CONFIG, MATRIX = read_config(ROOT)
 
 
-def test_npu_install_registers_fish_thinker_for_srt_workers() -> None:
-    with (ROOT / "pyproject_npu.toml").open("rb") as manifest:
-        entry_points = tomllib.load(manifest)["project"]["entry-points"]
-    assert entry_points["sglang.srt.plugins"]["fish_realtime_thinker_srt"] == (
-        "sglang_omni.models.fish_realtime.srt_backbone:register_fish_thinker_backbone"
-    )
+def test_npu_manifest_registers_fish_thinker() -> None:
+    def fish_plugin(name: str) -> str:
+        with (ROOT / name).open("rb") as manifest:
+            entries = tomllib.load(manifest)["project"]["entry-points"]
+        return entries["sglang.srt.plugins"]["fish_realtime_thinker_srt"]
+
+    assert fish_plugin("pyproject_npu.toml") == fish_plugin("pyproject.toml")
 
 
 def test_release_matrix_adds_a2_with_shared_cann_version() -> None:
