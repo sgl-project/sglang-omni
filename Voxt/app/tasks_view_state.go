@@ -193,10 +193,9 @@ func buildTaskDraft(translator *i18n.Translator, in tasksViewStateInput) taskDra
 	return state
 }
 
-// taskMatches reports whether a task has query in what the user said to
-// it or in an answer, whatever the case.
+// taskMatches reports whether the name, requests or replies match the query.
 func taskMatches(item taskStateInput, query string) bool {
-	texts := append([]string{item.Snapshot.Result}, item.Snapshot.Words...)
+	texts := append([]string{item.Name, item.Snapshot.Result}, item.Snapshot.Words...)
 	for _, turn := range item.Turns {
 		texts = append(append(texts, turn.Words...), turn.Result)
 	}

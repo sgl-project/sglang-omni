@@ -58,10 +58,10 @@ type taskRun interface {
 // taskItem is a task of the page: a conversation, with what it does now
 // or did last (snap) and its earlier turns.
 type taskItem struct {
-	id, dir string
-	model   settings.TaskModel
-	turns   []taskTurn
-	snap    harness.Snapshot
+	id, dir, name string
+	model         settings.TaskModel
+	turns         []taskTurn
+	snap          harness.Snapshot
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
 	sessions      []string
 	private       bool   // never save this conversation, even if history is turned back on
@@ -102,8 +102,15 @@ type taskTurn struct {
 	NoDiff bool     `json:"no_diff,omitempty"`
 }
 
-// title is what the user asked first.
 func (item *taskItem) title() string {
+	if item.name != "" {
+		return item.name
+	}
+	return item.request()
+}
+
+// A display name never replaces the original request in the conversation.
+func (item *taskItem) request() string {
 	words := item.snap.Words
 	if len(item.turns) > 0 {
 		words = item.turns[0].Words
@@ -538,7 +545,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -597,4 +604,26 @@ func (a *app) closeTasks() {
 	case <-time.After(tasksQuit):
 	}
 	save()
+}
+
+func (a *app) nameTask(id, name string) {
+	item := a.task(id)
+	if item == nil {
+		return
+	}
+	name = strings.Join(strings.Fields(name), " ")
+	if runes := []rune(name); len(runes) > sessionNameMax {
+		name = string(runes[:sessionNameMax])
+	}
+	if item.name == name {
+		return
+	}
+	item.name = name
+	if !item.private {
+		a.saveTasks()
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+	a.syncTaskPanel()
 }

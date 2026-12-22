@@ -24,7 +24,15 @@ const (
 	toneFail = "fail"
 )
 
+func (task *taskViewState) displayTitle() string {
+	if task.Name != "" {
+		return task.Name
+	}
+	return task.Title
+}
+
 type taskViewState struct {
+	Name     string `json:"name,omitempty"`
 	HasDraft bool   `json:"has_draft,omitempty"`
 	ID       string `json:"id"`
 	// Title is what the user asked first; Turns are the earlier turns,
@@ -96,6 +104,7 @@ type taskStateInput struct {
 	CustomModel          bool
 	HasDraft             bool
 	ID, Title, Dir, Home string
+	Name                 string
 	Turns                []taskTurn
 	Snapshot             harness.Snapshot
 	FollowedSteps        int
@@ -116,7 +125,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	if s.State.Busy() {
 		end = in.Now
 	}
-	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Words: s.Words, Running: s.State.Busy(), Time: clock(max(end.Sub(s.Started), 0)),
+	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Name: in.Name, Words: s.Words, Running: s.State.Busy(), Time: clock(max(end.Sub(s.Started), 0)),
 		CanInsert: in.CanInsert && taskGives(s), Reports: in.Reports}
 	task.Status, task.Tone = taskStatus(translator, s)
 	for i, turn := range in.Turns {

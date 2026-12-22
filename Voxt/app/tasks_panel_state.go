@@ -69,7 +69,7 @@ func buildTaskPanelViewState(translator *i18n.Translator, in taskPanelInput) tas
 			}
 		}
 		if len(in.Tasks) > 1 || in.Current == "" {
-			state.Tabs = append(state.Tabs, taskPanelTab{ID: task.ID, Text: noteExcerpt(task.Title), Tone: task.Tone, Current: task.ID == in.Current})
+			state.Tabs = append(state.Tabs, taskPanelTab{ID: task.ID, Text: noteExcerpt(task.displayTitle()), Tone: task.Tone, Current: task.ID == in.Current})
 		}
 	}
 	return state
@@ -87,7 +87,7 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 			break
 		}
 	}
-	title := cutTitle(oneLine(plainText(first.Title)), 18)
+	title := cutTitle(oneLine(plainText(first.displayTitle())), 18)
 	if in.KeptDraft {
 		label := translator.T("Draft")
 		if in.Current != "" && title != "" {
@@ -144,8 +144,8 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 				capsule.Text = cutTitle(oneLine(first.Now), 21) + " " + itoa(first.planIndex) + "/" + itoa(len(first.Todos))
 			case first.Step != "":
 				capsule.Text = cutTitle(oneLine(first.Step), 24)
-			case first.Title != "":
-				capsule.Text = cutTitle(oneLine(plainText(first.Title)), 24)
+			case first.displayTitle() != "":
+				capsule.Text = cutTitle(oneLine(plainText(first.displayTitle())), 24)
 			}
 		}
 		capsule.Text += " · " + first.Time

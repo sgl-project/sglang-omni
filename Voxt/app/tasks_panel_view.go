@@ -22,6 +22,7 @@ type taskPanelActions interface {
 	tasksActions // the page's: both show the same cards
 	toggleTaskPanelAfterFrame()
 	closeTaskTab(id string)
+	nameTask(id, name string)
 	newPanelTask()
 	dragTaskPanel(dx, dy float32)
 	endTaskPanelDrag() bool
@@ -54,6 +55,9 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 	defer c.Root().Background(ui.Transparent)
 	if !look.Motion {
 		c.DisableAnimations()
+	}
+	if !state.Open || state.Card == nil || local.renameTaskID != state.Card.ID {
+		local.renameTaskID = ""
 	}
 	if state.Ticking {
 		c.After(time.Second) // the times
@@ -89,6 +93,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 			handle(face)
 		}
 		if !held {
+			local.renamePress = ""
 			actions.endTaskPanelDrag()
 		}
 		actions.panelHovered(face.Hovered())
@@ -166,6 +171,7 @@ type taskPanelAt struct {
 // task or a task's card, whose middle scrolls when it is long.
 func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, handle func(ui.Element) bool) {
 	recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
+	editing := local.renameTaskID != ""
 	ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, icons.VoxtTranscribe.Linear).Size(24, 24).TextColor(ovInk(c, 0.94)).Label(i18n.T("Task")).Shrink(0)
 		panelTabs(c, state, actions, local, k, recording, handle)
@@ -180,14 +186,14 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	task := state.Card
 	// On a request for a permission Esc is its "Don't allow".
 	asks := task != nil && !state.Drafting && len(task.Asks) > 0 && len(task.Asks[0].Questions) == 0
-	if state.Focused && !recording && !state.Draft.Sending && c.Shortcut(ui.Cmd, ui.KeyW) {
+	if !editing && state.Focused && !recording && !state.Draft.Sending && c.Shortcut(ui.Cmd, ui.KeyW) {
 		if task == nil {
 			actions.closeTaskTab("")
 		} else if !task.Running {
 			actions.closeTaskTab(task.ID)
 		}
 	}
-	if state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
+	if !editing && state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
 		actions.toggleTaskPanelAfterFrame()
 	}
 	if task == nil {
@@ -241,7 +247,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			for _, said := range task.Words {
 				panelRequest(c, said, k)
 			}
-			taskCardBody(c, task, actions, local, state.Focused && !state.Drafting, state.Question, tools)
+			taskCardBody(c, task, actions, local, !editing && state.Focused && !state.Drafting, state.Question, tools)
 		})
 	})
 	if inline {
@@ -252,7 +258,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		})
 		return
 	}
-	taskCardFoot(c, task, &state.Draft, actions, local, state.Focused && !state.Drafting)
+	taskCardFoot(c, task, &state.Draft, actions, local, !editing && state.Focused && !state.Drafting)
 }
 
 // taskDraftField is the one draft, wherever it shows: the words, what
@@ -429,6 +435,25 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			number := 0
 			tab := func(id int, title, tip, label string, current bool, tone, taskID string) bool {
 				number++
+				if taskID != "" && taskID == local.renameTaskID {
+					field := ui.TextInputBase(c.Key("rename-"+taskID), &local.taskName).
+						Label(i18n.T("Task title")).Placeholder(title).Width(sessionChipNameW).Height(30).
+						Padding(0, 8).Radius(8).FontSize(13).TextColor(ovInk(c, 0.94)).
+						Background(ovInk(c, 0.16)).Shrink(0).AutoFocus()
+					switch {
+					case c.Shortcut(0, ui.KeyEscape), locked, local.taskNameFocused && !field.Focused():
+						local.renameTaskID = ""
+					case field.Submitted():
+						local.renameTaskID = ""
+						actions.nameTask(taskID, local.taskName)
+					case field.Focused():
+						local.taskNameFocused = true
+					}
+					if local.renameTaskID == "" {
+						c.Invalidate()
+					}
+					return false
+				}
 				if multiple {
 					title = strconv.Itoa(number) + " " + title
 				}
@@ -460,7 +485,18 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 						actions.closeTaskTab(taskID)
 					}
 				}
-				return handle(button) && !current
+				// DoubleClicked arrives on press. Wait for release so a drag
+				// never opens the editor.
+				if button.DoubleClicked() {
+					local.renamePress = taskID
+				}
+				clicked := handle(button)
+				if clicked && local.renamePress == taskID && taskID != "" && !locked && !state.Draft.Sending {
+					local.renameTaskID, local.taskName, local.taskNameFocused = taskID, "", false
+					local.focusDraft = false
+					c.Invalidate()
+				}
+				return clicked && !current
 			}
 			for i, chip := range state.Sessions {
 				title := chip.Title
@@ -486,18 +522,18 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 					}
 				}
 				if state.Card == nil || len(state.Tabs) == 0 {
-					title := i18n.T("New task")
+					title, id, tone := i18n.T("New task"), "", ""
 					if state.Card != nil {
-						title = noteExcerpt(state.Card.Title)
+						id = state.Card.ID
+						if state.Card.Running {
+							tone = toneWork
+						}
+						title = noteExcerpt(state.Card.displayTitle())
 						if title == "" {
 							title = i18n.T("Task")
 						}
 					}
-					id := ""
-					if state.Card != nil && !state.Card.Running {
-						id = state.Card.ID
-					}
-					tab(-1, title, title, title, true, "", id)
+					tab(-1, title, title, title, true, tone, id)
 				}
 			}
 		})
@@ -510,7 +546,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		actions.newSession()
 	}
 	ui.Spacer(c)
-	if len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
+	if local.renameTaskID != "" || len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
 		return
 	}
 	for i, tab := range state.Tabs {

@@ -22,10 +22,15 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 			chips[i].Current, chips[i].Renaming = false, false
 		}
 	}
-	add := func(id, title, tone string) {
+	add := func(id, title, tone string, custom bool) {
 		// Negative scroll markers never enter the persisted session list.
 		chip := sessionChipViewState{ID: -len(chips), Task: true, TaskID: id, Tone: tone, Current: panel && a.panel.current == id}
-		chip.Title = cutTitle(oneLine(plainText(title)), sessionShortMax)
+		if panel && custom {
+			// The panel already ellipsizes to the available width.
+			chip.Title = title
+		} else {
+			chip.Title = cutTitle(oneLine(plainText(title)), sessionShortMax)
+		}
 		if chip.Title != title {
 			chip.Full = title
 		}
@@ -33,10 +38,10 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 	}
 	for _, item := range a.panelTasks() {
 		_, tone := taskStatus(i18n.CurrentTranslator(), item.snap)
-		add(item.id, item.title(), tone)
+		add(item.id, item.title(), tone, item.name != "")
 	}
 	if a.panel.draft && a.tasks.to == "" {
-		add("", i18n.T("New task"), "")
+		add("", i18n.T("New task"), "", false)
 	}
 	return chips
 }
