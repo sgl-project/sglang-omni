@@ -72,13 +72,12 @@ MIC_RATE = 16000
 SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
-# A microphone chunk at least this loud is speech, unless the room has been loud without a pause.
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
-# Note (Haoling Pu): people talking nearby stay above VAD_RMS, and the utterance then never ended. After 12 s without a pause that would end it, speech must also stand out from the quietest chunks of those 12 s, which fall between the user's own words. The ratios come from recordings with 8 to 20 background talkers.
+# note (Haoling Pu): people talking nearby stay above VAD_RMS, so an utterance among them never ended. After 12 s without a pause, speech must also stand out from the quietest chunks of those 12 s, which fall between the user's own words. The ratios were measured on recordings with 8 to 20 background talkers.
 NOISE_WINDOW_CHUNKS = 94
 NOISE_QUIETEST_CHUNKS = 6
-SPEECH_START_TO_NOISE = 8
-SPEECH_END_TO_NOISE = 3
+SPEECH_START_TO_NOISE_RATIO = 8
+SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
 VAD_TRACE = os.environ.get("VAD_TRACE")
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
@@ -190,9 +189,8 @@ class Gateway:
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
-        # Levels of the chunks since the last pause, or since STOP or a typed command cut off the user's speech, and how
-        # long the microphone has been below VAD_RMS.
-        self.chunk_levels: collections.deque[float] = collections.deque(
+        # note (Haoling Pu): cleared by a pause and whenever the user's own speech is cut off, so that the user's words never count as noise for the next ones.
+        self.chunk_rms_levels: collections.deque[float] = collections.deque(
             maxlen=NOISE_WINDOW_CHUNKS
         )
         self.quiet_s = 0.0
@@ -334,7 +332,7 @@ class Gateway:
             self.utterance_final = None
             self.carried = self.pending_audio = b""
             if self.speech:
-                self.chunk_levels.clear()
+                self.chunk_rms_levels.clear()
             else:
                 pass
             self.speech.clear()
@@ -413,7 +411,7 @@ class Gateway:
         self.hold()
         self.carried = self.pending_audio = b""
         if self.speech:
-            self.chunk_levels.clear()
+            self.chunk_rms_levels.clear()
         else:
             pass
         self.speech.clear()
@@ -753,13 +751,17 @@ class Gateway:
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
         self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
         if self.quiet_s >= VAD_SILENCE_S:
-            self.chunk_levels.clear()
+            self.chunk_rms_levels.clear()
         else:
-            self.chunk_levels.append(rms)
-        if len(self.chunk_levels) == NOISE_WINDOW_CHUNKS:
-            noise_rms = sorted(self.chunk_levels)[NOISE_QUIETEST_CHUNKS - 1]
-            ratio = SPEECH_END_TO_NOISE if self.speech else SPEECH_START_TO_NOISE
-            is_speech = rms >= max(VAD_RMS, ratio * noise_rms)
+            self.chunk_rms_levels.append(rms)
+        if len(self.chunk_rms_levels) == NOISE_WINDOW_CHUNKS:
+            noise_rms = sorted(self.chunk_rms_levels)[NOISE_QUIETEST_CHUNKS - 1]
+            speech_to_noise_ratio = (
+                SPEECH_CONTINUE_TO_NOISE_RATIO
+                if self.speech
+                else SPEECH_START_TO_NOISE_RATIO
+            )
+            is_speech = rms >= max(VAD_RMS, speech_to_noise_ratio * noise_rms)
         else:
             is_speech = rms >= VAD_RMS
         self.cancel_pending = self.cancel_pending and not is_speech
@@ -1160,6 +1162,7 @@ async def client_socket(socket: WebSocket) -> None:
             if gateway.speech:
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
                 gateway.speech.clear()
+                gateway.chunk_rms_levels.clear()
                 if gateway.pending:
                     gateway.pending.cancel()
                     gateway.pending = None
