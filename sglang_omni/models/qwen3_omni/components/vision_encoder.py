@@ -99,7 +99,7 @@ def instantiate_visual(
     device: str,
     dtype: torch.dtype,
     native_visual_class: type[Qwen3OmniMoeVisionEncoderCompat],
-    mm_attention_backend: PackedAttentionBackend | None,
+    mm_attention_backend: PackedAttentionBackend | None = None,
 ) -> Qwen3OmniMoeVisionEncoderCompat:
     if torch.device(device).type != current_platform.device_type:
         return instantiate_module(native_visual_class, vision_config)

@@ -133,7 +133,7 @@ def build_visual(
     thinker_cfg: Qwen3OmniMoeThinkerConfig,
     torch_dtype: torch.dtype,
     device: str,
-    mm_attention_backend: PackedAttentionBackend | None,
+    mm_attention_backend: PackedAttentionBackend | None = None,
 ) -> nn.Module:
     # note (yzxiao): Stage imports must not initialize the platform layer.
     from sglang_omni.models.qwen3_omni.components.vision_encoder import (
@@ -174,7 +174,7 @@ class Qwen3OmniImageEncoder(nn.Module):
         *,
         device: str = "cuda",
         dtype: str | torch.dtype | None = None,
-        mm_attention_backend: PackedAttentionBackend | None,
+        mm_attention_backend: PackedAttentionBackend | None = None,
     ) -> None:
         super().__init__()
         torch_dtype = resolve_dtype(dtype)
