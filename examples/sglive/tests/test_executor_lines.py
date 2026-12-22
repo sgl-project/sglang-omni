@@ -319,3 +319,49 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
 
     click = "click 900 900 empty space\n"
     run_script(monkeypatch, [click, click, "done"], check)
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ("click 300, 324 Reply", ("click", 300, 324, "Reply")),
+        ("click 309,180 Reply, all", ("click", 309, 180, "Reply, all")),
+        ("double 5 6", ("double_click", 5, 6, "")),
+        ("select 10, 20 Paris, Texas", ("select", 10, 20, "Paris, Texas")),
+    ],
+)
+def test_a_comma_between_coordinates_is_read(line: str, expected: tuple) -> None:
+    action = executor.parse_action(line)
+    name = action["option" if action["action"] == "select" else "element"]
+    assert (action["action"], action["x"], action["y"], name) == expected
+
+
+@pytest.mark.parametrize(
+    "line,option", [("select 10 20 ,foo", ",foo"), ("select 10, 20 , ", ",")]
+)
+def test_a_comma_after_the_coordinates_belongs_to_the_option(
+    line: str, option: str
+) -> None:
+    assert executor.parse_action(line)["option"] == option
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # One number with a thousands comma, or two coordinates: nothing in the line tells.
+        "click 1,000 500",
+        "click 10 1,000 Save",
+        "click 1,280",
+        "double 1,000 500 Save",
+        "select 1,000 500 Large",
+        "click 10,",
+        "click ,10 20",
+        "click 10,,20",
+        "select 10, 20",
+    ],
+)
+def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
+    line: str,
+) -> None:
+    with pytest.raises(ValueError):
+        executor.parse_action(line)
