@@ -1,0 +1,197 @@
+"""A window that a page opens becomes the tab in front, from the next look on."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
+
+import pytest
+from gateway import executor, server
+from gateway.executor import Executor, Tabs
+from playwright.async_api import async_playwright
+
+OPENER = """<title>opener</title><style>button {position:absolute; left:0; width:640px; height:200px}</style>
+<button style="top:0" onclick="show()">Open</button>
+<button style="top:300px" onclick="document.title = 'opener clicked'">Other</button>
+<script>
+function show() {
+  const popup = window.open("about:blank", "", FEATURES);
+  popup.document.write(`<title>popup</title><button style="position:absolute; left:640px; top:400px; width:640px; height:300px"
+    onclick="opener.document.title = 'answered'; window.close()">OK</button>`);
+  popup.document.close();
+}
+</script>"""
+
+
+@asynccontextmanager
+async def browsing(monkeypatch: pytest.MonkeyPatch, features: str = ""):
+    """run(turn, ...) runs one request; a turn is the model's line, or a coroutine function that returns it."""
+
+    async def deltas(self, client, image: str, text: str):
+        turn = next(self.lines, "done ok")
+        yield (turn if isinstance(turn, str) else await turn()) + "\n"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "STYLE", "line")
+    async with async_playwright() as playwright:
+        try:
+            browser = await playwright.chromium.launch()
+        except Exception as exc:
+            pytest.skip(f"no Chromium for Playwright: {exc}")
+        context = await browser.new_context(viewport=executor.VIEWPORT)
+        pages = [await context.new_page() for _ in range(2)]
+        await pages[0].set_content(OPENER.replace("FEATURES", repr(features)))
+        await pages[1].set_content("<title>second</title>")
+        tabs = Tabs(pages)
+        tabs.watch(context)
+
+        async def run(*turns) -> None:
+            runner = Executor(
+                "", "local", tabs, AsyncMock(), AsyncMock(return_value=True)
+            )
+            runner.lines = iter(turns)
+            runner.may_act.set()
+            await asyncio.wait_for(runner.run("request"), timeout=20)
+
+        yield tabs, run
+        await browser.close()
+
+
+@pytest.mark.parametrize("features", ["", "width=500,height=400"])
+def test_the_model_can_use_a_window_that_a_click_opened(
+    monkeypatch: pytest.MonkeyPatch, features: str
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch, features) as (tabs, run):
+            await run("click 250 125 Open")
+            assert await tabs.titles() == ["opener", "second", "popup"]
+            assert await tabs.page.title() == "popup"
+            # The window closes itself on OK; the page that opened it is in front again.
+            await run("click 750 688 OK")
+            assert await tabs.titles() == ["answered", "second"]
+            assert await tabs.page.title() == "answered"
+
+    asyncio.run(scenario())
+
+
+def test_a_window_that_opens_late_does_not_take_the_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            opener = tabs.page
+
+            async def click_after_a_window_opened() -> str:
+                async with opener.context.expect_page():
+                    await opener.evaluate("show()")
+                return "click 250 500 Other"
+
+            await run(click_after_a_window_opened)
+            assert await opener.title() == "opener clicked"
+            assert await tabs.page.title() == "popup"
+
+    asyncio.run(scenario())
+
+
+def test_a_window_that_never_finishes_loading_leaves_the_opener_usable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            opener = tabs.page
+            await opener.context.route(
+                "**/ad",
+                lambda route: route.fulfill(
+                    content_type="text/html", body='<img src="/never.png">'
+                ),
+            )
+            # A route without an answer: the image keeps loading.
+            await opener.context.route("**/never.png", lambda route: None)
+            await opener.evaluate(
+                "() => {document.querySelector('button').onclick = () => window.open('http://127.0.0.1/ad')}"
+            )
+            await run("click 250 125 Open", "click 250 500 Other")
+            assert await opener.title() == "opener clicked"
+
+    asyncio.run(scenario())
+
+
+def test_the_client_sees_the_opener_once_the_window_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            await run("click 250 125 Open")
+            await tabs.page.close()
+            gateway = server.Gateway()
+            gateway.tabs, gateway.clients = tabs, {AsyncMock()}
+            frames: asyncio.Queue[dict] = asyncio.Queue()
+            gateway.broadcast = frames.put
+            loop = asyncio.create_task(gateway.frame_loop())
+            frame = await asyncio.wait_for(frames.get(), timeout=5)
+            assert (frame["tabs"], frame["active"]) == (["opener", "second"], 0)
+            loop.cancel()
+            await asyncio.gather(loop, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_window_goes_back_to_the_page_that_opened_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            first, second = tabs.pages
+            async with first.expect_popup() as opening:
+                await first.evaluate("() => { window.open('about:blank') }")
+            popup = await opening.value
+            # The user is on the second tab by the time the window has loaded.
+            tabs.index = 1
+            for _ in range(100):
+                if tabs.opened:
+                    break
+                await asyncio.sleep(0.02)
+            tabs.follow()
+            assert tabs.page is popup
+            await popup.close()
+            tabs.follow()
+            assert tabs.page is first
+            assert popup not in tabs.openers
+
+    asyncio.run(scenario())
+
+
+def test_a_window_opened_by_a_window_outlives_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            first = tabs.page
+            opened = []
+            for opener in (first, None, first):
+                async with (opener or opened[0]).expect_popup() as opening:
+                    await (opener or opened[0]).evaluate(
+                        "() => { window.open('about:blank') }"
+                    )
+                opened.append(await opening.value)
+            for _ in range(100):
+                if len(tabs.opened) == 3:
+                    break
+                await asyncio.sleep(0.02)
+            tabs.follow()
+            outer, inner, other = opened
+            assert tabs.page is other
+            await other.close()
+            tabs.follow()
+            # Not the window that happened to be listed before it.
+            assert tabs.page is first
+            tabs.index = tabs.pages.index(inner)
+            await outer.close()
+            tabs.follow()
+            assert tabs.page is inner
+            await inner.close()
+            tabs.follow()
+            assert tabs.page is first
+            assert tabs.pages == [first, tabs.pages[1]] and not tabs.openers
+
+    asyncio.run(scenario())

@@ -30,6 +30,7 @@ from gateway.tool_calls import (
     tool_parameters,
 )
 from PIL import Image, ImageChops, ImageStat
+from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -642,10 +643,58 @@ class Tabs:
 
     pages: list[Page]
     index: int = 0
+    # Windows that pages opened since the last look.
+    opened: list[Page] = field(default_factory=list, init=False)
+    # The page each of the windows came from, which is in front again once the window closes.
+    openers: dict[Page, Page] = field(default_factory=dict, init=False)
 
     @property
     def page(self) -> Page:
         return self.pages[self.index]
+
+    def watch(self, context: BrowserContext) -> None:
+        context.on("page", self.add)
+
+    async def add(self, page: Page) -> None:
+        try:
+            # A window opened with a size of its own; clicks are scaled by VIEWPORT.
+            await page.set_viewport_size(VIEWPORT)
+            # Playwright cannot capture a new window before it has loaded; until then the opener stays in front.
+            await page.wait_for_load_state(timeout=0)
+            opener = await page.opener()
+        except PlaywrightError:
+            return
+        if opener in self.pages or opener in self.openers:
+            self.openers[page] = opener
+        else:
+            pass
+        self.opened.append(page)
+
+    def follow(self) -> None:
+        """Brings a newly opened window to the front and drops the closed ones. Called before the look that the next action is based on, so an action goes to the page that the model saw."""
+        front = self.page
+        while self.opened:
+            page = self.opened.pop(0)
+            # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
+            self.openers.setdefault(page, front)
+            self.pages.append(page)
+            front = page
+        while front in self.openers and front.is_closed():
+            front = self.openers[front]
+        self.pages = [
+            page
+            for page in self.pages
+            if page not in self.openers or not page.is_closed()
+        ]
+        for page in [page for page in self.openers if page.is_closed()]:
+            opener = self.openers.pop(page)
+            # A window that the closed one opened goes back to where the closed one would have.
+            for child, parent in self.openers.items():
+                if parent is page:
+                    self.openers[child] = opener
+                else:
+                    pass
+        self.index = self.pages.index(front)
 
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
@@ -749,7 +798,10 @@ class Executor:
                 await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
                 return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
             except PlaywrightError:
-                await asyncio.sleep(0.2)
+                if self.page.is_closed():
+                    self.tabs.follow()
+                else:
+                    await asyncio.sleep(0.2)
         await self.stop_loading()
         return await self.page.screenshot(type="jpeg", quality=70)
 
@@ -1360,6 +1412,10 @@ class Executor:
             for step in range(MAX_STEPS):
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
+                if not DESKTOP:
+                    self.tabs.follow()
+                else:
+                    pass
                 fence = self.page.foreground() if DESKTOP else None
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
@@ -1654,9 +1710,9 @@ async def main() -> None:
         browser = await playwright.chromium.launch(headless=not args.headed)
         page = await browser.new_page(viewport=VIEWPORT)
         await page.goto(args.start_url)
-        await Executor(args.base_url, args.model, Tabs([page]), emit, confirm).run(
-            args.task
-        )
+        tabs = Tabs([page])
+        tabs.watch(page.context)
+        await Executor(args.base_url, args.model, tabs, emit, confirm).run(args.task)
         print(
             "FORM STATE:",
             await page.evaluate(
