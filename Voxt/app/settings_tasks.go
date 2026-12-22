@@ -10,9 +10,9 @@ import (
 )
 
 type settingsTasksLocalUI struct {
-	taskKeys   string // the shortcut shown in the list
-	taskAsk    bool
-	taskBackup bool
+	taskShortcut keyRow
+	taskAsk      bool
+	taskBackup   bool
 }
 
 func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions, local *settingsTasksLocalUI) {
@@ -30,6 +30,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 			}
 		})
 	}
+	row := &local.taskShortcut
 	settingRow(c, "tasks-keys-row", i18n.T("Shortcut"), "", func() {
 		options := make([]string, 0, len(state.KeyOptions))
 		byLabel := map[string]string{}
@@ -37,13 +38,25 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 			options = append(options, option.Label)
 			byLabel[option.Label] = option.Keys
 		}
-		local.taskKeys = state.Keys
-		if ui.Select(c.Key("tasks-keys"), &local.taskKeys, options).Label(i18n.T("Keys to speak a task")).Width(px(c.Theme(), 180)).Changed() {
-			if keys, ok := byLabel[local.taskKeys]; ok {
+		row.sel = state.Keys
+		if row.custom {
+			row.sel = i18n.T("Custom…")
+		}
+		if ui.Select(c.Key("tasks-keys"), &row.sel, options).Label(i18n.T("Keys to speak a task")).Width(px(c.Theme(), 180)).Changed() {
+			if row.sel == i18n.T("Custom…") {
+				*row = keyRow{custom: true, text: state.Recorder.RawKeys}
+			} else if keys, ok := byLabel[row.sel]; ok {
+				if row.recFocused {
+					actions.cancelHotkeyRecord()
+				}
+				*row = keyRow{}
 				actions.setTaskKeys(keys)
 			}
 		}
 	})
+	if row.custom {
+		keysField(c, row, i18n.T("Custom keys to speak a task"), actions.setTaskKeys, state.Recorder, actions)
+	}
 	problemLines(c, state.Problems)
 	settingRowNoteTip(c, "tasks-folder-row", i18n.T("Task folder"), i18n.T("Where tasks work and put their files."), state.Folder, func() {
 		if ghostButton(c.Key("tasks-folder"), i18n.T("Choose…")).Clicked() {

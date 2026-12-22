@@ -623,6 +623,7 @@
   "The speaker model is no longer available.": "分人模型已不可用。",
   "Retry download and enable": "重新下载并启用",
   "Choose": "选择",
+  "Custom keys to speak a task": "自定义说出任务的快捷键",
   "Keys to speak a task": "说出任务的快捷键",
   "Task folder": "任务文件夹",
   "Choose the task folder": "选择任务文件夹",

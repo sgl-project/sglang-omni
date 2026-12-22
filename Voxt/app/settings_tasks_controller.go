@@ -53,6 +53,12 @@ func (a *app) closeIdleTaskRuns() {
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {
 	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	keys := a.prefs.Features.Task.Keys
+	if row := a.settingsForm.taskShortcut; row.custom {
+		keys = row.text
+	}
+	state.Recorder = buildKeyRecorderViewState(i18n.CurrentTranslator(), a.helperRecordsKeys(), keys)
+	state.Recorder.RawKeys = a.prefs.Features.Task.Keys
 	state.Busy = a.tasksBusy()
 	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL

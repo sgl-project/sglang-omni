@@ -201,3 +201,43 @@ func TestKeyRecorderUIInputEquivalence(t *testing.T) {
 	checks++
 	t.Logf("%d UI-input checks matched hotkey.Parse canonicalization", checks)
 }
+
+func TestTaskCustomShortcut(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.setTasksOn(true)
+	a.navigate("/settings/tasks")
+	frames(tt)
+	if err := tt.ClickControl("Keys to speak a task"); err != nil {
+		t.Fatal(err)
+	}
+	click(t, tt, "Custom…")
+	if !a.keysListening {
+		t.Fatal("task shortcut recorder did not take focus")
+	}
+	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
+	frames(tt)
+	saved := func() string { return a.settings.Get().Features.Task.Keys }
+	if saved() != "Control+Shift+Command+K" {
+		t.Fatalf("recorded %q", saved())
+	}
+	tt.Key(0, ui.KeyA)
+	frames(tt)
+	if saved() != "Control+Shift+Command+K" {
+		t.Fatal("a bare letter replaced the shortcut")
+	}
+	tt.Key(0, ui.KeyTab)
+	frames(tt)
+	if a.keysListening {
+		t.Fatal("shortcuts still suspended after Tab")
+	}
+	if err := tt.ClickControl("Keys to speak a task"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyHome)
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if saved() != "" || a.keysListening {
+		t.Fatalf("Off left %q or recorder active", saved())
+	}
+}

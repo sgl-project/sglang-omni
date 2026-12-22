@@ -90,6 +90,7 @@ type settingsShortcutsActions interface {
 }
 
 type settingsTasksActions interface {
+	keyRecorderActions
 	setTaskKeys(keys string)
 	setTaskModel(id string)
 	chooseTasksFolder()

@@ -234,7 +234,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Transcribe → Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Transcribe → Cancel recording |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
-| `features.task` | shortcut | absent (tap only; off) | Tasks |
+| `features.task` | shortcut | absent (tap only; off) | Settings → Tasks → Shortcut. Choose a preset, select Custom… to press or type a shortcut, or select Off. |
 | `features.taskModel.provider` | string | absent (official DeepSeek) | Choose a saved model in Tasks. “Add another model…” opens Settings → Language models. Save the model, close Settings and select it in Tasks. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
 | `features.taskModel.baseURL` | string | absent (official endpoint) | The selected API root. Use HTTPS or a loopback HTTP server. If the service is removed or its address changes, select a model again before sending. |
 | `features.taskModel.model` | string | absent (`deepseek-v4-flash`) | The model ID selected for tasks. Follow-ups require the same service, address and model as the original task. |
