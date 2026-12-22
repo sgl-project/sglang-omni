@@ -7,43 +7,27 @@ import torch
 
 from sglang_omni.models.irodori_tts.codec import (
     DECODE_FRAME_MULTIPLE,
-    DACVAECodec,
     normalize_reference_loudness,
 )
-
-
-def tiny_codec() -> DACVAECodec:
-    torch.manual_seed(0)
-    codec = DACVAECodec(
-        encoder_dim=4,
-        encoder_rates=[2, 3],
-        latent_dim=16,
-        decoder_dim=24,
-        decoder_rates=[3, 2],
-        codebook_dim=8,
-        sample_rate=600,
-    ).eval()
-    with torch.no_grad():
-        for parameter in codec.parameters():
-            parameter.copy_(torch.randn_like(parameter) * 0.3)
-        for name, parameter in codec.named_parameters():
-            if name.endswith("alpha"):
-                parameter.uniform_(0.5, 1.5)
-            else:
-                pass
-    return codec
+from tests.unit_test.irodori_tts.tiny import tiny_codec
 
 
 def test_channels_last_decode_matches_the_module_path() -> None:
     codec = tiny_codec()
     latents = torch.randn(2, 9, 8)
+    original_parameters = {
+        name: parameter.detach().clone() for name, parameter in codec.named_parameters()
+    }
     with torch.inference_mode():
         expected = codec.decode_reference(latents)
         actual = codec.decode(latents)
         again = codec.decode_reference(latents)
     assert actual.shape == (2, 9 * codec.hop_length)
     torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-4)
-    torch.testing.assert_close(again, expected)
+    # note (onedaydayy): decode lays the shared weights out channels-last, so the module path can run other CPU kernels afterwards; its weights must stay exactly equal, its waveform only within kernel rounding.
+    for name, parameter in codec.named_parameters():
+        assert torch.equal(parameter, original_parameters[name]), name
+    torch.testing.assert_close(again, expected, atol=1e-5, rtol=1e-4)
 
 
 def test_a_clip_decodes_padded_and_is_cut_back_to_its_length() -> None:

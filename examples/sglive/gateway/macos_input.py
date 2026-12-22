@@ -93,6 +93,44 @@ def click(x: float, y: float, double: bool) -> None:
             post(event)
 
 
+def drag(
+    start_x: float,
+    start_y: float,
+    end_x: float,
+    end_y: float,
+    step_count: int = 16,
+) -> None:
+    post(
+        Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventMouseMoved, (start_x, start_y), Q.kCGMouseButtonLeft
+        )
+    )
+    down_event = Q.CGEventCreateMouseEvent(
+        None, Q.kCGEventLeftMouseDown, (start_x, start_y), Q.kCGMouseButtonLeft
+    )
+    Q.CGEventSetIntegerValueField(down_event, Q.kCGMouseEventClickState, 1)
+    post(down_event)
+    last_point = (start_x, start_y)
+    try:
+        for step_index in range(1, step_count + 1):
+            progress = step_index / step_count
+            last_point = (
+                start_x + (end_x - start_x) * progress,
+                start_y + (end_y - start_y) * progress,
+            )
+            post(
+                Q.CGEventCreateMouseEvent(
+                    None, Q.kCGEventLeftMouseDragged, last_point, Q.kCGMouseButtonLeft
+                )
+            )
+    finally:
+        up_event = Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventLeftMouseUp, last_point, Q.kCGMouseButtonLeft
+        )
+        Q.CGEventSetIntegerValueField(up_event, Q.kCGMouseEventClickState, 1)
+        post(up_event)
+
+
 def scroll(pixels: int) -> None:
     post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
 

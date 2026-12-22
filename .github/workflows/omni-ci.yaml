@@ -93,7 +93,7 @@ jobs:
   preflight:
     name: omni-ci-gate
     needs: [secbot-gate]
-    if: always() && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
