@@ -218,6 +218,30 @@ def test_reply_tokens_reach_the_talker_only_when_speech_is_asked_for(
     assert terminal_stages(payload.request) == terminals
 
 
+@pytest.mark.parametrize(
+    ("thinker", "output_modalities", "is_spoken"),
+    [
+        (None, ["text", "audio"], True),
+        (None, ["text"], False),
+        ({"turn_question": True}, ["text", "audio"], False),
+    ],
+)
+def test_a_request_is_spoken_only_when_the_talker_speaks_its_reply(
+    thinker: dict[str, object] | None,
+    output_modalities: list[str],
+    is_spoken: bool,
+) -> None:
+    payload = chat_payload(
+        [{"role": "user", "content": [wav_part(1.0)]}],
+        thinker=thinker,
+        output_modalities=output_modalities,
+    )
+
+    request = builder()(payload)
+
+    assert request.is_spoken == is_spoken
+
+
 def test_padding_a_clip_to_whole_tokens_changes_nothing() -> None:
     """A clip yields the same audio tokens alone or padded, so batching cannot change what the thinker hears."""
     processor = audio_processor()

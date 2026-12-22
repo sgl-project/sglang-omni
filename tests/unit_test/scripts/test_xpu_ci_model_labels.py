@@ -51,6 +51,7 @@ def resolver() -> Iterator[ModuleType]:
 @pytest.mark.parametrize(
     "model_target,preset,test_path",
     [
+        ("ark-asr", "ark", "tests/unit_test/arkasr"),
         ("qwen3-asr", "qwen3", "tests/unit_test/qwen3_asr"),
         ("whisper-asr", "whisper", "tests/unit_test/whisper_asr"),
     ],

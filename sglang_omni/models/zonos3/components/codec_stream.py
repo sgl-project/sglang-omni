@@ -3,13 +3,11 @@
 
 from __future__ import annotations
 
-import bisect
 import math
-import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import torch
-import torch.nn.functional as F
 
 from sglang_omni.models.zonos3.components.codec import (
     CODEBOOK_COUNT,
@@ -18,9 +16,16 @@ from sglang_omni.models.zonos3.components.codec import (
     STAGE_PATCH_SIZE,
     Zonos3CodecDecoder,
 )
-from sglang_omni.models.zonos3.components.codec_layers import ConvNeXtBlock, patch_up
+from sglang_omni.models.zonos3.components.codec_kernels import write_rotary_ring
+from sglang_omni.models.zonos3.components.codec_layers import (
+    ConvNeXtBlock,
+    convnext_with_history,
+    patch_up,
+)
 from sglang_omni.models.zonos3.components.codec_transformer import rotary_tables
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
+from sglang_omni.scheduling.audio_vocoder import CodecSlotSchedule
 
 if current_platform.is_cuda():
     from sglang.kernels.ops.attention.flash_attention import flash_attn_with_kvcache
@@ -41,7 +46,7 @@ class SlotPass:
     """
 
     inputs: torch.Tensor
-    graph: torch.cuda.CUDAGraph | None = None
+    graph: ReplayableGraph | None = None
     spectra: list[torch.Tensor] = field(default_factory=list)
 
 
@@ -69,31 +74,13 @@ class Zonos3DecoderStream:
     spectra_first_head_frame: int = 0
 
 
-def convnext_with_history(
-    block: ConvNeXtBlock,
-    hidden_states: torch.Tensor,
-    history: torch.Tensor,
-    valid_frame_counts: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run a causal ConvNeXt block on (B, C, T) states after each row's kept inputs; returns the states and the inputs to keep.
-
-    A row's kept inputs end at its last real frame, valid_frame_counts (B,), so padded frames never enter them.
-    """
-    extended_states = torch.cat([history, hidden_states], dim=-1)
-    convolved = F.conv1d(
-        extended_states,
-        block.dwconv.weight,
-        block.dwconv.bias,
-        groups=block.dwconv.groups,
-    )
-    history_indices = (
-        valid_frame_counts[:, None]
-        + torch.arange(history.shape[-1], device=extended_states.device)[None, :]
-    )
-    next_history = extended_states.gather(
-        2, history_indices[:, None, :].expand(-1, extended_states.shape[1], -1)
-    )
-    return block.add_pointwise(hidden_states, convolved), next_history
+def convnext_blocks(layers: Iterable[torch.nn.Module]) -> list[ConvNeXtBlock]:
+    """Validate the causal blocks once, before allocating slot histories or capturing passes."""
+    blocks: list[ConvNeXtBlock] = []
+    for layer in layers:
+        assert isinstance(layer, ConvNeXtBlock)
+        blocks.append(layer)
+    return blocks
 
 
 class Zonos3DecoderSlots:
@@ -110,18 +97,24 @@ class Zonos3DecoderSlots:
         row_buckets: tuple[int, ...],
         pass_frame_buckets: tuple[int, ...],
         max_stream_frames: int,
+        use_shared_codec_state: bool,
     ) -> None:
         self.decoder = decoder
         self.max_stream_frames = max_stream_frames
         self.device = decoder.to_external_kernel.device
-        self.scratch_slot = stream_slots
-        self.free_slots = list(range(stream_slots - 1, -1, -1))
-        self.free_slots_lock = threading.Lock()
-        self.row_buckets = row_buckets
-        self.pass_frame_buckets = pass_frame_buckets
+        self.schedule = CodecSlotSchedule(
+            stream_slots=stream_slots,
+            row_buckets=row_buckets,
+            pass_frame_buckets=pass_frame_buckets,
+            use_shared_codec_state=use_shared_codec_state,
+        )
         buffer_count = stream_slots + 1
-        semantic_block = decoder.quantizer.semantic_head[0]
-        head_block = decoder.head.blocks[0]
+        self.quantizer_blocks: list[ConvNeXtBlock] = convnext_blocks(
+            decoder.quantizer.semantic_head[:CONVNEXT_DEPTH]
+        )
+        self.head_blocks: list[ConvNeXtBlock] = convnext_blocks(decoder.head.blocks)
+        semantic_block = self.quantizer_blocks[0]
+        head_block = self.head_blocks[0]
         with torch.inference_mode():
             self.seen_frame_counts = torch.zeros(
                 buffer_count, dtype=torch.long, device=self.device
@@ -135,7 +128,7 @@ class Zonos3DecoderSlots:
                 device=self.device,
             )
             self.head_histories = torch.zeros(
-                len(decoder.head.blocks),
+                len(self.head_blocks),
                 buffer_count,
                 head_block.dwconv.in_channels,
                 head_block.dwconv.left_padding,
@@ -191,7 +184,7 @@ class Zonos3DecoderSlots:
                     inputs = torch.zeros(
                         row_count, CODEBOOK_COUNT * frame_count + 2, dtype=torch.long
                     )
-                    pass_input_views(inputs)[1].fill_(self.scratch_slot)
+                    pass_input_views(inputs)[1].fill_(self.schedule.scratch_slot)
                     self.passes[(row_count, frame_count)] = SlotPass(
                         inputs=inputs.to(self.device)
                     )
@@ -199,45 +192,61 @@ class Zonos3DecoderSlots:
     @torch.inference_mode()
     def acquire(self) -> Zonos3DecoderStream | None:
         """A stream in a free slot with empty state, or None when every slot is held; runs on the decode stream."""
-        with self.free_slots_lock:
-            if self.free_slots:
-                slot = self.free_slots.pop()
-            else:
-                return None
+        slot = self.schedule.acquire()
+        if slot is None:
+            return None
+        else:
+            pass
         self.seen_frame_counts[slot].zero_()
         self.quantizer_histories[:, slot].zero_()
         self.head_histories[:, slot].zero_()
         return Zonos3DecoderStream(slot=slot)
 
     def release(self, decoder_stream: Zonos3DecoderStream) -> None:
-        with self.free_slots_lock:
-            assert decoder_stream.slot not in self.free_slots, decoder_stream.slot
-            self.free_slots.append(decoder_stream.slot)
+        self.schedule.release(decoder_stream.slot)
 
     @torch.inference_mode()
-    def capture_graphs(self) -> None:
+    def capture_graphs(self, *, use_shared_device_graph: bool) -> None:
         """Capture every pass over the scratch slot, largest first so the shared pool grows once."""
-        current_stream = torch.cuda.current_stream(self.device)
-        capture_stream = torch.cuda.Stream(device=self.device)
-        capture_stream.wait_stream(current_stream)
-        graph_pool = torch.cuda.graph_pool_handle()
-        for row_count in reversed(self.row_buckets):
-            for frame_count in reversed(self.pass_frame_buckets):
-                slot_pass = self.passes[(row_count, frame_count)]
-                with torch.cuda.stream(capture_stream):
-                    for _ in range(GRAPH_WARMUP_ITERATIONS):
-                        self.run_pass(slot_pass)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph,
-                    pool=graph_pool,
-                    stream=capture_stream,
-                    capture_error_mode="thread_local",
-                ):
-                    slot_pass.spectra = self.run_pass(slot_pass)
-                slot_pass.graph = graph
-        current_stream.wait_stream(capture_stream)
-        torch.cuda.synchronize(self.device)
+        device_module = torch.get_device_module(self.device)
+        with device_module.device(self.device):
+            current_stream = device_module.current_stream(self.device)
+            capture_stream = device_module.Stream(device=self.device)
+            capture_stream.wait_stream(current_stream)
+            # note (zhaochenyang20): Only these passes may share this pool. The decode stream copies out each spectrum before the next replay.
+            if use_shared_device_graph:
+                graph_backend = current_platform.get_device_graph_backend(self.device)
+                assert graph_backend is not None
+                graph_pool = graph_backend.graph_pool_handle()
+            else:
+                graph_backend = None
+                graph_pool = torch.cuda.graph_pool_handle()
+            for row_count in reversed(self.schedule.row_buckets):
+                for frame_count in reversed(self.schedule.pass_frame_buckets):
+                    slot_pass = self.passes[(row_count, frame_count)]
+                    with device_module.stream(capture_stream):
+                        for _ in range(GRAPH_WARMUP_ITERATIONS):
+                            self.run_pass(slot_pass)
+                    graph: ReplayableGraph
+                    if graph_backend is None:
+                        graph = torch.cuda.CUDAGraph()
+                        with torch.cuda.graph(
+                            graph,
+                            pool=graph_pool,
+                            stream=capture_stream,
+                            capture_error_mode="thread_local",
+                        ):
+                            slot_pass.spectra = self.run_pass(slot_pass)
+                    else:
+                        with graph_backend.capture(
+                            pool=graph_pool,
+                            stream=capture_stream,
+                            thread_local_errors=True,
+                        ) as graph:
+                            slot_pass.spectra = self.run_pass(slot_pass)
+                    slot_pass.graph = graph
+            current_stream.wait_stream(capture_stream)
+            device_module.synchronize(self.device)
 
     def run_pass(self, slot_pass: SlotPass) -> list[torch.Tensor]:
         """Advance the rows' slots by the pass's codes; returns the complex spectra (rows, bins, frames x 16) per resolution.
@@ -247,17 +256,13 @@ class Zonos3DecoderSlots:
         quantizer = self.decoder.quantizer
         codes, row_slots, valid_frame_counts = pass_input_views(slot_pass.inputs)
         hidden_states = quantizer.semantic_quantizer.decode(codes[:, 0])
-        quantizer_histories: list[torch.Tensor] = []
-        for block_index, block in enumerate(quantizer.semantic_head[:CONVNEXT_DEPTH]):
-            hidden_states, history = convnext_with_history(
-                block,
-                hidden_states,
-                self.quantizer_histories[block_index, row_slots],
-                valid_frame_counts,
-            )
-            quantizer_histories.append(history)
-        self.quantizer_histories.index_copy_(
-            1, row_slots, torch.stack(quantizer_histories)
+        hidden_states = convnext_with_history(
+            self.quantizer_blocks,
+            hidden_states,
+            self.quantizer_histories,
+            row_slots,
+            valid_frame_counts,
+            history_pad_slot=self.schedule.history_pad_slot,
         )
         hidden_states = quantizer.semantic_head[CONVNEXT_DEPTH](hidden_states)
         for codebook_index, residual_quantizer in enumerate(
@@ -275,27 +280,34 @@ class Zonos3DecoderSlots:
             hidden_states = stage.input_proj(hidden_states.transpose(1, 2))
             row_count, frame_count, model_dimension = hidden_states.shape
             first_positions = seen_frame_counts * STAGE_PATCH_SIZE**stage_index
+            positions = first_positions[:, None] + torch.arange(
+                frame_count, device=self.device
+            )
             rotary_cos, rotary_signed_sin = rotary_tables(
-                (
-                    first_positions[:, None]
-                    + torch.arange(frame_count, device=self.device)[None, :]
-                )[:, None].float(),
+                positions[:, None].float(),
                 model_dimension // stage.spec.head_count,
             )
             page_table = self.page_tables[stage_index][row_slots]
-            cache_lengths = first_positions.to(torch.int32)
+            # note (zhaochenyang20): SGLang 1.0 ships FA3 without KV append. Resolve the ring writes once for all layers of this stage.
+            pages = page_table.gather(1, positions // RING_PAGE_FRAMES).long()
+            ring_frames = pages * RING_PAGE_FRAMES + positions % RING_PAGE_FRAMES
+            ring_frames.masked_fill_(valid_frame_counts[:, None] == 0, -1)
+            cache_lengths = (first_positions + frame_count).int()
             for layer_index, layer in enumerate(stage.layers):
-                # The rings hold keys rotated and rounded to the value dtype, the bits a whole decode's attention reads.
-                query, key, value = layer.rotated_states(
-                    hidden_states, rotary_cos, rotary_signed_sin, 0, frame_count
+                ring_keys = self.ring_keys[stage_index][layer_index]
+                ring_values = self.ring_values[stage_index][layer_index]
+                query = write_rotary_ring(
+                    layer.qkv(layer.norm1(hidden_states)),
+                    rotary_cos,
+                    rotary_signed_sin,
+                    ring_frames,
+                    ring_keys,
+                    ring_values,
                 )
-                # Each row appends all its frames; those past its real ones are overwritten by its next pass, and no real frame attends them.
                 attention = flash_attn_with_kvcache(
-                    query.transpose(1, 2),
-                    self.ring_keys[stage_index][layer_index],
-                    self.ring_values[stage_index][layer_index],
-                    k=key.transpose(1, 2),
-                    v=value.transpose(1, 2),
+                    query,
+                    ring_keys,
+                    ring_values,
                     cache_seqlens=cache_lengths,
                     page_table=page_table,
                     causal=True,
@@ -312,16 +324,14 @@ class Zonos3DecoderSlots:
             hidden_states = hidden_states.transpose(1, 2)
         head = self.decoder.head
         head_valid_frame_counts = valid_frame_counts * HEAD_FRAMES_PER_CODE_FRAME
-        head_histories: list[torch.Tensor] = []
-        for block_index, block in enumerate(head.blocks):
-            hidden_states, history = convnext_with_history(
-                block,
-                hidden_states,
-                self.head_histories[block_index, row_slots],
-                head_valid_frame_counts,
-            )
-            head_histories.append(history)
-        self.head_histories.index_copy_(1, row_slots, torch.stack(head_histories))
+        hidden_states = convnext_with_history(
+            self.head_blocks,
+            hidden_states,
+            self.head_histories,
+            row_slots,
+            head_valid_frame_counts,
+            history_pad_slot=self.schedule.history_pad_slot,
+        )
         self.seen_frame_counts.index_add_(0, row_slots, valid_frame_counts)
         return head.spectra(hidden_states.transpose(1, 2))
 
@@ -343,77 +353,42 @@ class Zonos3DecoderSlots:
                 )
             else:
                 pass
-        longest_pass_frames = self.pass_frame_buckets[-1]
-        consumed_frame_counts = [0] * len(decoder_streams)
-        while True:
-            pending_indices = [
-                index
-                for index, stream_codes in enumerate(codes)
-                if consumed_frame_counts[index] < stream_codes.shape[1]
-            ]
-            if not pending_indices:
-                return
-            else:
-                pass
-            for group_start in range(0, len(pending_indices), self.row_buckets[-1]):
-                group_indices = pending_indices[
-                    group_start : group_start + self.row_buckets[-1]
+        for plan in self.schedule.plan_passes(
+            [stream_codes.shape[1] for stream_codes in codes]
+        ):
+            slot_pass = self.passes[(plan.padded_row_count, plan.padded_frame_count)]
+            host_inputs = torch.zeros(slot_pass.inputs.shape, dtype=torch.long)
+            host_codes, host_row_slots, host_valid_frame_counts = pass_input_views(
+                host_inputs
+            )
+            host_row_slots.fill_(self.schedule.scratch_slot)
+            for row, stream_index in enumerate(plan.stream_indices):
+                frame_count = plan.frame_counts[row]
+                host_codes[row, :, :frame_count] = codes[stream_index][
+                    :, plan.first_frame : plan.first_frame + frame_count
                 ]
-                group_frame_counts = [
-                    min(
-                        codes[index].shape[1] - consumed_frame_counts[index],
-                        longest_pass_frames,
-                    )
-                    for index in group_indices
+                host_row_slots[row] = decoder_streams[stream_index].slot
+                host_valid_frame_counts[row] = frame_count
+            # note (zhaochenyang20): The host allocator keeps the pinned block alive until the asynchronous copy completes.
+            slot_pass.inputs.copy_(host_inputs.pin_memory(), non_blocking=True)
+            assert slot_pass.graph is not None
+            slot_pass.graph.replay()
+            for row, stream_index in enumerate(plan.stream_indices):
+                decoder_stream = decoder_streams[stream_index]
+                frame_count = plan.frame_counts[row]
+                new_spectra = [
+                    spectrum[row, :, : frame_count * HEAD_FRAMES_PER_CODE_FRAME]
+                    for spectrum in slot_pass.spectra
                 ]
-                slot_pass = self.passes[
-                    (
-                        self.row_buckets[
-                            bisect.bisect_left(self.row_buckets, len(group_indices))
-                        ],
-                        self.pass_frame_buckets[
-                            bisect.bisect_left(
-                                self.pass_frame_buckets, max(group_frame_counts)
-                            )
-                        ],
-                    )
-                ]
-                host_inputs = torch.zeros(slot_pass.inputs.shape, dtype=torch.long)
-                host_codes, host_row_slots, host_valid_frame_counts = pass_input_views(
-                    host_inputs
-                )
-                host_row_slots.fill_(self.scratch_slot)
-                for row, (index, row_frame_count) in enumerate(
-                    zip(group_indices, group_frame_counts, strict=True)
-                ):
-                    first_frame = consumed_frame_counts[index]
-                    host_codes[row, :, :row_frame_count] = codes[index][
-                        :, first_frame : first_frame + row_frame_count
+                if decoder_stream.spectra:
+                    decoder_stream.spectra = [
+                        torch.cat([kept, new], dim=-1)
+                        for kept, new in zip(
+                            decoder_stream.spectra, new_spectra, strict=True
+                        )
                     ]
-                    host_row_slots[row] = decoder_streams[index].slot
-                    host_valid_frame_counts[row] = row_frame_count
-                # The caching host allocator keeps a pinned block until its copy has run.
-                slot_pass.inputs.copy_(host_inputs.pin_memory(), non_blocking=True)
-                assert slot_pass.graph is not None
-                slot_pass.graph.replay()
-                for row, (index, row_frame_count) in enumerate(
-                    zip(group_indices, group_frame_counts, strict=True)
-                ):
-                    decoder_stream = decoder_streams[index]
-                    new_spectra = [
-                        spectrum[row, :, : row_frame_count * HEAD_FRAMES_PER_CODE_FRAME]
-                        for spectrum in slot_pass.spectra
+                else:
+                    decoder_stream.spectra = [
+                        spectrum.clone() for spectrum in new_spectra
                     ]
-                    if decoder_stream.spectra:
-                        decoder_stream.spectra = [
-                            torch.cat([kept, new], dim=-1)
-                            for kept, new in zip(
-                                decoder_stream.spectra, new_spectra, strict=True
-                            )
-                        ]
-                    else:
-                        decoder_stream.spectra = [
-                            spectrum.clone() for spectrum in new_spectra
-                        ]
-                    decoder_stream.pushed_frame_count += row_frame_count
-                    consumed_frame_counts[index] += row_frame_count
+                decoder_stream.pushed_frame_count += frame_count
