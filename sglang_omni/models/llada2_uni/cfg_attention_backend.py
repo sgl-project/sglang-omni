@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import torch
-from flashinfer.cascade import merge_state
-from flashinfer.prefill import BatchPrefillWithRaggedKVCacheWrapper
 from sglang.srt import server_args
 from sglang.srt.layers.attention.attention_registry import ATTENTION_BACKENDS
 from sglang.srt.layers.attention.flashinfer_backend import (
@@ -16,6 +16,12 @@ from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc, window_write_locs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
+
+if find_spec("flashinfer") is not None:
+    from flashinfer.cascade import merge_state
+    from flashinfer.prefill import BatchPrefillWithRaggedKVCacheWrapper
+else:
+    pass
 
 CFG_ATTENTION_BACKEND = "llada2_uni_cfg_flashinfer"
 

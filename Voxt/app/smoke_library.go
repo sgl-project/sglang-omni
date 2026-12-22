@@ -48,7 +48,7 @@ func smokeLibrary(a *app, mode, file string, pump func(time.Duration, func() boo
 			return false
 		}
 		chooseExportFile = func(_ *app, _, _ string, then func(string)) { then(file) }
-		a.exportLibrary()
+		a.exportLibrary(false)
 		ok := pump(time.Minute, func() bool { return len(a.toasts) > 0 }) && toasted("Exported")
 		say("library export: %v", a.toasts)
 		return ok
@@ -59,7 +59,7 @@ func smokeLibrary(a *app, mode, file string, pump func(time.Duration, func() boo
 		restarted := false
 		chooseLibraryFile = func(_ *app, then func(string)) { then(file) }
 		appRelaunch = func() { restarted = true }
-		a.importLibrary()
+		a.importLibrary(false)
 		pump(time.Minute, func() bool { return restarted || len(a.toasts) > 0 })
 		say("library import: restart %t %v", restarted, a.toasts)
 		return restarted

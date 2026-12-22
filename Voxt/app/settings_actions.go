@@ -42,11 +42,14 @@ type settingsMeetingActions interface {
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
+	setMeetingLiveSpeakers(enabled bool)
+	setVoiceMatching(enabled bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingSpeakers(on bool)
 	setMeetingLLM(languageModelID string)
 	setMeetingTranslateTarget(languageCode string)
+	setMeetingPresentation(seconds int)
 	autosaveMeetingCorrectionStyle(changed, focused bool)
 	resetMeetingCorrectionStyle()
 }
@@ -64,8 +67,8 @@ type settingsStorageActions interface {
 	resetSettings()
 	askErase()
 	eraseAll()
-	exportLibrary()
-	importLibrary()
+	exportLibrary(withKeys bool)
+	importLibrary(withKeys bool)
 	setStorageModelBackup(on bool)
 }
 
@@ -86,12 +89,34 @@ type settingsShortcutsActions interface {
 	setReturnFinishes(on bool)
 }
 
+type settingsTasksActions interface {
+	setTaskKeys(keys string)
+	setTaskModel(id string)
+	chooseTasksFolder()
+	setTaskAsk(on bool)
+	setTaskBackup(on bool)
+	showTaskBackups(versions bool)
+}
+
 type settingsExperimentalActions interface {
 	keyRecorderActions
 	tuningActions
 	openShortcutFeature(path string)
 	setSessionKeys(slot int, keys string)
 	setSessionsOn(on bool)
+	setTasksOn(on bool)
+	powerSavingActions
+}
+
+// powerSavingActions: Power-saving meeting mode's row (meeting_ane.go).
+type powerSavingActions interface {
+	setMeetingPowerSaving(on bool)
+	setMeetingPowerSavingLiveOnly(on bool)
+	setMeetingANEModel(id string)
+	downloadMeetingANE(id string)
+	retryMeetingANENeeds()
+	cancelMeetingANE(id string)
+	deleteMeetingANE(id string)
 }
 
 type keyRecorderActions interface {

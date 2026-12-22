@@ -1,0 +1,316 @@
+"""macOS accessibility controls and text insertion for the active application."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import time
+from collections import deque
+from typing import TypedDict
+
+import AppKit
+import ApplicationServices as AX
+import objc
+from ApplicationServices import AXUIElementRef
+from playwright.async_api import Error as PlaywrightError
+
+ROLES = {
+    "AXButton": "button",
+    "AXMenuItem": "menu",
+    "AXMenuBarItem": "menu",
+    "AXTextField": "field",
+    "AXTextArea": "text",
+    "AXCheckBox": "checkbox",
+    "AXComboBox": "dropdown",
+    "AXPopUpButton": "dropdown",
+    "AXLink": "link",
+    "AXRadioButton": "radio",
+    "AXTabGroup": "tabs",
+    "AXRow": "row",
+}
+MAX_CONTROLS = 60
+CONTAINERS = {
+    "AXWebArea",
+    "AXWindow",
+    "AXScrollArea",
+    "AXApplication",
+    "AXList",
+    "AXTable",
+}
+MAX_VISITS = 400
+MAX_DEPTH = 40
+TREE_BUDGET_SECONDS = 0.25
+secure_input = ctypes.CDLL(
+    "/System/Library/Frameworks/Carbon.framework/Carbon"
+).IsSecureEventInputEnabled
+secure_input.restype = ctypes.c_bool
+
+Rectangle = tuple[float, float, float, float]
+
+
+class ControlMoved(PlaywrightError):
+    """The control is not at its listed place any more; nothing was pressed."""
+
+
+class Control(TypedDict):
+    role: str
+    name: str
+    rect: Rectangle
+    element: AXUIElementRef
+    state: str
+
+
+def attribute(
+    element: AXUIElementRef, name: str
+) -> str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None:
+    error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    return value if error == AX.kAXErrorSuccess else None
+
+
+def label(element: AXUIElementRef) -> str:
+    for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
+        text = attribute(element, name)
+        if text:
+            return " ".join(str(text).split())[:100]
+    subrole = attribute(element, "AXSubrole")
+    return {
+        "AXCloseButton": "Close window",
+        "AXFullScreenButton": "Full screen",
+        "AXMinimizeButton": "Minimize window",
+    }.get(subrole, "Text area" if attribute(element, "AXRole") == "AXTextArea" else "")
+
+
+def bounds(element: AXUIElementRef) -> Rectangle | None:
+    position = attribute(element, "AXPosition")
+    size = attribute(element, "AXSize")
+    if position is None or size is None:
+        return None
+    valid_point, point = AX.AXValueGetValue(position, AX.kAXValueCGPointType, None)
+    valid_size, extent = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+    if not valid_point or not valid_size or extent.width <= 0 or extent.height <= 0:
+        return None
+    return point.x, point.y, point.x + extent.width, point.y + extent.height
+
+
+def controls(pid: int, display: Rectangle) -> list[Control]:
+    with objc.autorelease_pool():
+        app = AX.AXUIElementCreateApplication(pid)
+        # Note (Jiaxin Deng): Chromium builds the tree of a web page only for a client that asks for it; without this the
+        # list held the toolbar, extensions and tabs, and a click on a page option had to guess its position.
+        AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+        window = attribute(app, "AXFocusedWindow")
+        if window is None:
+            return []
+        left, top, right, bottom = display
+        # The page is what a request is about, so its controls are visited before the browser's own.
+        # Note (Jiaxin Deng): the browser's controls fill a list of their own, so a toolbar met before the page cannot use up
+        # the page's places.
+        page: deque = deque()
+        queue = deque([window])
+        found: list[Control] = []
+        outside: list[Control] = []
+        seen = set()
+        deadline = time.monotonic() + TREE_BUDGET_SECONDS
+        for _ in range(MAX_VISITS):
+            if (
+                not (page or queue)
+                or len(found) == MAX_CONTROLS
+                or time.monotonic() >= deadline
+            ):
+                break
+            in_page = bool(page)
+            element = (page or queue).popleft()
+            if attribute(element, "AXHidden"):
+                continue
+            children = attribute(element, "AXVisibleChildren")
+            if children is None:
+                children = attribute(element, "AXChildren")
+            raw_role = attribute(element, "AXRole")
+            if children:
+                target = page if in_page or raw_role == "AXWebArea" else queue
+                target.extend(children[: MAX_VISITS - len(target)])
+            role = ROLES.get(raw_role)
+            if (
+                not role
+                or not attribute(element, "AXEnabled")
+                or attribute(element, "AXSubrole") == "AXSecureTextField"
+            ):
+                continue
+            name = label(element)
+            rect = bounds(element) if name else None
+            if rect is None:
+                continue
+            x1, y1, x2, y2 = rect
+            # Chromium exposes some controls twice, once in the page and once in its own tree.
+            key = (role, name, round(x1), round(y1), round(x2), round(y2))
+            if key in seen:
+                continue
+            if left <= (x1 + x2) / 2 < right and top <= (y1 + y2) / 2 < bottom:
+                seen.add(key)
+                state = ""
+                if role in {"checkbox", "radio"}:
+                    state = {1: " [checked]", 0: " [unchecked]"}.get(
+                        attribute(element, "AXValue"), ""
+                    )
+                (found if in_page or raw_role == "AXWebArea" else outside).append(
+                    Control(
+                        role=role,
+                        name=name,
+                        element=element,
+                        state=state,
+                        rect=(x1 - left, y1 - top, x2 - left, y2 - top),
+                    )
+                )
+        return found + outside[: MAX_CONTROLS - len(found)]
+
+
+def hit(x: float, y: float) -> AXUIElementRef | None:
+    error, element = AX.AXUIElementCopyElementAtPosition(
+        AX.AXUIElementCreateSystemWide(), x, y, None
+    )
+    return element if error == AX.kAXErrorSuccess else None
+
+
+def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
+    for _ in range(MAX_DEPTH):
+        element = attribute(element, "AXParent")
+        if element is None or element == ancestor:
+            return element is not None
+    return False
+
+
+def press_control(control: Control, x: float, y: float, double: bool) -> bool:
+    """Only post a mouse click when the control does not provide a press action."""
+    element = control["element"]
+    chain = []
+    actual = hit(x, y)
+    for _ in range(6):
+        if actual is None or actual == element:
+            break
+        chain.append(actual)
+        actual = attribute(actual, "AXParent")
+    direct = actual is not None and actual == element
+    # Note (Jiaxin Deng): a styled web radio or checkbox hides its input behind the label it draws, so the point hits that
+    # label. It counts only when the hit, below the control's own small parent, carries the control's name.
+    parent = attribute(element, "AXParent")
+    labelled = (
+        not direct
+        and control["role"] in ("radio", "checkbox")
+        and parent is not None
+        and parent in chain
+        and attribute(parent, "AXRole") not in CONTAINERS
+        and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
+    )
+    if label(element) != control["name"] or not attribute(element, "AXEnabled"):
+        raise ControlMoved("Control changed; look again")
+    # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
+    # That container does not cover it; a popup or another control at the point is not an ancestor.
+    # The page or window itself at the point means that the control has moved away.
+    around = (
+        bool(chain)
+        and attribute(chain[0], "AXRole") not in CONTAINERS
+        and contains(chain[0], element)
+    )
+    if not (direct or labelled or around):
+        cover = (
+            f"{attribute(chain[0], 'AXRole')} {label(chain[0])!r}"
+            if chain
+            else "nothing readable"
+        )
+        raise ControlMoved(f"Control is covered by {cover}; look again")
+    error, actions = AX.AXUIElementCopyActionNames(element, None)
+    if labelled and (double or error or "AXPress" not in (actions or ())):
+        # A mouse click at the point would land on the label's element, not on the control that was checked.
+        raise PlaywrightError(
+            "Control is covered by its label and has no press action; look again"
+        )
+    if (
+        double
+        or error == AX.kAXErrorNotImplemented
+        or (not error and "AXPress" not in (actions or ()))
+    ):
+        return False
+    if error or AX.AXUIElementPerformAction(element, "AXPress") != AX.kAXErrorSuccess:
+        raise PlaywrightError("Could not verify AXPress; look again before acting")
+    return True
+
+
+def focus(pid: int) -> AXUIElementRef | None:
+    return attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
+
+
+def check_input(element: AXUIElementRef | None) -> None:
+    if secure_input() or (
+        element is not None and attribute(element, "AXSubrole") == "AXSecureTextField"
+    ):
+        raise PlaywrightError("Secure input is active; take over manually")
+
+
+def insert(element: AXUIElementRef, text: str) -> bool:
+    error, writable = AX.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
+    if error or not writable:
+        return False
+    error = AX.AXUIElementSetAttributeValue(element, "AXSelectedText", text)
+    if error == AX.kAXErrorSuccess:
+        return True
+    if error in (AX.kAXErrorAttributeUnsupported, AX.kAXErrorNotImplemented):
+        return False
+    raise PlaywrightError(f"Text insertion failed ({error}); not repeating it")
+
+
+def selection(element: AXUIElementRef) -> tuple[int, int] | None:
+    value = attribute(element, "AXSelectedTextRange")
+    if value is None:
+        return None
+    valid, span = AX.AXValueGetValue(value, AX.kAXValueCFRangeType, None)
+    return (span[0], span[1]) if valid else None
+
+
+class Paste:
+    """Keep the original pasteboard until the receiver has consumed the paste."""
+
+    def __init__(self, text: str) -> None:
+        self.board = AppKit.NSPasteboard.generalPasteboard()
+        self.text = text
+        self.previous: list[AppKit.NSPasteboardItem] = []
+
+    def __enter__(self) -> None:
+        count = self.board.changeCount()
+        items = self.board.pasteboardItems()
+        if not items and self.board.types():
+            raise PlaywrightError("Cannot read the current clipboard")
+        for item in items or ():
+            saved = AppKit.NSPasteboardItem.new()
+            for kind in item.types():
+                data = item.dataForType_(kind)
+                if data is None or not saved.setData_forType_(data, kind):
+                    raise PlaywrightError("Cannot safely preserve the clipboard")
+            self.previous.append(saved)
+        if self.board.changeCount() != count:
+            raise PlaywrightError("Clipboard changed before paste")
+        self.board.clearContents()
+        success = self.board.setString_forType_(
+            self.text, AppKit.NSPasteboardTypeString
+        )
+        self.owned = self.board.changeCount()
+        if not success:
+            self.restore()
+            raise PlaywrightError("Could not write pasteboard")
+
+    def restore(self) -> None:
+        if self.board.changeCount() == self.owned:
+            self.board.clearContents()
+            if self.previous and not self.board.writeObjects_(self.previous):
+                raise PlaywrightError("Could not restore pasteboard")
+
+    def __exit__(self, *exc) -> None:
+        self.restore()
+
+
+async def wait_for_paste(
+    element: AXUIElementRef, before: tuple[int, int] | None
+) -> None:
+    for _ in range(20):
+        await asyncio.sleep(0.025)
+        if before is not None and selection(element) not in (None, before):
+            return

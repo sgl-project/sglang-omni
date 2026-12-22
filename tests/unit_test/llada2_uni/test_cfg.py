@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from array import array
 from types import SimpleNamespace as NS
+from typing import Protocol
 from unittest.mock import create_autospec
 
 import pytest
@@ -13,6 +14,7 @@ from flashinfer.prefill import (
     BatchPrefillWithPagedKVCacheWrapper,
     BatchPrefillWithRaggedKVCacheWrapper,
 )
+from sglang.srt.configs.model_config import AttentionArch
 from sglang.srt.dllm.config import DllmConfig
 from sglang.srt.dllm.mixin.req import DllmReqPhase
 from sglang.srt.layers.attention.flashinfer_backend import (
@@ -30,9 +32,13 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMo
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
+from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from transformers import PretrainedConfig
 
 import sglang_omni.models.llada2_uni.cfg_attention_backend as cfg_attention_backend
+import sglang_omni.models.llada2_uni.cfg_attention_backend_triton as cfg_attention_backend_triton
 from sglang_omni.model_runner.sglang_model_runner import CFGCudaGraphRunner
 from sglang_omni.models.llada2_uni.bootstrap import validate_cfg
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
@@ -73,6 +79,25 @@ def test_cfg_rejects_paged_only_with_resolved_decode_graphs(
     )
     if paged_only and decode_backend != CudaGraphBackend.DISABLED:
         with pytest.raises(ValueError, match="SGLANG_FLASHINFER_USE_PAGED=1"):
+            validate_cfg(server_args)
+    else:
+        validate_cfg(server_args)
+
+
+@pytest.mark.parametrize(
+    "decode_backend", [CudaGraphBackend.DISABLED, CudaGraphBackend.FULL]
+)
+def test_triton_cfg_rejects_decode_graphs(decode_backend: str) -> None:
+    server_args = NS(
+        dllm_algorithm="LowConfidenceCFG",
+        attention_backend=cfg_attention_backend_triton.TRITON_CFG_ATTENTION_BACKEND,
+        prefill_attention_backend=None,
+        decode_attention_backend=None,
+        dllm_fdfo=False,
+        cuda_graph_config=NS(decode=NS(backend=decode_backend)),
+    )
+    if decode_backend != CudaGraphBackend.DISABLED:
+        with pytest.raises(ValueError, match="only in eager mode"):
             validate_cfg(server_args)
     else:
         validate_cfg(server_args)
@@ -396,13 +421,97 @@ def make_attention_backend(
     return backend, req_pool
 
 
+def make_triton_attention_backend(
+    batch_size: int,
+) -> tuple[cfg_attention_backend_triton.LLaDA2CFGTritonAttnBackend, ReqToTokenPool]:
+    device = "cuda" if torch.cuda.is_available() else "xpu"
+    dtype = torch.bfloat16
+    heads, head_dim = 2, 64
+    capacity = batch_size * 16
+    pool = MHATokenToKVPool(capacity, 1, dtype, heads, head_dim, 1, device, False)
+    req_pool = ReqToTokenPool(batch_size, 16, device, False)
+    req_pool.req_to_token[:batch_size] = torch.arange(
+        1, capacity + 1, device=device
+    ).view(batch_size, 16)
+    allocator = TokenToKVPoolAllocator(capacity, dtype, device, pool, False)
+    model_config = NS(
+        attention_arch=AttentionArch.MHA,
+        head_dim=head_dim,
+        v_head_dim=head_dim,
+        swa_v_head_dim=head_dim,
+        is_encoder_decoder=False,
+        linear_attn_registry_result=None,
+        hf_config=PretrainedConfig(),
+        get_num_kv_heads=lambda tensor_parallel_size, dcp_size=1: heads,
+        get_max_num_attention_heads=lambda: heads,
+    )
+    runner = NS(
+        device=device,
+        gpu_id=0,
+        kv_cache_dtype=dtype,
+        is_draft_worker=False,
+        sliding_window_size=None,
+        model_config=model_config,
+        token_to_kv_pool=pool,
+        token_to_kv_pool_allocator=allocator,
+        req_to_token_pool=req_pool,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+        decode_num_tokens_per_req=lambda: 1,
+        runner_ids=RunnerIds(
+            req_to_token=req_pool.req_to_token,
+            token_to_kv_pool_allocator=allocator,
+            token_to_kv_pool=pool,
+            page_size=1,
+            device=device,
+        ),
+    )
+    with (
+        get_parallel().override(attn_tp_size=1, attn_dcp_rank=0),
+        get_context().override_server_args(
+            attention_backend=cfg_attention_backend_triton.TRITON_CFG_ATTENTION_BACKEND
+        ),
+    ):
+        backend = cfg_attention_backend_triton.LLaDA2CFGTritonAttnBackend(runner)
+    return backend, req_pool
+
+
+class AttentionBackendFactory(Protocol):
+    def __call__(self, batch_size: int) -> tuple[
+        cfg_attention_backend.LLaDA2CFGFlashInferAttnBackend
+        | cfg_attention_backend_triton.LLaDA2CFGTritonAttnBackend,
+        ReqToTokenPool,
+    ]: ...
+
+
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="FlashInfer requires CUDA")
+@pytest.mark.parametrize(
+    "make_backend",
+    [
+        pytest.param(
+            make_attention_backend,
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="FlashInfer requires CUDA"
+            ),
+            id="flashinfer",
+        ),
+        pytest.param(
+            make_triton_attention_backend,
+            marks=pytest.mark.skipif(
+                not (torch.cuda.is_available() or torch.xpu.is_available()),
+                reason="Triton requires CUDA or XPU",
+            ),
+            id="triton",
+        ),
+    ],
+)
 @pytest.mark.parametrize("initial_prefix", [0, 4])
-def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) -> None:
-    device, dtype = "cuda", torch.bfloat16
+def test_attention_matches_dense_across_padding_boundary(
+    make_backend: AttentionBackendFactory, initial_prefix: int
+) -> None:
+    dtype = torch.bfloat16
     heads, head_dim, block_size = 2, 64, 4
-    backend, req_pool = make_attention_backend(2)
+    backend, req_pool = make_backend(2)
+    device = req_pool.req_to_token.device
     pool = backend.token_to_kv_pool
     layer = RadixAttention(
         heads, head_dim, head_dim**-0.5, heads, 0, attn_type=AttentionType.ENCODER_ONLY
@@ -419,6 +528,9 @@ def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) ->
 
     for prefix in (initial_prefix, initial_prefix + block_size):
         batch = NS(
+            batch_size=2,
+            spec_info=None,
+            mha_one_shot=False,
             dllm_left_pad_lens_cpu=left_padding,
             extend_prefix_lens_cpu=[prefix, prefix],
             extend_seq_lens_cpu=[block_size, block_size],
@@ -428,6 +540,9 @@ def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) ->
             ),
             extend_prefix_lens=torch.full(
                 (2,), prefix, dtype=torch.int32, device=device
+            ),
+            extend_seq_lens=torch.full(
+                (2,), block_size, dtype=torch.int32, device=device
             ),
             req_pool_indices=torch.arange(2, dtype=torch.int32, device=device),
             out_cache_loc=slots[:, prefix : prefix + block_size].flatten(),

@@ -86,6 +86,8 @@ logger = logging.getLogger(__name__)
 
 # note (ruoyu): A client's truncate follows its stop within a unit or two; this many listen units after a reply's last spoken unit, a cut would re-feed more audio than any stop needs, so the reply is no longer cut.
 TRUNCATE_WINDOW_UNITS = 10
+# note (CuzMi): A stacked unit carries its first frame and one stacked frame of the rest.
+STACKED_UNIT_IMAGES = 2
 DELEGATE_FUNCTION_NAME = "delegate"
 # note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
@@ -682,6 +684,7 @@ class DeliveredUnit:
 
     unit_index: int
     audio_end_ms: float
+    is_partial: bool = False
 
 
 @dataclass(kw_only=True)
@@ -703,14 +706,18 @@ class Reply:
 
     @property
     def last_delivered_unit(self) -> int:
-        return self.delivered_units[-1].unit_index
+        latest = self.delivered_units[-1]
+        if latest.is_partial:
+            return self.played_through_unit(latest.audio_end_ms)
+        else:
+            return latest.unit_index
 
     def played_through_unit(self, audio_end_ms: float) -> int:
         """The last delivered unit whose audio had fully ended at audio_end_ms, so a position inside a unit rounds down; the unit before the first one when none had."""
         played_unit_indices = [
             unit.unit_index
             for unit in self.delivered_units
-            if unit.audio_end_ms <= audio_end_ms
+            if not unit.is_partial and unit.audio_end_ms <= audio_end_ms
         ]
         if played_unit_indices:
             return played_unit_indices[-1]
@@ -806,6 +813,7 @@ class OutputConverter:
         value = output.payload
         reply = self.reply
         events: list[OutputEvent] = []
+        is_partial = value.get("is_partial_unit", False)
         if (
             reply is not None
             and reply.is_open
@@ -832,6 +840,7 @@ class OutputConverter:
             delivered_unit = DeliveredUnit(
                 unit_index=output.input_seq,
                 audio_end_ms=samples_to_ms(reply.audio_samples, OUTPUT_SAMPLE_RATE),
+                is_partial=is_partial,
             )
             if (
                 reply.delivered_units
@@ -871,6 +880,17 @@ class OutputConverter:
                         arguments=json.dumps({"task": task}),
                     )
                 )
+        elif (
+            reply is not None
+            and reply.is_open
+            and reply.delivered_units
+            and reply.delivered_units[-1].unit_index == output.input_seq
+            and reply.delivered_units[-1].is_partial
+            and not is_partial
+        ):
+            reply.delivered_units[-1] = replace(
+                reply.delivered_units[-1], is_partial=False
+            )
         else:
             pass
         if value["end_of_turn"] or output.eos:
@@ -1061,28 +1081,44 @@ def build_realtime_deployment(
                     "max_slice_nums": session.get("sglang", {}).get(
                         "max_slice_nums", config.vision.max_slice_nums
                     ),
+                    "stack_frames": session.get("sglang", {}).get("stack_frames", 1),
                 },
             ),
             output_converter=OutputConverter(),
+            deliver_partial_audio=config.speech.deliver_partial_audio,
+            defer_output_conversion=(
+                config.speech.stream_decode_chunks
+                and not config.speech.deliver_partial_audio
+            ),
             input_sample_rate_hz=SAMPLE_RATE,
             atomic_consumption=True,
         )
 
+    image_frames_per_unit = tuple(
+        min(
+            config.vision.max_frames_per_unit,
+            config.vision.max_tiles_per_unit // (1 if slices == 1 else slices + 1),
+        )
+        for slices in range(1, config.vision.max_slice_nums_limit + 1)
+    )
+    stacking_slice_counts = [
+        slice_count
+        for slice_count, frame_count in enumerate(image_frames_per_unit, start=1)
+        if frame_count >= STACKED_UNIT_IMAGES
+    ]
     return RealtimeDeployment(
         Capabilities(
             native_unit_ms=UNIT_MS,
             output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
             output_modalities=("audio", "text"),
             input_modalities=("audio", "image"),
-            image_frames_per_unit=tuple(
-                min(
-                    config.vision.max_frames_per_unit,
-                    config.vision.max_tiles_per_unit
-                    // (1 if slices == 1 else slices + 1),
-                )
-                for slices in range(1, config.vision.max_slice_nums_limit + 1)
-            ),
+            image_frames_per_unit=image_frames_per_unit,
             default_max_slice_nums=config.vision.max_slice_nums,
+            # note (CuzMi): A deployment without room for two frames per unit cannot carry a stacked frame.
+            max_stack_frames=(
+                config.vision.stack_frames_limit if stacking_slice_counts else 1
+            ),
+            max_stack_slice_nums=max(stacking_slice_counts, default=1),
             tail_policy="pad",
             supports_natural_finish=True,
             supports_reference_audio=True,

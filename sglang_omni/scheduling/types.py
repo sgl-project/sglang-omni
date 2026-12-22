@@ -3,21 +3,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import (
-    TYPE_CHECKING,
-    Generic,
-    Literal,
-    Protocol,
-    SupportsIndex,
-    SupportsInt,
-    TypedDict,
-)
+from typing import TYPE_CHECKING, Generic, Literal, Protocol, SupportsIndex, SupportsInt
 
-from typing_extensions import NotRequired, TypeVar
+from typing_extensions import NotRequired, TypedDict, TypeVar
 
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
@@ -45,6 +38,22 @@ class SchedulerRequest:
 
 
 ValueT = TypeVar("ValueT", default=object)
+
+
+@dataclass(slots=True, frozen=True)
+class PreparedResult:
+    """Wait for the copy before checking whether the result still needs CPU work."""
+
+    wait_for_copy: Callable[[], None]
+    finish: Callable[[], StagePayload]
+
+
+@dataclass(slots=True, frozen=True)
+class DeferredResult:
+    """Reserve host memory before preparing a result on the decode thread."""
+
+    prepare: Callable[[], PreparedResult]
+    buffer_bytes: int
 
 
 class CompletionFuture(Protocol):
@@ -101,6 +110,14 @@ class ModelRunnerOutput:
     host_token_ids: "torch.Tensor | None" = None
 
 
+class TranscriptWord(TypedDict):
+    """One word with start and end in seconds from the beginning of the audio."""
+
+    word: str
+    start: float
+    end: float
+
+
 class SpecTokensDetailsDict(TypedDict):
     """Per-request speculative decoding statistics a finished request reports."""
 
@@ -110,6 +127,54 @@ class SpecTokensDetailsDict(TypedDict):
     spec_num_proposed_drafts: NotRequired[int]
     spec_verify_ct: int
     spec_correct_drafts_histogram: list[int]
+
+
+def chunked_spec_tokens_details(
+    chunk_details: list[SpecTokensDetailsDict | None],
+) -> SpecTokensDetailsDict | None:
+    """Speculative decoding statistics of a chunked upload: the counts of its kept chunks, summed.
+
+    A chunk reports none when it is silent or no verify decoded it, and so does the upload when every chunk does.
+    """
+    reported_details = [details for details in chunk_details if details is not None]
+    if not reported_details:
+        return None
+    else:
+        pass
+    verify_count = sum(details["spec_verify_ct"] for details in reported_details)
+    correct_draft_count = sum(
+        details["spec_num_correct_drafts"] for details in reported_details
+    )
+    # A request's histogram grows to the most drafts one of its verifies accepted, so chunks differ in length.
+    histogram = [0] * max(
+        len(details["spec_correct_drafts_histogram"]) for details in reported_details
+    )
+    for details in reported_details:
+        for accepted_draft_count, verify_rounds in enumerate(
+            details["spec_correct_drafts_histogram"]
+        ):
+            histogram[accepted_draft_count] += verify_rounds
+    upload_details = SpecTokensDetailsDict(
+        # A chunk's accept length is its output tokens over its verifies, so weighting by verifies gives the upload's tokens over its verifies.
+        spec_accept_length=sum(
+            details["spec_accept_length"] * details["spec_verify_ct"]
+            for details in reported_details
+        )
+        / verify_count,
+        spec_num_correct_drafts=correct_draft_count,
+        spec_verify_ct=verify_count,
+        spec_correct_drafts_histogram=histogram,
+    )
+    # A chunk leaves the proposed count out under an adaptive draft width, and the upload's rate needs every chunk's.
+    if all("spec_num_proposed_drafts" in details for details in reported_details):
+        proposed_draft_count = sum(
+            details["spec_num_proposed_drafts"] for details in reported_details
+        )
+        upload_details["spec_num_proposed_drafts"] = proposed_draft_count
+        upload_details["spec_accept_rate"] = correct_draft_count / proposed_draft_count
+    else:
+        pass
+    return upload_details
 
 
 MAX_BEAM_WIDTH = 16

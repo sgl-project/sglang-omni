@@ -119,7 +119,7 @@ jobs:
   preflight:
     name: cpu-ci-gate
     needs: [check-changes, secbot-gate]
-    if: always() && needs.check-changes.result == 'success' && needs.check-changes.outputs.run == 'true' && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.run == 'true' && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -211,7 +211,13 @@ jobs:
   cpu-ci:
     name: intel-cpu-ci (unit_test/cpu)
     needs: [check-changes, preflight]
-    if: ${{ needs.check-changes.outputs.run == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_intel_cpu == 'true' }}
+    if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
+      needs.check-changes.result == 'success' &&
+      needs.check-changes.outputs.run == 'true' &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_intel_cpu == 'true'
     runs-on: [self-hosted, intel-omni-spr]
     timeout-minutes: 90
     env:
@@ -344,6 +350,10 @@ jobs:
           fi
           if ${{ contains(needs.*.result, 'cancelled') }}; then
             echo "A required CPU CI job was cancelled."
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${{ needs.cpu-ci.result }}" == "skipped" ]]; then
+            echo "CPU tests were unexpectedly skipped."
             exit 1
           fi
           echo "CPU CI passed (ran, or skipped as not applicable)."

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -30,6 +31,16 @@ class VADConfig:
     # Voices this many dB below the last utterance start no speech; None turns this off
     background_margin_db: float | None = None
     pause_duration_ms: int | None = None
+    # Speech starts once it has lasted this long without a pause; 0 starts it at its first frame
+    min_speech_duration_ms: int = 0
+
+
+@dataclass
+class ReportedPause:
+    """The speech.paused of the current silence run, which began at the detector's last_speech_offset; the next speech frame or the stop discards it, and its mark with it."""
+
+    # Silence that ends the utterance at this pause once a mark called it complete; None waits silence_duration_ms
+    complete_silence_ms: int | None = None
 
 
 class VADEvent:
@@ -201,7 +212,7 @@ class StatelessVAD:
 class StreamingVAD:
     """Per-session frame-by-frame VAD state machine.
 
-    Callers feed raw PCM16 LE mono @ 16 kHz via :meth:`process`. The
+    Callers feed raw PCM16 LE mono @ 16 kHz via process. The
     wrapper buffers up to one frame's worth of leftover bytes between
     calls so the caller doesn't have to align to 32 ms.
     """
@@ -212,10 +223,11 @@ class StreamingVAD:
         self.leftover_pcm = bytearray()
         self.samples_consumed = 0
         self.is_speech = False
-        self.is_paused = False
+        self.pause: ReportedPause | None = None
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset: int | None = None
+        self.run_frame_powers: list[float] = []
         self.utterance_power = 0.0
         self.utterance_frames = 0
         self.reference_db: float | None = None
@@ -227,8 +239,23 @@ class StreamingVAD:
         else:
             return power_db(power) < self.reference_db - margin
 
-    def process(self, pcm_bytes: bytes) -> list[Emit]:
-        """Feed PCM16 LE mono @ 16 kHz; return any state transitions."""
+    def process(
+        self,
+        pcm_bytes: bytes,
+        *,
+        is_turn_open: bool | None = None,
+    ) -> list[Emit]:
+        """Process PCM16 LE mono audio at 16 kHz.
+
+        None means VAD owns the lifecycle; False means an external owner has no
+        open turn; True means speech resumes an externally owned turn. External
+        calls may complete at most one frame.
+        """
+        frame_bytes_count = VAD_FRAME_SAMPLES * 2
+        if is_turn_open is not None:
+            assert len(self.leftover_pcm) + len(pcm_bytes) < 2 * frame_bytes_count
+        else:
+            pass
         if not pcm_bytes:
             return []
         else:
@@ -236,9 +263,9 @@ class StreamingVAD:
         self.leftover_pcm.extend(pcm_bytes)
         emits: list[Emit] = []
 
-        while len(self.leftover_pcm) >= VAD_FRAME_SAMPLES * 2:
-            frame_bytes = bytes(self.leftover_pcm[: VAD_FRAME_SAMPLES * 2])
-            del self.leftover_pcm[: VAD_FRAME_SAMPLES * 2]
+        while len(self.leftover_pcm) >= frame_bytes_count:
+            frame_bytes = bytes(self.leftover_pcm[:frame_bytes_count])
+            del self.leftover_pcm[:frame_bytes_count]
             frame = np.frombuffer(frame_bytes, dtype="<i2").astype(np.float32) / 32768.0
 
             prob = self.infer(frame)
@@ -249,8 +276,8 @@ class StreamingVAD:
             if speech:
                 self.silence_run_samples = 0
                 self.last_speech_offset = self.samples_consumed
-                if self.is_paused:
-                    self.is_paused = False
+                if self.pause is not None:
+                    self.pause = None
                     emits.append(
                         Emit(
                             event_type=VADEvent.SPEECH_RESUMED,
@@ -264,43 +291,74 @@ class StreamingVAD:
                 else:
                     pass
                 if self.is_speech:
-                    pass
-                elif self.is_background(power):
-                    pass
-                else:
-                    self.is_speech = True
-                    self.utterance_power = 0.0
-                    self.utterance_frames = 0
-                    # OpenAI's contract: speech_started reports the start
-                    # offset *minus* prefix_padding so the caller includes
-                    # a leading prefix in the committed audio.
-                    pad = self.config.prefix_padding_ms * VAD_SAMPLE_RATE // 1000
-                    # note (wenyao): An interruption can begin below the margin, so speech starts at the run's first frame, not at the frame that crossed it.
-                    started_at = max(0, self.run_start_offset - pad)
-                    emits.append(
-                        Emit(
-                            event_type=VADEvent.SPEECH_STARTED, sample_offset=started_at
-                        )
-                    )
-                if self.is_speech:
                     self.utterance_power += power
                     self.utterance_frames += 1
                 else:
-                    pass
+                    minimum_speech_samples = (
+                        self.config.min_speech_duration_ms * VAD_SAMPLE_RATE // 1000
+                    )
+                    window_frames = (
+                        1
+                        if is_turn_open
+                        else max(
+                            1, math.ceil(minimum_speech_samples / VAD_FRAME_SAMPLES)
+                        )
+                    )
+                    self.run_frame_powers.append(power)
+                    del self.run_frame_powers[:-window_frames]
+                    if len(self.run_frame_powers) < window_frames:
+                        pass
+                    elif is_turn_open is not True and self.is_background(
+                        sum(self.run_frame_powers) / window_frames
+                    ):
+                        pass
+                    else:
+                        self.is_speech = True
+                        if is_turn_open is True:
+                            self.utterance_power += power
+                            self.utterance_frames += 1
+                        else:
+                            self.utterance_power = sum(self.run_frame_powers)
+                            self.utterance_frames = window_frames
+                        self.run_frame_powers.clear()
+                        # OpenAI's contract: speech_started reports the start
+                        # offset *minus* prefix_padding so the caller includes
+                        # a leading prefix in the committed audio.
+                        pad = self.config.prefix_padding_ms * VAD_SAMPLE_RATE // 1000
+                        # note (wenyao): An interruption can begin below the margin, so speech starts at the run's first frame, not at the frame that crossed it.
+                        started_at = max(0, self.run_start_offset - pad)
+                        emits.append(
+                            Emit(
+                                event_type=VADEvent.SPEECH_STARTED,
+                                sample_offset=started_at,
+                            )
+                        )
             else:
                 self.run_start_offset = None
+                self.run_frame_powers.clear()
+                # note (chenye): An open turn still needs a stop if the new detector stream begins with silence.
+                if self.samples_consumed == VAD_FRAME_SAMPLES and is_turn_open is True:
+                    self.is_speech = True
+                else:
+                    pass
                 self.silence_run_samples += VAD_FRAME_SAMPLES
                 if self.is_speech:
-                    silence_threshold = (
-                        self.config.silence_duration_ms * VAD_SAMPLE_RATE // 1000
-                    )
+                    silence_ms = self.config.silence_duration_ms
+                    if (
+                        self.pause is not None
+                        and self.pause.complete_silence_ms is not None
+                    ):
+                        silence_ms = min(silence_ms, self.pause.complete_silence_ms)
+                    else:
+                        pass
+                    silence_threshold = silence_ms * VAD_SAMPLE_RATE // 1000
                     pause_ms = self.config.pause_duration_ms
                     if self.silence_run_samples >= silence_threshold:
-                        self.is_speech = False
-                        self.is_paused = False
-                        self.reference_db = power_db(
-                            self.utterance_power / self.utterance_frames
-                        )
+                        if is_turn_open is None:
+                            self.finish_utterance()
+                        else:
+                            self.is_speech = False
+                            self.pause = None
                         emits.append(
                             Emit(
                                 event_type=VADEvent.SPEECH_STOPPED,
@@ -309,11 +367,11 @@ class StreamingVAD:
                         )
                     elif (
                         pause_ms is not None
-                        and not self.is_paused
+                        and self.pause is None
                         and self.silence_run_samples
                         >= pause_ms * VAD_SAMPLE_RATE // 1000
                     ):
-                        self.is_paused = True
+                        self.pause = ReportedPause()
                         emits.append(
                             Emit(
                                 event_type=VADEvent.SPEECH_PAUSED,
@@ -327,21 +385,50 @@ class StreamingVAD:
 
         return emits
 
+    def mark_pause_complete(
+        self, last_speech_offset: int, silence_duration_ms: int
+    ) -> None:
+        """Let the reported pause whose silence began at this offset end the utterance after silence_duration_ms of silence, never later than the config's; a mark for any other silence run changes nothing."""
+        if self.pause is not None and self.last_speech_offset == last_speech_offset:
+            self.pause.complete_silence_ms = silence_duration_ms
+        else:
+            pass
+
+    def finish_utterance(self) -> None:
+        """Finalize the admitted utterance's speech power."""
+        if self.utterance_frames:
+            self.reference_db = power_db(self.utterance_power / self.utterance_frames)
+        else:
+            pass
+
+        self.utterance_power = 0.0
+        self.utterance_frames = 0
+        self.is_speech = False
+        self.pause = None
+        self.run_start_offset = None
+        self.run_frame_powers.clear()
+
     def infer(self, frame: np.ndarray) -> float:
         with torch.inference_mode():
             tensor = torch.from_numpy(frame).unsqueeze(0)
             prob = self.vad_model(tensor, VAD_SAMPLE_RATE).item()
         return float(prob)
 
-    def reset(self) -> None:
-        """Keeps the last utterance's level, which describes the speaker rather than the stream."""
+    def reset(self, *, preserve_utterance: bool = False) -> None:
+        """Reset detector stream state while retaining the last finalized reference."""
         self.leftover_pcm.clear()
         self.samples_consumed = 0
         self.is_speech = False
-        self.is_paused = False
+        self.pause = None
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset = None
+        self.run_frame_powers.clear()
+        if not preserve_utterance:
+            self.utterance_power = 0.0
+            self.utterance_frames = 0
+        else:
+            pass
         if hasattr(self.vad_model, "reset_states"):
             self.vad_model.reset_states()  # type: ignore[union-attr]
         else:
