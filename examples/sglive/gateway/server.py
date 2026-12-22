@@ -31,6 +31,8 @@ from gateway.executor import (
     IGNORED,
     MACOS,
     VIEWPORT,
+    Confirm,
+    Emit,
     Executor,
     Tabs,
     released_on_cancel,
@@ -53,6 +55,8 @@ EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
 EXECUTOR_MODEL = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
 VISION_MODEL = os.environ.get("VISION_MODEL", EXECUTOR_MODEL)
+VISION_URL = os.environ.get("VISION_BASE_URL", EXECUTOR_URL)
+VISION_REASONING = os.environ.get("VISION_REASONING") or None
 ASR_URL = os.environ.get("ASR_BASE_URL", "http://127.0.0.1:28902/v1")
 ASR_MODEL = os.environ.get("ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")
 FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
@@ -341,6 +345,21 @@ class Gateway:
         final.set()
         self.pending = asyncio.create_task(self.handle_utterance(text, received, final))
 
+    def make_executor(
+        self, vision: bool, emit: Emit, confirm: Confirm | None = None
+    ) -> Executor:
+        separate = vision and VISION_URL != EXECUTOR_URL
+        return Executor(
+            VISION_URL if vision else EXECUTOR_URL,
+            VISION_MODEL if vision else EXECUTOR_MODEL,
+            self.tabs,
+            emit,
+            confirm or self.ask_confirm,
+            http=self.http,
+            key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            reasoning=VISION_REASONING if vision else None,
+        )
+
     async def begin_task(
         self,
         text: str,
@@ -362,14 +381,7 @@ class Gateway:
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.speech_end, self.last_action_t = since, None
-        self.executor = executor or Executor(
-            EXECUTOR_URL,
-            VISION_MODEL if vision else EXECUTOR_MODEL,
-            self.tabs,
-            self.on_executor_event,
-            self.ask_confirm,
-            http=self.http,
-        )
+        self.executor = executor or self.make_executor(vision, self.on_executor_event)
         self.executor.may_act.set()
 
     async def handle_utterance(
@@ -431,14 +443,7 @@ class Gateway:
                     await adopted.wait()
                     await self.on_executor_event(event)
 
-                executor = Executor(
-                    EXECUTOR_URL,
-                    VISION_MODEL,
-                    self.tabs,
-                    emit,
-                    self.ask_confirm,
-                    http=self.http,
-                )
+                executor = self.make_executor(True, emit)
                 # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:

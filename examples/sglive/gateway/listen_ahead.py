@@ -181,12 +181,9 @@ class ListenAhead:
 
     async def plan(self, draft: Draft) -> None:
         """The executor's first step for the words so far, with the same prompt as the real request; nothing runs."""
-        from gateway import server
 
         gateway = self.gateway
-        planner = Executor(
-            server.EXECUTOR_URL, server.VISION_MODEL, gateway.tabs, no_events, never
-        )
+        planner = gateway.make_executor(True, no_events, never)
         started = time.perf_counter()
         try:
             draft.shot = await planner.screenshot()
@@ -238,15 +235,9 @@ class ListenAhead:
             return None
         ok, why = await self.verify(draft, text)
         if ok:
-            from gateway import server
+            pass
 
-            checker = Executor(
-                server.EXECUTOR_URL,
-                server.VISION_MODEL,
-                self.gateway.tabs,
-                no_events,
-                never,
-            )
+            checker = self.gateway.make_executor(True, no_events, never)
             why = await self.recheck(checker, draft)
             ok = not why
         await self.gateway.broadcast(
