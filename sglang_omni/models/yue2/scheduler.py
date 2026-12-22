@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -34,7 +33,6 @@ from sglang_omni.models.yue2.sglang_request_builder import (
     score_request_id,
 )
 from sglang_omni.proto.request import StagePayload
-from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerArguments
 
 
@@ -501,13 +499,8 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
 
     def abort(self, request_id: str, *, defer_running_cleanup: bool = True) -> None:
         public_id = public_request_id(request_id)
-        if (
-            self.scheduler_thread_id is not None
-            and self.scheduler_thread_id != threading.get_ident()
-        ):
-            # note (ruiling): between two steps all rows of a song stop together; aborting them
-            # one by one from another thread can leave a CFG row without its request.
-            self.inbox.put(IncomingMessage(request_id=public_id, type="abort"))
+        # note (ruiling): all rows of a song must stop together between steps.
+        if self.handle_abort_before_row_cleanup(public_id):
             return
         else:
             pass

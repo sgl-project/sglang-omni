@@ -324,6 +324,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> GPTSoVITSScheduler:
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.outbox = Queue()
     scheduler.is_entry_rank = True
+    scheduler.enable_overlap = False
     scheduler.max_req_len = 4095
     scheduler.max_queued_requests = None
     scheduler.enable_priority_scheduling = False
@@ -599,23 +600,30 @@ def test_streamed_head_retires_once_and_the_tail_keeps_the_same_request(
 
 
 def test_listener_aborts_the_document_only_on_the_scheduler_thread(
-    scheduler: GPTSoVITSScheduler,
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Releasing sibling rows on the listener thread raced decode retirement when a client disconnected."""
+    monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "0")
+    monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "0")
     scheduler.scheduler_thread_id = get_ident()
+    scheduler.tp_size = 1
     scheduler.inbox = Queue()
+    scheduler.idle_wait_message = None
     request = build_request(10, 4096, (6, 7, 8))
     scheduler.enqueue_built_request(request.stage_payload, False, request)
-    row_ids = set(scheduler.sentence_rows)
+    sentence_rows = scheduler.sentence_rows.copy()
+    row_ids = set(sentence_rows)
     listener = Thread(target=scheduler.abort, args=("r",))
     listener.start()
     listener.join()
+
     assert not scheduler.aborted_request_ids
-    message = scheduler.inbox.get_nowait()
-    assert message.type == "abort" and message.request_id == "r"
+    assert scheduler.sentence_rows == sentence_rows
+    assert scheduler.inbox.qsize() == 1
+    assert scheduler.recv_requests() == []
+    assert scheduler.aborted_request_ids == row_ids
+    assert not scheduler.sentence_rows
     assert scheduler.inbox.empty()
-    scheduler.abort(message.request_id)
-    assert scheduler.aborted_request_ids == row_ids and not scheduler.sentence_rows
 
 
 @pytest.mark.parametrize("reason", ["cancel", "timeout", "terminal", "queue_full"])
