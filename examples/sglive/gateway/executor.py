@@ -32,7 +32,7 @@ from gateway.tool_calls import (
 from PIL import Image, ImageChops, ImageStat
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Page, Request, async_playwright
 
 DESKTOP = os.environ.get("DESKTOP") == "1"
 MACOS = DESKTOP and sys.platform == "darwin"
@@ -507,6 +507,7 @@ FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
 
+OPENING_NOTE = ": a new tab is still opening. Do not open it again: write wait"
 STOPPED_NOTE = (
     "LOADING STOPPED: the site took too long to answer, so its page did not open. It may have received the request: "
     "do not submit again before you have checked"
@@ -650,6 +651,8 @@ class Tabs:
     index: int = 0
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)
+    # Windows that have not loaded yet, so they cannot be shown.
+    opening: set[Page | Request] = field(default_factory=set, init=False)
     # The page each of the windows came from, which is in front again once the window closes.
     openers: dict[Page, Page] = field(default_factory=dict, init=False)
 
@@ -659,8 +662,21 @@ class Tabs:
 
     def watch(self, context: BrowserContext) -> None:
         context.on("page", self.add)
+        context.on("request", self.expect)
+        context.on("requestfinished", self.opening.discard)
+        context.on("requestfailed", self.opening.discard)
+
+    def expect(self, request: Request) -> None:
+        """Remembers a window from its first request on: Playwright reports the page only once the site answers."""
+        if not request.is_navigation_request():
+            return
+        try:
+            request.frame
+        except PlaywrightError:
+            self.opening.add(request)
 
     async def add(self, page: Page) -> None:
+        self.opening.add(page)
         try:
             # A window opened with a size of its own; clicks are scaled by VIEWPORT.
             await page.set_viewport_size(VIEWPORT)
@@ -669,6 +685,8 @@ class Tabs:
             opener = await page.opener()
         except PlaywrightError:
             return
+        finally:
+            self.opening.discard(page)
         if opener in self.pages or opener in self.openers:
             self.openers[page] = opener
         else:
@@ -1379,6 +1397,8 @@ class Executor:
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(sample, previous, history)
+        if note and not DESKTOP and self.tabs.opening:
+            return note.split(":")[0] + OPENING_NOTE
         if (
             note
             and clicked_at
