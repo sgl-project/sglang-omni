@@ -186,6 +186,7 @@ LOAD_COUNTS = (
 # uses it. Only a reply that ended with "stop" counts: the server also sends [DONE] after an error or an abort.
 DRAFT = os.environ.get("EXECUTOR_DRAFT", "0") == "1"
 MAX_HOLD_MS = 3000
+REQUEST = "Request: "
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -555,6 +556,8 @@ class FramePrefill:
     )
     sent: int = 0
     replies: dict[bytes, list[str]] = field(default_factory=dict)
+    # Whether EXECUTOR_DRAFT lets a prefill write its whole reply.
+    drafts = True
 
     def warm(self, body: dict) -> None:
         key = request_key(body)
@@ -586,14 +589,14 @@ class FramePrefill:
             async with self.client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=body if DRAFT else {**body, "max_tokens": 1},
+                json=body if DRAFT and self.drafts else {**body, "max_tokens": 1},
                 headers=executor_headers(self.key_variable),
             ) as reply:
                 reply.raise_for_status()
                 async for raw in reply.aiter_lines():
                     lines.append(raw)
             self.warmed.append(key)
-            if DRAFT and finished(lines):
+            if DRAFT and self.drafts and finished(lines):
                 self.replies[key] = lines
         except httpx.HTTPError:
             pass
@@ -625,6 +628,34 @@ class FramePrefill:
         for task in self.inflight.values():
             task.cancel()
         self.inflight.clear()
+
+
+@dataclass
+class ScreenPrefill(FramePrefill):
+    """Prefills the screen and the head of the request's text while the user is still saying the request."""
+
+    # Its request() gives the server settings step 0 will send.
+    camera: Executor | None = None
+    # Its requests end before the user's words, so a reply to them is never used.
+    drafts = False
+    # Note (Jiaxin Deng): the claim uses the head as last sent, not step 0's own: a superseded task adds a session line
+    # in between, and the step then still shares what comes before that line.
+    head: str = ""
+
+    def bodies(self, shot: bytes) -> list[dict]:
+        # Note (Jiaxin Deng): sglang may keep its state just past the shared text, where no other text can reuse it;
+        # a second request with a different ending makes it keep one before that.
+        return [
+            self.camera.request(
+                line_body(
+                    self.camera.model,
+                    data_url(shot),
+                    REQUEST + self.head + ending,
+                    self.camera.line_system_prompt(),
+                )
+            )
+            for ending in ("", "-")
+        ]
 
 
 LINE_COMMANDS = (
@@ -1347,6 +1378,7 @@ class Executor:
     approved_desktop_hits: tuple | None = None
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
+    screen: ScreenPrefill | None = None
     prefill: FramePrefill | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
     notes: list[tuple[str, str]] = field(default_factory=list)
@@ -1448,14 +1480,17 @@ class Executor:
         late = True
         return sent
 
+    async def capture(self) -> bytes:
+        await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
+        return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+
     async def screenshot(self) -> bytes:
         if MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):
             try:
-                await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
-                return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+                return await self.capture()
             except PlaywrightError:
                 if self.page.is_closed():
                     self.tabs.follow()
@@ -1823,7 +1858,7 @@ class Executor:
                 "in the same reply as the action that leaves it again\n"
             )
         return (
-            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
@@ -2862,11 +2897,15 @@ class Executor:
                         self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 prefilled = (
-                    await self.prefill.claim(
-                        await self.step_request(task, history, shot)
+                    await self.screen.claim(self.screen.bodies(shot)[1])
+                    if step == 0 and self.screen
+                    else (
+                        await self.prefill.claim(
+                            await self.step_request(task, history, shot)
+                        )
+                        if self.prefill and not (review and review.proposal)
+                        else None
                     )
-                    if self.prefill and not (review and review.proposal)
-                    else None
                 )
                 calls, results = [], []
                 batch: list[tuple[int, int]] = []
