@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import gc
 import importlib
+import json
 import pickle
 import threading
 import time
@@ -84,6 +85,7 @@ from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.profiler import event_recorder
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
@@ -110,7 +112,9 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.scheduling.types import (
+    DeferredResult,
     ModelRunnerOutput,
+    PreparedResult,
     RequestOutput,
     SchedulerOutput,
     SchedulerRequest,
@@ -2167,7 +2171,10 @@ def test_omni_scheduler_abort_marks_running_request_for_finish(monkeypatch) -> N
     assert model_path_ends == [("req-run", "aborted")]
 
 
-def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> None:
+@pytest.mark.parametrize("on_scheduler_thread", [False, True])
+def test_omni_scheduler_abort_cleans_queued_request_immediately(
+    monkeypatch: pytest.MonkeyPatch, on_scheduler_thread: bool
+) -> None:
     """Queued aborts have no KV allocation, so callback cleanup can run now."""
     cleaned: list[str] = []
     model_path_ends: list[tuple[str, str]] = []
@@ -2200,11 +2207,15 @@ def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> 
     scheduler.cur_batch = None
     scheduler.last_batch = None
     init_sync_request_build_state(scheduler)
+    scheduler.scheduler_thread_id = (
+        threading.get_ident() if on_scheduler_thread else None
+    )
 
     scheduler.abort("req-wait")
 
     assert list(scheduler.waiting_queue) == []
     assert cleaned == ["req-wait"]
+    assert scheduler.inbox.empty()
     assert req.omni_data is None
     assert request_data.req is req
 
@@ -4063,6 +4074,363 @@ def test_stream_output_sets_finish_reason_and_drains_runner_before_terminal() ->
     assert data.req is req
 
 
+def test_crash_propagates_while_deferred_copies_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stuck copy delayed the scheduler error that the stage reports to every request."""
+    scheduler = object.__new__(OmniScheduler)
+    init_sync_request_build_state(scheduler)
+    scheduler.enable_async_decode = False
+    scheduler.should_run_top_priority_stream = False
+    scheduler.prefill_start_done = {"active", "queued"}
+    end_trace = Mock()
+    monkeypatch.setattr(omni_scheduler_module, "_emit_model_path_end", end_trace)
+    scheduler.aborted_request_ids = set()
+    scheduler.max_running_requests = 2
+    scheduler.outbox = Queue()
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = None
+    scheduler.async_d2h_worker = None
+    copying = threading.Event()
+    release = threading.Event()
+    queued_copy = threading.Event()
+    finish = Mock()
+
+    def wait_for_copy() -> None:
+        copying.set()
+        assert release.wait(timeout=5)
+
+    def fail_loop() -> None:
+        active = DeferredResult(
+            lambda: PreparedResult(wait_for_copy=wait_for_copy, finish=finish),
+            buffer_bytes=8,
+        )
+        queued = DeferredResult(
+            lambda: PreparedResult(wait_for_copy=queued_copy.set, finish=finish),
+            buffer_bytes=8,
+        )
+        assert scheduler.reserve_request_result("active", 8)
+        scheduler.defer_request_result("active", active)
+        assert copying.wait(timeout=5)
+        assert scheduler.reserve_request_result("queued", 8)
+        scheduler.defer_request_result("queued", queued)
+        raise RuntimeError("scheduler failed")
+
+    scheduler.event_loop_normal = fail_loop
+    with (
+        ThreadPoolExecutor(max_workers=1) as results,
+        ThreadPoolExecutor(max_workers=1) as stage,
+    ):
+        scheduler.result_executor = results
+        run = stage.submit(scheduler.start)
+        try:
+            with pytest.raises(RuntimeError, match="scheduler failed"):
+                run.result(timeout=2)
+            assert set(scheduler.pending_results) == {"active", "queued"}
+            assert not queued_copy.is_set()
+            assert [
+                (event.args[0], event.kwargs["status"])
+                for event in end_trace.call_args_list
+            ] == [("active", "error"), ("queued", "error")]
+        finally:
+            release.set()
+    assert queued_copy.is_set()
+    finish.assert_not_called()
+    assert not scheduler.pending_results
+    assert end_trace.call_count == 2
+    assert scheduler.outbox.empty()
+
+
+def test_copy_finishing_during_scheduler_failure_keeps_error_trace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy that finished during crash cleanup reported an abort instead of the scheduler error."""
+    scheduler = object.__new__(OmniScheduler)
+    init_sync_request_build_state(scheduler)
+    scheduler.enable_async_decode = False
+    scheduler.should_run_top_priority_stream = False
+    scheduler.prefill_start_done = {"pending"}
+    scheduler.aborted_request_ids = set()
+    scheduler.max_running_requests = 1
+    scheduler.outbox = Queue()
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = None
+    scheduler.async_d2h_worker = None
+    end_trace = Mock()
+    monkeypatch.setattr(omni_scheduler_module, "_emit_model_path_end", end_trace)
+
+    def fail_loop() -> None:
+        assert scheduler.reserve_request_result("pending", 8)
+        raise RuntimeError("scheduler failed")
+
+    def finish_during_shutdown() -> None:
+        results.submit(scheduler.complete_request_result, "pending", None).result(
+            timeout=5
+        )
+
+    scheduler.event_loop_normal = fail_loop
+    scheduler.shutdown_request_build_executor = finish_during_shutdown
+    with ThreadPoolExecutor(max_workers=1) as results:
+        scheduler.result_executor = results
+        with pytest.raises(RuntimeError, match="scheduler failed"):
+            scheduler.start()
+    end_trace.assert_called_once()
+    assert end_trace.call_args.kwargs["status"] == "error"
+    assert not scheduler.pending_results
+    assert scheduler.outbox.empty()
+
+
+@pytest.mark.parametrize("status", ["success", "error", "aborted"])
+def test_deferred_result_keeps_scheduler_trace_stage(
+    status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A result worker or off-thread abort attributed the end event to the default stage."""
+    scheduler = object.__new__(OmniScheduler)
+    init_terminal_output_state(scheduler)
+    scheduler.running = True
+    scheduler.prefill_start_done = {"slow"}
+    scheduler.session_bridge = None
+    scheduler.aborted_request_ids = set()
+    scheduler.max_running_requests = 1
+    scheduler.outbox = Queue()
+    recorder = event_recorder.RequestEventRecorder()
+    monkeypatch.setattr(event_recorder, "RECORDER", recorder)
+    path = recorder.start("deferred", str(tmp_path), "coordinator")
+    token = event_recorder.set_active_stage("asr")
+    try:
+        event_recorder.emit_model_path_start("slow")
+        assert scheduler.reserve_request_result("slow", 8)
+        message = OutgoingMessage(
+            request_id="slow",
+            type="error" if status == "error" else "result",
+            data=None,
+        )
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            if status == "aborted":
+                worker.submit(scheduler.abort, "slow").result()
+            else:
+                pass
+            worker.submit(scheduler.complete_request_result, "slow", message).result()
+    finally:
+        event_recorder.reset_active_stage(token)
+        recorder.stop(wait=True)
+    events = [json.loads(line) for line in Path(path).read_text().splitlines()]
+    assert [(event["event_name"], event["stage"]) for event in events] == [
+        ("model_path_start", "asr"),
+        ("model_path_end", "asr"),
+    ]
+    assert events[-1]["metadata"]["status"] == status
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "complete",
+        "abort",
+        "abort_during_copy",
+        "pause",
+        "error",
+        "prepare_error",
+        "bytes",
+        "stop",
+    ],
+)
+def test_slow_host_result_does_not_hold_up_other_requests(
+    outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow result must release its request and let ordinary results overtake it."""
+    scheduler = object.__new__(OmniScheduler)
+    init_terminal_output_state(scheduler)
+    init_sync_request_build_state(scheduler)
+    scheduler.admin_lock = threading.Lock()
+    scheduler.pause_state = PauseState()
+    scheduler.waiting_queue = []
+    scheduler.cur_batch = scheduler.running_batch = scheduler.last_batch = None
+    scheduler.outbox = Queue()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.prefill_start_done = set()
+    scheduler.prefill_end_done = set()
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = None
+    scheduler.async_d2h_worker = None
+    scheduler.running = True
+    scheduler.max_running_requests = 2 if outcome == "pause" else 1
+    if outcome == "bytes":
+        scheduler.max_running_requests = 8
+        scheduler.max_pending_result_bytes = 15
+    else:
+        pass
+    traces = []
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "_emit_model_path_end",
+        lambda rid, *, status, stage=None: traces.append((rid, status)),
+    )
+    started = threading.Event()
+    release = threading.Event()
+
+    prepared = []
+    finished = []
+    copies = []
+    queued_copy_started = threading.Event()
+    copy_done = threading.Event()
+
+    def prepare(rid: str):
+        prepared.append(rid)
+        if rid == "failed":
+            raise ValueError("preparation failed")
+        else:
+            pass
+
+        def finish() -> StagePayload:
+            finished.append(rid)
+            started.set()
+            assert release.wait(timeout=5)
+            if outcome == "error":
+                raise ValueError("alignment failed")
+            else:
+                return new_stage_payload(rid)
+
+        def wait_for_copy() -> None:
+            copies.append(rid)
+            if rid == "queued":
+                queued_copy_started.set()
+                assert copy_done.wait(timeout=5)
+            elif outcome == "abort_during_copy":
+                started.set()
+                assert copy_done.wait(timeout=5)
+            else:
+                pass
+
+        return PreparedResult(wait_for_copy=wait_for_copy, finish=finish)
+
+    def completed_request(request_id: str) -> SimpleNamespace:
+        scheduler.prefill_start_done.add(request_id)
+        data = SimpleNamespace(prefill_input_embeds=None, decode_input_embeds=None)
+        data.req = SimpleNamespace(
+            rid=request_id,
+            beam_group=None,
+            finished=lambda: True,
+            finished_reason=None,
+            output_ids=[1],
+            omni_data=data,
+            _omni_terminal_claimed=False,
+        )
+        return data.req
+
+    slow = completed_request("slow")
+    scheduler.result_adapter = lambda data: DeferredResult(
+        lambda: prepare(data.req.rid), buffer_bytes=8
+    )
+    try:
+        if outcome == "prepare_error":
+            scheduler.stream_output([completed_request("failed")])
+            failed = scheduler.outbox.get_nowait()
+            assert failed.type == "error"
+            assert str(failed.data) == "preparation failed"
+            assert scheduler.active_request_ids() == []
+            assert not scheduler.pending_results
+            assert traces == [("failed", "error")]
+            traces.clear()
+            prepared.clear()
+        else:
+            pass
+        scheduler.stream_output([slow])
+        assert started.wait(timeout=5)
+        assert slow.omni_data is None
+        assert scheduler.active_request_ids() == ["slow"]
+        if outcome == "pause":
+            scheduler.stream_output([completed_request("queued")])
+            assert scheduler.active_request_ids() == ["queued", "slow"]
+        else:
+            pass
+        assert not traces
+        scheduler.stream_output([completed_request("overflow")])
+        assert traces == [("overflow", "error")]
+        assert prepared == (["slow", "queued"] if outcome == "pause" else ["slow"])
+        rejected = scheduler.outbox.get_nowait()
+        assert rejected.request_id == "overflow"
+        assert rejected.type == "error"
+        assert isinstance(rejected.data, QueueFullError)
+        scheduler.result_adapter = lambda data: new_stage_payload("plain")
+        scheduler.stream_output([completed_request("plain")])
+        plain = scheduler.outbox.get_nowait()
+        assert plain.request_id == "plain"
+        assert plain.type == "result"
+        assert scheduler.outbox.empty()
+        assert traces == [("overflow", "error"), ("plain", "success")]
+        if outcome == "stop":
+            scheduler.scheduler_thread_id = threading.get_ident()
+            stopped = threading.Event()
+
+            def stop_from_stage() -> None:
+                scheduler.stop()
+                stopped.set()
+
+            stage = threading.Thread(target=stop_from_stage)
+            stage.start()
+            assert stopped.wait(timeout=2)
+            stage.join(timeout=2)
+            assert scheduler.result_executor is not None
+        elif outcome in {"abort", "abort_during_copy"}:
+            scheduler.enable_overlap = True
+            scheduler.abort("slow")
+            assert scheduler.active_request_ids() == []
+            assert scheduler.pending_results["slow"].buffer_bytes == 8
+        elif outcome == "pause":
+            response = scheduler.admin_pause_generation({"mode": "abort"})
+            assert response["success"]
+            assert response["data"]["num_paused_requests"] == 2
+            assert scheduler.active_request_ids() == []
+            for rid in ("queued", "slow"):
+                dropped = scheduler.outbox.get_nowait()
+                assert dropped.request_id == rid
+                assert dropped.type == "error"
+                assert isinstance(dropped.data, AdminDroppedRequestError)
+            assert (
+                scheduler.admin_pause_generation({"mode": "abort"})["data"][
+                    "num_paused_requests"
+                ]
+                == 0
+            )
+            release.set()
+            assert queued_copy_started.wait(timeout=5)
+            assert "queued" in scheduler.pending_results
+            assert scheduler.pending_results["queued"].buffer_bytes == 8
+            scheduler.max_running_requests = 1
+            with pytest.raises(QueueFullError):
+                scheduler.reserve_request_result("over-limit", 1)
+        else:
+            pass
+    finally:
+        copy_done.set()
+        release.set()
+        scheduler.shutdown_resources()
+    assert copies == (["slow", "queued"] if outcome == "pause" else ["slow"])
+    assert finished == ([] if outcome == "abort_during_copy" else ["slow"])
+    assert not scheduler.pending_results
+    assert scheduler.active_request_ids() == []
+    if outcome in {"abort", "abort_during_copy", "pause", "stop"}:
+        assert scheduler.outbox.empty()
+        assert sorted(traces[2:]) == (
+            [("queued", "aborted"), ("slow", "aborted")]
+            if outcome == "pause"
+            else [("slow", "aborted")]
+        )
+    else:
+        assert traces[2:] == [("slow", "error" if outcome == "error" else "success")]
+        terminal = scheduler.outbox.get_nowait()
+        assert terminal.request_id == "slow"
+        if outcome == "error":
+            assert terminal.type == "error"
+            assert str(terminal.data) == "alignment failed"
+        else:
+            assert terminal.type == "result"
+            assert terminal.data.request_id == "slow"
+    assert scheduler.outbox.empty()
+
+
 def test_stream_output_cleans_request_when_runner_finish_hook_fails() -> None:
     scheduler = object.__new__(OmniScheduler)
     init_terminal_output_state(scheduler)
@@ -4612,6 +4980,22 @@ def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(omni_scheduler_module, "broadcast_pyobj", broadcast_pyobj)
 
 
+def abort_from_stage_thread(scheduler: OmniScheduler, request_id: str) -> None:
+    thread_errors: list[BaseException] = []
+
+    def abort_request() -> None:
+        try:
+            scheduler.abort(request_id)
+        except BaseException as exc:
+            thread_errors.append(exc)
+
+    thread = threading.Thread(target=abort_request)
+    thread.start()
+    thread.join(timeout=1)
+    assert not thread.is_alive()
+    assert thread_errors == []
+
+
 @pytest.mark.parametrize("tp_size", [1, 2])
 @pytest.mark.parametrize(
     "timeout_env,placement",
@@ -4646,7 +5030,7 @@ def test_request_timeout_fails_only_the_expired_request(
 
 
 @pytest.mark.parametrize(
-    "tp_size,has_session_bridge", [(2, False), (2, True), (1, True)]
+    "tp_size,has_session_bridge", [(2, False), (2, True), (1, True), (1, False)]
 )
 @pytest.mark.parametrize("placement", ["waiting", "running"])
 def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
@@ -4667,33 +5051,146 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
         else:
             pass
 
-    def abort_from_stage_thread(scheduler: OmniScheduler) -> None:
-        thread_errors: list[BaseException] = []
-
-        def abort_request() -> None:
-            try:
-                scheduler.abort("req-expired")
-            except BaseException as exc:
-                thread_errors.append(exc)
-
-        thread = threading.Thread(target=abort_request)
-        thread.start()
-        thread.join(timeout=1)
-        assert not thread.is_alive()
-        assert thread_errors == []
-
     for follower in ranks[1:]:
-        abort_from_stage_thread(follower)
+        abort_from_stage_thread(follower, "req-expired")
         assert schedulable_request_ids(follower) == ["req-expired", "req-fresh"]
         assert follower.inbox.empty()
-    abort_from_stage_thread(ranks[0])
+    abort_from_stage_thread(ranks[0], "req-expired")
     assert schedulable_request_ids(ranks[0]) == ["req-expired", "req-fresh"]
+    for scheduler in ranks:
+        assert scheduler.aborted_request_ids == set()
     for scheduler in ranks:
         assert scheduler.recv_requests() == []
     assert [schedulable_request_ids(scheduler) for scheduler in ranks] == [
         ["req-fresh"]
     ] * tp_size
     assert all(scheduler.inbox.empty() for scheduler in ranks)
+
+
+@pytest.mark.parametrize("tp_size,enable_overlap", [(1, False), (1, True), (2, False)])
+def test_stage_abort_before_alignment_reservation(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, enable_overlap: bool
+) -> None:
+    install_tp_broadcast(monkeypatch)
+    ranks = [tp_rank_scheduler(rank, tp_size, "running") for rank in range(tp_size)]
+    for scheduler in ranks:
+        scheduler.scheduler_thread_id = threading.get_ident()
+        scheduler.enable_overlap = enable_overlap
+    entry = ranks[0]
+    entry.max_running_requests = 2
+    entry.running = True
+    entry.prefill_start_done.add("req-expired")
+    traces = []
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "_emit_model_path_end",
+        lambda rid, *, status: traces.append((rid, status)),
+    )
+
+    stage = threading.Thread(target=entry.abort, args=("req-expired",))
+    stage.start()
+    stage.join(timeout=2)
+    assert not stage.is_alive()
+    assert not entry.aborted_request_ids
+    assert entry.queued_result_aborts == {"req-expired"}
+    assert entry.inbox.qsize() == 1
+    assert all(scheduler.inbox.empty() for scheduler in ranks[1:])
+    assert not entry.reserve_request_result("req-expired", 8)
+    assert traces == [("req-expired", "aborted")]
+    assert not entry.pending_results
+    assert all(
+        schedulable_request_ids(s) == ["req-expired", "req-fresh"] for s in ranks
+    )
+
+    for scheduler in ranks:
+        assert scheduler.recv_requests() == []
+        assert schedulable_request_ids(scheduler) == ["req-fresh"]
+    assert not entry.queued_result_aborts
+    assert all(scheduler.inbox.empty() for scheduler in ranks)
+    assert traces == [("req-expired", "aborted")]
+
+
+def test_repeated_stage_abort_during_inbox_drain(monkeypatch) -> None:
+    install_tp_broadcast(monkeypatch)
+    ranks = [tp_rank_scheduler(rank, 2, "waiting") for rank in range(2)]
+    for scheduler in ranks:
+        scheduler.scheduler_thread_id = threading.get_ident()
+    entry = ranks[0]
+    attempts = []
+
+    def abort_from_stage(rid: str) -> None:
+        stage = threading.Thread(target=entry.abort, args=(rid,))
+        stage.start()
+        stage.join(timeout=2)
+        assert not stage.is_alive()
+        attempts.append(rid)
+
+    # note (zhumengzhiren): The callback runs after the first abort is applied but before its inbox drain.
+    entry.abort_callback = abort_from_stage
+    abort_from_stage("req-expired")
+    for scheduler in ranks:
+        assert scheduler.recv_requests() == []
+        assert schedulable_request_ids(scheduler) == ["req-fresh"]
+    assert attempts == ["req-expired", "req-expired"]
+    assert entry.inbox.empty()
+    assert not entry.queued_result_aborts
+
+
+@pytest.mark.parametrize("abort_after_move", [False, True])
+def test_off_thread_abort_during_batch_selection(abort_after_move: bool) -> None:
+    """An abort during batch formation leaves selected request data intact."""
+    scheduler = tp_rank_scheduler(0, 1, "waiting")
+    scheduler.scheduler_thread_id = threading.get_ident()
+    selected = list(scheduler.waiting_queue)
+    request_data = [SimpleNamespace(request_id=request.rid) for request in selected]
+    for request, data in zip(selected, request_data):
+        request.omni_data = data
+
+    selected_owner = IndexedReqList(ListKind.PREFILL_LAUNCHED)
+    if abort_after_move:
+        move(selected, selected_owner)
+    else:
+        pass
+    abort_from_stage_thread(scheduler, "req-expired")
+    if not abort_after_move:
+        move(selected, selected_owner)
+    else:
+        pass
+
+    batch = SimpleNamespace(reqs=list(selected_owner))
+    scheduler.cur_batch = batch
+    sched_output = scheduler.build_sched_output(batch)
+    assert [request.request_id for request in sched_output.requests] == [
+        "req-expired",
+        "req-fresh",
+    ]
+    assert all(
+        request.data is data
+        for request, data in zip(sched_output.requests, request_data)
+    )
+
+    assert scheduler.recv_requests() == []
+    assert isinstance(selected[0].to_finish, omni_scheduler_module.FINISH_ABORT)
+    assert selected[1].to_finish is None
+    assert selected[1].finished_reason is None
+    assert selected[1].omni_data is request_data[1]
+    assert scheduler.inbox.empty()
+
+
+def test_overlap_abort_before_scheduler_start_is_queued() -> None:
+    """Overlap aborts wait for the scheduler even before its thread starts."""
+    scheduler = tp_rank_scheduler(0, 1, "waiting")
+    scheduler.enable_overlap = True
+    scheduler.scheduler_thread_id = None
+
+    scheduler.abort("req-expired")
+
+    assert schedulable_request_ids(scheduler) == ["req-expired", "req-fresh"]
+    assert scheduler.inbox.qsize() == 1
+    scheduler.scheduler_thread_id = threading.get_ident()
+    assert scheduler.recv_requests() == []
+    assert schedulable_request_ids(scheduler) == ["req-fresh"]
+    assert scheduler.inbox.empty()
 
 
 @pytest.mark.parametrize("late_follower", [False, True])
@@ -5130,6 +5627,7 @@ def test_an_abort_cancels_a_queued_early_request_build(monkeypatch) -> None:
 
 
 def allow_weight_updates(scheduler: OmniScheduler, update_weights_from_disk) -> None:
+    scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
         update_weights_from_disk=update_weights_from_disk
     )

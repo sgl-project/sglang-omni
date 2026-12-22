@@ -23,7 +23,7 @@ from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
-from sglang.srt.utils import async_h2d
+from sglang.srt.utils import async_h2d, is_flashinfer_available
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -36,6 +36,13 @@ from sglang_omni.models.whisper_asr.shared_cross_attention import (
 )
 from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
 from sglang_omni.platforms import current_platform
+
+if is_flashinfer_available():
+    from sglang_omni.model_runner.decode_attention_metadata import (
+        DecodeAttentionMetadata,
+    )
+else:
+    pass
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
@@ -485,6 +492,14 @@ class WhisperModel(WhisperDecoderModel):
 
 
 class WhisperForConditionalGeneration(nn.Module):
+    decode_attention_metadata: DecodeAttentionMetadata | None = None
+
+    def prepare_for_forward(self, forward_batch: ForwardBatch) -> None:
+        if self.decode_attention_metadata is not None:
+            self.decode_attention_metadata.observe_forward(forward_batch)
+        else:
+            pass
+
     def __init__(
         self,
         config: WhisperConfig,
