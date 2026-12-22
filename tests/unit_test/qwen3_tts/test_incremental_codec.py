@@ -1173,7 +1173,7 @@ def test_first_decode_from_its_reach_matches_the_whole_reference(
     )
 
 
-@pytest.fixture(params=("cuda", "npu"))
+@pytest.fixture(params=("cuda", "npu", "xpu"))
 def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
     if request.param == "npu":
         if not current_platform.is_npu():
@@ -1190,6 +1190,11 @@ def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
             )
         )
         torch.npu.config.allow_internal_format = False
+    elif request.param == "xpu":
+        if not current_platform.is_xpu():
+            pytest.skip("XPU platform is required")
+        else:
+            pass
     else:
         if not current_platform.is_cuda():
             pytest.skip("CUDA platform is required")
