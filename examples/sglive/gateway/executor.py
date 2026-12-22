@@ -22,7 +22,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
-from gateway.click_review import ClickReview
+from gateway.click_review import ClickReview, HasExpectedClicks
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -1559,6 +1559,11 @@ class Executor:
                         review = ClickReview(
                             previous_shot.data,
                             [(action["x"], action["y"]) for action in previous],
+                            expected=(
+                                self.expected_clicks
+                                if isinstance(self, HasExpectedClicks)
+                                else ()
+                            ),
                         )
                     else:
                         pass

@@ -190,3 +190,33 @@ def test_review_replaces_the_old_stream_once(
     monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
     monkeypatch.setattr(executor, "SETTLE_S", 0)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "proposal,pass_through",
+    [
+        ([(100, "Left"), (800, "Right")], True),
+        ([(800, "Right")], False),
+        ([(100, "Left"), (801, "Right")], False),
+        ([(100, "Left"), (800, "Other")], False),
+    ],
+)
+def test_only_the_whole_expected_round_bypasses_review(
+    proposal: list[tuple[int, str]], pass_through: bool
+) -> None:
+    async def run() -> None:
+        review = executor.ClickReview(
+            b"",
+            [(100, 500), (800, 500)],
+            expected=((100, 500, "Left"), (800, 500, "Right")),
+        )
+
+        async def actions():
+            for x, label in proposal:
+                yield {"action": "click", "x": x, "y": 500, "element": label}, label
+
+        released = [line async for _, line in review.filter_proposal(actions())]
+        assert released == (["Left", "Right"] if pass_through else [])
+        assert bool(review.proposal) != pass_through
+
+    asyncio.run(run())

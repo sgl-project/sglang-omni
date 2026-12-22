@@ -6,6 +6,7 @@ import io
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
 
 from PIL import Image
 
@@ -19,6 +20,14 @@ Point = tuple[int, int]
 LineStream = AsyncGenerator[tuple[dict[str, str | int], str], None]
 
 
+@runtime_checkable
+class HasExpectedClicks(Protocol):
+    """An optional, request-local promise of one more explicit click group."""
+
+    @property
+    def expected_clicks(self) -> tuple[tuple[int, int, str], ...]: ...
+
+
 def near(point: Point, target: Point) -> bool:
     return max(abs(point[0] - target[0]), abs(point[1] - target[1])) <= CLICK_TOLERANCE
 
@@ -28,33 +37,40 @@ class ClickReview:
     before: bytes
     previous: list[Point]
     proposal: list[Point] = field(default_factory=list)
+    expected: tuple[tuple[int, int, str], ...] = ()
 
     async def filter_proposal(self, stream: LineStream) -> LineStream:
-        """After A B, pass A C through in order. Discard a reply starting with A B or B."""
+        """After A B, review A B or B unless explicitly requested. Pass A C through in order."""
         held = []
         async with aclosing(stream):
             async for action, line in stream:
+                held.append((action, line))
                 if action["action"] == "click" and "x" in action and "y" in action:
                     point = (int(action["x"]), int(action["y"]))
-                    if not held and near(point, self.previous[-1]):
-                        self.proposal = [point]
-                        return
-                    elif near(point, self.previous[len(held)]):
-                        held.append((action, line))
-                        if len(held) == len(self.previous):
-                            self.proposal = [
-                                (int(click["x"]), int(click["y"])) for click, _ in held
-                            ]
+                    suffix = len(held) == 1 and near(point, self.previous[-1])
+                    prefix = near(point, self.previous[len(held) - 1])
+                    if prefix and not suffix and len(held) < len(self.previous):
+                        continue
+                    elif suffix or prefix:
+                        proposed = tuple(
+                            (
+                                int(click["x"]),
+                                int(click["y"]),
+                                str(click.get("element", "")),
+                            )
+                            for click, _ in held
+                        )
+                        if proposed != self.expected:
+                            self.proposal = [(x, y) for x, y, _ in proposed]
                             return
                         else:
-                            continue
+                            pass
                     else:
                         pass
                 else:
                     pass
                 for item in held:
                     yield item
-                yield action, line
                 async for item in stream:
                     yield item
                 return
