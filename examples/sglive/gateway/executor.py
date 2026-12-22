@@ -125,6 +125,14 @@ PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
 # Note (Jiaxin Deng): one early frame a settle. A second one is still prefilling when the step starts and slows it
 # down whenever the screen has changed again.
 PREFILL_AT_S = 0.125
+LOADS_TIMEOUT_S = 0.2
+# Note (Jiaxin Deng): a request between two chunks of its prefill is in none of the request counts, only in the tokens.
+LOAD_COUNTS = (
+    "num_running_reqs",
+    "num_waiting_reqs",
+    "num_unreceived_reqs",
+    "num_total_tokens",
+)
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -350,16 +358,15 @@ class FramePrefill:
     async def busy(self) -> bool:
         """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
         reply = await self.client.get(
-            f"{self.base_url}/loads", headers=executor_headers()
+            f"{self.base_url}/loads",
+            headers=executor_headers(),
+            timeout=LOADS_TIMEOUT_S,
         )
-        if not reply.is_success:
-            return False
         try:
-            loads = reply.json()["loads"]
-        except (ValueError, KeyError):
+            loads = reply.json()["loads"] if reply.is_success else []
+            return any(load.get(count) for load in loads for count in LOAD_COUNTS)
+        except (ValueError, KeyError, TypeError, AttributeError):
             return False
-        counts = ("num_running_reqs", "num_waiting_reqs", "num_unreceived_reqs")
-        return any(load.get(count) for load in loads for count in counts)
 
     async def send(self, key: bytes, body: dict) -> None:
         try:

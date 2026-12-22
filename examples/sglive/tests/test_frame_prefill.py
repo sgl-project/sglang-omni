@@ -57,7 +57,9 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         )
 
         def handle(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.headers["Authorization"], "Bearer key")
             if request.method == "GET":
+                self.assertEqual(request.url.path, "/v1/loads")
                 return loads
             bodies.append(json.loads(request.content))
             self.bearers.append(request.headers.get("authorization"))
@@ -76,6 +78,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         agent.may_act.set()
         with (
             patch.object(executor, "PREFILL", prefill),
+            patch.dict("os.environ", {"EXECUTOR_API_KEY": "key"}),
             patch.object(
                 executor.httpx,
                 "AsyncClient",
@@ -127,7 +130,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
-        for count in ("num_running_reqs", "num_waiting_reqs", "num_unreceived_reqs"):
+        for count in executor.LOAD_COUNTS:
             with self.subTest(count):
                 # The second rank is the busy one.
                 loads = httpx.Response(200, json={"loads": [{count: 0}, {count: 1}]})
@@ -141,6 +144,9 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         for loads in (
             httpx.Response(200, json={"loads": [{"num_running_reqs": 0}]}),
             httpx.Response(200, json={"status": "ok"}),
+            httpx.Response(200, json=[]),
+            httpx.Response(200, json={"loads": None}),
+            httpx.Response(200, json={"loads": [None]}),
             httpx.Response(200, text="<html></html>"),
             httpx.Response(500),
         ):
@@ -157,6 +163,40 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             prefill.warm(body(10))
             self.assertFalse(await prefill.claim(body(10)))
             self.assertEqual(prefill.sent, 0)
+
+    async def test_slow_load_check_sends_nothing(self) -> None:
+        # A real socket, since a mock transport does not enforce timeouts.
+        requests: list[bytes] = []
+
+        async def silent(reader: asyncio.StreamReader, writer) -> None:
+            requests.append(await reader.readuntil(b"\r\n\r\n"))
+            await reader.read()
+            writer.close()
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server, httpx.AsyncClient(timeout=60) as client:
+            prefill = FramePrefill(f"http://127.0.0.1:{port}/v1", client)
+            prefill.warm(body(10))
+            async with asyncio.timeout(5):
+                self.assertFalse(await prefill.claim(body(10)))
+        self.assertEqual(len(requests), 1)
+        self.assertTrue(requests[0].startswith(b"GET /v1/loads "))
+
+    async def test_close_cancels_a_prefill(self) -> None:
+        async def handle(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(404)
+            await asyncio.Event().wait()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            prefill = FramePrefill("https://example.org/v1", client)
+            prefill.warm(body(10))
+            task = next(iter(prefill.inflight.values()))
+            await asyncio.sleep(0.01)
+            prefill.close()
+            await asyncio.sleep(0.01)
+            self.assertTrue(task.cancelled())
 
     async def test_a_step_cancels_a_prefill_of_another_frame(self) -> None:
         gate = asyncio.Event()
