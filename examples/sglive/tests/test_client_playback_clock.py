@@ -151,7 +151,9 @@ const dispatchKey = (key) => {
     fn({ key });
   }
 };
+"""
 
+LOCAL_STOP_JS = r"""
 // Cycle 1: initial playback semantics (immediate start, back-to-back queueing, jump forward after gap)
 sendAudio(0.5);
 const ctx0 = contexts[0];
@@ -227,11 +229,11 @@ console.log(JSON.stringify({
 
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
-    def run_client_harness(self) -> dict:
+    def run_client_harness(self, scenario: str) -> dict:
         html = CLIENT_HTML.read_text(encoding="utf-8")
         self.assertRegex(html, re.compile(r"<script>[\s\S]*</script>"))
         proc = subprocess.run(
-            ["node", "-e", HARNESS_JS, str(CLIENT_HTML)],
+            ["node", "-e", HARNESS_JS + scenario, str(CLIENT_HTML)],
             check=True,
             capture_output=True,
             text=True,
@@ -239,7 +241,7 @@ class ClientPlaybackClockTest(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
-        result = self.run_client_harness()
+        result = self.run_client_harness(LOCAL_STOP_JS)
         contexts = result["contexts"]
 
         self.assertEqual(
@@ -269,6 +271,26 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertEqual(contexts[3]["closed"], 0)
         self.assertAlmostEqual(contexts[3]["starts"][0], 0.03, places=6)
         self.assertAlmostEqual(contexts[3]["starts"][1], 0.33, places=6)
+
+    def test_gateway_stop_clears_queued_audio(self) -> None:
+        """A spoken stop left queued audio playing in the browser."""
+        result = self.run_client_harness(
+            """
+            sendAudio(1);
+            const stopped = JSON.stringify({
+              type: "stopped", reason: "voice", gateway_ms: 1, summary: {}
+            });
+            activeWs.onmessage({ data: stopped });
+            activeWs.onmessage({ data: stopped });
+            const closed = contexts[0].closed;
+
+            sendAudio(0.25);
+            console.log(JSON.stringify({ closed, starts: contexts[1]?.starts, sent }));
+            """
+        )
+        self.assertEqual(result["closed"], 1)
+        self.assertEqual(result["sent"], [])
+        self.assertEqual(result["starts"], [0])
 
 
 if __name__ == "__main__":

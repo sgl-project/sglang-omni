@@ -1811,7 +1811,7 @@ class Executor:
         previous_shot: ScreenSample | None,
         clicked_at: tuple[int, int] | None,
     ) -> None:
-        """Waits SETTLE_S for the page to react to a click, prefilling the frames it shows meanwhile."""
+        """Waits SETTLE_S after a pointer action or browser submission, prefilling frames meanwhile."""
         deadline = time.perf_counter() + SETTLE_S
         while (left := deadline - time.perf_counter()) > 0:
             await asyncio.sleep(min(PREFILL_PERIOD_S, left) if self.prefill else left)
@@ -1841,10 +1841,10 @@ class Executor:
         else:
             client_context = httpx.AsyncClient(timeout=60)
         async with client_context as client, self.prefilling(client), self.reading():
-            clicked = False
+            needs_settle = False
             skipped_step, skips = None, 0
             for step in range(MAX_STEPS):
-                if clicked:
+                if needs_settle:
                     await self.settle(task, history, previous_shot, clicked_at)
                 if not DESKTOP:
                     self.tabs.follow()
@@ -1978,8 +1978,8 @@ class Executor:
                                 previous_shot = None
                                 if action["action"] == "click":
                                     await self.snap(action)
-                                clicked = done["action"] == "click"
-                                clicked_at = self.pixel(done) if clicked else None
+                                needs_settle = done["action"] == "click"
+                                clicked_at = self.pixel(done) if needs_settle else None
                                 if same_action(action, done):
                                     history.append(line)
                                     results.append(f"{line}   ok")
@@ -2136,6 +2136,7 @@ class Executor:
                                 "double_click",
                                 "drag",
                             )
+                            needs_settle = clicked
                             if MACOS and action["action"] != "wait":
                                 await self.page.act(fence, action, entry)
                                 if clicked:
@@ -2151,6 +2152,8 @@ class Executor:
                                 line += SENT_NOTE
                             if clicked and not DESKTOP:
                                 clicked_at = self.pixel(action)
+                            elif not DESKTOP and action["action"] == "enter":
+                                needs_settle = True
                             history.append(line)
                             results.append(f"{line}   ok")
                         except Unanswered:
