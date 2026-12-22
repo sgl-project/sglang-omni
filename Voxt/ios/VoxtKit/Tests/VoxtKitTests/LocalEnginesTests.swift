@@ -1196,6 +1196,7 @@ extension LocalEnginesTests {
             ("unit changed: km", .number), ("Chinese translated", .language), ("English translated", .language),
             ("term translated: POST", .language), ("term changed: GitHub", .term), ("name dropped: Ann", .name),
             ("correction reversed: wrote 3, said 4", .correction), ("taken-back words kept", .correction),
+            ("correction repeats one value", .correction), ("correction dropped: 李园", .correction), ("code prefix dropped: ship", .number),
             ("question dropped", .meaning), ("uncertainty dropped", .meaning), ("negation dropped", .meaning),
             ("negation added", .meaning), ("exclusion dropped: put", .meaning), ("designator dropped: B", .meaning), ("hedge dropped", .meaning), ("person flipped", .meaning), ("answer too short", .omission),
             ("last sentence dropped", .omission), ("empty answer", nil), ("no </output>", nil),

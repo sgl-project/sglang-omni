@@ -39,6 +39,8 @@ enum Dictation {
         if let name = Meaning.droppedName(input: input, answer: s) { return (nil, "name dropped: \(name)") }
         if Meaning.personFlipped(input: input, answer: s) { return (nil, "person flipped") }
         if Meaning.keptTakenBack(input: input, answer: s) { return (nil, "taken-back words kept") }
+        if let why = Correction.broken(input: input, answer: s) { return (nil, why) }
+        if let p = DigitRuns.prefixDropped(input: input, answer: s) { return (nil, "code prefix dropped: \(p)") }
         if keepMeaning, let why = Meaning.lost(input: input, answer: s, known: known) { return (nil, why) }
         return (s, nil)
     }
@@ -149,12 +151,28 @@ enum Meaning {
         let h = han.numberOfMatches(in: input, range: NSRange(location: 0, length: ns.length))
         let ha = han.numberOfMatches(in: answer, range: NSRange(answer.startIndex..., in: answer))
         if let d = dropped.first, ha > h { return "term translated: \(d)" }
+        if let d = replacedByHan(input: input, answer: answer, dropped: Set(dropped)) { return "term translated: \(d)" }
+        let codes = AddedNumbers.all(code, DigitRuns.written(input)).map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
         let chinese = h > 0 && h >= 2 * AddedNumbers.all(latinWord, input).count
         for w in AddedNumbers.all(latinWord, answer) where w.count >= 2 && (chinese || w == w.uppercased() && w.first!.isLetter) {
             let l = w.lowercased()
-            if near(l, ins) || dropped.contains(where: { $0.count >= 4 && l.count >= 4 && edits($0, l) <= max(1, $0.count / 4) }) { continue }
+            if near(l, ins) || codes.contains(l) || dropped.contains(where: { $0.count >= 4 && l.count >= 4 && edits($0, l) <= max(1, $0.count / 4) }) { continue }
             if kn.contains(l) && !dropped.contains(where: kn.contains) { continue }
             return dropped.isEmpty ? "term translated: \(w)" : "term changed: \(w)"
+        }
+        return nil
+    }
+    /// A code read out whole: a word or every spelled letter, then its digits ("ship 99283741", "T X 3344551").
+    static let code = AddedNumbers.re(#"(?<![A-Za-z0-9])(?:(?:[A-Za-z][ -]+)+|[A-Za-z]{1,6}[ -]*)\d{3,}"#)
+    /// A dropped Latin phrase whose place, between the same two Han characters on each side, now holds Han characters
+    /// ("写个 data migration 脚本" -> "写个数据迁移脚本"). The Han count alone misses it when fillers were removed elsewhere.
+    static let latinPhrase = AddedNumbers.re(#"(\p{Han}{2})\s*([A-Za-z][A-Za-z0-9]*(?:[ -]+[A-Za-z][A-Za-z0-9]*)*)\s*(\p{Han}{2})"#)
+    static func replacedByHan(input: String, answer: String, dropped: Set<String>) -> String? {
+        let ns = input as NSString
+        for m in latinPhrase.matches(in: input, range: NSRange(location: 0, length: ns.length)) {
+            let phrase = ns.substring(with: m.range(at: 2))
+            guard phrase.lowercased().split(whereSeparator: { " -".contains($0) }).allSatisfy({ dropped.contains(String($0)) }) else { continue }
+            if AddedNumbers.has(ns.substring(with: m.range(at: 1)) + #"\s*\p{Han}{2,8}\s*"# + ns.substring(with: m.range(at: 3)), answer) { return phrase }
         }
         return nil
     }
@@ -477,6 +495,42 @@ enum Correction {
         return !split(p[0].count) && (1..<digits.count).contains(where: split)
     }
 
+    /// The answer kept a correction cue but broke what it corrects. Both leave a sentence that contradicts itself:
+    /// the same value on both sides ("三万，不对，是五万" -> "五万，不对，是五万"), or the correction gone and the next
+    /// clause run into the cue ("李园，不对，黎园，黎是黎明的黎" -> "李园，不对，黎是黎明的黎").
+    static func broken(input: String, answer: String) -> String? {
+        if echoes(answer) > echoes(input) { return "correction repeats one value" }
+        let said = afterCue(input), wrote = afterCue(answer)
+        for (fix, next) in said where fix.count >= 2 && next.count >= 2 && !next.hasPrefix(fix.prefix(2)) {
+            if wrote.contains(where: { $0.0.hasPrefix(next.prefix(2)) }) && !wrote.contains(where: { $0.0.hasPrefix(fix.prefix(2)) }) {
+                return "correction dropped: \(fix)"
+            }
+        }
+        return nil
+    }
+    /// How often s has one value, a cue within `gap` characters, and the same value again.
+    static func echoes(_ s: String) -> Int {
+        let ns = s as NSString, ms = value.matches(in: s, range: NSRange(location: 0, length: ns.length))
+        return zip(ms, ms.dropFirst()).filter { a, b in
+            let from = NSMaxRange(a.range), n = b.range.location - from
+            return n <= gap && norm(ns.substring(with: a.range)) == norm(ns.substring(with: b.range))
+                && spokenCue.firstMatch(in: s, range: NSRange(location: from, length: n)) != nil
+        }.count
+    }
+    static let spokenCue = AddedNumbers.re(#"不对|错了|说错了?|(?:哦|噢)不是|\boh no\b|\bno,? wait\b|\bI mean\b"#, [.caseInsensitive])
+    /// The two clauses after each Chinese cue, letters and digits only. Fillers and cues before the first are skipped;
+    /// a cue right after it takes it back too ("八句，等等，错了，是十六句"), so then there is no second clause.
+    static func afterCue(_ s: String) -> [(String, String)] {
+        let ns = s as NSString
+        func empty(_ c: String) -> Bool { AddedNumbers.has(#"^(?:嗯+|呃+|啊+|哦+|哎+|那个|就是|等等|等一下|我想想|不对|不是|错了|说错了?)+啊?$"#, c) }
+        return AddedNumbers.re(#"不对|错了|说错了?"#).matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            let c = ns.substring(from: NSMaxRange(m.range)).split(whereSeparator: { "，,。.！!？?；;、\n".contains($0) }).prefix(5)
+                .map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+                .filter { !$0.isEmpty }.drop { empty($0) }
+            return c.first.map { fix in (fix, c.dropFirst().first.flatMap { empty($0) ? nil : $0 } ?? "") }
+        }
+    }
+
     static func reversed(input: String, answer: String) -> String? {
         let wrote = choices(answer)
         for (chosen, rejected) in choices(input) {
@@ -545,6 +599,22 @@ enum DigitRuns {
         }
         flush()
         return out + ns.substring(from: last)
+    }
+    /// The letters read out right before a run of 5+ digits belong to the code ("ship nine nine two…" is SHIP992…): the
+    /// first such word the answer left out while it kept the digits. Words that only introduce a number are not letters of it,
+    /// and a lone letter after another word is not judged ("CAS e five five two…").
+    static let prefixed = try! NSRegularExpression(pattern: #"(?<![a-z0-9])([a-z]{2,6}|(?<![a-z][ -])[a-z])[ -]*((?:\d[ -]*){5,})"#)
+    static let introduces: Set<String> = ["is", "s", "it", "its", "at", "on", "to", "of", "for", "was", "be", "the", "a", "an", "and", "or", "no",
+        "not", "um", "uh", "er", "ah", "oh", "hmm", "like", "so", "well", "ok", "okay", "yeah", "that", "this", "with", "as", "from", "are",
+        "number", "code", "call", "dial", "say", "says", "know", "mean", "wait", "sorry", "just", "then", "digits", "in", "by", "my", "your"]
+    static func prefixDropped(input: String, answer: String) -> String? {
+        let t = Meaning.spokenDigits(input), ns = t as NSString, got = digits(answer), a = Meaning.spokenDigits(answer)
+        for m in prefixed.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
+            let p = ns.substring(with: m.range(at: 1)), run = ns.substring(with: m.range(at: 2)).filter(\.isNumber)
+            if introduces.contains(p) || !got.contains(run.prefix(5)) { continue }
+            if !AddedNumbers.has(p + "(?![a-z])", a) { return p }
+        }
+        return nil
     }
     /// Digit runs of the transcript missing from the answer.
     static func changed(input a: String, answer o: String) -> [String] {

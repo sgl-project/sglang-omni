@@ -31,6 +31,35 @@ struct ReleaseGuardTests {
         #expect(Self.why(input, answer) == want)
     }
 
+    /// Small clean-up models drop the letters of an ID, or leave a correction that contradicts itself.
+    @Test(arguments: [
+        ("The shipping ID is ship nine nine two eight three seven four one.", "The shipping ID is 99283741.", "code prefix dropped: ship"),
+        ("The code is S S S S five five two eight one.", "The code is SSS55281.", "term changed: SSS55281"),
+        ("预算写了三万块，不对，是五万块。", "预算写了五万块，不对，是五万块。", "correction repeats one value"),
+        ("下午去李园，不对，黎园，黎是黎明的黎。", "下午去李园，不对，黎是黎明的黎。", "correction dropped: 黎园"),
+        ("嗯，那个，就是说，帮我写个 data migration 脚本吧。", "帮我写个数据迁移脚本吧。", "term translated: data migration"),
+    ])
+    func brokenCodesAndCorrectionsAreRefused(_ input: String, _ answer: String, _ want: String) {
+        #expect(Self.why(input, answer) == want)
+    }
+
+    @Test(arguments: [
+        // the letters stay, run into the digits or spelled together
+        ("The shipping ID is ship nine nine two eight three seven four one.", "The shipping ID is SHIP99283741."),
+        ("My case number is C A S E five five two eight one seven three four.", "My case number is CASE 55281734."),
+        ("My reference number is T X three three four four five five one.", "My reference number is TX3344551."),
+        ("Call me at five five five one two three four.", "Call me at 5551234."),
+        // the correction carried out, or kept as spoken
+        ("预算写了三万块，不对，是五万块。", "预算写了五万块。"),
+        ("预算写了三万块，不对，是五万块。", "预算写了三万块，不对，是五万块。"),
+        ("下午去李园，不对，黎园，黎是黎明的黎。", "下午去黎园，黎是黎明的黎。"),
+        ("内存设成四 G，不对，八句，等等，错了，是十六句。", "内存设成四 G，八 G，错了，是十六 G。"),
+        ("嗯，那个，帮我写个 data migration 脚本吧。", "帮我写个 data migration 脚本吧。"),
+    ])
+    func completeCodesAndCorrectionsAreReleased(_ input: String, _ answer: String) {
+        #expect(Self.why(input, answer) == nil)
+    }
+
     @Test func aSwapBetweenTwoGlossaryTermsIsRefused() {
         #expect(Self.why("这个接口用 POST 请求。", "这个接口用 PUT 请求。", known: "术语表：\n- POST\n- PUT") == "term changed: PUT")
         #expect(Self.why("delete接口先别上线。", "GitHub接口先别上线。", known: "术语表：\n- GitHub\n- DELETE") == "term changed: GitHub")
