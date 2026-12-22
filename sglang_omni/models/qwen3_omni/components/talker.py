@@ -2229,6 +2229,10 @@ class Qwen3OmniTalker(nn.Module):
             )
         )
 
+    @staticmethod
+    def is_unused_checkpoint_weight(name: str) -> bool:
+        return name.startswith(("thinker.", "code2wav."))
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load weights from HuggingFace checkpoint."""
         from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
@@ -2258,10 +2262,10 @@ class Qwen3OmniTalker(nn.Module):
 
         for name, loaded_weight in weights:
             # Support both monolithic (talker.xxx) and split (xxx) checkpoints
-            if name.startswith("talker."):
-                name = name[len("talker.") :]
-            elif "." in name and name.split(".")[0] in ("thinker", "code2wav"):
+            if self.is_unused_checkpoint_weight(name):
                 continue
+            elif name.startswith("talker."):
+                name = name[len("talker.") :]
             else:
                 pass
 

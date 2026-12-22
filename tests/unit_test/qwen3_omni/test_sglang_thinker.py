@@ -5,6 +5,7 @@ precompile."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Protocol
 
@@ -15,6 +16,7 @@ pytest.importorskip("sglang")
 transformers = pytest.importorskip("transformers")
 
 from flashinfer.sampling import get_sampling_module
+from safetensors.torch import save_file
 from sglang.kernels.ops.moe.fused_moe_triton_kernels import fused_moe_kernel
 from sglang.srt.layers.moe.moe_runner.base import MoeRunnerConfig
 from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe import fused_experts
@@ -27,6 +29,7 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
+from sglang.srt.model_loader.weight_utils import filter_safetensors_files_by_weight_name
 from sglang.srt.models.qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeSparseMoeBlock
 from sglang.srt.models.qwen3_vl_moe import Qwen3MoeLLMModel
 from sglang.srt.runtime_context import get_context
@@ -44,6 +47,7 @@ from sglang_omni.models.qwen3_omni.components.sglang_thinker import (
     Qwen3OmniThinkerForCausalLM,
     config_uses_mrope,
 )
+from sglang_omni.models.qwen3_omni.components.talker import Qwen3OmniTalker
 from sglang_omni.models.qwen3_omni.hf_config import (
     Qwen3OmniMoeTalkerConfig,
     Qwen3OmniMoeTextConfig,
@@ -701,3 +705,42 @@ def test_no_token_count_up_to_the_ceiling_compiles_a_fused_moe_kernel_after_prec
 
     assert variants > 0
     assert len(compiled) == variants
+
+
+OMNI_SHARDS = {
+    "towers": ["thinker.audio_tower.conv1.weight", "thinker.visual.pos_embed.weight"],
+    "thinker": ["thinker.model.norm.weight", "thinker.visual.merger.ln_q.weight"],
+    "shared": ["thinker.lm_head.weight", "talker.model.norm.weight"],
+    "talker": ["talker.codec_head.weight"],
+    "code2wav": ["code2wav.decoder.0.conv.weight"],
+}
+SPLIT_SHARDS = {"first": ["model.norm.weight"], "second": ["codec_head.weight"]}
+
+
+@pytest.mark.parametrize(
+    ("model_class", "shards", "opened"),
+    [
+        (Qwen3OmniThinkerForCausalLM, OMNI_SHARDS, ["thinker", "shared"]),
+        (Qwen3OmniTalker, OMNI_SHARDS, ["shared", "talker"]),
+        (Qwen3OmniTalker, SPLIT_SHARDS, ["first", "second"]),
+    ],
+)
+def test_a_stage_opens_only_the_shards_that_hold_its_weights(
+    tmp_path: Path,
+    model_class: type[Qwen3OmniThinkerForCausalLM] | type[Qwen3OmniTalker],
+    shards: dict[str, list[str]],
+    opened: list[str],
+) -> None:
+    """A stage that skipped a shard with one of its weights would serve that weight uninitialized."""
+    paths = []
+    for shard, names in shards.items():
+        path = tmp_path / f"{shard}.safetensors"
+        save_file({name: torch.zeros(1) for name in names}, path)
+        paths.append(str(path))
+
+    kept = filter_safetensors_files_by_weight_name(
+        hf_weights_files=paths,
+        is_unused_weight=model_class.is_unused_checkpoint_weight,
+    )
+
+    assert [Path(path).stem for path in kept] == opened

@@ -375,6 +375,12 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             f"counts in {time.perf_counter() - start:.1f} s"
         )
 
+    @staticmethod
+    def is_unused_checkpoint_weight(name: str) -> bool:
+        return name.removeprefix("thinker.").startswith(
+            ("audio_tower.", "code2wav.", "talker.", "visual.")
+        )
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load only thinker text/LM-head weights from the Omni checkpoint."""
         stacked_params_mapping = [
@@ -415,16 +421,13 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         )
 
         for name, loaded_weight in weights:
-            name = name.replace("model.language_model.", "model.")
-            if name.startswith("thinker."):
-                name = name[len("thinker.") :]
-            elif name.startswith(("talker.", "code2wav.")):
+            if self.is_unused_checkpoint_weight(name):
                 continue
             else:
                 pass
-
-            if name.startswith(("audio_tower.", "visual.")):
-                continue
+            name = name.replace("model.language_model.", "model.")
+            if name.startswith("thinker."):
+                name = name[len("thinker.") :]
             else:
                 pass
 
