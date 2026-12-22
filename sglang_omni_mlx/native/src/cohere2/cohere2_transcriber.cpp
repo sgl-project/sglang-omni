@@ -77,11 +77,30 @@ int Cohere2Transcriber::TokenId(const std::string &content) const {
   return found->second;
 }
 
+std::string LanguageCode(const std::string &language) {
+  const std::string name = omni_common::AsciiLowercase(
+      omni_common::StripUnicodeWhitespace(language));
+  if (name.empty() || name == "auto") {
+    return "";
+  } else {
+  }
+  const std::string base = name.substr(0, name.find_first_of("-_"));
+  const std::optional<std::string> code =
+      omni_common::CohereLanguageCode(base == "cn" ? "zh" : base);
+  if (!code.has_value()) {
+    throw std::invalid_argument(
+        "Unsupported language: '" + omni_common::FromUtf8Lossy(language) +
+        "'. Use one of ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh, "
+        "or omit it to detect the language.");
+  } else {
+  }
+  return *code;
+}
+
 std::vector<int>
 Cohere2Transcriber::PromptIds(const Cohere2Options &options) const {
   options.Validate();
-  const std::string language =
-      omni_common::CohereLanguageCode(options.language).value_or("");
+  const std::string language = LanguageCode(options.language);
   return {model_.config().decoder_start_token_id,
           TokenId("<|startofcontext|>"),
           TokenId("<|startoftranscript|>"),
@@ -118,6 +137,7 @@ Cohere2Transcriber::DecodeText(const std::vector<int> &token_ids) const {
 }
 
 void Cohere2Options::Validate() const {
+  LanguageCode(language);
   if (transcript_mode != "verbatim" && transcript_mode != "clean") {
     throw std::invalid_argument("transcript_mode must be verbatim or clean");
   } else if (max_new_tokens < 0) {
@@ -143,8 +163,7 @@ Cohere2Transcriber::Transcribe(const std::vector<float> &samples,
                                const Cohere2Options &options,
                                const std::atomic<bool> &cancel) const {
   const std::vector<int> prompt_ids = PromptIds(options);
-  const std::string language =
-      omni_common::CohereLanguageCode(options.language).value_or("");
+  const std::string language = LanguageCode(options.language);
   omni_common::TranscriptionResult result;
   if (!language.empty()) {
     result.language = language;

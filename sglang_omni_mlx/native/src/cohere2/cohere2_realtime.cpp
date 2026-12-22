@@ -85,8 +85,23 @@ bool Cohere2RealtimeSession::Handle(const nlohmann::json &message) {
       return true;
     } else {
     }
-    const nlohmann::json language =
-        session->value("language", nlohmann::json());
+    std::optional<std::string> language;
+    if (session->contains("language")) {
+      const nlohmann::json &value = session->at("language");
+      try {
+        if (value.is_null()) {
+          language = "";
+        } else if (value.is_string()) {
+          language = LanguageCode(value.get<std::string>());
+        } else {
+          throw std::invalid_argument("language must be a string or null.");
+        }
+      } catch (const std::invalid_argument &error) {
+        SendError("invalid_request_error", "invalid_language", error.what());
+        return true;
+      }
+    } else {
+    }
     const nlohmann::json mode =
         session->value("transcript_mode", nlohmann::json());
     if (session->contains("transcript_mode") &&
@@ -98,8 +113,8 @@ bool Cohere2RealtimeSession::Handle(const nlohmann::json &message) {
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (language.is_string()) {
-        options_.language = language.get<std::string>();
+      if (language.has_value()) {
+        options_.language = *language;
       } else {
       }
       if (mode.is_string()) {

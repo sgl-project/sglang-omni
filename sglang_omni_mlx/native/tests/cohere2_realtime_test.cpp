@@ -256,7 +256,7 @@ void SessionOptionsReachDecodes() {
   h.Send({{"type", "session.update"},
           {"session",
            {{"turn_detection", nullptr},
-            {"language", "ja"},
+            {"language", "ja-JP"},
             {"transcript_mode", "clean"}}}});
   h.Append(0, kSecond);
   h.Send({{"type", "transcription.done"}});
@@ -334,6 +334,14 @@ void RefusedEvents() {
            {{"turn_detection", nullptr}, {"transcript_mode", "literal"}}}});
   Require(h.Last().at("error").at("code") == "invalid_transcript_mode",
           "an unknown transcript mode is refused");
+  for (const nlohmann::json &language :
+       {nlohmann::json("xx"), nlohmann::json(5)}) {
+    h.Send(
+        {{"type", "session.update"},
+         {"session", {{"turn_detection", nullptr}, {"language", language}}}});
+    Require(h.Last().at("error").at("code") == "invalid_language",
+            "a language the model does not take is refused");
+  }
   h.Send({{"type", "session.update"},
           {"session", {{"turn_detection", {{"type", "server_vad"}}}}}});
   Require(h.Last().at("error").at("code") == "unsupported_session",

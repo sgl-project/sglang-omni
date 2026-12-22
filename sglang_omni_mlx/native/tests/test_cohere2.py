@@ -232,3 +232,41 @@ def test_long_audio_is_transcribed_to_its_end_by_default(
     done = json.loads(sse_payloads(response.body)[0])
     assert done["text"] == f"{chunk_text} en w0 w1"
     assert done["generation_metadata"]["finish_reason"] == "length"
+
+
+@pytest.mark.parametrize(
+    ("language", "prompt_language"),
+    [
+        *((language, language) for language in LANGUAGES),
+        ("zh-CN", "zh"),
+        ("zh_TW", "zh"),
+        ("cn", "zh"),
+        (" EN-us ", "en"),
+        ("Chinese", "zh"),
+        ("", None),
+        ("auto", None),
+    ],
+)
+def test_a_language_reaches_the_prompt(
+    cohere2_server: SupervisedServer, language: str, prompt_language: str | None
+) -> None:
+    response = cohere2_server.post_form(
+        {
+            "language": language,
+            "stream": "true",
+            "include_generation_metadata": "true",
+        },
+        tone_wav(1),
+    )
+    done = json.loads(sse_payloads(response.body)[0])
+    assert done["text"].split()[0] == (prompt_language or "detected")
+    assert done["generation_metadata"]["language"] == prompt_language
+
+
+@pytest.mark.parametrize("language", ["xx", "yue", "English (US)", "-"])
+def test_a_language_the_model_does_not_take_gets_400(
+    cohere2_server: SupervisedServer, language: str
+) -> None:
+    response = cohere2_server.post_form({"language": language}, tone_wav(1))
+    assert response.status == 400
+    assert f"Unsupported language: '{language}'" in response.json()["detail"]

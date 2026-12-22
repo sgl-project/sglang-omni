@@ -17,8 +17,7 @@ inline constexpr float kSilentPeak = 1e-3f;
 inline constexpr float kModelWindowSeconds = 35.0f;
 
 struct Cohere2Options {
-  // An ISO code or an English name of one of the model's 14 languages; empty,
-  // "auto" or any other language lets the model detect it (<|unklang|>).
+  // As LanguageCode takes it.
   std::string language;
   // "verbatim" keeps fillers and false starts as spoken; "clean" drops them.
   std::string transcript_mode = "verbatim";
@@ -38,6 +37,12 @@ struct Cohere2Options {
 
   void Validate() const;
 };
+
+// The code of one of the model's 14 languages, given as its ISO code or
+// English name in any case, with a region suffix ignored and cn for zh. Empty
+// for "" and "auto", which let the model detect the language; throws
+// std::invalid_argument for any other language.
+std::string LanguageCode(const std::string &language);
 
 class Cohere2Transcriber {
 public:
