@@ -154,7 +154,7 @@ class BeamWordAlignment:
             pass
 
     def finish(self) -> StagePayload:
-        self.wait_for_copy()
+        """Align the host paths after the result worker has waited for their copy."""
         response = self.result.data
         assert isinstance(response, dict)
         hypotheses = response["n_best"]

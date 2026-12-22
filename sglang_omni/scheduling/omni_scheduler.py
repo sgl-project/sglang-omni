@@ -4363,7 +4363,7 @@ class OmniScheduler(Generic[RequestDataT]):
             try:
                 executor.submit(self.finish_request_result, request_id, prepared)
             except Exception:
-                prepared.discard()
+                prepared.wait_for_copy()
                 raise
         except Exception as error:
             logger.exception(f"Deferred preparation failed for request {request_id}")
@@ -4375,12 +4375,15 @@ class OmniScheduler(Generic[RequestDataT]):
             )
 
     def finish_request_result(self, request_id: str, prepared: PreparedResult) -> None:
-        with self.request_admission_lock:
-            assert self.pending_results is not None
-            cancelled = not self.running or self.pending_results[request_id].cancelled
         try:
+            # note (zhumengzhiren): An abort can arrive during the copy. Keep the reservation until the buffer is safe to release.
+            prepared.wait_for_copy()
+            with self.request_admission_lock:
+                assert self.pending_results is not None
+                cancelled = (
+                    not self.running or self.pending_results[request_id].cancelled
+                )
             if cancelled:
-                prepared.discard()
                 message = None
             else:
                 message = OutgoingMessage(

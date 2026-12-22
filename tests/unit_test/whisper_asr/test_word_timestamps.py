@@ -33,6 +33,7 @@ def unfinished_result(count: int) -> StagePayload:
 def finish_words(
     alignment: word_timestamps.BeamWordAlignment,
 ) -> list[list[TranscriptWord]]:
+    alignment.wait_for_copy()
     entries = alignment.finish().data["n_best"]
     assert [entry["score"] for entry in entries] == [
         -rank for rank in range(len(entries))

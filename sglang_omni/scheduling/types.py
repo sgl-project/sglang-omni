@@ -50,10 +50,10 @@ ValueT = TypeVar("ValueT", default=object)
 
 @dataclass(slots=True, frozen=True)
 class PreparedResult:
-    """Finish or discard on the host worker, waiting for any outstanding copy."""
+    """Wait for the copy before checking whether the result still needs CPU work."""
 
+    wait_for_copy: Callable[[], None]
     finish: Callable[[], StagePayload]
-    discard: Callable[[], None]
 
 
 @dataclass(slots=True, frozen=True)

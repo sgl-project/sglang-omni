@@ -847,7 +847,7 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
             )
             prepared = adapted.prepare()
             assert prepared.finish is align.return_value.finish
-            assert prepared.discard is align.return_value.wait_for_copy
+            assert prepared.wait_for_copy is align.return_value.wait_for_copy
             result = align.call_args.kwargs["result"].data["n_best"]
             assert all("words" not in entry for entry in result)
             assert [entry["score"] for entry in result] == [-0.2, -0.5]

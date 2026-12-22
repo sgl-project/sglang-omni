@@ -4086,23 +4086,27 @@ def test_crash_propagates_while_deferred_copies_drain(
     scheduler.async_d2h_worker = None
     copying = threading.Event()
     release = threading.Event()
-    discarded = threading.Event()
+    queued_copy = threading.Event()
+    finish = Mock()
 
-    def finish() -> StagePayload:
+    def wait_for_copy() -> None:
         copying.set()
         assert release.wait(timeout=5)
-        return new_stage_payload("active")
 
     def fail_loop() -> None:
-        result = DeferredResult(
-            lambda: PreparedResult(finish=finish, discard=discarded.set),
+        active = DeferredResult(
+            lambda: PreparedResult(wait_for_copy=wait_for_copy, finish=finish),
+            buffer_bytes=8,
+        )
+        queued = DeferredResult(
+            lambda: PreparedResult(wait_for_copy=queued_copy.set, finish=finish),
             buffer_bytes=8,
         )
         assert scheduler.reserve_request_result("active", 8)
-        scheduler.defer_request_result("active", result)
+        scheduler.defer_request_result("active", active)
         assert copying.wait(timeout=5)
         assert scheduler.reserve_request_result("queued", 8)
-        scheduler.defer_request_result("queued", result)
+        scheduler.defer_request_result("queued", queued)
         raise RuntimeError("scheduler failed")
 
     scheduler.event_loop_normal = fail_loop
@@ -4116,14 +4120,15 @@ def test_crash_propagates_while_deferred_copies_drain(
             with pytest.raises(RuntimeError, match="scheduler failed"):
                 run.result(timeout=2)
             assert set(scheduler.pending_results) == {"active", "queued"}
-            assert not discarded.is_set()
+            assert not queued_copy.is_set()
             assert [
                 (event.args[0], event.kwargs["status"])
                 for event in end_trace.call_args_list
             ] == [("active", "error"), ("queued", "error")]
         finally:
             release.set()
-    assert discarded.is_set()
+    assert queued_copy.is_set()
+    finish.assert_not_called()
     assert not scheduler.pending_results
     assert end_trace.call_count == 2
     assert scheduler.outbox.empty()
@@ -4172,7 +4177,17 @@ def test_deferred_result_keeps_scheduler_trace_stage(
 
 
 @pytest.mark.parametrize(
-    "outcome", ["complete", "abort", "pause", "error", "prepare_error", "bytes", "stop"]
+    "outcome",
+    [
+        "complete",
+        "abort",
+        "abort_during_copy",
+        "pause",
+        "error",
+        "prepare_error",
+        "bytes",
+        "stop",
+    ],
 )
 def test_slow_host_result_does_not_hold_up_other_requests(
     outcome: str, monkeypatch: pytest.MonkeyPatch
@@ -4211,8 +4226,8 @@ def test_slow_host_result_does_not_hold_up_other_requests(
 
     prepared = []
     finished = []
-    discarded = []
-    discard_started = threading.Event()
+    copies = []
+    queued_copy_started = threading.Event()
     copy_done = threading.Event()
 
     def prepare(rid: str):
@@ -4231,12 +4246,18 @@ def test_slow_host_result_does_not_hold_up_other_requests(
             else:
                 return new_stage_payload(rid)
 
-        def discard() -> None:
-            discarded.append(rid)
-            discard_started.set()
-            assert copy_done.wait(timeout=5)
+        def wait_for_copy() -> None:
+            copies.append(rid)
+            if rid == "queued":
+                queued_copy_started.set()
+                assert copy_done.wait(timeout=5)
+            elif outcome == "abort_during_copy":
+                started.set()
+                assert copy_done.wait(timeout=5)
+            else:
+                pass
 
-        return PreparedResult(finish=finish, discard=discard)
+        return PreparedResult(wait_for_copy=wait_for_copy, finish=finish)
 
     def completed_request(request_id: str) -> SimpleNamespace:
         scheduler.prefill_start_done.add(request_id)
@@ -4306,10 +4327,11 @@ def test_slow_host_result_does_not_hold_up_other_requests(
             assert stopped.wait(timeout=2)
             stage.join(timeout=2)
             assert scheduler.result_executor is not None
-        elif outcome == "abort":
+        elif outcome in {"abort", "abort_during_copy"}:
             scheduler.enable_overlap = True
             scheduler.abort("slow")
             assert scheduler.active_request_ids() == []
+            assert scheduler.pending_results["slow"].buffer_bytes == 8
         elif outcome == "pause":
             response = scheduler.admin_pause_generation({"mode": "abort"})
             assert response["success"]
@@ -4327,7 +4349,7 @@ def test_slow_host_result_does_not_hold_up_other_requests(
                 == 0
             )
             release.set()
-            assert discard_started.wait(timeout=5)
+            assert queued_copy_started.wait(timeout=5)
             assert "queued" in scheduler.pending_results
             assert scheduler.pending_results["queued"].buffer_bytes == 8
             scheduler.max_running_requests = 1
@@ -4339,11 +4361,11 @@ def test_slow_host_result_does_not_hold_up_other_requests(
         copy_done.set()
         release.set()
         scheduler.shutdown_resources()
-    assert discarded == (["queued"] if outcome == "pause" else [])
-    assert finished == ["slow"]
+    assert copies == (["slow", "queued"] if outcome == "pause" else ["slow"])
+    assert finished == ([] if outcome == "abort_during_copy" else ["slow"])
     assert not scheduler.pending_results
     assert scheduler.active_request_ids() == []
-    if outcome in {"abort", "pause", "stop"}:
+    if outcome in {"abort", "abort_during_copy", "pause", "stop"}:
         assert scheduler.outbox.empty()
         assert sorted(traces[2:]) == (
             [("queued", "aborted"), ("slow", "aborted")]

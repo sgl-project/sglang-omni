@@ -747,7 +747,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
                 median_filter_width=model.config.median_filter_width,
             )
             return scheduling_types.PreparedResult(
-                finish=alignment.finish, discard=alignment.wait_for_copy
+                wait_for_copy=alignment.wait_for_copy, finish=alignment.finish
             )
 
         return request_builders.make_whisper_scheduler_adapters(
