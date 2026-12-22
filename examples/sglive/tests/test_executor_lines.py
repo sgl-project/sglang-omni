@@ -374,16 +374,25 @@ def gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Executor, "run", run)
 
 
-def test_a_click_on_a_control_that_never_stops_moving_is_given_up(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("control", [True, False])
+def test_a_click_on_a_control_that_never_stops_moving_gets_through(
+    monkeypatch: pytest.MonkeyPatch, control: bool
 ) -> None:
-    # The pixels alone cannot tell a spinner from another button, so the click is never done on a guess.
     async def check(page, runner, answer, texts) -> None:
-        assert answer == "gave up" and len(texts) == executor.SKIPS_IN_A_ROW
-        assert await page.evaluate("window.clicks || 0") == 0
+        if control:
+            # After one skip, the button is known to be the same one in the same place, so its spinner is only pixels.
+            assert await page.evaluate("window.clicks || 0") >= 1
+            assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+        else:
+            # Nothing tells what a moving place without a control is, so the click is never done on a guess.
+            assert answer == "gave up" and len(texts) == executor.SKIPS_IN_A_ROW
+            assert await page.evaluate("window.clicks || 0") == 0
+        assert runner.handles == []
 
     gives_up(monkeypatch)
     content = BUTTON.format(label=SPINNER)
+    if not control:
+        content = content.replace("button", "section")
     run_script(monkeypatch, ["click 500 500 Save\n"] * 5, check, content, reply_s=0.1)
 
 
@@ -672,9 +681,16 @@ t.onclick = () => { pressed += 'toast' }; document.body.append(t)"""
     [
         # The rows stay and show other names, as a list that scrolls by reusing them does.
         ("fill('bcd')", ""),
-        # A row that counts or tells the time is the same row.
-        ("fill(['a', 'b 0:59', 'c'])", "b 0:59"),
+        # One row shows another name and nothing has moved, as when a list is updated in place.
+        ("fill('adc')", ""),
         (COVER.replace("COLOR", "'transparent'"), ""),
+        # The cover leaves the middle of the button free and lies where the click lands.
+        (
+            COVER.replace("COLOR", "'transparent'").replace(
+                "width:200px", "width:80px"
+            ),
+            "",
+        ),
     ],
 )
 def test_a_button_in_place_is_not_pressed_for_another_row_or_through_a_cover(
@@ -695,6 +711,52 @@ def test_a_button_in_place_is_not_pressed_for_another_row_or_through_a_cover(
 
     monkeypatch.setattr(Executor, "step_text", step_text)
     run_script(monkeypatch, ["click 50 190\n", "done"], check, REUSED)
+
+
+def test_a_row_that_tells_the_time_is_pressed_on_the_next_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = Executor.step_text
+    looks = 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        # The clock of the row ticks after every screenshot.
+        await self.page.evaluate("n => fill(['a', 'b 0:5' + n, 'c'])", looks)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        # The first change put a clock where there was none; from then on only its digits change.
+        assert await page.evaluate("pressed") == "b 0:52"
+        assert "SKIPPED" in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 50 190\n"] * 2 + ["done"], check, REUSED)
+
+
+def test_a_row_of_a_list_that_shows_another_number_is_another_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            await self.page.evaluate("fill(['1001', '1004', '1003'])")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == ""
+        assert "SKIPPED" in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    orders = REUSED.replace("div", "li")
+    for name, number in zip("abc", ("1001", "1002", "1003")):
+        orders = orders.replace(f"<span>{name}<", f"<span>{number}<")
+    assert "1002" in orders
+    run_script(monkeypatch, ["click 50 190\n", "done"], check, orders)
 
 
 CART = """<body style="margin:0"><style>p{height:100px;margin:0;display:flex}button{width:200px}b{margin-left:300px}</style>
@@ -787,5 +849,6 @@ def test_reading_the_focus_does_not_wait_for_a_site_that_never_answers(
         await page.evaluate("() => { location.href = 'http://127.0.0.1/hung' }")
         await asyncio.sleep(0.3)
         assert await asyncio.wait_for(runner.focused(), timeout=5) is None
+        assert await asyncio.wait_for(runner.laid_out(), timeout=5) is None
 
     run_script(monkeypatch, ["done"], check)

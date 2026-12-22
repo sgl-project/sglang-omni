@@ -500,30 +500,44 @@ SNAP_JS = (
 SNAP_RADIUS_PX = 80
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
 CONTROL_JS = (
-    "const row=new Map();const text=e=>{const r=e.closest('li,tr,[role=row],[role=listitem]')||e.parentElement||e;"
-    "if(!row.has(r))row.set(r,r.textContent);return e.tagName+e.textContent+'|'+row.get(r)};"
-    "const open=(e,r)=>e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));"
+    "const ROWS='li,tr,[role=row],[role=listitem]',row=new Map(),lists=new Map(),own=e=>e.tagName+e.textContent;"
+    # Outside a marked row, the parent stands for the row, unless it is the page itself or holds controls of one name,
+    # as a list of rows does: text that changes anywhere in those says nothing about this control.
+    f"const list=p=>{{if(!lists.has(p)){{const names=[...p.querySelectorAll('{CONTROLS}')].map(own);"
+    "lists.set(p,p===document.body||new Set(names).size<names.length)}return lists.get(p)};"
+    "const around=e=>e.closest(ROWS)||(e.parentElement&&!list(e.parentElement)?e.parentElement:null);"
+    "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,r.textContent);return own(e)+'|'+(r?row.get(r):'')};"
+    "const open=(e,r,p)=>e.contains(document.elementFromPoint(...(p||[r.x+r.width/2,r.y+r.height/2])));"
     f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable]')];"
 )
 LAYOUT_JS = (
     f"()=>{{{CONTROL_JS}return all().map(c=>{{const r=c.getBoundingClientRect();"
-    "return [c,r,text(c),open(c,r)]})}"
+    "return [c,r,text(c),open(c,r),own(c)]})}"
 )
-# Whether the control under each point is still there and can be clicked. A point is where the model aimed and where the
-# snap put it. A control drawn anew, or a row reused for other text, is where its text appeared since. If it is gone for
-# good, a click may land only where no other control of the screenshot has taken its place.
+# Whether the control under each point is still there and can be clicked where the click lands: false if not, null if
+# there is no control to tell by. A point is where the model aimed and where the snap put it. A control drawn anew, or a
+# row reused for other text, is where its text appeared since. If it is gone for good, a click may land only where no
+# other control of the screenshot has taken its place. A control that stayed while its own text or its row's changed
+# is another row of a list updated in place. Once eased, right after a skip or after the reply's own actions, a change
+# of digits alone is a clock or a count. A parent that only stands for a row is taken less strictly: digits may always
+# change in it, and once eased any of its text.
 # A control a click could reach goes before one that only lies there, such as a row its list has cut off.
 IN_PLACE_JS = (
-    f"([layout,points])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
-    "return points.every(([aim,land])=>{const [c,,old,opened]=layout.filter(([,r])=>on(r,...aim))"
-    ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return true;"
+    f"([layout,points,eased])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
+    "const bare=t=>t.replace(/\\d+/g,'0');"
+    "const found=points.map(([aim,land])=>{const [c,,old,opened,name]=layout.filter(([,r])=>on(r,...aim))"
+    ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return null;"
     "const rect=e=>e.getBoundingClientRect();const was=new Map(layout.map(([e,,t])=>[e,t]));"
     "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
     "const same=c.isConnected&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
-    "const now=same.length||!c.isConnected?same:[c];"
-    "if(!now.length)return !layout.some(([e,r,t])=>!on(r,...aim)&&"
-    "(e.isConnected||drawn.has(t))&&[aim,land].some(p=>on(rect(e.isConnected?e:drawn.get(t)),...p)));"
-    "return now.some(e=>{const r=rect(e);return (on(r,...aim)||on(r,...land))&&(!opened||open(e,r))})})}"
+    "const digits=()=>bare(text(c))===bare(old),named=()=>own(c)===name||(eased&&bare(own(c))===bare(name));"
+    "const kept=()=>named()&&(c.closest(ROWS)?eased&&digits():eased||digits());"
+    "const now=same.length||!c.isConnected||!kept()?same:[c];"
+    "if(!now.length)return (c.isConnected&&[aim,land].some(p=>on(rect(c),...p)))||layout.some(([e,r,t])=>!on(r,...aim)&&"
+    "(e.isConnected||drawn.has(t))&&[aim,land].some(p=>on(rect(e.isConnected?e:drawn.get(t)),...p)))?false:null;"
+    "return now.some(e=>{const r=rect(e);return (on(r,...aim)||on(r,...land))&&"
+    "(!opened||open(e,r,on(r,...land)?land:null))})});"
+    "return found.includes(false)?false:found.includes(null)?null:true}"
 )
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
@@ -743,6 +757,8 @@ class Executor:
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
+    # What the steps have read from the page and the page still keeps for them.
+    handles: list[JSHandle] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
@@ -1208,24 +1224,51 @@ class Executor:
             self.irreversible.append(action)
         return True
 
+    async def answered(self, reading: Awaitable):
+        """A read of the page, given up after a second: a page that is opening a site that does not answer never returns."""
+        try:
+            return await asyncio.wait_for(reading, timeout=1)
+        except asyncio.TimeoutError:
+            raise PlaywrightError("The page did not answer") from None
+
+    async def held(self, script: str) -> JSHandle | None:
+        """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
+        try:
+            handle = await self.answered(self.page.evaluate_handle(script))
+        except PlaywrightError:
+            return None
+        self.handles.append(handle)
+        return handle
+
+    async def release(self) -> None:
+        handles, self.handles = self.handles, []
+        for handle in handles:
+            try:
+                await self.answered(handle.dispose())
+            except PlaywrightError:
+                pass
+
+    @asynccontextmanager
+    async def reading(self):
+        try:
+            yield
+        finally:
+            await self.release()
+
     async def focused(self) -> JSHandle | None:
         """The page's focused element, or None while the page cannot be read."""
-        try:
-            # A page that is opening a site that does not answer never returns from an evaluate.
-            return await asyncio.wait_for(
-                self.page.evaluate_handle("document.activeElement"), timeout=1
-            )
-        except (PlaywrightError, asyncio.TimeoutError):
-            return None
+        return await self.held("document.activeElement")
 
     async def left_field(self, focused: JSHandle | None) -> bool:
         """Whether the text field that had the focus has lost it; focus moving into a first field is no harm."""
         if focused is None:
             return False
         try:
-            return not await self.page.evaluate(
-                "e=>e===document.activeElement||!(e.isContentEditable||e.matches('input,textarea'))",
-                focused,
+            return not await self.answered(
+                self.page.evaluate(
+                    "e=>e===document.activeElement||!(e.isContentEditable||e.matches('input,textarea'))",
+                    focused,
+                )
             )
         except PlaywrightError:
             # The element went away with its page.
@@ -1233,23 +1276,26 @@ class Executor:
 
     async def laid_out(self) -> JSHandle | None:
         """The page's controls and their places, or None while the page cannot be read."""
+        return await self.held(LAYOUT_JS)
+
+    async def place(
+        self, layout: JSHandle | None, points: list, eased: bool
+    ) -> bool | None:
+        """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
+        of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
+        """
+        if layout is None:
+            return None
         try:
-            return await self.page.evaluate_handle(LAYOUT_JS)
+            return await self.answered(
+                self.page.evaluate(IN_PLACE_JS, [layout, points, eased])
+            )
         except PlaywrightError:
+            # The layout went away with its page.
             return None
 
-    async def left_place(self, layout: JSHandle | None, points: list) -> bool:
-        """Whether a control the model aimed at is elsewhere now; a row of a list looks the same when the rows move up."""
-        if layout is None:
-            return False
-        try:
-            return await self.page.evaluate(IN_PLACE_JS, [layout, points]) is False
-        except PlaywrightError:
-            # The layout went away with its page; the pixels decide.
-            return False
-
-    def listed_moved(self, action: dict, target) -> bool:
-        """Whether the listed control a macOS action was aimed at by coordinates is elsewhere now, or another one."""
+    def listed_place(self, action: dict, target) -> bool | None:
+        """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
         x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
         under = [
             control
@@ -1258,17 +1304,19 @@ class Executor:
             if left <= x < right and top <= y < bottom
         ]
         if not under:
-            return False
+            return None
         control = min(
             under,
             key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
         )
-        return not self.page.in_place(target, control, action)
+        return bool(self.page.in_place(target, control, action))
 
     async def moved_on(
-        self, shot: bytes, action: dict, target, focused, layout, aim
+        self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
     ) -> bool:
-        """Whether the page has changed where the action lands since shot, or since focused had the focus."""
+        """Whether the page has changed where the action lands since shot, or since focused had the focus.
+        again: the step before was skipped. acted: the reply has done actions before this one.
+        """
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
             points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
@@ -1281,11 +1329,16 @@ class Executor:
                 fresh = await (
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
-                moved = any(
-                    changed_under(shot, fresh, p, box_px) for p in points
-                ) or await self.left_place(
-                    layout, list(zip([aim, *points[1:]], points))
-                )
+                changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                if MACOS:
+                    place = self.listed_place(action, target)
+                else:
+                    place = await self.place(
+                        layout, list(zip([aim, *points[1:]], points)), again or acted
+                    )
+                # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
+                # that change around a control that is itself in place are its animation.
+                moved = place is False or (changed and not (again and place))
             if self.may_act.is_set():
                 return moved
             # The user began to speak during the check: hold the action, then look at the page as it is by now.
@@ -1449,7 +1502,7 @@ class Executor:
             client_context = nullcontext(self.http)
         else:
             client_context = httpx.AsyncClient(timeout=60)
-        async with client_context as client, self.prefilling(client):
+        async with client_context as client, self.prefilling(client), self.reading():
             clicked = False
             skipped_step, skips = None, 0
             for step in range(MAX_STEPS):
@@ -1505,6 +1558,7 @@ class Executor:
                         self.table = controls
                 else:
                     shot = await self.screenshot()
+                await self.release()
                 focused = None if DESKTOP else await self.focused()
                 layout = None if DESKTOP else await self.laid_out()
                 if DUMP_DIR:
@@ -1660,10 +1714,19 @@ class Executor:
                             results.append(history[-1])
                             break
                         moved = recheck and await self.moved_on(
-                            shot, action, fence, focused, layout, aim
+                            shot,
+                            action,
+                            fence,
+                            focused,
+                            layout,
+                            aim,
+                            fresh_look,
+                            bool(results),
                         )
-                        if MACOS and aimed and not pressed and not fresh_look:
-                            moved = moved or self.listed_moved(action, fence)
+                        if MACOS and aimed and not pressed and not recheck:
+                            moved = self.listed_place(action, fence) is False
+                        else:
+                            pass
                         if self.stopped.is_set():
                             return None
                         if moved:
