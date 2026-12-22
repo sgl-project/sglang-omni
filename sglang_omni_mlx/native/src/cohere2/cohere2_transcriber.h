@@ -22,7 +22,8 @@ struct Cohere2Options {
   std::string language;
   // "verbatim" keeps fillers and false starts as spoken; "clean" drops them.
   std::string transcript_mode = "verbatim";
-  // One budget shared by every chunk; zero is the decoder's context.
+  // One budget the chunks share in order; zero gives each chunk the decoder's
+  // context, so audio of any length is transcribed to its end.
   int max_new_tokens = 0;
   float temperature = 0.0f;
   // Longer audio is cut into chunks of at most this, at the quietest 100 ms in

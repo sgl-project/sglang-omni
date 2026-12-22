@@ -181,8 +181,8 @@ Cohere2Transcriber::Transcribe(const std::vector<float> &samples,
   const omni_common::ChunkDecodeOptions decode_options = {
       .prompt_ids = prompt_ids,
       .max_new_tokens = options.max_new_tokens != 0
-                            ? options.max_new_tokens
-                            : model_.config().max_positions,
+                            ? std::optional<int>(options.max_new_tokens)
+                            : std::nullopt,
       .temperature = options.temperature,
       .stop_on_token_loop = options.stop_on_token_loop,
       .min_chunk_samples = chunks.size() > 1 ? min_chunk_samples : 0,
