@@ -358,13 +358,19 @@ def test_sub_frame_audio_keeps_multibyte_words_intact() -> None:
     ]
 
 
-def test_unused_trailing_control_does_not_shift_a_word_boundary() -> None:
-    """A trailing timestamp moved a word boundary even with identical text and stop attention."""
+@pytest.mark.parametrize("causal", [False, True])
+def test_unused_trailing_control_does_not_shift_a_word_boundary(causal: bool) -> None:
+    """Trailing timestamps changed alignment directly and through the stop token's causal attention."""
     query = torch.randn((115, 8), generator=torch.Generator().manual_seed(4))
+    decoder = fixed_attention_decoder(query, scaling=1.0)
+    if causal:
+        decoder.layers[0].self_attn.out_proj = torch.nn.Identity()
+    else:
+        pass
     prepared = word_timestamps.prepare_beam_alignment(
         result=unfinished_result(2),
         engine_start_s=0.0,
-        decoder=fixed_attention_decoder(query, scaling=1.0),
+        decoder=decoder,
         encoder_states=torch.eye(8),
         tokenizer=WordTokenizer(),
         prompt_token_ids=[101, 102],
@@ -385,7 +391,7 @@ def test_control_tokens_keep_their_decoder_positions_but_get_no_word_times() -> 
     """Both leading and internal timestamp tokens must survive teacher forcing."""
     # note (zhumengzhiren): Rows 1 and 3 predict text, row 4 marks the end even though another timestamp follows.
     rows = torch.tensor([1, 1, 3, 3, 3, 4])
-    attention = -(torch.arange(7)[:, None] - rows).abs().float()
+    attention = -(torch.arange(6)[:, None] - rows).abs().float()
     with patch.object(
         word_timestamps, "alignment_matrices", return_value=[attention]
     ) as replay:
@@ -403,7 +409,7 @@ def test_control_tokens_keep_their_decoder_positions_but_get_no_word_times() -> 
             alignment_heads=[[0, 1]],
             median_filter_width=3,
         )
-    assert replay.call_args.args[2] == [[101, 110, 1, 111, 4, 112, 100]]
+    assert replay.call_args.args[2] == [[101, 110, 1, 111, 4, 100]]
     assert finish_words(prepared) == [
         [
             {"word": " Hel", "start": 0.0, "end": 0.04},

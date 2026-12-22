@@ -269,12 +269,9 @@ def prepare_beam_alignment(
         generated = hypothesis.token_ids
         visible = [i for i, token in enumerate(generated) if token < end_token_id]
         text_sequences.append([generated[i] for i in visible])
-        sequence = prompt_token_ids + generated
-        if not generated or generated[-1] != end_token_id:
-            sequence.append(end_token_id)
-        else:
-            pass
-        sequence = sequence[:max_tokens]
+        # note (zhumengzhiren): The stop row participates in normalization and must not attend to trailing controls.
+        replay_tokens = generated[: visible[-1] + 1] if visible else []
+        sequence = (prompt_token_ids + replay_tokens + [end_token_id])[:max_tokens]
         token_sequences.append(sequence)
         # note (zhumengzhiren): Control tokens affect later attention but must not receive word boundaries.
         rows = [first_row + i for i in visible]
@@ -284,7 +281,7 @@ def prepare_beam_alignment(
         # note (zhumengzhiren): A control can predict the next word. Only unused control rows should drop out of the statistics.
         unused_controls = {
             row
-            for row, token in enumerate(generated, start=first_row + 1)
+            for row, token in enumerate(replay_tokens, start=first_row + 1)
             if token > end_token_id
         }
         unused_controls.difference_update(rows)
