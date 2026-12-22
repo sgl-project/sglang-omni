@@ -705,3 +705,55 @@ target_link_libraries(arkasr_probe PRIVATE arkasr)
 target_compile_options(arkasr_probe PRIVATE -Wall -Wextra)
 set_target_properties(arkasr_probe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+# FireRedTTS3 acoustic components, model, CLI, and /v1/audio/speech server on
+# shared Qwen3 sliding-window attention.
+add_library(firered_tts3 STATIC
+  src/firered_tts3/firered_tts3_campp.cpp
+  src/firered_tts3/firered_tts3_redae.cpp
+  src/firered_tts3/firered_tts3_dit.cpp
+  src/firered_tts3/firered_tts3_model.cpp)
+target_link_libraries(firered_tts3 PUBLIC common)
+target_compile_options(firered_tts3 PRIVATE -Wall -Wextra)
+
+add_executable(firered_tts3_server src/firered_tts3/firered_tts3_server.cpp)
+target_link_libraries(firered_tts3_server PRIVATE firered_tts3 speech_service)
+target_compile_options(firered_tts3_server PRIVATE -Wall -Wextra)
+
+add_executable(firered_tts3_synthesize tools/firered_tts3_synthesize.cpp)
+target_link_libraries(firered_tts3_synthesize PRIVATE firered_tts3)
+target_compile_options(firered_tts3_synthesize PRIVATE -Wall -Wextra)
+
+set_target_properties(firered_tts3_server firered_tts3_synthesize PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS firered_tts3_server firered_tts3_synthesize
+  RUNTIME DESTINATION bin)
+
+add_executable(firered_tts3_redae_test EXCLUDE_FROM_ALL
+  tests/firered_tts3_redae_test.cpp)
+target_link_libraries(firered_tts3_redae_test PRIVATE firered_tts3)
+target_compile_options(firered_tts3_redae_test PRIVATE -Wall -Wextra)
+set_target_properties(firered_tts3_redae_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(firered_tts3_dit_test EXCLUDE_FROM_ALL
+  tests/firered_tts3_dit_test.cpp)
+target_link_libraries(firered_tts3_dit_test PRIVATE firered_tts3)
+target_compile_options(firered_tts3_dit_test PRIVATE -Wall -Wextra)
+set_target_properties(firered_tts3_dit_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(firered_tts3_model_test EXCLUDE_FROM_ALL
+  tests/firered_tts3_model_test.cpp)
+target_link_libraries(firered_tts3_model_test PRIVATE firered_tts3)
+target_compile_options(firered_tts3_model_test PRIVATE -Wall -Wextra)
+set_target_properties(firered_tts3_model_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(firered_tts3_campp_test EXCLUDE_FROM_ALL
+  tests/firered_tts3_campp_test.cpp)
+target_link_libraries(firered_tts3_campp_test PRIVATE firered_tts3)
+target_compile_options(firered_tts3_campp_test PRIVATE -Wall -Wextra)
+set_target_properties(firered_tts3_campp_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
