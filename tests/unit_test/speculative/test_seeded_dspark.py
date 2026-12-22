@@ -13,6 +13,7 @@ from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components.dspark_draft import DraftBlockProposer
@@ -146,18 +147,12 @@ def worker_and_batch(
         TargetVerifyExecutor
     )  # noqa: leading-underscore  # upstream spelling
     worker._draft_sampler = None  # noqa: leading-underscore  # upstream spelling
-    worker._proposer._staged_params_key = (
-        None  # noqa: leading-underscore  # upstream spelling
-    )
-    worker._proposer.deferred_draft_kv = (
-        None  # noqa: leading-underscore  # upstream spelling
-    )
     worker.seeded_proposer = object.__new__(SeededDraftProposer)
     worker.seeded_verifier = object.__new__(SeededVerifyExecutor)
     batch = SimpleNamespace(
         forward_mode=ForwardMode.DECODE,
         is_extend_in_batch=False,
-        sampling_info=SimpleNamespace(is_all_greedy=False),
+        sampling_info=SimpleNamespace(facts=SamplingFacts()),
         seq_lens=torch.tensor([17, 29], dtype=torch.int32),
         reqs=[
             SimpleNamespace(
@@ -196,7 +191,7 @@ def test_native_round_preserves_components_and_callback(
 ) -> None:
     worker, batch = worker_and_batch(seed)
     batch.forward_mode = forward_mode
-    batch.sampling_info.is_all_greedy = greedy
+    batch.sampling_info.facts = SamplingFacts(all_greedy=greedy)
     worker.supports_request_seed = supported
     original_proposer = (
         worker._proposer
@@ -216,7 +211,6 @@ def test_native_round_preserves_components_and_callback(
         self: DSparkWorkerV2,
         current: SimpleNamespace,
         on_publish: seeded_dspark.PublishLengths | None = None,
-        grammar_barrier: seeded_dspark.GrammarBarrier | None = None,
         *,
         pp_proxy_tensors: None = None,
     ) -> GenerationBatchResult:
@@ -254,7 +248,6 @@ def test_seeded_round_restores_components_and_drops_temporary_state(
         self: DSparkWorkerV2,
         current: SimpleNamespace,
         on_publish: seeded_dspark.PublishLengths | None = None,
-        grammar_barrier: seeded_dspark.GrammarBarrier | None = None,
         *,
         pp_proxy_tensors: None = None,
     ) -> GenerationBatchResult:
@@ -288,70 +281,6 @@ def test_seeded_round_restores_components_and_drops_temporary_state(
     )  # noqa: leading-underscore  # upstream spelling
     assert worker.seeded_proposer.step_state is None
     assert worker.seeded_verifier.step_state is None
-
-
-def test_switching_rounds_keeps_graph_sampling_parameters_current(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A seeded round must not leave the native draft using stale temperatures."""
-    worker, batch = worker_and_batch(42)
-    native_proposer = worker._proposer  # noqa: leading-underscore  # upstream spelling
-    sampler = SimpleNamespace(stage_sampling_params=Mock())
-    draft_kv = Mock()
-
-    def initialize_graphs(self: DSparkWorkerV2) -> None:
-        self._draft_sampler = sampler  # noqa: leading-underscore  # upstream spelling
-        native_proposer.attach_draft_sampler(sampler)
-        native_proposer.deferred_draft_kv = draft_kv
-
-    monkeypatch.setattr(DSparkWorkerV2, "init_cuda_graphs", initialize_graphs)
-    worker.init_cuda_graphs()
-    assert worker.seeded_proposer.deferred_draft_kv is draft_kv
-    assert (
-        worker.seeded_proposer._draft_sampler is sampler
-    )  # noqa: leading-underscore  # upstream spelling
-    batch.sampling_info.temperatures = torch.tensor([[0.7], [0.8]])
-    batch.sampling_info.top_ks = torch.tensor([10, 20])
-    native_info = batch.sampling_info
-    native_proposer._stage_sampling_params(
-        sampler, bs=2, sampling_info=native_info
-    )  # noqa: leading-underscore  # upstream spelling
-    batch.sampling_info = SimpleNamespace(
-        is_all_greedy=False,
-        temperatures=torch.tensor([[0.9], [1.1]]),
-        top_ks=torch.tensor([30, 40]),
-    )
-    seeded_info = batch.sampling_info
-
-    def forward(
-        self: DSparkWorkerV2,
-        current: SimpleNamespace,
-        on_publish: seeded_dspark.PublishLengths | None = None,
-        grammar_barrier: seeded_dspark.GrammarBarrier | None = None,
-        *,
-        pp_proxy_tensors: None = None,
-    ) -> GenerationBatchResult:
-        self._proposer._stage_sampling_params(
-            self._proposer._draft_sampler, bs=2, sampling_info=current.sampling_info
-        )  # noqa: leading-underscore  # upstream spelling
-        return GenerationBatchResult()
-
-    monkeypatch.setattr(DSparkWorkerV2, "forward_batch_generation", forward)
-    worker.forward_batch_generation(batch)
-    batch.reqs[0].sampling_params.sampling_seed = None
-    batch.sampling_info = native_info
-    worker.forward_batch_generation(batch)
-    assert sampler.stage_sampling_params.call_count == 3
-    assert (
-        sampler.stage_sampling_params.call_args.kwargs["sampling_info"] is native_info
-    )
-    batch.reqs[0].sampling_params.sampling_seed = 42
-    batch.sampling_info = seeded_info
-    worker.forward_batch_generation(batch)
-    assert sampler.stage_sampling_params.call_count == 4
-    assert (
-        sampler.stage_sampling_params.call_args.kwargs["sampling_info"] is seeded_info
-    )
 
 
 def test_an_unseeded_min_p_round_takes_the_seeded_verify(
@@ -389,7 +318,6 @@ def test_a_greedy_min_p_row_keeps_its_sampled_neighbor_on_the_native_round(
         self: DSparkWorkerV2,
         current: SimpleNamespace,
         on_publish: seeded_dspark.PublishLengths | None = None,
-        grammar_barrier: seeded_dspark.GrammarBarrier | None = None,
         *,
         pp_proxy_tensors: None = None,
     ) -> GenerationBatchResult:
@@ -496,7 +424,8 @@ def test_prewarm_covers_single_and_changing_decode_batches(
                 top_ks=torch.full((batch,), 4, dtype=torch.int32, device=device),
                 top_ps=torch.full((batch,), 0.9, device=device),
                 min_ps=torch.full((batch,), 0.1, device=device),
-                is_any_greedy=False,
+                sampling_seeds=None,
+                request_filtered_rows=None,
             )
             proposal = proposer.propose(
                 batch=None,
@@ -508,8 +437,9 @@ def test_prewarm_covers_single_and_changing_decode_batches(
                 sampling_info=info,
             )
             for filtered, min_p in ((False, False), (True, False), (True, True)):
-                info.need_top_k_sampling = info.need_top_p_sampling = filtered
-                info.need_min_p_sampling = min_p
+                info.facts = SamplingFacts(
+                    need_top_k=filtered, need_top_p=filtered, need_min_p=min_p
+                )
                 verifier.accept_and_finalize(
                     folded_accept=False,
                     bs=batch,
