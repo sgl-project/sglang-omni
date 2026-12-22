@@ -39,14 +39,23 @@ def test_invalid_row_and_batch_limits_fail_before_model_loading() -> None:
         GPTSoVITSEngineFactoryArgs(unsplit_context_length=0)
 
 
-def test_sentence_streaming_requires_a_shared_cuda_stage_process_and_device() -> None:
+@pytest.mark.parametrize("platform", ["cuda", "npu"])
+def test_sentence_streaming_requires_a_shared_stage_process_and_device(
+    platform: str,
+) -> None:
     config = GPTSoVITSPipelineConfig(model_path="/checkpoints/gpt-sovits")
     vocoder = config.stage_named("vocoder")
     frontend = config.stage_named("preprocessing")
-    with patch.object(current_platform, "is_cuda", return_value=False):
+    with (
+        patch.object(current_platform, "is_cuda", return_value=False),
+        patch.object(current_platform, "is_npu", return_value=False),
+    ):
         assert config.stage_factory_kwargs("tts_engine") == {}
         assert config.stage_factory_kwargs("preprocessing") == {}
-    with patch.object(current_platform, "is_cuda", return_value=True):
+    with (
+        patch.object(current_platform, "is_cuda", return_value=platform == "cuda"),
+        patch.object(current_platform, "is_npu", return_value=platform == "npu"),
+    ):
         assert config.stage_factory_kwargs("tts_engine") == {"prefix_rows": None}
         assert config.stage_factory_kwargs("preprocessing") == {
             "stream_first_sentence": True
@@ -67,12 +76,26 @@ def test_sentence_streaming_requires_a_shared_cuda_stage_process_and_device() ->
         assert config.stage_factory_kwargs("tts_engine") == {}
 
 
+def test_npu_prefix_graph_uses_stage_local_kv_writer_and_respects_overrides() -> None:
+    config = GPTSoVITSPipelineConfig(model_path="/checkpoints/gpt-sovits")
+    key = "SGLANG_NPU_USE_TRITON_PREFIX_KV_CACHE_STORE"
+    with patch.object(current_platform, "is_npu", return_value=True):
+        assert config.resolved_env_defaults()["PER_STREAM_QUEUE"] == "1"
+        assert config.resolved_stage_env_defaults("tts_engine")[key] == "1"
+        assert key not in config.resolved_stage_env_defaults("vocoder")
+        config.stage_named("tts_engine").env[key] = "0"
+        assert config.resolved_stage_env_defaults("tts_engine")[key] == "0"
+
+
 def test_metadata_replay_is_local_to_cuda_decode_and_respects_written_env() -> None:
     config = GPTSoVITSPipelineConfig(model_path="/checkpoints/gpt-sovits")
     key = "SGLANG_ENABLE_METADATA_GLUE_GRAPH"
     with patch.object(current_platform, "is_cuda", return_value=False):
         assert key not in config.resolved_stage_env_defaults("tts_engine")
-    with patch.object(current_platform, "is_cuda", return_value=True):
+    with (
+        patch.object(current_platform, "is_cuda", return_value=True),
+        patch.object(current_platform, "is_npu", return_value=False),
+    ):
         assert key not in config.resolved_stage_env_defaults("preprocessing")
         assert key not in config.resolved_stage_env_defaults("vocoder")
         assert config.resolved_stage_env_defaults("tts_engine")[key] == "1"

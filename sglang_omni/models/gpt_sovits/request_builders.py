@@ -359,10 +359,13 @@ class GPTSoVITSPreprocessor:
         self.bert_encoder = bert_encoder
         self.sovits_version = sovits_version
         self.device = device
-        if device.type == "cuda" and torch.version.hip is None:
+        if device.type == "npu" or (
+            device.type == "cuda" and torch.version.hip is None
+        ):
             # note (XXXXRT666): the vocoder queues long batches on the default stream, so give the frontend its own stream.
-            self.stream = torch.cuda.Stream(device=device)
-            self.stream.wait_stream(torch.cuda.current_stream(device))
+            device_module = torch.get_device_module(device)
+            self.stream = device_module.Stream(device=device)
+            self.stream.wait_stream(device_module.current_stream(device))
         else:
             self.stream = None
         self.prompt_hook = PromptFeaturesCacheHook(
@@ -405,7 +408,7 @@ class GPTSoVITSPreprocessor:
         if self.stream is None:
             return self.prepare(payload)
         else:
-            with torch.cuda.stream(self.stream):
+            with torch.get_device_module(self.stream.device).stream(self.stream):
                 result = self.prepare(payload)
                 # note (XXXXRT666): local delivery passes tensors directly to AR on a separate high-priority stream.
                 self.stream.synchronize()

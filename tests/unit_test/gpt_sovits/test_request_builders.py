@@ -723,7 +723,9 @@ def test_frontend_drops_a_cancelled_request_before_and_during_its_work(
 ) -> None:
     """A request cancelled in the queue must not run the frontend, and one cancelled while it fails must not report the error."""
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
-    preprocessor = Mock(spec=GPTSoVITSPreprocessor, stream=object())
+    preprocessor = Mock(
+        spec=GPTSoVITSPreprocessor, stream=Mock(device=torch.device("cuda"))
+    )
     scheduler = PreprocessingScheduler(preprocessor)
     payload = StagePayload(
         request_id="request", request=voice_request("你好", 0.5), data=None

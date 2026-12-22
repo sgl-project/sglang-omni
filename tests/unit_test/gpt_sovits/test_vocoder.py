@@ -581,7 +581,7 @@ def test_one_host_copy_serves_a_mixed_batch_and_keeps_earlier_pcm() -> None:
         request.rows[0].waveform = samples
         requests.append(request)
     expected = [request.result(32000).data for request in requests]
-    host_copy = stages.HostAudioCopy()
+    host_copy = stages.HostAudioCopy(torch.device("cuda"))
     batched = stages.waveform_payloads(
         requests, [request.take_waveforms() for request in requests], 32000, host_copy
     )

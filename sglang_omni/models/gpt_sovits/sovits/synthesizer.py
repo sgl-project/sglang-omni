@@ -31,6 +31,7 @@ from sglang_omni.models.gpt_sovits.sovits.text_encoder import (
     TextEncoder,
     speed_adjusted_lengths,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.utils.channels_last_conv import is_channels_last_conv_device
 
@@ -237,32 +238,35 @@ class SoVITSSynthesizer(SemanticCodec):
         )
         # note (XXXXRT666): only the generator leaves float32; fp16 in the cheap 50 Hz prior encoder alone cuts waveform SNR from about 50 dB to 34 dB (H200)
         model.dec.to(dtype=dtype)
-        if is_channels_last_conv_device(device):
+        channels_last = is_channels_last_conv_device(device)
+        if channels_last:
             model.dec.use_channels_last()
-            if (
-                dtype == torch.float16
-                and torch.cuda.get_device_capability(device)[0] >= 8
-            ):
-                model.dec.capture_waveforms(
-                    WAVEFORM_FRAME_CAPACITIES,
-                    max_batch_size=(
-                        min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS)
-                        if config.uses_speaker_embedding
-                        else 1
-                    ),
-                )
-                if config.uses_speaker_embedding:
-                    stream = torch.cuda.Stream(device=device)
-                    stream.wait_stream(torch.cuda.current_stream(device))
-                    pool = torch.cuda.graph_pool_handle()
-                    model.prior_graphs = [
-                        PriorGraph(model, rows, frames, stream, pool)
-                        for rows in (16, 8, 4, 1)
-                        for frames in reversed(PRIOR_FRAME_CAPACITIES)
-                    ]
-                    model.prior_graphs.reverse()
-                else:
-                    pass
+        else:
+            pass
+        if dtype == torch.float16 and (
+            device.type == "npu"
+            or (channels_last and torch.cuda.get_device_capability(device)[0] >= 8)
+        ):
+            max_rows = (
+                min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS)
+                if config.uses_speaker_embedding
+                else 1
+            )
+            model.dec.capture_waveforms(
+                WAVEFORM_FRAME_CAPACITIES,
+                max_batch_size=max_rows,
+            )
+            if config.uses_speaker_embedding:
+                device_module = torch.get_device_module(device)
+                stream = device_module.Stream(device=device)
+                stream.wait_stream(device_module.current_stream(device))
+                pool = device_module.graph_pool_handle()
+                model.prior_graphs = [
+                    PriorGraph(model, rows, frames, stream, pool)
+                    for rows in (16, 8, 4, 1)
+                    for frames in reversed(PRIOR_FRAME_CAPACITIES)
+                ]
+                model.prior_graphs.reverse()
             else:
                 pass
         else:
@@ -375,11 +379,13 @@ class PriorGraph:
         model: SoVITSSynthesizer,
         rows: int,
         frames: int,
-        stream: torch.cuda.Stream,
+        stream: torch.Stream,
         pool: tuple[int, int],
     ) -> None:
         weight = model.enc_p.ssl_proj.weight
-        with torch.cuda.stream(stream):
+        backend = current_platform.get_device_graph_backend(weight.device)
+        assert backend is not None
+        with torch.get_device_module(weight.device).stream(stream):
             self.codes = weight.new_zeros(
                 (1, rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long
             )
@@ -415,11 +421,11 @@ class PriorGraph:
                 )
 
             decode()
-            self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
-                self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-            ):
+            with backend.capture(
+                stream=stream, pool=pool, thread_local_errors=True
+            ) as graph:
                 self.latent = decode()
+            self.graph = graph
 
     def replay(
         self,

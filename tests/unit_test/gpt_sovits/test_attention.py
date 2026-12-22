@@ -24,6 +24,12 @@ from sglang_omni.models.gpt_sovits.sglang_model import (
     GPTSoVITSTextToSemanticModel,
     prefix_language_model_mask,
 )
+from sglang_omni.platforms import current_platform
+
+if current_platform.is_npu():
+    from sglang.srt.hardware_backend.npu.memory_pool_npu import NPUMHATokenToKVPool
+else:
+    pass
 
 
 def test_overlapping_threads_keep_cudnn_off_until_the_last_scope_exits() -> None:
@@ -319,3 +325,48 @@ def test_decode_attention_reads_shuffled_past_and_commits_only_live_tokens(
         torch.testing.assert_close(
             actual[row].float(), expected.flatten(), rtol=0.001, atol=0.0001
         )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_npu(), reason="Ascend NPU required")
+@torch.no_grad()
+def test_npu_prefill_replay_preserves_unused_kv_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SGLANG_NPU_USE_TRITON_PREFIX_KV_CACHE_STORE", "1")
+    config = GPTSoVITSConfig(num_hidden_layers=2)
+    model = GPTSoVITSTextToSemanticModel(config).to("npu", torch.float16).eval()
+    pool = NPUMHATokenToKVPool(
+        size=1024,
+        page_size=128,
+        dtype=torch.float16,
+        head_num=config.num_attention_heads,
+        head_dim=config.head_dim,
+        layer_num=config.num_hidden_layers,
+        device="npu",
+        enable_memory_saver=False,
+    )
+    graph = PrefillGraph(
+        model, pool, 2, 320, torch.npu.Stream(), torch.npu.graph_pool_handle()
+    )
+    buffers = [
+        tensor.view(-1, config.hidden_size)
+        for tensor in (*pool.k_buffer, *pool.v_buffer)
+    ]
+    for lengths in ([187, 241], [129]):
+        inputs = torch.randn(
+            sum(lengths), config.hidden_size, device="npu", dtype=torch.float16
+        )
+        slots = 128 + torch.randperm(768, device="npu")[: sum(lengths)]
+        phones = [length // 3 for length in lengths]
+        expected = model.prefill(inputs, phones, lengths, pool, slots)
+        reference = [buffer[slots].clone() for buffer in buffers]
+        for buffer in buffers:
+            buffer.fill_(7)
+        result = graph.replay(list(inputs.split(lengths)), phones, lengths, slots)
+        assert F.cosine_similarity(result.float(), expected.float()).min() > 0.999
+        for buffer, kv in zip(buffers, reference, strict=True):
+            assert F.cosine_similarity(buffer[slots].float(), kv.float()).min() > 0.999
+            unused = torch.ones(len(buffer), dtype=torch.bool)
+            unused[slots.cpu()] = False
+            assert (buffer.cpu()[unused] == 7).all()

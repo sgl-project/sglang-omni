@@ -386,6 +386,7 @@ def test_semantic_uploads_finish_once_at_vocoder_handoff(
     scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch, local: bool
 ) -> None:
     stream = Mock(spec=torch.cuda.Stream)
+    monkeypatch.setattr(current_platform, "device_type", "cuda")
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
     monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
     handoff_events = Mock(spec=HandoffEvents)
@@ -650,14 +651,15 @@ def test_one_abort_ends_all_sentences(
 
 
 @pytest.mark.parametrize("async_decode", [True, False])
-@pytest.mark.parametrize("cuda", [True, False])
-def test_only_cuda_lookahead_can_launch_whole_prompts(
+@pytest.mark.parametrize("platform", ["cuda", "npu", "cpu"])
+def test_async_lookahead_can_launch_whole_prompts(
     async_decode: bool,
-    cuda: bool,
+    platform: str,
     scheduler: GPTSoVITSScheduler,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(current_platform, "is_cuda", lambda: cuda)
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_npu", lambda: platform == "npu")
     builder = engine_builder(GPTSoVITSEngineFactoryArgs(async_decode=async_decode))
     settings = builder.extra_scheduler_kwargs()
     assert settings["enable_async_decode"] is async_decode
@@ -669,7 +671,9 @@ def test_only_cuda_lookahead_can_launch_whole_prompts(
         forward_mode=ForwardMode.EXTEND,
         batch_is_full=False,
     )
-    assert scheduler.is_async_prefill_batch(batch) is (cuda and async_decode)
+    assert scheduler.is_async_prefill_batch(batch) is (
+        platform in ("cuda", "npu") and async_decode
+    )
 
 
 @pytest.mark.parametrize(
