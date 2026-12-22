@@ -34,12 +34,11 @@ async def judge(scenario: str, answer: str) -> tuple[bool, str]:
         browser = await playwright.chromium.connect_over_cdp(
             f"http://127.0.0.1:{os.environ['CDP_PORT']}"
         )
-        page = next(
-            page
-            for context in browser.contexts
-            for page in context.pages
-            if ("form.html" if scenario.startswith("form") else "/wiki/") in page.url
-        )
+        name = "form.html" if scenario.startswith("form") else "/wiki/"
+        pages = [page for context in browser.contexts for page in context.pages]
+        page = next((page for page in pages if name in page.url), None)
+        if page is None:
+            return False, f"no page with {name} in its address is open"
         if scenario.startswith("wiki"):
             want = "vLLM" if scenario == "wiki_interrupt" else "SGLang"
             # The search page carries the wanted name in its query, so only the article's own address counts.
@@ -169,7 +168,12 @@ async def main(url: str, wavs: str, scenario: str) -> None:
             elif kind == "confirm_request" and scenario == "form_confirm":
                 await asyncio.sleep(2.5)  # let the spoken confirmation prompt play
                 say("confirm")
-            elif kind == "stopped" and event["reason"] == "voice":
+            elif (
+                kind == "stopped"
+                and event["reason"] == "voice"
+                # Note (Jiaxin Deng): a change that opens with "等等" is also a stop when the speaker pauses after it.
+                and phase == "stopping"
+            ):
                 stopped_at = time.perf_counter()
                 deadline = stopped_at + 4
             elif (
