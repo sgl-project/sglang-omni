@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
@@ -13,12 +11,17 @@ import (
 func taskMailCard(c *ui.Context, draft *taskMailDraft, color ui.Color, actions tasksActions) {
 	t := c.Theme()
 	k := tok(t)
-	ui.Column(c).MinWidth(0).Gap(px(t, sp2)).Padding(px(t, sp3)).Radius(px(t, radiusCard)).Background(k.Subtle).Children(func() {
+	ui.Column(c).MinWidth(0).Gap(px(t, sp1)).Padding(px(t, sp3)).Radius(px(t, radiusCard)).Background(k.Subtle).Children(func() {
 		ui.Row(c.Key("header")).AlignItems(ui.Center).Gap(px(t, 6)).Children(func() {
 			ui.Icon(c, icons.PenNewRound.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text2).Shrink(0)
 			ui.Text(c, i18n.T("Email draft")).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(k.Text2).MinWidth(0)
 		})
-		field := func(key, label, value string, subject bool) {
+		copyValue := func(c *ui.Context, tip, value string) {
+			if iconButtonSized(c, icons.Copy, tip, 22, 13).Clicked() {
+				actions.copyFeatureText(value)
+			}
+		}
+		field := func(key, label, value, tip string, subject bool) {
 			if value == "" {
 				return
 			}
@@ -28,36 +31,17 @@ func taskMailCard(c *ui.Context, draft *taskMailDraft, color ui.Color, actions t
 				if subject {
 					text.FontSize(px(t, fsSection)).FontWeight(600)
 				}
+				copyValue(c.Key("copy-"+key), tip, value)
 			})
 		}
-		field("to", i18n.T("To"), draft.To, false)
-		field("cc", i18n.T("Cc"), draft.CC, false)
-		field("bcc", i18n.T("Bcc"), draft.BCC, false)
-		field("subject", i18n.T("Subject"), draft.Subject, true)
+		field("to", i18n.T("To"), draft.To, i18n.T("Copy recipients"), false)
+		field("cc", i18n.T("Cc"), draft.CC, i18n.T("Copy Cc"), false)
+		field("bcc", i18n.T("Bcc"), draft.BCC, i18n.T("Copy Bcc"), false)
+		field("subject", i18n.T("Subject"), draft.Subject, i18n.T("Copy subject"), true)
 		ui.Box(c).Height(1).Background(k.Line)
-		ui.Text(c.Key("body"), draft.Body).MinWidth(0).FontSize(px(t, 14)).LineHeight(1.45).TextColor(color).Selectable()
-		ui.Row(c.Key("copy")).Wrap().Gap(px(t, sp1)).Children(func() {
-			if quietButton(c.Key("copy-body"), icons.Copy, i18n.T("Copy body")).Clicked() {
-				actions.copyFeatureText(draft.Body)
-			}
-			if quietButton(c.Key("copy-subject"), icons.Copy, i18n.T("Copy subject")).Clicked() {
-				actions.copyFeatureText(draft.Subject)
-			}
-			if quietButton(c.Key("copy-draft"), icons.Copy, i18n.T("Copy draft")).Clicked() {
-				actions.copyFeatureText(taskMailCopy(draft))
-			}
+		ui.Row(c.Key("message")).AlignItems(ui.Start).MinWidth(0).Gap(px(t, sp2)).Children(func() {
+			ui.Text(c.Key("body"), draft.Body).Grow(1).MinWidth(0).FontSize(px(t, 14)).LineHeight(1.45).TextColor(color).Selectable()
+			copyValue(c.Key("copy-body"), i18n.T("Copy body"), draft.Body)
 		})
 	})
-}
-
-func taskMailCopy(draft *taskMailDraft) string {
-	headers := []string{"To: " + draft.To}
-	if draft.CC != "" {
-		headers = append(headers, "Cc: "+draft.CC)
-	}
-	if draft.BCC != "" {
-		headers = append(headers, "Bcc: "+draft.BCC)
-	}
-	headers = append(headers, "Subject: "+draft.Subject)
-	return strings.Join(headers, "\n") + "\n\n" + draft.Body
 }

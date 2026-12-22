@@ -185,6 +185,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.Pen, true) {
 				actions.insertTaskAnswer(task.ID)
 			}
+			if task.Result != nil && task.Result.Mail != nil {
+				return // The draft already has a copy button for each field.
+			}
 			label, icon := i18n.T("Copy"), icons.Copy
 			if local.copied == task.ID {
 				label, icon = i18n.T("Copied"), icons.CopyCheck

@@ -25,7 +25,7 @@ func TestTaskMailCard(t *testing.T) {
 		answer := taskAnswer(raw)
 		tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, actions, &answer, tok(c.Theme()).Text, nil) }, width, 680)
 		frames(tt)
-		for _, label := range []string{"Email draft", "To", to, "Cc", "team@example.org", "Bcc", "archive@example.org", "Subject", subject, "Copy body", "Copy subject", "Copy draft"} {
+		for _, label := range []string{"Email draft", "To", to, "Cc", "team@example.org", "Bcc", "archive@example.org", "Subject", subject, "Copy body", "Copy subject", "Copy recipients", "Copy Cc", "Copy Bcc"} {
 			b, ok := tt.Find(label)
 			if !ok || b.W <= 0 || b.X < 0 || b.X+b.W > float32(width)+1 {
 				t.Fatalf("width %d, label %q bounds %+v, texts %q", width, label, b, tt.Texts())
@@ -34,26 +34,40 @@ func TestTaskMailCard(t *testing.T) {
 		if !has(tt, "Hello Anna and Sam,") || hasExact(tt, "Send") || len(actions.copied) != 0 {
 			t.Fatal("draft must be a read-only preview", tt.Texts())
 		}
-		click(t, tt, "Copy body")
-		click(t, tt, "Copy subject")
-		click(t, tt, "Copy draft")
-		if len(actions.copied) != 3 || actions.copied[0] != body || actions.copied[1] != subject || actions.copied[2] != raw || len(tt.OpenedURLs()) != 0 {
-			t.Fatalf("copied %q, opened %q", actions.copied, tt.OpenedURLs())
+		for i, pair := range [][2]string{{"Copy recipients", to}, {"Copy Cc", "team@example.org"}, {"Copy Bcc", "archive@example.org"}, {"Copy subject", subject}, {"Copy body", body}} {
+			click(t, tt, pair[0])
+			if len(actions.copied) != i+1 || actions.copied[i] != pair[1] || len(tt.OpenedURLs()) != 0 {
+				t.Fatalf("%s copied %q, opened %q", pair[0], actions.copied, tt.OpenedURLs())
+			}
 		}
 	}
 }
 
-func TestTaskMailCardNoCopies(t *testing.T) {
-	const raw = "To: Alex\nSubject: Lunch\n\nTomorrow?"
-	actions := &taskMailTestActions{}
-	answer := taskAnswer(raw)
-	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, actions, &answer, tok(c.Theme()).Text, nil) }, 268, 380)
+func TestTaskMailPasteFields(t *testing.T) {
+	const body = "大家好，\n\n  演示改到下午三点。\n谢谢！"
+	answer := taskAnswer("收件人：team@example.invalid\n主题：周五的演示安排\n\n" + body)
+	a, _, _ := newTestApp(t)
+	var pasted string
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			taskAnswerBlock(c, a, &answer, tok(c.Theme()).Text, nil)
+			ui.TextArea(c.Key("compose"), &pasted).Label("Compose").Lines(4, 8)
+		})
+	}, 330, 540)
+	a.copyText = func(s string) error { tt.SetClipboard(s); return nil }
 	frames(tt)
-	if hasExact(tt, "Cc") || hasExact(tt, "Bcc") {
+	if hasExact(tt, "Cc") || hasExact(tt, "Bcc") || hasExact(tt, "Copy draft") {
 		t.Fatal(tt.Texts())
 	}
-	click(t, tt, "Copy draft")
-	if len(actions.copied) != 1 || actions.copied[0] != raw {
-		t.Fatal(actions.copied)
+	for _, pair := range [][2]string{{"Copy recipients", "team@example.invalid"}, {"Copy subject", "周五的演示安排"}, {"Copy body", body}} {
+		click(t, tt, pair[0])
+		click(t, tt, "Compose")
+		tt.Key(ui.Cmd, ui.KeyA)
+		frames(tt)
+		tt.Key(ui.Cmd, ui.KeyV)
+		frames(tt)
+		if pasted != pair[1] || tt.Clipboard() != pair[1] {
+			t.Fatalf("%s clipboard %q pasted %q", pair[0], tt.Clipboard(), pasted)
+		}
 	}
 }
