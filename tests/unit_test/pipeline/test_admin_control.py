@@ -2306,7 +2306,7 @@ def test_omni_scheduler_flush_refuses_aborted_running_request_build() -> None:
     scheduler.running_batch = None
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.mark_request_finished_immediately = lambda rid, batch: []  # type: ignore[method-assign]
+    scheduler.mark_request_finished_immediately = lambda rid, batch, include_finished: []  # type: ignore[method-assign]
     scheduler.run_abort_callback = lambda rid: None  # type: ignore[method-assign]
     scheduler.emit_model_path_end_once = lambda rid, status="": None  # type: ignore[method-assign]
     scheduler.current_running_batch = lambda: None  # type: ignore[method-assign]
@@ -2372,7 +2372,7 @@ def test_omni_scheduler_flush_refuses_aborted_deferred_admission() -> None:
     scheduler.running_batch = None
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.mark_request_finished_immediately = lambda rid, batch: []  # type: ignore[method-assign]
+    scheduler.mark_request_finished_immediately = lambda rid, batch, include_finished: []  # type: ignore[method-assign]
     scheduler.run_abort_callback = lambda rid: None  # type: ignore[method-assign]
     scheduler.emit_model_path_end_once = lambda rid, status="": None  # type: ignore[method-assign]
     scheduler.current_running_batch = lambda: None  # type: ignore[method-assign]

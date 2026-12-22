@@ -4796,7 +4796,11 @@ class OmniScheduler(Generic[RequestDataT]):
             immediate_reqs = (
                 []
                 if running_abort or should_keep_session_rows
-                else self.mark_request_finished_immediately(request_id, batch_to_abort)
+                else self.mark_request_finished_immediately(
+                    request_id,
+                    batch_to_abort,
+                    include_finished=not defer_running_cleanup,
+                )
             )
             running_aborted_builds: list[Future[Any]] = []
             pending = self.pending_request_builds.pop(request_id, None)
@@ -5888,9 +5892,13 @@ class OmniScheduler(Generic[RequestDataT]):
         return marked
 
     def mark_request_finished_immediately(
-        self, request_id: str, batch_to_abort: ScheduleBatch | None = None
+        self,
+        request_id: str,
+        batch_to_abort: ScheduleBatch | None = None,
+        *,
+        include_finished: bool,
     ) -> list[Req]:
-        """Include a failed batch even when it has not been published to the loop."""
+        """Include a failed batch even when it has not been published to the loop, and a request that had already finished only when no result step will release it."""
         matches = []
         seen: set[int] = set()
         for batch in (
@@ -5910,13 +5918,15 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
                 seen.add(id(req))
-                matches.append(req)
                 if not req.finished():
                     if req.to_finish is None:
                         req.to_finish = FINISH_ABORT()
                     else:
                         pass
                     req.update_finish_state()
+                    matches.append(req)
+                elif include_finished:
+                    matches.append(req)
                 else:
                     pass
         return matches

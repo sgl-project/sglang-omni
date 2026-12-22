@@ -2005,7 +2005,9 @@ def test_immediate_finish_keeps_async_snapshot_aligned_until_resolve() -> None:
     scheduler.run_batch_resolve = resolve
     scheduler.process_batch_result = process
 
-    matches = scheduler.mark_request_finished_immediately("req-0")
+    matches = scheduler.mark_request_finished_immediately(
+        "req-0", include_finished=False
+    )
 
     assert matches == [reqs[0]]
     assert live_batch.reqs == reqs
@@ -4625,6 +4627,61 @@ def test_stream_output_atomically_claims_request_data_against_abort() -> None:
     assert finished_cleanup == [req.rid]
     assert abort_cleanup == [req.rid]
     assert scheduler.outbox.get_nowait().type == "result"
+
+
+def test_an_abort_during_the_send_leaves_a_finished_request_to_its_result_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancel between a request's finish and its send must not free its KV, which the scheduler thread is about to release."""
+    releases: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        request_retirer_module,
+        "release_kv_cache",
+        lambda req, _cache, *, checkpoint: releases.append(
+            (req.rid, threading.get_ident())
+        ),
+    )
+    scheduler = construct_omni_scheduler(monkeypatch)
+    bind_request_retirer(scheduler)
+    sent, cancelled = (
+        make_abortable_req(
+            request_id,
+            omni_data=SimpleNamespace(
+                prefill_input_embeds=None, decode_input_embeds=None
+            ),
+            finished_reason=FINISH_LENGTH(length=1),
+            finished_len=1,
+            output_ids=[7],
+            kv=ReqKvInfo(req_pool_idx=row),
+        )
+        for row, request_id in enumerate(("sent", "cancelled"))
+    )
+    batch = SimpleNamespace(reqs=[sent, cancelled], batch_is_full=True)
+    scheduler.running_batch = batch
+    scheduler.cur_batch = batch
+    scheduler.last_batch = None
+
+    def cancel_the_other_request(_data: SimpleNamespace) -> dict[str, bool]:
+        abort_thread = threading.Thread(target=scheduler.abort, args=(cancelled.rid,))
+        abort_thread.start()
+        abort_thread.join(timeout=1)
+        assert not abort_thread.is_alive()
+        return {"ok": True}
+
+    scheduler.result_adapter = cancel_the_other_request
+    request_retirer_module.stream_then_release(
+        stream=lambda: scheduler.stream_output(batch.reqs),
+        reqs=batch.reqs,
+        release_ops=[
+            partial(scheduler.release_request_kv_cache, req) for req in batch.reqs
+        ],
+    )
+
+    scheduler_thread_id = threading.get_ident()
+    assert releases == [
+        ("sent", scheduler_thread_id),
+        ("cancelled", scheduler_thread_id),
+    ]
 
 
 def test_abort_after_terminal_close_runs_its_own_cleanup() -> None:
