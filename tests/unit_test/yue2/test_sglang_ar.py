@@ -3,7 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
-from threading import get_ident
+from threading import RLock, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -829,6 +829,7 @@ def test_off_thread_abort_cancels_all_rows_of_public_request(
     scheduler.is_entry_rank = True
     scheduler.enable_overlap = False
     scheduler.scheduler_thread_id = get_ident()
+    scheduler.request_admission_lock = RLock()
     scheduler.inbox = Queue()
     scheduler.idle_wait_message = None
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)

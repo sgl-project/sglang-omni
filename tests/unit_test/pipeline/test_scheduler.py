@@ -5067,13 +5067,15 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
     assert all(scheduler.inbox.empty() for scheduler in ranks)
 
 
-@pytest.mark.parametrize("tp_size", [1, 2])
-def test_stage_abort_before_alignment_reservation(monkeypatch, tp_size: int) -> None:
+@pytest.mark.parametrize("tp_size,enable_overlap", [(1, False), (1, True), (2, False)])
+def test_stage_abort_before_alignment_reservation(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, enable_overlap: bool
+) -> None:
     install_tp_broadcast(monkeypatch)
     ranks = [tp_rank_scheduler(rank, tp_size, "running") for rank in range(tp_size)]
     for scheduler in ranks:
         scheduler.scheduler_thread_id = threading.get_ident()
-        scheduler.enable_overlap = tp_size == 1
+        scheduler.enable_overlap = enable_overlap
     entry = ranks[0]
     entry.max_running_requests = 2
     entry.running = True
@@ -5090,6 +5092,9 @@ def test_stage_abort_before_alignment_reservation(monkeypatch, tp_size: int) -> 
     stage.join(timeout=2)
     assert not stage.is_alive()
     assert not entry.aborted_request_ids
+    assert entry.queued_result_aborts == {"req-expired"}
+    assert entry.inbox.qsize() == 1
+    assert all(scheduler.inbox.empty() for scheduler in ranks[1:])
     assert not entry.reserve_request_result("req-expired", 8)
     assert traces == [("req-expired", "aborted")]
     assert not entry.pending_results
@@ -5101,6 +5106,7 @@ def test_stage_abort_before_alignment_reservation(monkeypatch, tp_size: int) -> 
         assert scheduler.recv_requests() == []
         assert schedulable_request_ids(scheduler) == ["req-fresh"]
     assert not entry.queued_result_aborts
+    assert all(scheduler.inbox.empty() for scheduler in ranks)
     assert traces == [("req-expired", "aborted")]
 
 
