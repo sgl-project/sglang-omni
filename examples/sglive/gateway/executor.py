@@ -507,6 +507,11 @@ FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
 
+STOPPED_NOTE = (
+    "LOADING STOPPED: the site took too long to answer, so its page did not open. It may have received the request: "
+    "do not submit again before you have checked"
+)
+
 
 def name_words(name: str) -> list[str]:
     return [word for word in NAME_WORD.findall(name.lower()) if word not in GENERIC]
@@ -750,6 +755,8 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # The last screenshot was possible only after the page's loading was stopped.
+    load_stopped: bool = False
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -803,6 +810,7 @@ class Executor:
                 else:
                     await asyncio.sleep(0.2)
         await self.stop_loading()
+        self.load_stopped = True
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def ask_tools_model(
@@ -1362,6 +1370,9 @@ class Executor:
         clicked_at: tuple[int, int] | None,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        if self.load_stopped and history:
+            self.load_stopped = False
+            return STOPPED_NOTE
         note = no_effect(sample, previous, history)
         if (
             note

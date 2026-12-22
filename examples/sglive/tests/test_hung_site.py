@@ -106,12 +106,22 @@ def test_a_hung_link_leaves_the_old_page_usable(
             pass
         return await screenshot(self, **kwargs)
 
+    step_text, texts = Executor.step_text, []
+
+    async def seen(self, task: str, history: list[str]) -> str:
+        texts.append(await step_text(self, task, history))
+        return texts[-1]
+
+    monkeypatch.setattr(Executor, "step_text", seen)
+
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "screenshot", quick)
             task = start("click 100 100 Next", f"goto {base}/other")
             await asyncio.wait_for(task, timeout=10)
             assert page.url == f"{base}/other"
+            # A form may have reached the site all the same, so the model must not take it for a click that missed.
+            assert "LOADING STOPPED" in texts[1] and "NO EFFECT" not in texts[1]
 
     asyncio.run(run())
 
@@ -121,11 +131,12 @@ def test_a_follow_up_request_keeps_the_page_that_is_opening(
 ) -> None:
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, gateway, start):
-            start(f"goto {base}/slow")
-            await asyncio.sleep(0.3)
+            async with page.expect_request("**/slow"):
+                start(f"goto {base}/slow")
             await gateway.stop("superseded")
             await asyncio.wait_for(start("done ok"), timeout=5)
-            assert page.url == f"{base}/slow"
+            # The look may have been at the old page, just before the new one replaced it.
+            await page.wait_for_url(f"{base}/slow", timeout=5000)
 
     asyncio.run(run())
 
