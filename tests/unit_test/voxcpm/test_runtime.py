@@ -24,6 +24,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch import nn
 
+from sglang_omni import platforms
 from sglang_omni.models.voxcpm_common import engine_builder, engine_io
 from sglang_omni.models.voxcpm_common.audio_vae import (
     AudioVAEV2,
@@ -425,6 +426,9 @@ def test_reference_resampling_matches_official_waveform(variant, monkeypatch):
 @pytest.fixture
 def runner(monkeypatch: pytest.MonkeyPatch) -> VoxCPMModelRunner:
     monkeypatch.delenv("SGLANG_VOXCPM_VAE_DECODE_EVERY", raising=False)
+    monkeypatch.setattr(
+        platforms.current_platform, "get_device", lambda index: "cpu", raising=False
+    )
     worker = MagicMock(gpu_id=0)
     model = worker.model_runner.model.model
     model.vae.decoder_chunk_size = 1
