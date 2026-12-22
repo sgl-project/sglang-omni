@@ -80,6 +80,7 @@ git checkout v1.0.1   # the pinned release
 cd python && cp pyproject_xpu.toml pyproject.toml
 pip install -e . --no-build-isolation --extra-index-url https://download.pytorch.org/whl/xpu --extra-index-url https://docs.sglang.io/whl/xpu/
 pip install --no-deps xgrammar==0.1.33
+pip install apache-tvm-ffi==0.1.11
 ```
 
 Use that commit: the XPU port targets this SGLang revision's APIs and does not carry
