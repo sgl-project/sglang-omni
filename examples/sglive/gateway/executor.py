@@ -661,8 +661,13 @@ class Tabs:
             await page.set_viewport_size(VIEWPORT)
             # Playwright cannot capture a new window before it has loaded; until then the opener stays in front.
             await page.wait_for_load_state(timeout=0)
+            opener = await page.opener()
         except PlaywrightError:
             return
+        if opener in self.pages or opener in self.openers:
+            self.openers[page] = opener
+        else:
+            pass
         self.opened.append(page)
 
     def follow(self) -> None:
@@ -670,7 +675,8 @@ class Tabs:
         front = self.page
         while self.opened:
             page = self.opened.pop(0)
-            self.openers[page] = front
+            # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
+            self.openers.setdefault(page, front)
             self.pages.append(page)
             front = page
         while front in self.openers and front.is_closed():
@@ -680,6 +686,14 @@ class Tabs:
             for page in self.pages
             if page not in self.openers or not page.is_closed()
         ]
+        for page in [page for page in self.openers if page.is_closed()]:
+            opener = self.openers.pop(page)
+            # A window that the closed one opened goes back to where the closed one would have.
+            for child, parent in self.openers.items():
+                if parent is page:
+                    self.openers[child] = opener
+                else:
+                    pass
         self.index = self.pages.index(front)
 
     async def titles(self) -> list[str]:

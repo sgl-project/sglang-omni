@@ -134,3 +134,64 @@ def test_the_client_sees_the_opener_once_the_window_closed(
             await gateway.http.aclose()
 
     asyncio.run(scenario())
+
+
+def test_a_window_goes_back_to_the_page_that_opened_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            first, second = tabs.pages
+            async with first.expect_popup() as opening:
+                await first.evaluate("() => { window.open('about:blank') }")
+            popup = await opening.value
+            # The user is on the second tab by the time the window has loaded.
+            tabs.index = 1
+            for _ in range(100):
+                if tabs.opened:
+                    break
+                await asyncio.sleep(0.02)
+            tabs.follow()
+            assert tabs.page is popup
+            await popup.close()
+            tabs.follow()
+            assert tabs.page is first
+            assert popup not in tabs.openers
+
+    asyncio.run(scenario())
+
+
+def test_a_window_opened_by_a_window_outlives_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            first = tabs.page
+            opened = []
+            for opener in (first, None, first):
+                async with (opener or opened[0]).expect_popup() as opening:
+                    await (opener or opened[0]).evaluate(
+                        "() => { window.open('about:blank') }"
+                    )
+                opened.append(await opening.value)
+            for _ in range(100):
+                if len(tabs.opened) == 3:
+                    break
+                await asyncio.sleep(0.02)
+            tabs.follow()
+            outer, inner, other = opened
+            assert tabs.page is other
+            await other.close()
+            tabs.follow()
+            # Not the window that happened to be listed before it.
+            assert tabs.page is first
+            tabs.index = tabs.pages.index(inner)
+            await outer.close()
+            tabs.follow()
+            assert tabs.page is inner
+            await inner.close()
+            tabs.follow()
+            assert tabs.page is first
+            assert tabs.pages == [first, tabs.pages[1]] and not tabs.openers
+
+    asyncio.run(scenario())
