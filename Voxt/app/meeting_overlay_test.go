@@ -248,6 +248,11 @@ func TestMeetingOverlayMenus(t *testing.T) {
 		frames(tt)
 	}
 	click("More")
+	click("Dictionary…")
+	if a.router.Path() != "/dictionary" || a.meetOvUI.menu != meetingMenuNone {
+		t.Fatalf("after Dictionary…: path %q, menu %v", a.router.Path(), a.meetOvUI.menu)
+	}
+	click("More")
 	click("Cancel meeting")
 	if !a.meetOvUI.abandon || a.meetOvUI.menu != meetingMenuNone {
 		t.Fatalf("after Cancel meeting: asks %v, menu %v", a.meetOvUI.abandon, a.meetOvUI.menu)
