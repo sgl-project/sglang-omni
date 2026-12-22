@@ -808,6 +808,8 @@ struct NegatedChangeTests {
     #expect(Dictation.insertText("Your lead told you the ingress is fine, and you already ran the update. Can you help me check it?", input: input, keepMeaning: false).1 == "person flipped")
     #expect(Dictation.insertText("My lead told me the ingress is fine, and I ran the update. Can you help me check it?", input: input, keepMeaning: false).0 != nil)
     #expect(Dictation.insertText("你觉得你们可以先试。", input: "我觉得我们可以先试。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("我在实验里先做了预训练，想问问您怎么调学习率。", input: "我想请教一下，您在实验里先做了预训练，想问问您怎么调学习率。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("你在实验里先做了预训练，帮我检查一下。", input: "您在实验里先做了预训练，你检查一下，帮我检查一下。", keepMeaning: false).1 == nil)
     #expect(Dictation.insertText("我觉得可以先试。", input: "嗯，我觉得我们可以先试。", keepMeaning: false).0 != nil)
 }
 

@@ -91,7 +91,16 @@ enum Meaning {
         }
         return false
     }
+    static let clausePerson = try! NSRegularExpression(pattern: #"(?:^|[，。！？；、,.!?;\s])(我|你|您)们?([\u4e00-\u9fff]{2})"#)
     static func personFlipped(input: String, answer: String) -> Bool {
+        // "您在实验里" written "我在实验里": the same words open a clause, said of the other person.
+        func opened(_ s: String) -> [(me: Bool, words: String)] {
+            let ns = s as NSString
+            return clausePerson.matches(in: s, range: NSRange(location: 0, length: ns.length))
+                .map { (ns.substring(with: $0.range(at: 1)) == "我", ns.substring(with: $0.range(at: 2))) }
+        }
+        let said = opened(input)
+        if opened(answer).contains(where: { a in said.contains { $0.words == a.words && $0.me != a.me } && !said.contains { $0 == a } }) { return true }
         func n(_ r: NSRegularExpression, _ s: String) -> Int { r.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s)) }
         return n(firstPerson, input) - n(firstPerson, answer) >= 2 && n(secondPerson, answer) - n(secondPerson, input) >= 2
     }
