@@ -4,6 +4,7 @@ import asyncio
 import io
 import time
 import unittest
+from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
 
 from gateway import executor, server
@@ -17,6 +18,44 @@ def jpeg() -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (64, 40)).save(buffer, "JPEG")
     return buffer.getvalue()
+
+
+@dataclass(frozen=True)
+class Target:
+    window: int
+    image_size: tuple = (1280, 800)
+    size: tuple = (2560, 1600)
+    display_id: int = 1  # on a display; the multi-display code reads it
+
+
+class Desktop:
+    """The front window of a fake desktop; records every input that reached it."""
+
+    url = "desktop://fake"
+
+    def __init__(self) -> None:
+        self.window, self.injected = 1, []
+
+    def foreground(self) -> Target:
+        return Target(self.window)
+
+    def focus(self, target: Target) -> None:
+        return None
+
+    async def title(self) -> str:
+        return "Editor"
+
+    async def screenshot(self, **kwargs) -> bytes:
+        return jpeg()
+
+    async def elements(self, target: Target | None = None) -> list:
+        return []
+
+    def hit(self, target: Target, action: dict) -> None:
+        return None
+
+    async def act(self, target: Target, action: dict, control=None) -> None:
+        self.injected.append((target.window, action["action"]))
 
 
 class SpeculateTest(unittest.IsolatedAsyncioTestCase):
@@ -105,6 +144,33 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.route_gate.set()
         await self.finish()
         self.page.keyboard.type.assert_awaited_once_with("hello")
+
+    async def test_a_window_switch_while_routing_plans_on_the_new_window(self) -> None:
+        desktop = Desktop()
+        self.gateway.tabs = Tabs([desktop])
+        planned: list[Executor] = []
+
+        async def deltas(agent: Executor, client: object, image: str, text: str):
+            first = agent not in planned
+            planned.append(agent)
+            self.model_called.set()
+            yield "click 500 500 Save" if first else "done ok"
+
+        with (
+            patch.object(Executor, "deltas", deltas),
+            patch.object(server, "DESKTOP", True),
+            patch.object(executor, "DESKTOP", True),
+            patch.object(executor, "MACOS", True),
+            patch.object(executor, "STYLE", "line"),
+        ):
+            self.utterance("保存草稿")
+            await asyncio.wait_for(self.model_called.wait(), timeout=2)
+            desktop.window = 2  # the user switched windows while the router decided
+            self.route_gate.set()
+            await self.finish()
+        self.assertEqual(desktop.injected, [(2, "click")])
+        self.assertEqual(self.events("error"), [])
+        self.assert_no_leak()
 
     async def test_adopted_run_is_the_only_run(self) -> None:
         self.utterance("把名字填成 Ada")
