@@ -119,6 +119,8 @@
   "Look up this week's weather in Beijing": "查一下北京这周的天气",
   "Make it a new task": "设为新任务",
   "Needs your OK": "等你允许",
+  "Hold %s while speaking and release to stop, or type here.": "按住 %s 说出任务，松开停止，或者在这里输入。",
+  "Press %s twice to speak and once to stop, or type here.": "双击 %s 说出任务，再按一次停止，或者在这里输入。",
   "Press %s in any app and speak, or type here.": "在任意 App 里按 %s 说出任务，或者在这里输入。",
   "Setting up DeepSeek Harness… %d of %d MB": "正在安装 DeepSeek Harness… %d/%d MB",
   "Setting up DeepSeek Harness…": "正在安装 DeepSeek Harness…",

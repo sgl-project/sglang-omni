@@ -57,6 +57,18 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	if row.custom {
 		keysField(c, row, i18n.T("Custom keys to speak a task"), actions.setTaskKeys, state.Recorder, actions)
 	}
+	if state.Recorder.RawKeys != "" && !row.custom {
+		title := i18n.T("Shortcut trigger")
+		note := ""
+		if state.Trigger != 0 {
+			note = i18n.T("Works only with Accessibility access.")
+		}
+		settingRow(c, "tasks-trigger-row", title, note, func() {
+			if shortcutTrigger(c.Key("tasks-trigger"), &state.Trigger).Label(title).Changed() {
+				actions.setTaskTrigger(state.Trigger)
+			}
+		})
+	}
 	problemLines(c, state.Problems)
 	capsule := i18n.T("Show floating task capsule")
 	settingRow(c, "tasks-capsule-row", capsule, i18n.T("Keep a small status window visible when the task card is collapsed. Shortcuts and approval requests still work when this is off."), func() {

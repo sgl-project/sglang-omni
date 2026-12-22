@@ -14,6 +14,7 @@ type settingsTasksViewState struct {
 	Busy       bool                        `json:"busy,omitempty"`
 	Keys       string                      `json:"keys"` // as the list names it
 	Recorder   keyRecorderViewState        `json:"recorder"`
+	Trigger    int                         `json:"trigger,omitempty"`
 	KeyOptions []notesKeyOptionViewState   `json:"key_options"`
 	Problems   []string                    `json:"problems"` // of the shortcut
 	Folder     string                      `json:"folder"`
@@ -25,7 +26,7 @@ type settingsTasksViewState struct {
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
 	options := notesKeyOptionsFor(translator, f.Task.Keys)
 	state := settingsTasksViewState{
-		Keys: notesChordLabelFor(translator, f.Task.Keys), KeyOptions: options,
+		Trigger: triggerIndex(f.Task.Trigger), Keys: notesChordLabelFor(translator, f.Task.Keys), KeyOptions: options,
 		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Ask: f.TaskAsk, Backup: f.TaskBackup, Capsule: f.TaskCapsule,
 	}
 	if f.Task.Keys == "" {

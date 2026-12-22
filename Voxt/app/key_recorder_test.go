@@ -225,6 +225,14 @@ func TestTaskCustomShortcut(t *testing.T) {
 	if saved() != "Control+Shift+Command+K" {
 		t.Fatalf("recorded %q", saved())
 	}
+	for _, mode := range []struct{ label, trigger string }{
+		{"Double tap", settings.TriggerDouble}, {"Tap", settings.TriggerTap}, {"Long press", settings.TriggerLong},
+	} {
+		click(t, tt, mode.label)
+		if got := a.settings.Get().Features.Task.Trigger; got != mode.trigger {
+			t.Fatalf("%s saved %q", mode.label, got)
+		}
+	}
 	for _, revisit := range []bool{false, true} {
 		if revisit {
 			a.navigate("/history")

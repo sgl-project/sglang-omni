@@ -418,7 +418,15 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 				if closable {
 					right = 1
 				}
-				button := ui.ButtonBase(c.Key(id)).Height(48).Padding(0, right, 0, 6).Center().Shrink(0).Label(label).Checked(current).Tooltip(tip).Disabled(locked && !current)
+				// A disabled button discards drags too. While recording, keep
+				// the tab as a drag surface without advertising a click action.
+				var button ui.Element
+				if locked {
+					button = ui.Box(c.Key(id)).Label(label)
+				} else {
+					button = ui.ButtonBase(c.Key(id)).Label(label).Checked(current)
+				}
+				button.Height(48).Padding(0, right, 0, 6).Center().Shrink(0).Tooltip(tip)
 				if current && local.sessions.sessionShown != id {
 					local.sessions.sessionShown = id
 					button.ScrollIntoView()
@@ -448,7 +456,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 				}
 				// DoubleClicked arrives on press. Wait for release so a drag
 				// never opens the editor.
-				if button.DoubleClicked() {
+				if !locked && button.DoubleClicked() {
 					local.renamePress = taskID
 				}
 				clicked := handle(button)
@@ -457,7 +465,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 					local.focusDraft = false
 					c.Invalidate()
 				}
-				return clicked && !current
+				return clicked && !locked && !current
 			}
 			for i, chip := range state.Sessions {
 				title := chip.Title

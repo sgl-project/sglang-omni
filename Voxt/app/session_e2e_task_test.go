@@ -274,3 +274,32 @@ func TestTranscribeBesideTaskPanel(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionTaskHoldRelease(t *testing.T) {
+	_, keys, _ := fileSetup(t, "tidy the folder", &fakeChat{text: "Tidy the folder."})
+	a := newSessionApp(t, "", func(s *settings.Settings) {
+		s.Audio.Sounds = false
+		s.Features.TasksOn, s.Features.TaskTold = true, true
+		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerLong}
+	}, keys)
+	for _, b := range a.hotkeyPlan().Bindings {
+		if b.ID != hotkey.Task {
+			continue
+		}
+		if b.Behavior != proto.BehaviorLongPress {
+			t.Fatalf("task binding %+v", b)
+		}
+		ev := proto.HotkeyEventParams{Binding: b.ID, Behavior: b.Behavior, Phase: proto.PhaseDown, Front: &panelNotes}
+		a.hotkeyFired(ev)
+		a.pump("recording", func() bool { return a.sess.Task && a.sess.State == session.Recording })
+		a.speak()
+		ev.Phase = proto.PhaseUp
+		a.hotkeyFired(ev)
+		a.pump("draft after release", func() bool { return a.tasksUI.draft != "" })
+		if a.tasksUI.draft != "Tidy the folder." || len(a.tasks.items) != 0 {
+			t.Fatalf("draft %q, tasks %d", a.tasksUI.draft, len(a.tasks.items))
+		}
+		return
+	}
+	t.Fatal("missing task binding")
+}

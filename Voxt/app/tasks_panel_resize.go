@@ -60,20 +60,31 @@ func (a *app) endTaskPanelDrag() bool {
 }
 
 func (a *app) dragTaskPanel(dx, dy float32) {
+	if a.overlayNative() {
+		a.dragTaskPanelAt(dx, dy, mygo.Screen.DisplayNearestPoint)
+		return
+	}
+	a.dragTaskPanelAt(dx, dy, nil)
+}
+
+func (a *app) dragTaskPanelAt(dx, dy float32, nearest func(mygo.Point) mygo.Display) {
+	var cursor mygo.Point
+	if nearest != nil {
+		cursor = overlayCursor()
+	}
 	pw := &a.panel.win
 	if pw.drag == nil {
 		pw.drag = &taskPanelDrag{open: a.panel.open, from: a.panelFrame()}
-		if a.overlayNative() {
-			pw.drag.start = overlayCursor()
+		if nearest != nil {
+			pw.drag.start = cursor
 		}
 	}
 	d := pw.drag
 	d.dx += dx
 	d.dy += dy
 	x, y := int(d.dx), int(d.dy)
-	if a.overlayNative() {
+	if nearest != nil {
 		// Screen coordinates stay stable as the window follows the pointer.
-		cursor := overlayCursor()
 		x, y = cursor.X-d.start.X, cursor.Y-d.start.Y
 	}
 	if !d.moved && x*x+y*y < 16 {
@@ -83,8 +94,9 @@ func (a *app) dragTaskPanel(dx, dy float32) {
 	frame := d.from
 	frame.X += x
 	frame.Y += y
-	if a.overlayNative() {
-		pw.area = mygo.Screen.DisplayMatching(frame).WorkArea
+	if nearest != nil {
+		// A wide card can still overlap the old display when the pointer crosses.
+		pw.area = nearest(cursor).WorkArea
 	}
 	frame = a.onScreen(frame, pw.area)
 	if frame.X == pw.frame.X && frame.Y == pw.frame.Y {

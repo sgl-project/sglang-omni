@@ -118,6 +118,19 @@ func (a *app) setTaskKeys(keys string) {
 	// chord goes to global shortcuts, even after reopening Settings.
 	a.settingsForm.taskShortcut = keyRow{}
 	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Task = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
+		if keys == "" {
+			s.Features.Task = settings.Hotkey{}
+			return
+		}
+		s.Features.Task.Keys = keys
+	})
+}
+
+func (a *app) setTaskTrigger(trigger int) {
+	if trigger < 0 || trigger >= len(triggers) || a.prefs.Features.Task.Keys == "" {
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Task.Trigger = triggers[trigger]
 	})
 }

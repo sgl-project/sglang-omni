@@ -2,6 +2,7 @@
   "Set up Harness in Tasks. Choose a model in Settings → Tasks.": "在「任务」中安装 Harness，在「设置 → 任务」中选择模型。",
   "Set up a Chat Completions model in Language models. It must support streaming and tool calls. Follow-ups require the original model and address.": "在「语言模型」中配置支持流式输出和工具调用的 Chat Completions 服务。继续旧任务时需要使用原来的模型和地址。",
   "Finish setup and stop tasks and background services before resetting settings.": "请先完成安装，并停止任务和后台服务，再重置设置。",
+  "Shortcut trigger": "触发方式",
   "Show floating task capsule": "显示任务悬浮小卡",
   "Keep a small status window visible when the task card is collapsed. Shortcuts and approval requests still work when this is off.": "收起任务卡后，用悬浮小卡显示任务状态。关闭后仍可使用快捷键，需要确认时仍会提示。",
   "Back up the task folder": "备份任务文件夹",
