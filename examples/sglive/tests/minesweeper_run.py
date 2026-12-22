@@ -110,7 +110,7 @@ async def main(url: str, board: str, mode: str) -> bool:
             async def judge() -> str:
                 """Prints the clicks made since the last call; returns the verdict once there is one."""
                 nonlocal judged, since
-                clicks = await page.evaluate("clicks")
+                clicks, outcome = await page.evaluate("[clicks, outcome]")
                 for click, name in list(zip(clicks, names))[judged:]:
                     judged += 1
                     wanted = wanted_cell(click["visible"])
@@ -118,7 +118,7 @@ async def main(url: str, board: str, mode: str) -> bool:
                     right = click["cell"] == wanted and not unasked
                     print(
                         f"step {judged}  {click['cell'] or 'outside'}  {'ok' if right else 'WRONG'}  {click['at'] - since:.1f} s  "
-                        f"model {model_ms:.0f} ms  {click['offset_px']:.1f} px off centre  model wrote {name!r}",
+                        f"model {model_ms:.0f} ms  {click['offset_px']:.1f} px off centre  model wrote {name!a}",
                         flush=True,
                     )
                     since = click["at"]
@@ -128,36 +128,43 @@ async def main(url: str, board: str, mode: str) -> bool:
                             reason = f"EXTRA click on {click['cell'] or 'no cell'}, nobody asked for it"
                         elif click["cell"] in click["visible"]:
                             reason += ", which was already open"
-                        return f"FAIL step {judged}: {reason}; the model wrote {name!r}"
-                won = await page.evaluate("outcome") == "won"
-                return "PASS" if won and judged == len(clicks) else ""
+                        return f"FAIL step {judged}: {reason}; the model wrote {name!a}"
+                return "PASS" if outcome == "won" and judged == len(clicks) else ""
 
-            await ask(SOLO if mode == "solo" else f"Click {OPENING}.")
-            verdict = ""
-            while not verdict:
-                try:
-                    event = json.loads(await asyncio.wait_for(ws.recv(), 1))
-                except asyncio.TimeoutError:
-                    event = {"type": "quiet"}
-                summary = event.get("summary", summary)
-                model_ms = event.get("model_ms", model_ms)
-                if event["type"] == "action" and "click" in event["action"]["action"]:
-                    names.append(event["action"].get("element", ""))
-                if event["type"] in ("action", "done", "ignored", "error"):
-                    verdict = await judge()
-                if verdict or event["type"] == "action":
-                    continue
-                elif (
-                    event["type"] == "done" and mode == "guided" and judged == requests
-                ):
-                    cell = wanted_cell(await page.evaluate("visible()"))
-                    await ask(f"Click {cell}.")
-                elif event["type"] in ("done", "ignored", "error"):
-                    detail = event.get("answer") or event.get("message") or ""
-                    verdict = f"FAIL step {judged + 1}: {event['type']} without a click {detail[:120]!r}"
-                elif time.time() - since > QUIET_S:
-                    verdict = f"FAIL step {judged + 1}: no click for {QUIET_S} s"
-            await ws.send(json.dumps({"type": "stop"}))
+            try:
+                await ask(SOLO if mode == "solo" else f"Click {OPENING}.")
+                verdict = ""
+                while not verdict:
+                    try:
+                        event = json.loads(await asyncio.wait_for(ws.recv(), 1))
+                    except asyncio.TimeoutError:
+                        event = {"type": "quiet"}
+                    summary = event.get("summary", summary)
+                    model_ms = event.get("model_ms", model_ms)
+                    if (
+                        event["type"] == "action"
+                        and "click" in event["action"]["action"]
+                    ):
+                        names.append(event["action"].get("element", ""))
+                    if event["type"] in ("action", "done", "ignored", "error"):
+                        verdict = await judge()
+                    if verdict or event["type"] == "action":
+                        continue
+                    elif (
+                        event["type"] == "done"
+                        and mode == "guided"
+                        and judged == requests
+                    ):
+                        cell = wanted_cell(await page.evaluate("visible()"))
+                        await ask(f"Click {cell}.")
+                    elif event["type"] in ("done", "ignored", "error"):
+                        detail = event.get("answer") or event.get("message") or ""
+                        verdict = f"FAIL step {judged + 1}: {event['type']} without a click {detail[:120]!a}"
+                    elif time.time() - since > QUIET_S:
+                        verdict = f"FAIL step {judged + 1}: no click for {QUIET_S} s"
+            finally:
+                # note (Jiaxuan Huang): the gateway plays on after a client disconnects, so its next click would land in the next game.
+                await ws.send(json.dumps({"type": "stop"}))
             for name in ("speech_end_to_first_action_ms", "route_ms", "model_ms"):
                 print(name.upper(), summary.get(name))
             print("RESULT", verdict)
