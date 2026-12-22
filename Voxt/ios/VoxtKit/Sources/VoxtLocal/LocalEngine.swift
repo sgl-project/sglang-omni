@@ -24,6 +24,13 @@ public final class LocalModels: @unchecked Sendable {
     let takesTurns: Bool
     /// Taking turns: the 4B's folder once `prepare` ran it, nil before. Under cleanLock.
     private var turnFolder: URL?
+    /// Taking turns: why the 4B's last load in a take failed, and the free storage then. Under cleanLock.
+    private var _turnFailure: (error: Error, free: Int64?)?
+    var turnFailure: (error: Error, free: Int64?)? { cleanLock.withLock { _turnFailure } }
+    /// Taking turns: the recognition ran out of storage coming back, with this much free then. These models do not try
+    /// again: a take asks for the recognition many times. The loader replaces them (LocalInstall.Cache). Under cleanLock.
+    private var _asrFull: (error: Error, free: Int64?)?
+    var asrFull: (error: Error, free: Int64?)? { cleanLock.withLock { _asrFull } }
     /// Whether a take may use the 4B: in memory, or taking turns and prepared.
     var cleans: Bool { cleanLock.withLock { _clean != nil || turnFolder != nil } }
     /// Taking turns: holds LocalInstall's load mark while the 4B is in memory, for a launch after iOS ended the app.
@@ -78,10 +85,17 @@ public final class LocalModels: @unchecked Sendable {
     /// On the queue: the recognition, loaded back first when the 4B had its turn.
     func recognizer() throws -> QwenASR {
         if let asr { return asr }
+        if let asrFull { throw asrFull.error }
         if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
-        let back = try QwenASR(models: asrFolder, assets: asrFolder)
-        asr = back
-        return back
+        do {
+            let back = try QwenASR(models: asrFolder, assets: asrFolder)
+            asr = back
+            return back
+        } catch {
+            let error = LocalEngines.loadFailure(error), free = LocalEngines.freeStorage()
+            if PackageProblem("\(error)") == .noSpace { cleanLock.withLock { _asrFull = (error, free) } }
+            throw error
+        }
     }
 
     private func drop4B() {
@@ -94,7 +108,8 @@ public final class LocalModels: @unchecked Sendable {
         if let clean { return clean }
         guard let folder = cleanLock.withLock({ turnFolder }) else { throw LocalEngineError.unavailable("loaded for recognition only") }
         do { return try turn(folder) } catch {
-            cleanLock.withLock { turnFolder = nil }  // the loader checks it again and backs off (LocalInstall.Cache)
+            let failure = (error: LocalEngines.loadFailure(error) as Error, free: LocalEngines.freeStorage())
+            cleanLock.withLock { (turnFolder, _turnFailure) = (nil, failure) }  // the loader checks it again and backs off (LocalInstall.Cache)
             throw error
         }
     }
@@ -122,7 +137,7 @@ public final class LocalModels: @unchecked Sendable {
                 // only a take that ends clears the count: a 4B that survives this but not a take would never reach two
                 if let mark, ended > 0 { try? "\(ended)".write(to: mark, atomically: true, encoding: .utf8) }
                 try result.get()
-                cleanLock.withLock { turnFolder = folder }
+                cleanLock.withLock { (turnFolder, _turnFailure) = (folder, nil) }
                 return true
             }
             if ran { return true }
