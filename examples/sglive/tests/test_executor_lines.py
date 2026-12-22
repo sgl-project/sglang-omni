@@ -1,6 +1,7 @@
 """The screenshot executor's line commands, run against a local page with scripted model replies."""
 
 import asyncio
+import html
 from unittest.mock import AsyncMock
 
 import httpx
@@ -84,6 +85,31 @@ def test_select_off_a_dropdown_is_a_failed_step(
         assert "no dropdown" in texts[1]
 
     run_script(monkeypatch, ["select 990 990 Large\n", "done gave up"], check)
+
+
+SIZES = "<body style='margin:0'><select style='position:absolute;left:30px;top:40px;width:100px;height:30px' onchange='top.postMessage(value,`*`)'><option>Small<option>Large</select>"
+
+
+@pytest.mark.parametrize(
+    "where", ["frame", "frame of another site", "shadow root in a frame"]
+)
+def test_select_reaches_a_dropdown_in_a_frame_or_a_shadow_root(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    content = SIZES
+    if where == "shadow root in a frame":
+        content = f"<body style='margin:0'><div id=host></div><script>host.attachShadow({{mode:'open'}}).innerHTML={SIZES!r}</script>"
+    # Without allow-same-origin a frame is another site to the page around it.
+    sandbox = "sandbox=allow-scripts" if where == "frame of another site" else ""
+    page = f"""<body style="margin:0"><script>onmessage = e => { "{ document.title = e.data }" }</script>
+<iframe {sandbox} style="position:absolute;left:300px;top:200px;border:5px solid;width:400px;height:200px" srcdoc="{html.escape(content)}"></iframe>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "no dropdown" not in texts[1]
+        await page.wait_for_function("document.title === 'Large'", timeout=2000)
+
+    # The dropdown is at 335..435, 245..275 on the page.
+    run_script(monkeypatch, ["select 297 325 Large\n", "done"], check, page)
 
 
 def test_click_beside_a_named_link_snaps_onto_it(

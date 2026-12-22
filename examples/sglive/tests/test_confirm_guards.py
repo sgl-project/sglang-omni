@@ -1,6 +1,7 @@
 """Confirmation of keyboard presses that send, and of a second send, on a local page."""
 
 import asyncio
+import html
 
 import httpx
 import pytest
@@ -20,7 +21,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
 
 
-def run_on_page(html: str, check) -> None:
+def run_on_page(content: str, check) -> None:
     async def run() -> None:
         async with async_playwright() as playwright:
             try:
@@ -28,7 +29,7 @@ def run_on_page(html: str, check) -> None:
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=executor.VIEWPORT)
-            await page.set_content(html)
+            await page.set_content(content)
             try:
                 await check(page)
             finally:
@@ -262,3 +263,63 @@ def test_enter_with_a_disabled_send_is_not_marked_sent() -> None:
     run_on_page(
         '<form method="post"><input><button disabled>Send</button></form>', check
     )
+
+
+PLACE = "position:absolute;left:0;top:0;width:200px;height:60px"
+PLAIN = f'<button style="{PLACE}">LABEL</button>'
+
+
+def shadow(host: str, inside: str) -> str:
+    return f"{host}<script>document.querySelector('#host').attachShadow({{mode:'open'}}).innerHTML={inside!r}</script>"
+
+
+def frame(content: str, sandbox: str = "") -> str:
+    return f'<iframe {sandbox} style="{PLACE};width:400px;height:300px;border:0" srcdoc="{html.escape(content)}"></iframe>'
+
+
+NESTED = {
+    "frame": frame(PLAIN),
+    # Without allow-same-origin a frame is another site to the page around it.
+    "frame of another site": frame(PLAIN, "sandbox=allow-scripts"),
+    "shadow root": shadow("<div id=host></div>", PLAIN),
+    "shadow root in a frame": frame(shadow("<div id=host></div>", PLAIN)),
+    # How component libraries draw a button: the label stays outside, in the page.
+    "button component": shadow(
+        "<x-button id=host>LABEL</x-button>",
+        f'<button style="{PLACE}"><slot></slot></button>',
+    ),
+    "icon component in a button": shadow(
+        f'<button aria-label="LABEL" style="{PLACE}"><x-icon id=host></x-icon></button>',
+        "<svg style='position:absolute;inset:0;width:100%;height:100%'><rect width=200 height=60 /></svg>",
+    ),
+}
+
+
+@pytest.mark.parametrize("label,asks", [("Delete", True), ("Open", False)])
+@pytest.mark.parametrize(
+    "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
+)
+@pytest.mark.parametrize("where", NESTED)
+def test_a_button_in_a_frame_or_a_shadow_root_is_asked_about_too(
+    where: str, action: dict, label: str, asks: bool
+) -> None:
+    async def check(page) -> None:
+        # The model named nothing, so only the page can tell what the button does.
+        if action["action"] == "enter":
+            await page.keyboard.press("Tab")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed(dict(action), None) != asks
+
+    run_on_page(NESTED[where].replace("LABEL", label), check)
+
+
+@pytest.mark.parametrize("sandbox", ["", "sandbox=allow-scripts"])
+def test_enter_in_a_field_of_a_form_in_a_frame_asks_first(sandbox: str) -> None:
+    async def check(page) -> None:
+        await page.keyboard.press("Tab")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(frame('<form method="post"><input></form>', sandbox), check)

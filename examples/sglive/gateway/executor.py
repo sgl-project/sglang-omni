@@ -30,6 +30,7 @@ from gateway.tool_calls import (
     tool_parameters,
 )
 from PIL import Image, ImageChops, ImageStat
+from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -496,6 +497,18 @@ SNAP_JS = (
     "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 SNAP_RADIUS_PX = 80
+# The element at a point of a document, or the one with the focus, through its open shadow roots.
+INNERMOST_JS = (
+    "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
+    "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
+)
+# up() is closest() through shadow roots: from an icon component to the button around it. The label of a button component
+# is in the page and only shown in its slot.
+PRESSED_JS = (
+    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)if(e.matches(s))return e;return null};"
+    "const t=e=>e?(e.innerText||e.value||e.getAttribute('aria-label')||[...e.querySelectorAll('slot')]"
+    ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent).join(' ')):'';"
+)
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
@@ -1061,6 +1074,33 @@ class Executor:
             action["disabled"] = True
         return named or posts or bool(RISKY.search(label))
 
+    async def innermost(self, *point: float) -> ElementHandle | None:
+        """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
+        frame = self.page
+        while True:
+            handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
+            element = handle.as_element()
+            inner = element and await element.content_frame()
+            if not inner:
+                return element
+            if point:
+                left, top = await element.evaluate(
+                    "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
+                )
+                point = (point[0] - left, point[1] - top)
+            frame = inner
+
+    async def read_pressed(self, script: str, *point: float) -> list:
+        """What script reads from the element at a point, or the one with the focus."""
+        found = await self.page.evaluate(
+            f"([x,y])=>{{const e=({INNERMOST_JS})([x,y]);return e?.matches('iframe,frame')?null:({script})(e)}}",
+            list(point),
+        )
+        if found is None:
+            element = await self.innermost(*point)
+            found = await element.evaluate(script) if element else ["", False, False]
+        return found
+
     async def read_target(
         self, action: dict, activates: bool
     ) -> tuple[str, bool, bool]:
@@ -1079,11 +1119,9 @@ class Executor:
             else:
                 pass
             targets = [
-                await self.page.evaluate(
-                    "([x,y])=>{const e=document.elementFromPoint(x,y);"
-                    f"const b=e&&e.closest('{BUTTONS}');"
-                    "return [b?(b.innerText||b.value||b.getAttribute('aria-label')||''):'',false,!!b&&b.matches(':disabled')]}",
-                    point,
+                await self.read_pressed(
+                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}');return [t(b),false,!!b&&b.matches(':disabled')]}}",
+                    *point,
                 )
                 for point in points
             ]
@@ -1097,13 +1135,11 @@ class Executor:
                 "space" not in str(action.get("key", "enter")).lower()
                 and action.get("key") != " "
             )
-            return await self.page.evaluate(
-                f"(enter)=>{{const a=document.activeElement;const b=a&&a.closest&&a.closest('{BUTTONS}');"
-                f"const submits=a&&a.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
+            return await self.read_pressed(
+                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}');"
+                f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
                 f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
-                "const t=e=>e?(e.innerText||e.value||e.getAttribute('aria-label')||''):'';"
                 "return [t(b)||t(s),!!f&&f.method.toLowerCase()==='post',!!(b||s)&&(b||s).matches(':disabled')]}",
-                enter,
             )
 
     async def allowed(self, action: dict, target, focus=None) -> bool:
@@ -1204,10 +1240,13 @@ class Executor:
         elif kind == "select":
             # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
-            handle = await self.page.evaluate_handle(
-                "([x,y])=>document.elementFromPoint(x,y)?.closest('select')", [x, y]
+            element = await self.innermost(x, y)
+            select = (
+                element
+                and (
+                    await element.evaluate_handle("e=>e.closest('select')")
+                ).as_element()
             )
-            select = handle.as_element()
             if select is None:
                 raise PlaywrightError(
                     f"no dropdown at ({action['x']}, {action['y']}); use the position of the dropdown itself"
