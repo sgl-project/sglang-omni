@@ -45,6 +45,20 @@ import Testing
         #expect(throws: (any Error).self) { try d.prefill(rows[...], start: 20) }
     }
 
+    @Test func theCompiledModelStaysOutOfBackups() throws {
+        guard #available(iOS 27.0, macOS 27.0, *) else { return }
+        Self.loading.lock()
+        defer { Self.loading.unlock() }
+        _ = try CoreAIDecoder(models: Self.folder, theta: 5_000_000)
+        var cache = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false).appendingPathComponent("coreai-cache")
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = false
+        try cache.setResourceValues(values)
+        _ = try CoreAIDecoder(models: Self.folder, theta: 5_000_000)
+        cache.removeAllCachedResourceValues()
+        #expect(try cache.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
     /// iOS can drop a compiled model and keep its cache entry. An emptied entry stands in for that.
     @Test func aBrokenCacheEntryIsCompiledAgain() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
