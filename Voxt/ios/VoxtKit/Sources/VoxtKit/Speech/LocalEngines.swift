@@ -82,6 +82,7 @@ public enum LocalEngines {
             var next = current
             change(&next)
             if next.cleanup == .ready { next.cleanupWasReady = true }
+            if next.cleanup != .loading || next.cleanupWasReady { next.cleanupLoaded = nil }  // a warm reload takes no bar
             if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
             if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
@@ -307,6 +308,8 @@ public struct LocalReadiness: Equatable, Sendable {
     public var cleanupRetryAt: Date?
     /// The 4B was ready before with these files (set by `LocalEngines.update`), so loading it again is a warm reload.
     public var cleanupWasReady = false
+    /// The share of the 4B's files loaded, during its first load with these files (minutes when iOS compiles them).
+    public var cleanupLoaded: Double?
     /// P0 LOAD: the 4B is loading back after a release. A take that chose it waits up to `LocalEngines.restoreWait`
     /// at its first clean-up, and the keyboard says "Restoring the cleanup" (the settings stage's text) meanwhile.
     public var restoringCleanup: Bool { cleanup == .loading && cleanupWasReady }

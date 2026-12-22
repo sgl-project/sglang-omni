@@ -1,6 +1,7 @@
 #if canImport(VoxtLocal)
 import Foundation
 import Testing
+@testable import VoxtKit
 @testable import VoxtLocal
 
 /// Fixtures/tiny-coreai: a two-layer model with random weights in the format CoreAIDecoder reads (sizes 8, 24 and 40,
@@ -16,7 +17,9 @@ import Testing
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         let want = try JSONDecoder().decode(Expected.self, from: Data(contentsOf: Self.folder.appendingPathComponent("expected.json")))
         let embed = try Data(contentsOf: Self.folder.appendingPathComponent("embed.f16"))
-        let d = try CoreAIDecoder(models: Self.folder, theta: 5_000_000)
+        var shares: [Double] = []
+        let d = try CoreAIDecoder(models: Self.folder, theta: 5_000_000) { shares.append($0) }
+        #expect(shares == [1.0 / 3, 2.0 / 3, 1])
         #expect((d.maxLen, d.hidden, d.q) == (64, 64, 24))
         let rows = want.ids.map { id in embed.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)[id * 64..<(id + 1) * 64]) } }
         let sure = want.margin.indices.filter { want.margin[$0] > 0.1 }
@@ -77,4 +80,19 @@ import Testing
         }
     }
 }
+
+#if canImport(CoreAI)
+extension LocalEnginesTests {
+    /// The loader's own path reports the share: the packages load, then the missing tokenizer ends this load.
+    @Test func loadingThe4BReportsItsShare() {
+        guard #available(iOS 27.0, macOS 27.0, *) else { return }
+        let before = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = before } }
+        LocalEngines.update { $0.cleanup = .installing(nil) }
+        LocalEngines.update { $0.cleanup = .loading }
+        #expect(throws: (any Error).self) { try LocalModels.cleanup(CoreAIDecoderTests.folder, vocab: "/none.gguf") }
+        #expect(LocalEngines.readiness.cleanupLoaded == 1)
+    }
+}
+#endif
 #endif
