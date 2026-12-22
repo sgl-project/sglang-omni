@@ -13,6 +13,8 @@ import (
 
 // tasksActions is what the page and the task panel can do.
 type tasksActions interface {
+	taskVideoCover(string) (*ui.Bitmap, bool)
+	loadTaskVideoCover(string)
 	// The draft.
 	reviewNewTask()
 	editTaskDraft(to string)

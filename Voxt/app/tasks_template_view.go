@@ -137,9 +137,13 @@ func taskSourceRows(c *ui.Context, links []*taskSourcePreview, actions tasksActi
 				row.Background(k.Hover)
 			}
 			row.Children(func() {
-				ui.Text(c, strconv.Itoa(i+1)).FontSize(12).TextColor(k.Text2).Width(23).Shrink(0)
+				if p.VideoID != "" {
+					taskVideoThumbnail(c.Key("thumb"), p.VideoID, actions, k, true)
+				} else {
+					ui.Text(c, strconv.Itoa(i+1)).FontSize(12).TextColor(k.Text2).Width(23).Shrink(0)
+				}
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, p.Title).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
+					ui.Text(c, taskSourceTitle(p)).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
 					if p.Summary != "" {
 						ui.Text(c, p.Summary).FontSize(13).TextColor(k.Text2)
 					}
@@ -157,7 +161,76 @@ func taskSourceRows(c *ui.Context, links []*taskSourcePreview, actions tasksActi
 	})
 }
 
+func taskSourceTitle(p *taskSourcePreview) string {
+	if p.VideoID != "" && p.Title == p.VideoID {
+		return i18n.T("YouTube video") + " · " + p.VideoID
+	}
+	return p.Title
+}
+
+type taskCoverBitmap = ui.Bitmap
+
+var newTaskCoverBitmap = ui.NewBitmap
+
+// The cache lookup is memory-only. Only the dedicated button contacts
+// YouTube. Selecting the rest of the card opens the original link.
+func taskVideoThumbnail(c *ui.Context, id string, actions tasksActions, k *tokens, compact bool) {
+	bitmap, _ := actions.taskVideoCover(id)
+	face := ui.Box(c).Background(k.NavSelected).Radius(8).Center().Shrink(0)
+	size := float32(28)
+	if compact {
+		face.Size(64, 36)
+		size = 24
+	} else {
+		face.Size(104, 60)
+	}
+	face.Children(func() {
+		if bitmap != nil {
+			ui.Image(c.Key("cover"), bitmap).Absolute().Fill().Fit(ui.Cover).Radius(8)
+		}
+		ui.Box(c.Key("play")).Size(size, size).Center().Radius(size / 2).Background(k.Ink.Alpha(.88)).Children(func() {
+			ui.Icon(c, icons.Play.Bold).Size(size/2, size/2).TextColor(k.OnInk)
+		})
+	})
+}
+
+func taskVideoCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k *tokens, width float32) {
+	card := taskSourceButton(c, p, actions).Radius(12).Border(1, k.Line).Padding(9).Gap(10).AlignItems(ui.Center).Background(k.Subtle).MinWidth(0)
+	if width > 0 {
+		card.Width(width)
+	} else {
+		card.Grow(1)
+	}
+	if card.Hovered() || card.Focused() {
+		card.Background(k.Hover).Border(1, k.Accent)
+	}
+	card.Children(func() {
+		taskVideoThumbnail(c.Key("thumb"), p.VideoID, actions, k, width > 0 && width < 300)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, taskSourceTitle(p)).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(c, p.URL).FontSize(12).TextColor(k.Text2).MinWidth(0).Grow(1).SingleLine().Ellipsis("…").Tooltip(p.URL)
+				taskCopyLink(c, p.URL, actions)
+			})
+			if p.Summary != "" {
+				ui.Text(c, p.Summary).FontSize(12).TextColor(k.Text2).MinWidth(0)
+			}
+			if bitmap, loading := actions.taskVideoCover(p.VideoID); bitmap == nil {
+				if loading {
+					ui.Text(c, i18n.T("Loading thumbnail…")).FontSize(12).TextColor(k.Text2)
+				} else if ghostButton(c.Key("load-thumbnail"), i18n.T("Load thumbnail")).Clicked() {
+					actions.loadTaskVideoCover(p.VideoID)
+				}
+			}
+		})
+	})
+}
+
 func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k *tokens, width float32) {
+	if p.VideoID != "" {
+		taskVideoCard(c, p, actions, k, width)
+		return
+	}
 	card := taskSourceButton(c, p, actions).Radius(12).Border(1, k.Line).Padding(12, 14).Background(k.Subtle)
 	if width > 0 {
 		card.Width(width).AlignItems(ui.Start)
@@ -176,7 +249,7 @@ func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k
 			if p.Reference != "" && width == 0 {
 				ui.Text(c, p.Reference).FontSize(13).FontWeight(600).TextColor(k.AccentInk)
 			}
-			title := ui.Text(c, p.Title).FontSize(16).FontWeight(600).TextColor(k.Text).MinWidth(0)
+			title := ui.Text(c, taskSourceTitle(p)).FontSize(16).FontWeight(600).TextColor(k.Text).MinWidth(0)
 			if width > 0 {
 				title.FontSize(15)
 			}

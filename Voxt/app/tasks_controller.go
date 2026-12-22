@@ -117,6 +117,7 @@ func (item *taskItem) title() string {
 }
 
 type tasksState struct {
+	covers        map[string]taskCover
 	computerSetup taskComputerSetup
 
 	tasks   tasksModel
@@ -365,6 +366,7 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 		}
 		return
 	}
+	a.prefetchTaskCover(item, snap)
 	// What was typed for its requests goes with them.
 	for key := range a.tasksUI.typed {
 		if strings.HasPrefix(key, item.id+"/") {

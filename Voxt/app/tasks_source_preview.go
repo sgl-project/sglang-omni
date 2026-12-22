@@ -12,6 +12,7 @@ import (
 // saved one, must never contact a link or send its query to a preview service.
 type taskSourcePreview struct {
 	Host, Path, Reference, Title, Summary, URL string
+	VideoID                                    string
 }
 
 func taskSourceURL(raw string) *url.URL {
@@ -25,11 +26,53 @@ func taskSourceURL(raw string) *url.URL {
 	return u
 }
 
+var taskVideoIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
+
+// A thumbnail request must be derived from exactly one unambiguous video ID.
+// Keep the original URL for opening and copying, including its time offset.
+func taskYouTubeID(u *url.URL) string {
+	if u == nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawPath != "" {
+		return ""
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return ""
+	}
+	var id string
+	switch strings.ToLower(u.Host) {
+	case "www.youtube.com", "youtube.com", "m.youtube.com":
+		switch {
+		case u.Path == "/watch" && len(q["v"]) == 1:
+			id = q.Get("v")
+		case strings.HasPrefix(u.Path, "/shorts/") && !q.Has("v"):
+			id = strings.TrimPrefix(u.Path, "/shorts/")
+		case strings.HasPrefix(u.Path, "/embed/") && !q.Has("v"):
+			id = strings.TrimPrefix(u.Path, "/embed/")
+		}
+	case "youtu.be":
+		if !q.Has("v") && strings.HasPrefix(u.Path, "/") {
+			id = u.Path[1:]
+		}
+	}
+	if !taskVideoIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
 var taskGitHubPath = regexp.MustCompile(`^/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)/(pull|issues|actions/runs)/([0-9]+)(?:/|$)`)
 var taskMarkdownURL = regexp.MustCompile(`^\[([^\]\n]+)\]\((https?://[^\s]+)\)$`)
 
 func taskPreview(u *url.URL, raw, title, summary string) *taskSourcePreview {
 	p := &taskSourcePreview{Host: u.Host, Path: u.EscapedPath(), Title: title, Summary: summary, URL: raw}
+	if id := taskYouTubeID(u); id != "" {
+		p.VideoID = id
+		p.Path = ""
+		if p.Title == "" {
+			p.Title = id
+		}
+		return p
+	}
 	if strings.EqualFold(u.Host, "github.com") {
 		if m := taskGitHubPath.FindStringSubmatch(p.Path); m != nil {
 			p.Path = "/" + m[1]

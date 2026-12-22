@@ -140,7 +140,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	}
 	switch {
 	case taskGives(s):
-		task.taskAnswerViewState = taskAnswer(s.Result)
+		task.taskAnswerViewState = taskAnswerWithVideo(s)
 		if in.NoDiff && len(in.Files) == 0 {
 			task.Status = translator.T("Model reply")
 			task.Note = translator.T("No changes detected in the task folder")

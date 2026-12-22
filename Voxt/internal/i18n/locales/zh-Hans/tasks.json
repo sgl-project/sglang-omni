@@ -1,4 +1,9 @@
 {
+  "Share this page’s text and controls with your task model and load its thumbnail from YouTube?": "把网页文字和控件信息发给任务模型，并从 YouTube 加载视频封面？",
+  "Load thumbnail": "加载封面",
+  "Loading thumbnail…": "正在加载封面…",
+  "YouTube video": "YouTube 视频",
+  "Could not load the video thumbnail. You can still open the link.": "视频封面加载失败，仍可打开原链接。",
   "Run now": "立即运行",
   "Program running…": "运行中…",
   "Run file": "运行文件",

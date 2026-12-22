@@ -1,6 +1,7 @@
 package main
 
 import (
+	"image"
 	"strings"
 	"testing"
 
@@ -204,5 +205,92 @@ func TestTaskLongSourceRows(t *testing.T) {
 	}
 	if taskAnswer(raw+"\nKeep this explanation.").Result != nil {
 		t.Fatal("dropped trailing text")
+	}
+}
+
+func TestTaskYouTubeSource(t *testing.T) {
+	const id = "aB0_y-tX876"
+	for _, raw := range []string{
+		"https://www.youtube.com/watch?v=" + id + "&t=2s",
+		"https://youtube.com/shorts/" + id,
+		"https://m.youtube.com/embed/" + id + "?start=45",
+		"https://youtu.be/" + id + "?si=abc",
+	} {
+		r := singleTaskSource(raw)
+		if r == nil || len(r.Previews) != 1 || r.Previews[0].VideoID != id || r.Previews[0].URL != raw {
+			t.Errorf("video not preserved %q", raw)
+		}
+	}
+	for _, raw := range []string{
+		"https://youtube.com.evil.test/watch?v=" + id,
+		"https://youtube.com@evil.test/watch?v=" + id,
+		"https://user@youtube.com/watch?v=" + id,
+		"https://youtube.com:9000/watch?v=" + id,
+		"https://youtube.com/watch?v=" + id + "&v=" + id,
+		"https://youtube.com/watch?v=" + id + "&%76=other",
+		"https://youtube.com/watch?v=" + id + "!",
+		"https://youtube.com/watch?v=short",
+		"https://youtube.com/watch?other=" + id,
+		"https://youtube.com/shorts/" + id + "/extra",
+		"https://youtube.com/embed/" + id + "?v=" + id,
+		"https://youtu.be/" + id + "?v=" + id,
+		"https://youtu.be/embed/" + id,
+		"https://youtu.be/%61B0_y-tX876",
+		"https://youtu.be/" + id + "/",
+		"https://music.youtube.com/watch?v=" + id,
+	} {
+		if taskYouTubeID(taskSourceURL(raw)) != "" {
+			t.Errorf("unexpected video %q", raw)
+		}
+	}
+}
+
+type taskVideoTestActions struct {
+	tasksActions
+	requests []string
+	cover    *ui.Bitmap
+}
+
+func (a *taskVideoTestActions) taskVideoCover(id string) (*ui.Bitmap, bool) {
+	return a.cover, a.cover == nil && len(a.requests) > 0
+}
+
+func (a *taskVideoTestActions) loadTaskVideoCover(id string) {
+	a.requests = append(a.requests, id)
+}
+
+func TestTaskVideoCard(t *testing.T) {
+	const raw = "https://www.youtube.com/watch?v=jNQXAC9IVRw&t=4s"
+	const answer = "[Me at the zoo](" + raw + ")"
+	a, _, _ := newTestApp(t)
+	var copied string
+	a.copyText = func(s string) error { copied = s; return nil }
+	actions := &taskVideoTestActions{tasksActions: a}
+	r := taskAnswer(answer)
+	if r.Give != answer || r.Result == nil {
+		t.Fatal("lost original answer")
+	}
+	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, actions, &r, tok(c.Theme()).Text, nil) }, 268, 480)
+	frames(tt)
+	if len(actions.requests) != 0 || len(tt.OpenedURLs()) != 0 {
+		t.Fatal("opening a saved task contacted YouTube")
+	}
+	click(t, tt, "Load thumbnail")
+	frames(tt)
+	if len(actions.requests) != 1 || actions.requests[0] != "jNQXAC9IVRw" || len(tt.OpenedURLs()) != 0 || !has(tt, "Loading thumbnail…") {
+		t.Fatalf("thumbnail requests %q, opened %q, view %v", actions.requests, tt.OpenedURLs(), tt.Texts())
+	}
+	actions.cover = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 32, 18)))
+	frames(tt)
+	if has(tt, "Load thumbnail") || has(tt, "Loading thumbnail…") || len(actions.requests) != 1 {
+		t.Fatal("cached thumbnail should not request another download")
+	}
+	click(t, tt, "Copy link")
+	if copied != raw || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("copied %q, opened %q", copied, tt.OpenedURLs())
+	}
+	click(t, tt, "Me at the zoo")
+	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != raw {
+		t.Fatalf("opened %q", urls)
 	}
 }
