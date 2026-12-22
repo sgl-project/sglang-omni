@@ -132,17 +132,17 @@ type taskSelection struct {
 }
 
 type tasksModel struct {
-	items          []*taskItem // the newest first
-	sending        bool
-	sendingTo      string            // A new task is not in items until its first send succeeds.
-	sendingDraft   string            // words in flight, empty for Continue and Retry
-	problem        *taskFixViewState // why the last Send did not go, and what solves it
-	keyVersion     uint64            // Reopen a conversation after its credential changes, between turns.
-	checkID        uint64            // Ignore checks superseded by a new check or a saved key.
-	missing, noKey bool
-	found          bool
-	looked         time.Time
-	setup          taskSetup // the download of DeepSeek Harness
+	items                  []*taskItem // the newest first
+	sending                bool
+	sendingTo              string            // A new task is not in items until its first send succeeds.
+	sendingDraft           string            // words in flight, empty for Continue and Retry
+	problem                *taskFixViewState // why the last Send did not go, and what solves it
+	keyVersion             uint64            // Reopen a conversation after its credential changes, between turns.
+	checkID                uint64            // Ignore checks superseded by a new check or a saved key.
+	missing, noKey, sglive bool              // sglive: tasks go to an SGLive gateway (tasks_sglive.go)
+	found                  bool
+	looked                 time.Time
+	setup                  taskSetup // the download of DeepSeek Harness
 	// An empty destination starts a new task. Insert uses the last spoken target.
 	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
 	to        string

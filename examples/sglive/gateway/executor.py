@@ -1545,6 +1545,7 @@ class Executor:
                                 "type": "action",
                                 "t": time.time(),
                                 "px": self.pixel(action) if "x" in action else None,
+                                "failed": "FAILED" in history[-1],
                                 **metric.__dict__,
                             }
                         )

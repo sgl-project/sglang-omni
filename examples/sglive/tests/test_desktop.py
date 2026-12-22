@@ -29,6 +29,7 @@ class Desktop:
     window: int = 1
     editable: int = 2
     actions: list[str] = field(default_factory=list)
+    monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
     def foreground(self) -> int:
         return self.window
@@ -282,6 +283,71 @@ def test_hold_during_command_then_confirm_once(
         assert desktop.actions == ["press_key"]
         assert events.count("confirm_request") == 1
         assert gateway.pending_confirm is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "hello,is_escape,acts",
+    [(True, False, True), (False, False, False), (True, True, False)],
+)
+def test_click_on_the_confirm_button_is_not_a_takeover(
+    desktop: Desktop,
+    monkeypatch: pytest.MonkeyPatch,
+    hello: bool,
+    is_escape: bool,
+    acts: bool,
+) -> None:
+    """Only a client that says it has the button is spared, and Esc still stops."""
+
+    class CountingDesktop(Desktop):
+        def foreground(self) -> tuple[int, int]:
+            return self.window, self.monitor.generation
+
+    page = CountingDesktop()
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        inbox: asyncio.Queue[dict] = asyncio.Queue()
+        asked, finished = asyncio.Event(), asyncio.Event()
+
+        async def record(event: dict) -> None:
+            if event["type"] == "confirm_request":
+                asked.set()
+            elif event["type"] in ("action", "stopped"):
+                finished.set()
+
+        monkeypatch.setattr(gateway, "broadcast", record)
+        monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "FRONT_WS", "")
+        monkeypatch.setattr(server, "local_client", lambda socket: True)
+        monkeypatch.setattr(
+            server,
+            "route_request",
+            AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
+        )
+
+        def send(**event) -> None:
+            inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(event)})
+
+        client = asyncio.create_task(
+            server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
+        )
+        if hello:
+            send(type="hello", confirm_button=True)
+        send(type="text", text="close the window")
+        await asyncio.wait_for(asked.wait(), 1)
+        page.monitor.generation += 1
+        gateway.on_input(is_escape)
+        await asyncio.sleep(0)
+        send(type="confirm", id=gateway.confirmation_id, ok=True)
+        await asyncio.wait_for(finished.wait(), 1)
+        assert page.actions == (["press_key"] if acts else [])
+        inbox.put_nowait({"type": "websocket.disconnect"})
+        await client
+        assert not gateway.confirm_button
         await gateway.http.aclose()
 
     asyncio.run(run())

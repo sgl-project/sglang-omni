@@ -14,6 +14,7 @@ type Event struct {
 	Message string         `json:"message"` // error
 	Reason  string         `json:"reason"`  // stopped
 	On      bool           `json:"on"`      // dictation
+	Failed  bool           `json:"failed"`  // action
 }
 
 // ActionText describes the event's action for a person: what it does, and to
@@ -45,6 +46,7 @@ const lookRoute = "look"
 // State is the client's view of the gateway. The gateway does not send it: the
 // client derives it from the events.
 type State struct {
+	Request   int // counts the requests sent on this connection
 	Phase     Phase
 	Route     string // of the running task
 	ConfirmID int    // of the open confirmation
@@ -58,6 +60,7 @@ func (s *State) enter(phase Phase) { s.Phase, s.Route, s.ConfirmID = phase, "", 
 
 func (s *State) sent() {
 	s.enter(Routing)
+	s.Request++
 	s.stale = s.stops
 }
 

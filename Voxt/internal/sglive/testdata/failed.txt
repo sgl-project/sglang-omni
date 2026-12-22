@@ -1,0 +1,6 @@
+> {"confirm_button":true,"type":"hello"}
+> {"text":"choose the missing option","type":"text"}
+< {"type": "user_text", "text": "choose the missing option", "partial": false}
+< {"type": "task", "text": "choose the missing option", "route": "look"}
+< {"type": "action", "t": 1797927409.61509, "px": [640.0, 190.39999999999998], "failed": true, "step": 0, "model_ms": 211.77029200043762, "exec_ms": 1.6055829983088188, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "select", "x": 500, "y": 238, "option": "Purple"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 10, "p50": 237.1, "p90": 1737.1}, "action_interval_ms": {"n": 3, "p50": 3.4, "p90": 7.2}, "interrupt_to_stop_ms": {"n": 3, "p50": 0.1, "p90": 2.0}, "asr_ms": null, "route_ms": {"n": 11, "p50": 1.1, "p90": 1.9}, "model_ms": {"n": 13, "p50": 207.0, "p90": 211.8}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 10, "p50": 0.0, "p90": 66}}}
+< {"type": "done", "answer": "There is no such option."}

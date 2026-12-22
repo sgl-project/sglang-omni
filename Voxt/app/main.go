@@ -128,6 +128,9 @@ func main() {
 	a.muteJournal = outputJournal(home, cacheDir) // mute_link.go
 	a.connectShell(logDir)                        // shell.go
 	a.connectHelper()                             // helperlink.go
+	if endpoint := os.Getenv(sgliveEnv); endpoint != "" {
+		a.useSGLive(endpoint) // tasks_sglive.go
+	}
 	mygo.BindAs("TranscriptPreview", transcriptPreviewBridge{a})
 	// A release without an update feed (2.0.x) checks GitHub's releases
 	// (updates_github.go); a development build has no updater: no Check

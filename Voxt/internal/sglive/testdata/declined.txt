@@ -1,3 +1,4 @@
+> {"confirm_button":true,"type":"hello"}
 > {"text":"send the form","type":"text"}
 < {"type": "user_text", "text": "send the form", "partial": false}
 < {"type": "task", "text": "send the form", "route": "look"}

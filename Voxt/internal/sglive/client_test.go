@@ -23,6 +23,7 @@ func step(t *testing.T, c *Client, recorded string) {
 	}
 	var err error
 	switch m.Type {
+	case "hello": // Dial sent it
 	case "text":
 		err = c.SendText(t.Context(), m.Text)
 	case "confirm":
@@ -50,6 +51,7 @@ func TestRecordedSessions(t *testing.T) {
 		"replaced":       {"done"},
 		"stop_then_send": {"done"},
 		"dictation":      {"dictation", "action", "dictation"},
+		"failed":         {"done"},
 		"error":          {"error"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,7 +89,7 @@ func TestConfirmationIsAnsweredByItsID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	step(t, c, lines[0][2:])
+	step(t, c, lines[1][2:])
 	for u := range c.Updates() {
 		if u.State.Phase == Confirming {
 			break

@@ -58,7 +58,7 @@ type Client struct {
 func Dial(ctx context.Context, endpoint string) (*Client, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("sglive: %w", err)
+		return nil, fmt.Errorf("sglive: %q is not a ws:// address on this computer: %w", endpoint, err)
 	}
 	if ip := net.ParseIP(u.Hostname()); u.Scheme != "ws" || (u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())) {
 		return nil, fmt.Errorf("sglive: %q is not a ws:// address on this computer", endpoint)
@@ -73,6 +73,12 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 	conn.SetReadLimit(readLimit)
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	c := &Client{conn: conn, updates: make(chan Update, 64), cancel: cancel}
+	// On the desktop a click stops the task, unless the gateway knows that the
+	// client has a button to answer a confirmation with.
+	if err := c.write(ctx, map[string]any{"type": "hello", "confirm_button": true}); err != nil {
+		_ = c.Close() // err is the one to report
+		return nil, fmt.Errorf("sglive: %w", err)
+	}
 	go c.read(rctx)
 	return c, nil
 }

@@ -108,6 +108,8 @@ class Gateway:
         self.pending: asyncio.Task | None = None
         self.input_target = self.input_focus = None
         self.confirmation_id = 0
+        self.confirm_button = False
+        self.confirm_generation: int | None = None
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
         self.front = None
@@ -219,6 +221,7 @@ class Gateway:
     async def ask_confirm(self, action: dict) -> bool:
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        self.confirm_generation = self.tabs.page.monitor.generation if MACOS else None
         try:
             await self.broadcast(
                 {
@@ -231,6 +234,35 @@ class Gateway:
             return await self.pending_confirm
         finally:
             self.pending_confirm = None
+
+    def on_input(self, is_escape: bool) -> None:
+        """Physical input on the desktop: the user takes over."""
+        # A client with a button for the confirmation is itself clicked to answer it. Nothing acts while the
+        # question is open, and the target is checked again after the answer.
+        if (
+            not is_escape
+            and self.confirm_button
+            and self.pending_confirm
+            and not self.pending_confirm.done()
+        ):
+            return
+        # Esc always stops. Physical input also interrupts buffered speech, pending input and dictation.
+        if (
+            is_escape
+            or self.pending
+            or self.speech
+            or self.dictating
+            or (self.task and not self.task.done())
+        ):
+            asyncio.create_task(
+                self.stop("key" if is_escape else "user input", time.perf_counter())
+            )
+
+    def answer_confirmation(self, ok: bool) -> None:
+        if ok and self.confirm_button and self.confirm_generation is not None:
+            # The click on that button is not a takeover either.
+            self.tabs.page.monitor.generation = self.confirm_generation
+        self.pending_confirm.set_result(ok)
 
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
@@ -721,23 +753,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
-        def on_input(is_escape: bool) -> None:
-            # Esc always stops. Physical input also interrupts buffered speech, pending input and dictation.
-            if (
-                is_escape
-                or gateway.pending
-                or gateway.speech
-                or gateway.dictating
-                or (gateway.task and not gateway.task.done())
-            ):
-                asyncio.create_task(
-                    gateway.stop(
-                        "key" if is_escape else "user input", time.perf_counter()
-                    )
-                )
-
         def notify(is_escape: bool) -> None:
-            loop.call_soon_threadsafe(on_input, is_escape)
+            loop.call_soon_threadsafe(gateway.on_input, is_escape)
 
         if STATUS_BAR:
             gateway.start_bar()
@@ -862,9 +879,11 @@ async def client_socket(socket: WebSocket) -> None:
                     and gateway.pending_confirm
                     and not gateway.pending_confirm.done()
                 ):
-                    gateway.pending_confirm.set_result(event.get("ok") is True)
+                    gateway.answer_confirmation(event.get("ok") is True)
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
+                elif event["type"] == "hello":
+                    gateway.confirm_button = event.get("confirm_button") is True
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
@@ -875,7 +894,7 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.stop("disconnect")
             gateway.memory.reset()
             await gateway.close_front()
-            gateway.desktop_connected = False
+            gateway.desktop_connected = gateway.confirm_button = False
         elif not gateway.clients:
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
