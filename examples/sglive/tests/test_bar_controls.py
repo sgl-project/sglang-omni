@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -13,7 +14,45 @@ from gateway.server import Gateway
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
-    from gateway import macos
+    from gateway import bar_macos, macos
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
+@pytest.mark.parametrize(
+    "movement, expected_clicks, expected_drags",
+    [([], 1, 0), ([(1, 1)], 1, 0), ([(12, 8)], 0, 1)],
+)
+def test_status_click_opens_input_but_drag_only_moves_window(
+    movement: list[tuple[int, int]], expected_clicks: int, expected_drags: int
+) -> None:
+    """The status previously consumed every mouse drag as an edit click."""
+
+    def event(kind: int, point: tuple[int, int]) -> Mock:
+        result = Mock()
+        result.type.return_value = kind
+        result.locationInWindow.return_value = SimpleNamespace(x=point[0], y=point[1])
+        return result
+
+    down = event(bar_macos.AppKit.NSEventTypeLeftMouseDown, (0, 0))
+    events = [
+        event(bar_macos.AppKit.NSEventTypeLeftMouseDragged, point) for point in movement
+    ]
+    events.append(
+        event(
+            bar_macos.AppKit.NSEventTypeLeftMouseUp,
+            movement[-1] if movement else (0, 0),
+        )
+    )
+    window = Mock()
+    window.nextEventMatchingMask_.side_effect = events
+    control = Mock()
+    control.isEnabled.return_value = True
+    control.window.return_value = window
+    bar_macos.StatusButton.mouseDown_.callable(control, down)
+    assert control.sendAction_to_.call_count == expected_clicks
+    assert window.performWindowDragWithEvent_.call_count == expected_drags
+    if expected_drags:
+        window.performWindowDragWithEvent_.assert_called_once_with(down)
 
 
 def controller(command: Mock) -> BarProcess:

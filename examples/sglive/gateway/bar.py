@@ -105,9 +105,7 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
         )
     elif kind == "switch_tab":
-        description = (
-            f"{'切换到标签页' if chinese else 'switch to tab'} {action.get('index', '')}"
-        )
+        description = f"{'切换到标签页' if chinese else 'switch to tab'} {action.get('index', '')}"
     elif kind == "scroll":
         down = action.get("dy", 0) > 0
         description = (
@@ -215,7 +213,9 @@ class Bar:
             phase = event.get("phase")
             label = {
                 "recognizing": "正在识别语音…" if chinese else "Recognizing speech…",
-                "routing": ("正在理解指令…" if chinese else "Understanding your request…"),
+                "routing": (
+                    "正在理解指令…" if chinese else "Understanding your request…"
+                ),
                 "observing": "正在观察屏幕…" if chinese else "Looking at the screen…",
                 "verifying": "正在检查结果…" if chinese else "Checking the result…",
             }.get(phase)
@@ -233,7 +233,9 @@ class Bar:
             status = event.get("status", "succeeded")
             if status == "failed":
                 self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
-                self.status = f"{'执行失败：' if chinese else 'Failed to'} {description}"
+                self.status = (
+                    f"{'执行失败：' if chinese else 'Failed to'} {description}"
+                )
                 if event.get("message"):
                     self.status += f" · {event['message']}"
             elif self.is_looking:
@@ -297,7 +299,9 @@ class Bar:
             self.phase = Phase.IDLE
             # The gateway leaves dictation on a Chinese phrase only, so that is the one to show.
             if event["on"]:
-                self.status = "说“结束听写”退出" if chinese else 'Say "结束听写" to leave'
+                self.status = (
+                    "说“结束听写”退出" if chinese else 'Say "结束听写" to leave'
+                )
             else:
                 self.status = "听写已结束" if chinese else "Dictation ended"
         elif kind == "error" and (

@@ -62,8 +62,6 @@
   .action-message { grid-column: 1 / -1; color: #b8becb; font-size: 12px; overflow-wrap: anywhere; }
   #confirm { display: none; background: #352c20; border-color: #846539; }
   #confirm h2 { color: #f2d29c; }
-  #desktopTextForm { display: flex; gap: 7px; align-items: center; }
-  #desktopText { width: 170px; min-width: 0; }
   #confirmText { font-size: 13px; line-height: 1.55; margin: 8px 0; overflow-wrap: anywhere; }
   #confirm button { margin-right: 6px; }
   details { border-top: 1px solid #303943; padding-top: 12px; }
@@ -81,7 +79,6 @@
     <span>屏幕预览</span><div id="tabs"></div>
     <span id="desktopSummary" role="status" hidden>桌面模式 · 已连接</span>
     <button id="desktopMicPrompt" hidden>开启麦克风</button>
-    <form id="desktopTextForm" hidden><input id="desktopText" aria-label="文字指令" placeholder="输入文字指令" autocomplete="off"><button type="submit">发送</button></form>
   </div>
   <div id="stage"><div id="screenPlaceholder">等待屏幕画面…</div><img id="screen" alt="实时屏幕画面" hidden><canvas id="overlay" width="1280" height="800"></canvas></div>
 </main>
@@ -335,7 +332,6 @@ function disconnect() {
   if (nativeControls) {
     $("desktopSummary").textContent = "会话已结束 · 刷新页面重新连接";
     $("desktopMicPrompt").hidden = true;
-    $("desktopTextForm").hidden = true;
   }
   refreshControls();
 }
@@ -357,7 +353,6 @@ ws.onmessage = (message) => {
     nativeControls = e.native_controls;
     $("side").hidden = nativeControls;
     $("desktopSummary").hidden = !nativeControls;
-    $("desktopTextForm").hidden = !nativeControls;
     $("desktopMicPrompt").hidden = true;
     refreshControls();
     reportMicState();
@@ -478,13 +473,6 @@ $("textform").onsubmit = (e) => {
   if (!text || !connected()) return;
   send({ type: "text", text });
   $("text").value = "";
-};
-$("desktopTextForm").onsubmit = (e) => {
-  e.preventDefault();
-  const text = $("desktopText").value.trim();
-  if (!text || !connected()) return;
-  send({ type: "text", text });
-  $("desktopText").value = "";
 };
 $("end").onclick = () => {
   stopAll();

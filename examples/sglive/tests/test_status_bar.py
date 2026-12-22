@@ -313,7 +313,9 @@ def test_microphone_status_changes_only_with_session_and_mic_events() -> None:
     assert not bar.view().mic_active
     granted = bar.apply({"type": "mic_state", "active": True})
     assert granted.mic_active and not granted.mic_pending
-    refused = bar.apply({"type": "mic_state", "active": False, "message": "麦克风授权失败"})
+    refused = bar.apply(
+        {"type": "mic_state", "active": False, "message": "麦克风授权失败"}
+    )
     assert refused.mic_message == "麦克风授权失败" and not refused.mic_active
     seen = bar.apply({"type": "action_started", "action": CLICK["action"]})
     assert seen.status == "准备 点击 Send"

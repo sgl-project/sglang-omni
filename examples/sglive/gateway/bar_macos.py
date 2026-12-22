@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import sys
 import time
@@ -11,7 +12,7 @@ from typing import Protocol
 import AppKit
 import objc
 import Quartz
-from gateway.bar import Phase, panel_anchor, panel_origin, start_reading
+from gateway.bar import BarView, Phase, panel_anchor, panel_origin, start_reading
 
 MARGIN = 12
 POLL_SECONDS = 0.05
@@ -31,13 +32,13 @@ STATUS_TINTS = {
 }
 CARD_HEIGHT = 54
 GAP = 8
-WIDTH = 358
+WIDTH = 220
+EDITING_WIDTH = 340
 BAR_HEIGHT = 44
-MIC_WIDTH = 32
-BUTTON_WIDTH = 28
-DETAILS_WIDTH = 26
-GRIP_WIDTH = 16
-BUTTON_GAP = 4
+ACTION_SIZE = 28
+CLOSE_SIZE = 18
+CLOSE_OVERHANG = 7
+DRAG_THRESHOLD_POINTS = 4
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
@@ -56,29 +57,51 @@ class FloatingPanel(AppKit.NSPanel):
         return False
 
 
-class DragGrip(AppKit.NSView):
-    on_dragged: PanelCallback
-
-    def acceptsFirstMouse_(self, event: AppKit.NSEvent) -> bool:
-        return True
-
-    def hitTest_(self, point: AppKit.NSPoint) -> AppKit.NSView | None:
-        if objc.super(DragGrip, self).hitTest_(point) is not None:
-            return self
-        return None
-
-    def mouseDown_(self, event: AppKit.NSEvent) -> None:
-        self.window().performWindowDragWithEvent_(event)
-        self.on_dragged()
-
-
 class ControlButton(AppKit.NSButton):
     def acceptsFirstMouse_(self, event: AppKit.NSEvent) -> bool:
         return True
 
 
+class StatusButton(ControlButton):
+    def mouseDown_(self, event: AppKit.NSEvent) -> None:
+        if not self.isEnabled():
+            return
+        window = self.window()
+        origin = event.locationInWindow()
+        event_mask = AppKit.NSEventMaskLeftMouseDragged | AppKit.NSEventMaskLeftMouseUp
+        while True:
+            tracked = window.nextEventMatchingMask_(event_mask)
+            if tracked is None:
+                return
+            point = tracked.locationInWindow()
+            distance = math.hypot(point.x - origin.x, point.y - origin.y)
+            if tracked.type() == AppKit.NSEventTypeLeftMouseUp:
+                if distance < DRAG_THRESHOLD_POINTS:
+                    self.sendAction_to_(self.action(), self.target())
+                return
+            if distance >= DRAG_THRESHOLD_POINTS:
+                window.performWindowDragWithEvent_(event)
+                return
+
+
+class CapsuleBackground(AppKit.NSVisualEffectView):
+    def acceptsFirstMouse_(self, event: AppKit.NSEvent) -> bool:
+        return True
+
+    def mouseDownCanMoveWindow(self) -> bool:
+        return True
+
+    def mouseDown_(self, event: AppKit.NSEvent) -> None:
+        self.window().performWindowDragWithEvent_(event)
+
+
+class DecorationView(AppKit.NSView):
+    def hitTest_(self, point: AppKit.NSPoint) -> AppKit.NSView | None:
+        return None
+
+
 class BarControls(AppKit.NSObject):
-    toggle_details: PanelCallback
+    primary_action: PanelCallback
     begin_editing: PanelCallback
     finish_editing: PanelCallback
     cancel_editing: PanelCallback
@@ -95,19 +118,26 @@ class BarControls(AppKit.NSObject):
         self.cancel_editing()
 
     @objc.IBAction
-    def toggleDetails_(self, sender: ControlButton) -> None:
-        self.toggle_details()
+    def performAction_(self, sender: ControlButton) -> None:
+        self.primary_action()
 
-    @objc.IBAction
-    def toggleMic_(self, sender: ControlButton) -> None:
-        send_command("toggle_mic")
-
-    @objc.IBAction
-    def stopTask_(self, sender: ControlButton) -> None:
-        send_command("stop")
+    @objc.signature(b"Z@:@@:")
+    def control_textView_doCommandBySelector_(
+        self,
+        control: AppKit.NSControl,
+        text_view: AppKit.NSTextView,
+        selector: bytes,
+    ) -> bool:
+        if selector == b"cancelOperation:":
+            self.cancel_editing()
+            send_command("stop")
+            return True
+        else:
+            return False
 
     @objc.IBAction
     def endSession_(self, sender: ControlButton) -> None:
+        self.cancel_editing()
         send_command("end")
 
 
@@ -140,7 +170,7 @@ def layer_color(hex_color: str, alpha: float = 1.0) -> Quartz.CGColorRef:
 
 
 def shape(frame: Frame, radius: float, border: float = 0) -> AppKit.NSView:
-    view = AppKit.NSView.alloc().initWithFrame_(frame)
+    view = DecorationView.alloc().initWithFrame_(frame)
     view.setWantsLayer_(True)
     view.layer().setCornerRadius_(radius)
     view.layer().setBorderWidth_(border)
@@ -148,7 +178,7 @@ def shape(frame: Frame, radius: float, border: float = 0) -> AppKit.NSView:
 
 
 def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
-    view = AppKit.NSVisualEffectView.alloc().initWithFrame_(frame)
+    view = CapsuleBackground.alloc().initWithFrame_(frame)
     view.setMaterial_(AppKit.NSVisualEffectMaterialHUDWindow)
     view.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
     view.setState_(AppKit.NSVisualEffectStateActive)
@@ -156,6 +186,7 @@ def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
     view.layer().setCornerRadius_(radius)
     view.layer().setMasksToBounds_(True)
     dark = shape(((0, 0), frame[1]), radius)
+    dark.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
     dark.layer().setBackgroundColor_(layer_color(PANEL_GLASS, GLASS_OPACITY))
     view.addSubview_(dark)
     return view
@@ -170,9 +201,14 @@ def label(frame: Frame, font: AppKit.NSFont) -> AppKit.NSTextField:
 
 
 def button(
-    frame: Frame, controls: BarControls, action: str, title: str, background: str
+    frame: Frame,
+    controls: BarControls,
+    action: str,
+    title: str,
+    background: str,
+    control_class: type[ControlButton] = ControlButton,
 ) -> ControlButton:
-    control = ControlButton.alloc().initWithFrame_(frame)
+    control = control_class.alloc().initWithFrame_(frame)
     control.setTarget_(controls)
     control.setAction_(action)
     control.setButtonType_(AppKit.NSButtonTypeMomentaryPushIn)
@@ -256,15 +292,18 @@ def main() -> None:
         return
     views = start_reading(chinese=has_controls)
     _, _, _, screen_height = visible_frame(start_screen)
-    details_expanded = not has_controls
-    expanded_height = BAR_HEIGHT + GAP + CARD_HEIGHT
-    initial_height = expanded_height if details_expanded else BAR_HEIGHT
-    anchor = (0.5, min(1.0, MARGIN / max(1, screen_height - initial_height)))
-    placed = panel_origin(anchor, (width, initial_height), visible_frame(start_screen))
+    panel_width = width + CLOSE_OVERHANG if has_controls else width
+    panel_height = (
+        BAR_HEIGHT + CLOSE_OVERHANG if has_controls else BAR_HEIGHT + GAP + CARD_HEIGHT
+    )
+    anchor = (0.5, min(1.0, MARGIN / max(1, screen_height - panel_height)))
+    placed = panel_origin(
+        anchor, (panel_width, panel_height), visible_frame(start_screen)
+    )
     tracked_screen = screen_key(start_screen)
     checked_at = time.monotonic()
     panel = FloatingPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-        (placed, (width, initial_height)),
+        (placed, (panel_width, panel_height)),
         AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
         AppKit.NSBackingStoreBuffered,
         False,
@@ -276,7 +315,7 @@ def main() -> None:
         | AppKit.NSWindowCollectionBehaviorStationary
         | AppKit.NSWindowCollectionBehaviorIgnoresCycle
     )
-    # The session is hidden until the controller connects. Pointer locks temporarily return clicks to the underlying app.
+    # Pointer locks temporarily return clicks to the underlying application.
     panel.setIgnoresMouseEvents_(True)
     panel.setMovableByWindowBackground_(True)
     panel.setBecomesKeyOnlyIfNeeded_(True)
@@ -284,20 +323,18 @@ def main() -> None:
     panel.setOpaque_(False)
     panel.setBackgroundColor_(AppKit.NSColor.clearColor())
     panel.setHasShadow_(False)
-    # The glass is dark whatever the system appearance is, so its text is always the light one.
     panel.setAppearance_(
         AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
     )
     small = AppKit.NSFont.systemFontOfSize_weight_(11, AppKit.NSFontWeightMedium)
     body = AppKit.NSFont.systemFontOfSize_(13.5)
-
     card = glass(((0, BAR_HEIGHT + GAP), (width, CARD_HEIGHT)), 16)
     card_outline = shape(((0, 0), (width, CARD_HEIGHT)), 16, 1.4)
     card_outline.layer().setBorderColor_(layer_color(PANEL_EDGE))
     dot = shape(((14, CARD_HEIGHT - 21), (6, 6)), 3)
     dot.layer().setBackgroundColor_(layer_color(TEAL))
     title = label(((26, CARD_HEIGHT - 25), (160, 14)), small)
-    title.setStringValue_("实时字幕" if has_controls else "LIVE VOICE")
+    title.setStringValue_("LIVE VOICE")
     title.setTextColor_(text_color(TEAL))
     voice = label(((14, 9), (width - 28, 19)), body)
     voice.setTextColor_(text_color(FOREGROUND))
@@ -309,132 +346,71 @@ def main() -> None:
     bar_outline.layer().setBorderColor_(layer_color(PANEL_EDGE))
     bar.addSubview_(bar_outline)
     controls = BarControls.alloc().init()
-    mic_button = button(
-        ((8, 7), (MIC_WIDTH, 30)), controls, "toggleMic:", "○", CONTROL_BACKGROUND
-    )
-    mic_button.setToolTip_("开始或停止语音监听")
-    bar.addSubview_(mic_button)
-
-    right_column = width - GRIP_WIDTH - 7
-    close_x = right_column - BUTTON_GAP - DETAILS_WIDTH
-    details_x = close_x - BUTTON_GAP - DETAILS_WIDTH
-    stop_x = details_x - BUTTON_GAP - BUTTON_WIDTH
-    task_x = MIC_WIDTH + 17 if has_controls else 16
-    task_width = stop_x - task_x - 5 if has_controls else width - 32
-    status = label(((task_x, 12), (task_width, 21)), body)
+    status = label(((16, 12), (width - 32, 21)), body)
     status.setTextColor_(text_color(FOREGROUND))
     status_button = button(
-        ((task_x - 4, 7), (task_width + 6, 30)),
+        ((12, 8), (width - ACTION_SIZE - 34, 28)),
         controls,
         "beginEditing:",
         "等待指令",
         PANEL_GLASS,
+        control_class=StatusButton,
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    status_button.setToolTip_("点击输入文字指令")
+    status_button.setToolTip_("点击输入指令；拖动背景移动")
     command_field = AppKit.NSTextField.alloc().initWithFrame_(
-        ((task_x, 9), (task_width, 26))
+        ((16, 10), (width - ACTION_SIZE - 38, 24))
     )
     command_field.setFont_(body)
-    command_field.setPlaceholderString_("输入指令，回车发送")
+    command_field.setPlaceholderString_("输入指令…")
     command_field.setBezeled_(False)
+    command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
     command_field.setDrawsBackground_(False)
     command_field.setTextColor_(text_color(FOREGROUND))
     command_field.setTarget_(controls)
     command_field.setAction_("submitText:")
+    command_field.setDelegate_(controls)
     command_field.cell().setSendsActionOnEndEditing_(False)
     command_field.setHidden_(True)
-    stop_button = button(
-        ((stop_x, 8), (BUTTON_WIDTH, 28)),
+    action_button = button(
+        ((width - ACTION_SIZE - 10, 8), (ACTION_SIZE, ACTION_SIZE)),
         controls,
-        "stopTask:",
-        "■",
-        CONTROL_BACKGROUND,
+        "performAction:",
+        "",
+        PANEL_GLASS,
     )
-    stop_button.setToolTip_("停止当前任务（Esc）")
-    stop_button.setAccessibilityLabel_("停止当前任务")
+    action_button.setImagePosition_(AppKit.NSImageOnly)
+    action_button.setContentTintColor_(text_color(FOREGROUND))
     end_button = button(
-        ((close_x, 8), (DETAILS_WIDTH, 28)),
+        (
+            (
+                width - CLOSE_SIZE + CLOSE_OVERHANG,
+                BAR_HEIGHT - CLOSE_SIZE + CLOSE_OVERHANG,
+            ),
+            (CLOSE_SIZE, CLOSE_SIZE),
+        ),
         controls,
         "endSession:",
         "×",
         CONTROL_BACKGROUND,
     )
-    end_button.setToolTip_("结束会话并关闭麦克风")
-    end_button.setAccessibilityLabel_("结束会话")
+    end_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
+    end_button.setToolTip_("结束会话")
+    end_button.setAccessibilityLabel_("结束会话并关闭麦克风")
     end_button.setHidden_(True)
-    details_button = button(
-        ((details_x, 8), (DETAILS_WIDTH, 28)),
-        controls,
-        "toggleDetails:",
-        "⌄",
-        CONTROL_BACKGROUND,
-    )
-    details_button.setToolTip_("显示或收起实时字幕")
-    details_button.setAccessibilityLabel_("实时字幕")
-    details_button.setHidden_(True)
-    for part in (
-        status,
-        status_button,
-        command_field,
-        stop_button,
-        end_button,
-        details_button,
-    ):
+    for part in (status, status_button, command_field, action_button):
         bar.addSubview_(part)
-    status_button.setHidden_(not has_controls)
-    status.setHidden_(has_controls)
-    stop_button.setHidden_(True)
-    panel.setDelegate_(controls)
-
-    def end_editing(submit: bool) -> None:
-        if not panel.editing:
-            return
-        panel.editing = False
-        text = command_field.stringValue().strip()
-        panel.makeFirstResponder_(None)
-        command_field.setHidden_(True)
-        status_button.setHidden_(False)
-        panel.resignKeyWindow()
-        if submit and text:
-            command_field.setStringValue_("")
-            send_message({"type": "bar_text", "text": text})
-        else:
-            send_command("cancel_compose")
-
-    def begin_editing() -> None:
-        if panel.editing:
-            return
-        send_command("compose")
-        panel.editing = True
-        status_button.setHidden_(True)
-        command_field.setHidden_(False)
-        panel.makeKeyWindow()
-        panel.makeFirstResponder_(command_field)
-
-    controls.begin_editing = begin_editing
-    controls.finish_editing = lambda: end_editing(True)
-    controls.cancel_editing = lambda: end_editing(False)
-
-    grip = DragGrip.alloc().initWithFrame_(
-        ((right_column, (BAR_HEIGHT - 32) / 2), (GRIP_WIDTH, 32))
-    )
-    grip.setToolTip_("拖动以移动控制条")
-    grip.setAccessibilityLabel_("拖动 SGLive 控制条")
-    for column in range(2):
-        for row in range(3):
-            dot = shape(((5 + column * 6, 8 + row * 6), (3, 3)), 1.5)
-            dot.layer().setBackgroundColor_(layer_color(SECONDARY))
-            grip.addSubview_(dot)
-    bar.addSubview_(grip)
     panel.contentView().addSubview_(card)
     panel.contentView().addSubview_(bar)
+    panel.contentView().addSubview_(end_button)
+    status_button.setHidden_(not has_controls)
+    action_button.setHidden_(not has_controls)
+    status.setHidden_(has_controls)
     card.setHidden_(True)
-    if has_controls:
-        voice.setStringValue_("等待语音输入…")
-    if not has_controls:
-        for control in (mic_button, stop_button, end_button, details_button, grip):
-            control.setHidden_(True)
+    panel.setDelegate_(controls)
+    current_view = BarView(
+        voice="", status="等待指令", phase=Phase.IDLE, connected=False
+    )
 
     def remember_position() -> None:
         nonlocal anchor, placed
@@ -447,34 +423,108 @@ def main() -> None:
             visible_frame(screen),
         )
 
-    def toggle_details() -> None:
-        nonlocal details_expanded
-        details_expanded = not details_expanded
-        card.setHidden_(not details_expanded)
-        style_button(
-            details_button, "⌃" if details_expanded else "⌄", CONTROL_BACKGROUND
-        )
+    def resize_capsule(capsule_width: float) -> None:
+        nonlocal width, placed
+        if width == capsule_width:
+            return
+        actual_origin = panel.frame().origin
+        if (actual_origin.x, actual_origin.y) != placed:
+            remember_position()
+        width = capsule_width
         screen = panel.screen() or AppKit.NSScreen.mainScreen()
-        frame = panel.frame()
-        left, bottom, screen_width, height = visible_frame(screen)
-        panel_height = expanded_height if details_expanded else BAR_HEIGHT
-        # When expanding at an edge, keep the whole bar within the visible screen.
-        origin = (
-            max(left, min(frame.origin.x, left + screen_width - width)),
-            max(bottom, min(frame.origin.y, bottom + height - panel_height)),
+        size = (width + CLOSE_OVERHANG, BAR_HEIGHT + CLOSE_OVERHANG)
+        placed = panel_origin(anchor, size, visible_frame(screen))
+        panel.setFrame_display_((placed, size), True)
+        bar.setFrameSize_((width, BAR_HEIGHT))
+        bar_outline.setFrameSize_((width, BAR_HEIGHT))
+        status_button.setFrame_(((12, 8), (width - ACTION_SIZE - 34, 28)))
+        command_field.setFrame_(((16, 10), (width - ACTION_SIZE - 38, 24)))
+        action_button.setFrameOrigin_((width - ACTION_SIZE - 10, 8))
+        end_button.setFrameOrigin_(
+            (
+                width - CLOSE_SIZE + CLOSE_OVERHANG,
+                BAR_HEIGHT - CLOSE_SIZE + CLOSE_OVERHANG,
+            )
         )
-        panel.setFrame_display_((origin, (width, panel_height)), True)
-        remember_position()
 
-    grip.on_dragged = remember_position
-    controls.toggle_details = toggle_details
+    def refresh_action() -> None:
+        active = current_view.phase in (
+            Phase.WORKING,
+            Phase.CONFIRMING,
+            Phase.HEARING,
+            Phase.DICTATING,
+        )
+        if panel.editing:
+            symbol, description = "arrow.up", "发送指令"
+            controls.primary_action = controls.finish_editing
+            enabled = current_view.connected
+        elif active:
+            symbol, description = "stop.fill", "停止当前任务（Esc）"
+            controls.primary_action = lambda: send_command("stop")
+            enabled = current_view.connected
+        elif current_view.mic_pending:
+            symbol, description = "ellipsis", "正在切换麦克风"
+            controls.primary_action = lambda: send_command("toggle_mic")
+            enabled = False
+        elif current_view.mic_active:
+            symbol, description = "stop.fill", "停止监听"
+            controls.primary_action = lambda: send_command("toggle_mic")
+            enabled = current_view.connected
+        else:
+            symbol, description = "mic.fill", "开启麦克风"
+            controls.primary_action = lambda: send_command("toggle_mic")
+            enabled = current_view.connected
+        image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+            symbol, description
+        )
+        action_button.setImage_(image)
+        action_button.setToolTip_(current_view.mic_message or description)
+        action_button.setAccessibilityLabel_(description)
+        action_button.setEnabled_(enabled)
 
+    def end_editing(submit: bool) -> None:
+        if not panel.editing:
+            return
+        editor = command_field.currentEditor()
+        if submit and editor is not None and editor.hasMarkedText():
+            editor.unmarkText()
+            return
+        panel.editing = False
+        text = command_field.stringValue().strip()
+        panel.makeFirstResponder_(None)
+        command_field.setHidden_(True)
+        status_button.setHidden_(False)
+        panel.resignKeyWindow()
+        resize_capsule(WIDTH)
+        refresh_action()
+        if submit and text:
+            command_field.setStringValue_("")
+            send_message({"type": "bar_text", "text": text})
+        else:
+            send_command("cancel_compose")
+
+    def begin_editing() -> None:
+        if panel.editing:
+            return
+        send_command("compose")
+        panel.editing = True
+        resize_capsule(EDITING_WIDTH)
+        status_button.setHidden_(True)
+        command_field.setHidden_(False)
+        panel.makeKeyWindow()
+        panel.makeFirstResponder_(command_field)
+        refresh_action()
+
+    controls.begin_editing = begin_editing
+    controls.finish_editing = lambda: end_editing(True)
+    controls.cancel_editing = lambda: end_editing(False)
+    refresh_action()
     panel_visible = not has_controls
     if panel_visible:
         panel.orderFrontRegardless()
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal panel_visible, placed, tracked_screen, checked_at
+        nonlocal panel_visible, placed, tracked_screen, checked_at, current_view
         now = time.monotonic()
         if has_controls:
             hovered = bool(
@@ -484,7 +534,6 @@ def main() -> None:
                 )
             )
             end_button.setHidden_(not hovered)
-            details_button.setHidden_(not hovered and not details_expanded)
 
         if now - checked_at >= SCREEN_POLL_SECONDS:
             checked_at = now
@@ -516,6 +565,7 @@ def main() -> None:
                 )
                 continue
 
+            current_view = view
             panel.setIgnoresMouseEvents_(not view.interactive)
             should_show = view.connected and view.interactive
             if should_show != panel_visible:
@@ -524,45 +574,22 @@ def main() -> None:
                     panel.orderFrontRegardless()
                 else:
                     panel.orderOut_(None)
-
             if view.pointer_ack_id is not None:
                 send_message({"type": "bar_ack", "id": view.pointer_ack_id})
-
-            mic_button.setEnabled_(view.connected and not view.mic_pending)
-            if view.mic_pending:
-                mic_action = "…"
-                mic_background = CONTROL_BACKGROUND
-                mic_text = "正在确认麦克风状态"
-            elif view.mic_active:
-                mic_text = "麦克风已开启，点击静音"
-                mic_action = "●"
-                mic_background = "#27584e"
-            else:
-                mic_text = "麦克风已关闭，点击监听"
-                mic_action = "○"
-                mic_background = CONTROL_BACKGROUND
-            mic_button.setToolTip_(view.mic_message or mic_text)
-            style_button(mic_button, mic_action, mic_background)
-            for control in (stop_button, end_button, details_button):
-                control.setEnabled_(view.connected)
-            grip.setAlphaValue_(1.0 if view.interactive else 0.4)
-            voice.setStringValue_(view.voice or "等待语音输入…")
+            end_button.setEnabled_(view.connected)
             task_status = view.status
             if view.phase is Phase.HEARING:
                 task_status = "正在听取指令…"
             elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
                 task_status = view.mic_message
-            if view.phase is Phase.IDLE and view.mic_active and task_status == "等待指令":
+            if (
+                view.phase is Phase.IDLE
+                and view.mic_active
+                and task_status == "等待指令"
+            ):
                 task_status = "正在监听"
-            active = view.phase in (
-                Phase.WORKING,
-                Phase.CONFIRMING,
-                Phase.HEARING,
-                Phase.DICTATING,
-            )
-            stop_button.setHidden_(not active)
             style_button(status_button, task_status, PANEL_GLASS)
-            status_button.setToolTip_(f"{task_status} · 点击输入文字指令")
+            status_button.setToolTip_(f"{task_status} · 点击输入指令，拖动背景移动")
             status_button.setAccessibilityLabel_(task_status + "，点击输入指令")
             bar_outline.layer().setBorderColor_(
                 layer_color(
@@ -571,6 +598,7 @@ def main() -> None:
                     )
                 )
             )
+            refresh_action()
             if not view.connected:
                 end_editing(False)
 

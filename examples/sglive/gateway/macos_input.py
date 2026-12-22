@@ -170,9 +170,11 @@ def window_frames(
 ) -> list[tuple[float, float, float, float]]:
     """Visible window frames, in the same Quartz coordinates as pointer events."""
     windows = Q.CGWindowListCopyWindowInfo(
-        Q.kCGWindowListOptionOnScreenOnly
-        if on_screen_only
-        else Q.kCGWindowListOptionAll,
+        (
+            Q.kCGWindowListOptionOnScreenOnly
+            if on_screen_only
+            else Q.kCGWindowListOptionAll
+        ),
         Q.kCGNullWindowID,
     )
     frames = []

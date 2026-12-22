@@ -24,7 +24,7 @@ import anthropic
 import httpx
 import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from gateway.bar import BarProcess
 from gateway.executor import (
     DESKTOP,
@@ -37,6 +37,7 @@ from gateway.executor import (
 )
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
+from gateway.native_client import NativeDesktopClient
 from gateway.router import KEYS, instant, route_request
 from playwright.async_api import async_playwright
 
@@ -101,6 +102,7 @@ MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
 STATUS_BAR = os.environ.get("STATUS_BAR", "1").casefold() not in ("0", "off")
 HEADED = os.environ.get("HEADED") == "1"
+NATIVE_CLIENT = MACOS and os.environ.get("NATIVE_CLIENT") == "1"
 BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_windows"
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
@@ -1059,6 +1061,10 @@ gateway = Gateway()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    if NATIVE_CLIENT and FRONT_WS:
+        raise RuntimeError(
+            "Native audio playback is unsupported; use FRONT_WS=off with NATIVE_CLIENT=1."
+        )
     if gateway.http.is_closed:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
@@ -1097,16 +1103,31 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             gateway.tabs = Tabs([DesktopPage()])
             listeners = on_physical_input(notify)
-        frames = asyncio.create_task(gateway.frame_loop())
+        frames = (
+            asyncio.create_task(gateway.frame_loop())
+            if not NATIVE_CLIENT or FRONT_WS
+            else None
+        )
+        native_client = (
+            asyncio.create_task(
+                NativeDesktopClient(os.environ["NATIVE_CLIENT_URL"]).run()
+            )
+            if NATIVE_CLIENT
+            else None
+        )
         try:
             yield
         finally:
             for listener in listeners:
                 listener.stop()
+            if native_client is not None:
+                native_client.cancel()
+                await asyncio.gather(native_client, return_exceptions=True)
             await gateway.stop("shutdown")
             await gateway.close_bar()
-            frames.cancel()
-            await asyncio.gather(frames, return_exceptions=True)
+            if frames is not None:
+                frames.cancel()
+                await asyncio.gather(frames, return_exceptions=True)
             await gateway.close_front()
             await gateway.http.aclose()
         return
@@ -1159,7 +1180,9 @@ app = FastAPI(lifespan=lifespan)
 
 
 @app.get("/")
-async def index() -> FileResponse:
+async def index() -> Response:
+    if NATIVE_CLIENT:
+        return Response(status_code=404)
     return FileResponse(ROOT / "client" / "index.html")
 
 
