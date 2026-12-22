@@ -282,7 +282,7 @@ func (a *app) insertTaskAnswer(id string) {
 	item.inserting, a.panel.keyed = true, false // rule 4
 	a.syncTaskPanel()
 	ended := item.snap.Ended
-	text, target, field, io := taskAnswer(item.snap.Result).Give, item.target, item.field, a.textIO()
+	text, target, field, io := taskAnswer(item.snap.Result).pasteText(), item.target, item.field, a.textIO()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -509,7 +509,7 @@ func (a *app) copyTaskAnswer(id string) {
 	if item == nil {
 		return
 	}
-	if text := taskAnswer(item.snap.Result).Give; text != "" {
+	if text := taskAnswer(item.snap.Result).pasteText(); text != "" {
 		a.copyFeatureText(text)
 		a.tasksUI.copied = id
 		a.later(1500*time.Millisecond, func() {

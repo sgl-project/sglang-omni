@@ -12,6 +12,10 @@ import (
 func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions tasksActions) {
 	k := tok(c.Theme())
 	ui.Column(c.Key("result")).Grow(1).MinWidth(0).Gap(10).Children(func() {
+		if result.Mail != nil {
+			taskMailCard(c.Key("mail"), result.Mail, color, actions)
+			return
+		}
 		if len(result.Previews) == 1 {
 			taskSourceCard(c.Key("web-preview"), result.Previews[0], actions, k, 0)
 			return

@@ -10,6 +10,7 @@ import (
 // Only enhance complete replies. Never drop unrecognized lines or invent fields.
 type taskResult struct {
 	Kind     string
+	Mail     *taskMailDraft
 	Items    []taskResultItem
 	Previews []*taskSourcePreview
 }
@@ -22,6 +23,9 @@ type taskResultItem struct {
 func parseTaskResult(text string) *taskResult {
 	if len(text) > 16384 || strings.Contains(text, "```") {
 		return nil
+	}
+	if mail := parseTaskMail(text); mail != nil {
+		return &taskResult{Kind: "mail", Mail: mail}
 	}
 	symbol, _, ok := strings.Cut(text, " ")
 	kind := resultKind(symbol)
