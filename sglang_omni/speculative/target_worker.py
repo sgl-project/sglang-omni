@@ -121,12 +121,6 @@ class SpeculativeTargetWorker:
                         pass
                 else:
                     pass
-                if self.omni_runner.speculative_verify_masks_min_p:
-                    self.omni_runner.apply_speculative_min_p(
-                        logits.view(len(requests), rows_per_request, -1), requests
-                    )
-                else:
-                    pass
             else:
                 pass
             batch_result = GenerationBatchResult(

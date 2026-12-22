@@ -3008,13 +3008,11 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             )
         )
-        # note (wilsonzheng0327): SGLang's draft workers drop min_p and apply each
-        # penalty once per verify block, and hidden-state results need the per-request
-        # extend lengths run_speculative_batch leaves unset. A greedy request keeps
-        # min_p, since min_p never drops the most likely token, and so does a sampled
-        # one when the runner's verify filters the target distribution by it. DFlash
-        # and EAGLE3 verify rows give each accepted token's logprob as the sampler
-        # would; other drafts sample their own way, so they keep refusing logprobs.
+        # note (wilsonzheng0327): SGLang's draft workers apply each penalty once per
+        # verify block, and hidden-state results need the per-request extend lengths
+        # run_speculative_batch leaves unset. DFlash and EAGLE3 verify rows give each
+        # accepted token's logprob as the sampler would; other drafts sample their own
+        # way, so they keep refusing logprobs.
         unsupported_options = [
             option_name
             for option_name, is_set in (
@@ -3025,20 +3023,6 @@ class OmniScheduler(Generic[RequestDataT]):
                     not in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.EAGLE3),
                 ),
                 ("return_hidden_states", request.return_hidden_states),
-                (
-                    "min_p",
-                    sampling_params.min_p > 0.0
-                    and sampling_params.top_k != 1
-                    and not self.model_runner.speculative_verify_applies_min_p
-                    # note (wilsonzheng0327): the mask writes -inf into the verify logits the
-                    # spec logprobs read, so masked rows would report logprobs renormalized
-                    # over the tokens min_p keeps instead of the full softmax.
-                    and not (
-                        self.model_runner.speculative_verify_masks_min_p
-                        and sampling_params.top_p >= 1.0
-                        and not request_data.return_logprob
-                    ),
-                ),
                 (
                     "seed",
                     sampling_params.sampling_seed is not None
@@ -3812,12 +3796,11 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows; an earlier step's list would otherwise penalize or mask this step's rows."""
+        """Hand this step's verify its requests in row order, when the runner hooks or penalizes verify rows; an earlier step's list would otherwise penalize this step's rows."""
         self.tp_worker.speculative_target_worker.verify_requests = (
             self.build_sched_output(batch).requests
             if self.model_runner.speculative_verify_takes_logits_hooks
             or self.model_runner.speculative_penalized_rows(batch.reqs)
-            or self.model_runner.speculative_masks_min_p_of(batch.reqs)
             else []
         )
 
