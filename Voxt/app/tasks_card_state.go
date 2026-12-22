@@ -96,7 +96,6 @@ type taskServiceViewState struct {
 // taskTurnViewState is an earlier turn: what the user said and the answer.
 type taskTurnViewState struct {
 	Words []string `json:"words"`
-	Note  string   `json:"note,omitempty"`
 	taskAnswerViewState
 }
 
@@ -133,10 +132,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 			turn.Words = turn.Words[1:] // the title says them
 		}
 		view := taskTurnViewState{Words: turn.Words, taskAnswerViewState: taskAnswer(turn.Result)}
-		if turn.NoDiff {
-			view.Note = translator.T("No changes detected in the task folder")
-		}
-		if len(view.Words) > 0 || view.Note != "" || view.taskAnswerViewState != (taskAnswerViewState{}) {
+		if len(view.Words) > 0 || view.taskAnswerViewState != (taskAnswerViewState{}) {
 			task.Turns = append(task.Turns, view)
 		}
 	}
@@ -148,7 +144,6 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.taskAnswerViewState = taskAnswer(s.Result)
 		if in.NoDiff && len(in.Files) == 0 {
 			task.Status = translator.T("Model reply")
-			task.Note = translator.T("No changes detected in the task folder")
 		}
 	case s.State == harness.Stopped || s.State == taskInterrupted:
 		task.Lead = taskText(s.Result) // where it got to
@@ -407,8 +402,6 @@ func taskRowLine(task taskViewState) string {
 	switch line = strings.TrimLeft(line, "#*>`- "); {
 	case line == "":
 		return task.Status
-	case task.Tone == toneWait && task.Note != "":
-		return task.Note + " · " + line
 	case task.Tone == toneStop:
 		return task.Status + " · " + line
 	}

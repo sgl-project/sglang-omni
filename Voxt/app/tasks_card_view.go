@@ -149,9 +149,6 @@ func taskEarlier(c *ui.Context, turn *taskTurnViewState) {
 		for _, said := range turn.Words {
 			panelRequest(c, said, k)
 		}
-		if turn.Note != "" {
-			ui.Text(c, turn.Note).FontSize(12.5).TextColor(k.Text2).Selectable()
-		}
 		taskAnswerBlock(c, &turn.taskAnswerViewState, k.Text2, nil)
 	})
 }
