@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.managers.scheduler_components.request_retirer import stream_then_release
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
 from sglang.srt.model_executor.forward_context import (
     get_forward_context,
@@ -23,6 +24,7 @@ from sglang_omni.models.qwen3_omni.thinker_model_runner import (
     Qwen3OmniThinkerModelRunner,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.prompt_hidden import PromptHiddenRequest
 from tests.unit_test.fixtures.prompt_hidden import cuda_prompt_hidden_store
@@ -254,8 +256,6 @@ def test_a_speculative_target_forward_splits_the_capture_between_talker_and_draf
     runner.prompt_hidden_store = HostPromptHiddenStore(torch.zeros(1, 8))
     captured_layer_ids = thinker.model.layers_to_capture
     request = multimodal_request([3, 5])
-    # The prompt continues in a later chunk, so this chunk saves no prompt slots.
-    request.origin_input_ids = list(range(8))
     schedule_batch = SimpleNamespace(
         reqs=[SimpleNamespace(), request],
         prefix_lens=[0, 3],
@@ -343,18 +343,16 @@ def test_an_eagle3_draft_naming_no_layers_reads_its_defaults_beside_the_talker(
 def test_a_request_finishing_on_its_speculative_prefill_hands_the_talker_its_rows(
     chunk_lengths: list[int],
 ) -> None:
-    """Under a draft, a request that finishes on its prefill streams its first talker
-    chunk after the scheduler releases its KV, and the hand-off read the prompt rows
-    through the request row it no longer held. The prompt's last chunk may hold no
-    multimodal rows (4, 2) and still has to save the slots of the earlier chunk's."""
+    """A request that finishes on its prefill is released right after its first talker
+    chunk, which reads the prompt rows through the request row it still holds, also
+    when the prompt's last chunk holds no multimodal rows (4, 2)."""
     req_to_token = torch.zeros((1, 6), dtype=torch.int32)
     thinker = capturing_thinker(accept_hidden_layer=3, draft_layer_ids=[1, 4, 6])
     runner = ThinkerModelRunner.__new__(ThinkerModelRunner)
     runner.outer_model = thinker
     runner.prompt_hidden_store = HostPromptHiddenStore(req_to_token)
     request = multimodal_request([1, 3])
-    request.origin_input_ids = list(range(6))
-    request.inflight_middle_chunks = 0
+    request.finished_len = None
     request.kv = SimpleNamespace(req_pool_idx=0)
     prefix_length = 0
     for chunk_length in chunk_lengths:
@@ -383,8 +381,6 @@ def test_a_request_finishing_on_its_speculative_prefill_hands_the_talker_its_row
             [],
         )
         prefix_length += chunk_length
-    req_to_token[0] = 0
-    request.kv.req_pool_idx = None
     stage_payload = StagePayload(
         request_id="request-a",
         request=OmniRequest(
@@ -398,12 +394,22 @@ def test_a_request_finishing_on_its_speculative_prefill_hands_the_talker_its_row
     builder = make_thinker_stream_output_builder(
         speech_enabled=True, prompt_hidden_store=runner.prompt_hidden_store
     )
-    (talker_message,) = builder(
-        "request-a",
-        SimpleNamespace(req=request, stage_payload=stage_payload),
-        SimpleNamespace(data=11),
+    request_data = SimpleNamespace(req=request, stage_payload=stage_payload)
+    messages: list[OutgoingMessage] = []
+
+    def release() -> None:
+        req_to_token[0] = 0
+        request.kv.req_pool_idx = None
+
+    stream_then_release(
+        stream=lambda: messages.extend(
+            builder("request-a", request_data, SimpleNamespace(data=11))
+        ),
+        reqs=[request],
+        release_ops=[release],
     )
 
+    (talker_message,) = messages
     assert torch.equal(talker_message.data, layer_tagged_hidden_states([3], 6)[[1, 3]])
 
 

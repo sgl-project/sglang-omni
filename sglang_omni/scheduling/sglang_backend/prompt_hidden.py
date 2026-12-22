@@ -28,8 +28,6 @@ class PromptHiddenRequest(Req):
 
     prompt_hidden_positions: torch.Tensor
     is_prompt_hidden_handed_off: bool = False
-    # The slots at those positions, saved for a hand-off after the request's KV is released.
-    prompt_hidden_slot_ids: torch.Tensor | None = None
 
     def prompt_hidden_offsets(
         self, prefix_length: int, extend_length: int

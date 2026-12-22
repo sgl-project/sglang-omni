@@ -1215,16 +1215,9 @@ def make_thinker_stream_output_builder(
                 and not req_data.req.is_prompt_hidden_handed_off
             ):
                 request = req_data.req
-                if request.kv.req_pool_idx is not None:
-                    slot_ids = prompt_hidden_store.prompt_slot_ids(
-                        request.kv.req_pool_idx, request.prompt_hidden_positions
-                    )
-                else:
-                    # note (wenchen76): under a draft, a request that finishes on its
-                    # prefill streams after its KV is released, so it reads the slots
-                    # its speculative prefill saved; no forward has reused them yet.
-                    assert request.prompt_hidden_slot_ids is not None
-                    slot_ids = request.prompt_hidden_slot_ids
+                slot_ids = prompt_hidden_store.prompt_slot_ids(
+                    request.kv.req_pool_idx, request.prompt_hidden_positions
+                )
                 message.data = prompt_hidden_store.read(slot_ids)
                 message.metadata["prompt_hidden_positions"] = (
                     req_data.req.prompt_hidden_positions.tolist()
