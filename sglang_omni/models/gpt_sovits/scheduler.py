@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+from functools import partial
 from itertools import islice
 
 import torch
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
+from sglang.srt.managers.scheduler_components.request_retirer import stream_then_release
 from sglang.srt.mem_cache.allocation import alloc_token_slots
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.runtime_context import get_observability
@@ -288,6 +290,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         self.deferred_responses.stream_released()
         burst_rows = result.next_token_ids.tolist()
         active_requests = []
+        release_operations = []
         total_generated = 0
         self.token_to_kv_pool_allocator.free_group_begin()
         for request, raw_tokens in zip(batch.reqs, burst_rows, strict=True):
@@ -317,12 +320,18 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             else:
                 pass
             if request.finished():
-                self.request_retirer.release(request, checkpoint=True)
+                release_operations.append(
+                    partial(self.request_retirer.release, request, checkpoint=True)
+                )
                 request.time_stats.set_completion_time()
             else:
                 pass
             total_generated += len(accepted)
-        self.output_streamer.stream_output(active_requests, False)
+        stream_then_release(
+            stream=lambda: self.output_streamer.stream_output(active_requests, False),
+            reqs=active_requests,
+            release_ops=release_operations,
+        )
         self.token_to_kv_pool_allocator.free_group_end()
 
         self.metrics_reporter.num_generated_tokens += total_generated
