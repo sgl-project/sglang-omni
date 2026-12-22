@@ -15,6 +15,7 @@ from sglang.srt.mem_cache.pool_host.common import (  # noqa: leading-underscore 
     HostTensorAllocator,
     _cuda_host_unregister,
     alloc_with_host_register,
+    alloc_with_pin_memory,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,11 @@ class PromptHiddenStore:
         req_to_token_pool: ReqToTokenPool,
         device: str,
     ) -> None:
-        allocate = ALLOC_MEMORY_FUNCS[device]
+        if device == "npu":
+            # note (ratish): the default maps the rows to the device, which only the end of the process undoes, and only the host reads them.
+            allocate = alloc_with_pin_memory
+        else:
+            allocate = ALLOC_MEMORY_FUNCS[device]
         self.hidden_states: torch.Tensor | None = allocate(
             (slot_count, hidden_size),
             dtype=dtype,
