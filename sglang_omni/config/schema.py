@@ -1088,6 +1088,16 @@ class PipelineConfig(BaseModel):
         """
         stage = self.stage_named(stage_name)
         env_defaults = {**self.resolved_env_defaults(), **stage.env}
+        process = stage_process_name(stage)
+        if not any(
+            "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING" in process_stage.env
+            for process_stage in self.stages
+            if stage_process_name(process_stage) == process
+        ):
+            # note (ratish): the ring reserves the whole draft window for every running request, tens of GiB on the ASR drafts.
+            env_defaults.setdefault("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", "0")
+        else:
+            pass
         if stage.allow_child_processes and "OMP_NUM_THREADS" not in env_defaults:
             from sglang_omni.utils.cpu import native_worker_intraop_threads
 

@@ -131,6 +131,47 @@ def test_bound_process_caps_only_a_derived_thread_default(
         assert os.environ["OMP_NUM_THREADS"] == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [("derived", "0"), ("pipeline", "1"), ("stage", "1"), ("process", "1")],
+)
+def test_the_draft_kv_ring_stays_off_unless_the_operator_turns_it_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, expected: str
+) -> None:
+    """The ring reserved 40 GiB on a default Qwen3-ASR launch; a value written on one stage reaches the process it shares with another."""
+    written = {"SGLANG_ENABLE_DFLASH_DRAFT_KV_RING": "1"}
+    config = PipelineConfig(
+        model_path="model",
+        endpoints=EndpointsConfig(base_path=str(tmp_path)),
+        env_defaults=written if source == "pipeline" else {},
+        stages=[
+            stage("preprocessing", next="asr"),
+            stage("asr", terminal=True, env=written if source == "stage" else {}),
+        ],
+    )
+    prep = prepare_pipeline_runtime(config)
+    try:
+        groups = build_stage_groups(
+            config,
+            ctx=FakeMpContext(),
+            stages_cfg=prep.stages_cfg,
+            endpoints=prep.endpoints,
+            placement_plan=prep.placement_plan,
+            process_plan=prep.process_plan,
+        )
+    finally:
+        prep.runtime_dir.close()
+    (spec,) = [spec for group in groups for spec in group.process_specs]
+    monkeypatch.delenv("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", raising=False)
+    if source == "process":
+        monkeypatch.setenv("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", "1")
+    else:
+        pass
+
+    with patched_spawn_env(spec):
+        assert os.environ["SGLANG_ENABLE_DFLASH_DRAFT_KV_RING"] == expected
+
+
 @pytest.mark.usefixtures("generic_thread_plan_platform")
 def test_cpu_thread_plan_counts_final_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -182,6 +223,7 @@ def test_cpu_thread_plan_counts_final_workers(
                 assert stage_spec.env_defaults == {
                     "OMP_NUM_THREADS": "6" if logical_name == "thinker" else "12",
                     "PIPELINE_TEST_ENV": "1",
+                    "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING": "0",
                 }
 
 
@@ -624,8 +666,12 @@ def test_mp_runner_preserves_tp_rank_and_visible_device_contracts(
     assert leader.factory_kwargs["tp_rank"] == 0
     assert follower.factory_kwargs["tp_rank"] == 1
     assert leader.factory_kwargs["nccl_port"] == follower.factory_kwargs["nccl_port"]
-    assert leader.env_defaults == {"SGLANG_TEST_STAGE_ENV": "1"}
-    assert follower.env_defaults == {"SGLANG_TEST_STAGE_ENV": "1"}
+    expected_env_defaults = {
+        "SGLANG_TEST_STAGE_ENV": "1",
+        "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING": "0",
+    }
+    assert leader.env_defaults == expected_env_defaults
+    assert follower.env_defaults == expected_env_defaults
     assert env["CUDA_VISIBLE_DEVICES"] == "7"
 
 
