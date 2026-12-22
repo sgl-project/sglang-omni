@@ -32,7 +32,7 @@ from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.managers.io_struct import AbortReq
 from sglang.srt.managers.req import Req, ReqKvInfo
-from sglang.srt.managers.req_types import FINISH_LENGTH
+from sglang.srt.managers.req_types import FINISH_LENGTH, MM_PAD_SHIFT_VALUE
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
@@ -404,6 +404,7 @@ def make_abortable_req(request_id: str, **attributes):
         "kv": ReqKvInfo(),
         "inflight_steps": 0,
         "prefill_weight_versions": None,
+        "_plain_cache_salt": lambda: None,
     }
     values.update(attributes)
     req = SimpleNamespace(**values)
@@ -3637,6 +3638,31 @@ def test_spec_admission_leaves_presence_penalty_to_the_sampling_stages(
     assert request.sampling_params.min_new_tokens == 4
 
 
+@pytest.mark.parametrize("enable_plain_fallback", [False, True])
+def test_requests_with_and_without_media_share_one_cache_namespace(
+    monkeypatch: pytest.MonkeyPatch, enable_plain_fallback: bool
+) -> None:
+    """Under separate namespaces a request with media reuses no text prefix of a request without."""
+    scheduler = construct_omni_scheduler(monkeypatch)
+    scheduler.enable_plain_fallback = enable_plain_fallback
+    text_request, media_request = (
+        Req(
+            rid=request_id,
+            origin_input_text="",
+            origin_input_ids=[1, 2, last_token_id],
+            sampling_params=SamplingParams(max_new_tokens=8),
+        )
+        for request_id, last_token_id in (("text", 3), ("media", MM_PAD_SHIFT_VALUE))
+    )
+    assert media_request.cache_salt != text_request.cache_salt
+
+    for request in (text_request, media_request):
+        request_data = SGLangARRequestData(req=request)
+        assert scheduler.select_decode_path(request, request_data) is None
+
+    assert media_request.cache_salt == text_request.cache_salt
+
+
 @pytest.mark.parametrize(
     ("max_new_tokens", "expected_path"),
     [(35, "spec"), (36, "plain"), (51, "plain"), (52, "spec")],
@@ -5389,6 +5415,7 @@ def test_omni_scheduler_distinguishes_queue_enter_from_prefill_start(
         rid="req-delayed",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
         output_ids=[],
         priority=None,
@@ -5454,6 +5481,7 @@ def built_request(request_id: str) -> SimpleNamespace:
         rid=request_id,
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
         output_ids=[],
         priority=None,
@@ -7237,6 +7265,7 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
         rid="req-ok",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         multimodal_inputs=None,
         bidir_prefix_len=-1,
         sampling_params=sampling_params,
@@ -7286,6 +7315,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
         rid="req-near-capacity",
         origin_input_ids=[1] * 9,
         origin_input_ids_unpadded=[1] * 9,
+        _plain_cache_salt=lambda: None,
         multimodal_inputs=None,
         bidir_prefix_len=-1,
         sampling_params=sampling_params,
@@ -7441,6 +7471,7 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
         rid="req-kv",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=SimpleNamespace(max_new_tokens=5, min_new_tokens=0),
         output_ids=[],
     )
@@ -7479,6 +7510,7 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
         rid="req-original",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
+        _plain_cache_salt=lambda: None,
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,

@@ -2951,6 +2951,10 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             return fallback_reason
         request_data.fallback_reason = fallback_reason
+        # note (ratish): a media pad ID hashes the media it stands for, so requests with and without media share their common prefix.
+        request.cache_salt = (
+            request._plain_cache_salt()  # noqa: leading-underscore  # upstream spelling
+        )
         if self.enable_plain_fallback:
             request.cache_salt = (
                 f"omni:{request_data.decode_path}:{request.cache_salt!r}"

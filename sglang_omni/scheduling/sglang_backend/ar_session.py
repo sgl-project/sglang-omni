@@ -666,7 +666,7 @@ class ARSessionBridge:
             priority=adapter_request.priority,
             routing_key=adapter_request.routing_key,
             extra_key=adapter_request.extra_key,
-            cache_salt=adapter_request.cache_salt,
+            cache_salt=adapter_request._plain_cache_salt(),  # noqa: leading-underscore  # upstream spelling
             http_worker_ipc=adapter_request.http_worker_ipc,
             top_logprobs_num=adapter_request.logprob.top_logprobs_num,
             token_ids_logprob=adapter_request.logprob.token_ids_logprob,
