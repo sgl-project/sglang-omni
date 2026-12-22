@@ -163,3 +163,31 @@ func TestTaskResultDrag(t *testing.T) {
 		t.Fatalf("new stack did not start at top right: %v", n.frame)
 	}
 }
+
+func TestTaskResultHistoryOff(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setKeepHistory(true)
+	a.setTaskCapsule(false)
+	item := r.begin("sample request")
+	a.tasks.to = item.id
+	a.tasksUI.draft = "pending follow-up"
+	if !a.parkTaskDraft() {
+		t.Fatal("park")
+	}
+	a.showTaskDraft(waitingTaskDraft{})
+	a.tasks.to = ""
+	answer(a, item, "sample answer")
+	if len(a.panel.result.rows) != 1 || a.panel.result.rows[0].detail == "" {
+		t.Fatal("missing initial notification")
+	}
+	// Hover pauses expiry. Changing privacy must still dismiss the preview.
+	a.hoverTaskResult(true)
+	a.setKeepHistory(false)
+	if len(a.panel.result.rows) != 0 || a.panel.result.hovered {
+		t.Error("history off left a task preview visible")
+	}
+	if a.task(item.id) != item || !item.private || item.waitingDraft == nil || item.waitingDraft.text != "pending follow-up" {
+		t.Fatal("history off did not preserve the private draft")
+	}
+}
