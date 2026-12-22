@@ -166,47 +166,38 @@ class FunCosyVoice3PipelineConfig(PipelineConfig):
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         env_defaults = super().resolved_stage_env_defaults(stage_name)
-        if (
-            current_platform.is_npu()
-            and type(self).stage_config_cls(stage_name).engine_stage
-            and "PER_STREAM_QUEUE" not in env_defaults
-        ):
-            # torch_npu reads its host task-queue mode once when the stage
-            # process starts. Under the shared queue, an AR decode graph
-            # replay overlaps the graph update that rebinds the sequence
-            # lengths, and a multi-row bucket stalls after its first step.
-            process_name = stage_process_name(self.stage_named(stage_name))
-            # A value written on any stage of the process wins, so a user who
-            # disables the decode graph can turn the per-stream queue off
-            # without the colocated stages disagreeing at spawn.
-            if not any(
-                "PER_STREAM_QUEUE" in stage.env
-                for stage in self.stages
-                if stage_process_name(stage) == process_name
-            ):
-                env_defaults["PER_STREAM_QUEUE"] = "1"
-            else:
-                pass
+        if not type(self).stage_config_cls(stage_name).engine_stage:
+            return env_defaults
         else:
             pass
-        if (
-            type(self).stage_config_cls(stage_name).engine_stage
-            and "OMP_NUM_THREADS" not in env_defaults
-        ):
-            process_name = stage_process_name(self.stage_named(stage_name))
-            # note (Richard Wang): a value written on any stage of the process wins.
-            if not any(
-                "OMP_NUM_THREADS" in stage.env
-                for stage in self.stages
-                if stage_process_name(stage) == process_name
-            ):
-                # note(chenye): SGLang pins Torch CPU threads to 1 for its GPU process.
-                # Apply the same policy at spawn to every stage colocated with the engine.
-                env_defaults["OMP_NUM_THREADS"] = "1"
-            else:
-                pass
+
+        # note(chenye): SGLang pins Torch CPU threads to 1 for its GPU process.
+        defaults = {"OMP_NUM_THREADS"}
+        if current_platform.is_npu():
+            # A shared queue lets a decode graph replay overlap the sequence length update and stall a multi-row bucket.
+            defaults.add("PER_STREAM_QUEUE")
+        elif current_platform.is_cuda():
+            # Static DSpark blocks let the draft graph produce the verify ids and the target reuse its staged inputs.
+            defaults.update(
+                {
+                    "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH",
+                    "SGLANG_OPT_DSV41_DSPARK_PREPARE_INPUTS_ONCE",
+                    "SGLANG_OPT_DSV41_DSPARK_MID_FOLD",
+                    "SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS",
+                }
+            )
         else:
             pass
+        # note (Richard Wang): a value written on any stage of the process wins.
+        process_name = stage_process_name(self.stage_named(stage_name))
+        written = {
+            key
+            for stage in self.stages
+            if stage_process_name(stage) == process_name
+            for key in stage.env
+        }
+        for key in defaults - written:
+            env_defaults.setdefault(key, "1")
         return env_defaults
 
     def model_post_init(self, __context: object = None) -> None:

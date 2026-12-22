@@ -777,6 +777,44 @@ def test_only_an_unseeded_batch_takes_the_bounded_top_k(
     assert state.is_top_k_bounded == is_top_k_bounded
 
 
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+def test_sampling_state_upload_does_not_wait_for_the_decode_stream() -> None:
+    device = torch.device("cuda")
+    histories = RequestHistories(slot_count=4, device=device)
+    batch = SimpleNamespace(
+        reqs=[
+            seeded_step_request("first", 123, [3, 3, 5], slot=2),
+            seeded_step_request("other", None, [8], slot=0),
+        ],
+        req_pool_indices=torch.tensor([2, 0], device=device),
+    )
+    sampling = SimpleNamespace(
+        temperatures=torch.ones(2, 1, device=device),
+        top_ks=torch.full((2,), 20, device=device),
+        top_ps=torch.ones(2, device=device),
+        need_top_p_sampling=True,
+    )
+    previous_mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        first = build_step_sampling_state(batch, sampling, histories)
+        batch.reqs[0].output_ids.append(7)
+        batch.reqs[1] = seeded_step_request("new", None, [9], slot=0)
+        second = build_step_sampling_state(batch, sampling, histories)
+    finally:
+        torch.cuda.set_sync_debug_mode(previous_mode)
+
+    assert first.draft.presence_mask.nonzero().tolist() == [[0, 3], [0, 5], [1, 8]]
+    assert second.draft.presence_mask.nonzero().tolist() == [
+        [0, 3],
+        [0, 5],
+        [0, 7],
+        [1, 9],
+    ]
+    assert second.recent_tokens[0, -4:].tolist() == [3, 3, 5, 7]
+
+
 def test_request_histories_track_each_slot_through_reuse() -> None:
     histories = RequestHistories(slot_count=4, device=torch.device("cpu"))
 
@@ -1168,6 +1206,64 @@ def exact_draft_sampler(
 
 @pytest.mark.accelerator
 @REQUIRES_CUDA
+@pytest.mark.parametrize("seed", [1234, None])
+def test_single_decode_reuses_only_the_same_request(
+    monkeypatch: pytest.MonkeyPatch, seed: int | None
+) -> None:
+    device = torch.device("cuda")
+    model, sampler = exact_draft_sampler(graph_rows=2)
+    worker, batch = decode_step_worker(model, sampler, device)
+    worker.request_histories = RequestHistories(slot_count=2, device=device)
+    monkeypatch.setattr(
+        dspark_worker.DSparkWorkerV2, "forward_batch_generation", Mock()
+    )
+    first = seeded_step_request("a", seed, [4], slot=0)
+    other = seeded_step_request("b", seed, [9, 8], slot=1)
+    reused = seeded_step_request("a", seed, [7, 7], slot=0)
+    for requests in ([first], [first, other], [first], [reused]):
+        count = len(requests)
+        batch.reqs = requests
+        batch.req_pool_indices = torch.arange(count, device=device)
+        sampling = batch.sampling_info
+        sampling.temperatures = torch.full((count, 1), 0.8, device=device)
+        sampling.top_ks = torch.full((count,), 20, dtype=torch.int32, device=device)
+        sampling.top_ps = torch.ones(count, device=device)
+        sampling.need_top_p_sampling = True
+        sampling.max_top_k = 20
+        sampling.sampling_seed = None
+        for tokens in ([], [1, 2, 1], list(range(10, 18)), [12], list(range(20, 34))):
+            requests[0].output_ids.extend(tokens)
+            expected = build_step_sampling_state(
+                batch, sampling, RequestHistories(slot_count=2, device=device)
+            )
+            random_state = torch.cuda.get_rng_state()
+            previous = worker.exact_verify_executor.step_state
+            worker.forward_batch_generation(batch)
+            actual = worker.exact_verify_executor.step_state
+            if count == 1 and 0 < len(tokens) <= COSYVOICE3_RAS_WINDOW_SIZE:
+                assert actual is previous
+            else:
+                assert actual is not previous
+            assert torch.equal(actual.recent_tokens, expected.recent_tokens)
+            for field in (
+                "presence_mask",
+                "output_lengths",
+                "repetition_penalties",
+                "min_new_tokens",
+                "temperatures",
+                "greedy",
+            ):
+                value = getattr(expected.draft, field)
+                assert torch.equal(getattr(actual.draft, field), value)
+                assert torch.equal(getattr(sampler, field)[:count], value)
+            torch.cuda.set_rng_state(random_state)
+            noise = torch.empty_like(sampler.exponential_noise[:count])
+            dspark_draft.fill_draft_block_noise(noise, expected.draft)
+            assert torch.equal(noise, sampler.exponential_noise[:count])
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
 def test_a_draft_step_with_gradients_on_stages_logits_without_the_grad_flag() -> None:
     """Staged draft logits that require grad make the compiled exact verify recompile at the first served batch."""
     _, sampler = exact_draft_sampler(graph_rows=2)
@@ -1245,7 +1341,7 @@ def test_exact_draft_graph_refreshes_history_and_noise(
                 ),
             )
             state_builder.return_value = SimpleNamespace(draft=state)
-            batch.reqs = [None] * request_count
+            batch.reqs = [SimpleNamespace(output_ids=[]) for _ in range(request_count)]
             hidden_states.normal_()
             input_tokens.random_(0, VOCAB_SIZE)
             random_state = torch.cuda.get_rng_state()
