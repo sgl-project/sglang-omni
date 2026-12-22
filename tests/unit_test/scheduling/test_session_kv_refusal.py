@@ -229,6 +229,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             beam_coordinator=session_scheduler.beam_coordinator,
             hisparse_coordinator=None,
             uocr_runtime=None,
+            sampling_params_pool=SimpleNamespace(release=lambda req: None),
             send_abort_output=lambda abort_request, request: None,
             stream_output=lambda *arguments, **options: None,
         )

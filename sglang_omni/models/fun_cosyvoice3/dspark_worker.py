@@ -25,6 +25,7 @@ from sglang.srt.model_executor.pool_configurator import MemoryPoolConfig
 from sglang.srt.models.dspark import BaseDSparkMarkovHead
 from sglang.srt.runtime_context import get_exec, get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components import dspark_draft as sglang_dspark_draft
@@ -411,11 +412,13 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
         memory_pool_config: MemoryPoolConfig | None = None,
         req_to_token_pool: ReqToTokenPool | None = None,
         token_to_kv_pool_allocator: BaseTokenToKVPoolAllocator | None = None,
+        sampling_params_pool: SamplingParamsPool | None = None,
     ) -> None:
         super().alloc_memory_pool(
             memory_pool_config=memory_pool_config,
             req_to_token_pool=req_to_token_pool,
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+            sampling_params_pool=sampling_params_pool,
         )
         # note (wilsonzheng0327): the draft loads before the target sizes its pool, so
         # the per-slot histories are built once the slots exist.

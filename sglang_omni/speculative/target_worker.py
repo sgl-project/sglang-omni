@@ -17,6 +17,7 @@ from sglang.srt.model_executor.forward_batch_info import (
     ForwardBatch,
     PPProxyTensors,
 )
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -60,7 +61,9 @@ class SpeculativeTargetWorker:
             )
             self.omni_runner = omni_runner
 
-    def get_memory_pool(self) -> tuple[ReqToTokenPool, BaseTokenToKVPoolAllocator]:
+    def get_memory_pool(
+        self,
+    ) -> tuple[ReqToTokenPool, BaseTokenToKVPoolAllocator, SamplingParamsPool]:
         return self.model_worker.get_memory_pool()
 
     def forward_batch_generation(

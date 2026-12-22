@@ -1224,6 +1224,7 @@ def row_readiness_scheduler(
         beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
         hisparse_coordinator=None,
         uocr_runtime=None,
+        sampling_params_pool=SimpleNamespace(release=lambda req: None),
         send_abort_output=lambda abort_req, req: None,
         stream_output=lambda reqs, return_logprob: None,
     )
@@ -1314,7 +1315,7 @@ def running_talker_batch(scheduler: QwenTalkerScheduler) -> ScheduleBatch:
     batch.input_ids = torch.tensor(
         [request.output_ids[-1] for request in requests], dtype=torch.int64
     )
-    batch.sampling_info = SamplingBatchInfo.from_schedule_batch(batch, 64)
+    batch.sampling_info = SamplingBatchInfo(vocab_size=64, device="cpu")
     scheduler.running_batch = batch
     return batch
 

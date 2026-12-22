@@ -327,6 +327,7 @@ class ModelWorker:
         return (
             self.model_runner.req_to_token_pool,
             self.model_runner.token_to_kv_pool_allocator,
+            self.model_runner.sampling_params_pool,
         )
 
     def get_worker_info(self):

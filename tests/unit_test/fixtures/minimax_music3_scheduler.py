@@ -130,6 +130,7 @@ def scheduler(
             beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
             hisparse_coordinator=None,
             uocr_runtime=None,
+            sampling_params_pool=SimpleNamespace(release=lambda req: None),
             send_abort_output=lambda abort_req, req: None,
             stream_output=lambda reqs, return_logprob: None,
         )

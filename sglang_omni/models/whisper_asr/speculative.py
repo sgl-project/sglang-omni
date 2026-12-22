@@ -39,6 +39,7 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
 from sglang.srt.runtime_context import get_device, get_flags, get_spec
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker, EagleDraftWorkerBase
 from sglang.srt.speculative.dflash_info import DFlashVerifyInput
@@ -620,11 +621,13 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         memory_pool_config: MemoryPoolConfig,
         req_to_token_pool: ReqToTokenPool,
         token_to_kv_pool_allocator: BaseTokenToKVPoolAllocator,
+        sampling_params_pool: SamplingParamsPool,
     ) -> None:
         self.draft_worker.draft_worker.alloc_memory_pool(
             memory_pool_config=memory_pool_config,
             req_to_token_pool=req_to_token_pool,
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+            sampling_params_pool=sampling_params_pool,
         )
         self.req_to_token_pool = req_to_token_pool
         self.token_to_kv_pool_allocator = token_to_kv_pool_allocator

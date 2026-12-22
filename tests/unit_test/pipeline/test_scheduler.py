@@ -68,7 +68,9 @@ from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.observability.metrics_collector import QueueCount, SchedulerStats
 from sglang.srt.runtime_context import get_context, get_parallel
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.test.tree_slots import tree_slots_of
 
@@ -434,6 +436,13 @@ def bind_step_launch(scheduler: OmniScheduler) -> None:
     scheduler.invariant_checker = SimpleNamespace(run=lambda phase, batch=None: None)
 
 
+def skip_sampling_launch_state(scheduler: OmniScheduler) -> None:
+    """Let a scheduler double launch batches that hold no sampling rows."""
+    scheduler._set_sampling_launch_state = (
+        lambda batch: None
+    )  # noqa: leading-underscore  # upstream name
+
+
 def launchable_batch(**fields) -> SimpleNamespace:
     """A batch double that takes a step launch's in-flight count."""
     batch = SimpleNamespace(**fields)
@@ -465,6 +474,7 @@ def bind_request_retirer(
         or SimpleNamespace(retire_group=lambda req: None),
         hisparse_coordinator=None,
         uocr_runtime=None,
+        sampling_params_pool=SimpleNamespace(release=lambda req: None),
         send_abort_output=send_abort_output,
         stream_output=lambda reqs, return_logprob: None,
     )
@@ -906,6 +916,7 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
     scheduler.prefill_end_done = set()
 
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
     batch = launchable_batch(
         forward_mode=ForwardMode.DECODE,
         reqs=[
@@ -1848,6 +1859,7 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     scheduler._sched_idled = True  # noqa: leading-underscore  # production name
     scheduler.processed_tokens_counter = 0
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
 
     def batch(extend_num_tokens: int | None, forward_mode: ForwardMode):
         return launchable_batch(
@@ -1884,6 +1896,65 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     assert async_batch.reqs[0].inflight_steps == 1
 
 
+@pytest.mark.usefixtures("published_config")
+@pytest.mark.parametrize("lookahead", [False, True])
+def test_a_readmitted_request_launches_with_its_whole_output_penalized_once(
+    monkeypatch: pytest.MonkeyPatch, lookahead: bool
+) -> None:
+    """A retracted request keeps its output, which its next launch must penalize once, neither twice nor from an empty history."""
+    applied_penalties: list[list[float]] = []
+
+    def apply_penalties(sched_output: SchedulerOutput) -> SimpleNamespace:
+        logits = torch.zeros(1, 8)
+        sched_output.batch_data.sampling_info.penalties.apply(logits)
+        applied_penalties.append(logits[0].tolist())
+        return SimpleNamespace(
+            can_run_cuda_graph=False,
+            next_token_ids=torch.tensor([1], dtype=torch.int32),
+            host_token_ids=None,
+        )
+
+    scheduler = construct_omni_scheduler(monkeypatch)
+    scheduler.enable_overlap = True
+    scheduler.model_runner = SimpleNamespace(
+        execute=apply_penalties, execute_launch=apply_penalties
+    )
+    scheduler.sampling_params_pool = SamplingParamsPool(4, 8, "cpu")
+    bind_step_launch(scheduler)
+
+    request = Req(
+        rid="retracted",
+        origin_input_text="",
+        origin_input_ids=[1, 2],
+        sampling_params=SamplingParams(frequency_penalty=0.5, max_new_tokens=8),
+    )
+    request.omni_data = SGLangARRequestData(req=request)
+    request.kv.req_pool_idx = 2
+    scheduler.sampling_params_pool.admit([request])
+    request.output_ids.extend([3, 3, 5])
+    request.kv.req_pool_idx = 1
+    scheduler.sampling_params_pool.admit([request])
+
+    batch = launchable_batch(
+        reqs=[request],
+        forward_mode=ForwardMode.DECODE if lookahead else ForwardMode.EXTEND,
+        req_pool_indices=torch.tensor([1]),
+        req_pool_indices_cpu=torch.tensor([1]),
+        num_prefill_rows=lambda: 0 if lookahead else 1,
+        decode_rows=None,
+        sampling_info=SamplingBatchInfo(vocab_size=8, device="cpu"),
+        is_prefill_only=False,
+        is_extend_in_batch=False,
+        extend_num_tokens=None if lookahead else 5,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+    )
+    launch = scheduler.run_batch_launch if lookahead else scheduler.run_batch
+    launch(batch)
+    launch(batch)
+
+    assert applied_penalties == [[0.0, 0.0, 0.0, -1.0, 0.0, -0.5, 0.0, 0.0]] * 2
+
+
 def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
     """A lookahead step that fails at its launch or at its resolve leaves its requests counted with a step in flight."""
 
@@ -1902,6 +1973,7 @@ def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
     scheduler._sched_idled = True  # noqa: leading-underscore  # production name
     scheduler.processed_tokens_counter = 0
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
     request = SimpleNamespace(
         rid="r",
         omni_data=SimpleNamespace(),
@@ -2388,6 +2460,7 @@ def test_stream_builder_failure_preserves_other_requests(
 
     scheduler.stream_output_builder = build_stream
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
     requests = [
         make_abortable_req(request_id, omni_data=SGLangARRequestData(), output_ids=[7])
         for request_id in ("bad", "good")

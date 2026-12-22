@@ -208,9 +208,8 @@ class QwenTalkerScheduler(OmniScheduler[SGLangARRequestData]):
             if batch.multimodal_inputs is None
             else [batch.multimodal_inputs[row_index] for row_index in row_indices]
         )
-        # note (ratish): the talker samples from its own buffers, so these rows get fresh sampling state, as a batch built for rows already holding KV does.
-        rows_batch.sampling_info = SamplingBatchInfo.from_schedule_batch(
-            rows_batch, self.model_config.vocab_size
+        rows_batch.sampling_info = SamplingBatchInfo(
+            vocab_size=self.model_config.vocab_size, device=rows_batch.device
         )
         return rows_batch
 

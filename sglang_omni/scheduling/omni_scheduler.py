@@ -810,6 +810,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.tree_cache = tree_cache
         self.req_to_token_pool = req_to_token_pool
         self.token_to_kv_pool_allocator = token_to_kv_pool_allocator
+        self.sampling_params_pool = tp_worker.model_runner.sampling_params_pool
 
         # Batch state
         self.waiting_queue = IndexedReqList(
@@ -1449,6 +1450,7 @@ class OmniScheduler(Generic[RequestDataT]):
             beam_coordinator=self.beam_coordinator,
             hisparse_coordinator=self.hisparse_coordinator,
             uocr_runtime=self.uocr_runtime,
+            sampling_params_pool=self.sampling_params_pool,
             send_abort_output=self.send_abort_output,
             stream_output=self.output_streamer.stream_output,
         )
@@ -3621,6 +3623,9 @@ class OmniScheduler(Generic[RequestDataT]):
             batch
         )  # noqa: leading-underscore  # upstream scheduler contract
         try:
+            self._set_sampling_launch_state(
+                batch
+            )  # noqa: leading-underscore  # upstream scheduler contract
             if not batch.spec_algorithm.is_none():
                 result = self.run_speculative_batch(batch)
                 if not self.enable_overlap:
@@ -3951,6 +3956,9 @@ class OmniScheduler(Generic[RequestDataT]):
             batch
         )  # noqa: leading-underscore  # upstream scheduler contract
         try:
+            self._set_sampling_launch_state(
+                batch
+            )  # noqa: leading-underscore  # upstream scheduler contract
             sched_output = self.build_sched_output(batch)
             pending_step = self.model_runner.execute_launch(sched_output)
         except Exception:
