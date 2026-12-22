@@ -9,6 +9,8 @@ import (
 
 func TestTaskResultLayouts(t *testing.T) {
 	for _, tc := range []struct{ kind, text, focus string }{
+		{"check", "✅ go test · 96 passed · 1.2 s\n❌ lint · 2 errors\n⏳ arm64 · pending", "2 errors"},
+		{"link", "https://github.com/acme/tool/pull/123", "PR #123"},
 		{"weather", "☀️ 北京 · 26°C · 晴\n最高 29° · 最低 18°", "26°C"},
 		{"place", "📍 图书馆 · 620 米 · 步行 8 分钟\n东门入口\n📍 书店 · 1.2 公里 · 步行 16 分钟", "1.2 公里"},
 		{"number", "🧮 3.5 km · 3,500 m", "3,500 m"},
@@ -56,6 +58,40 @@ func TestTaskResultSource(t *testing.T) {
 	openMenu(t, tt, second)
 	choose(t, tt, "Copy")
 	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != first || copied != second {
+		t.Fatalf("opened %q copied %q", urls, copied)
+	}
+}
+
+func TestTaskSourcePreview(t *testing.T) {
+	const url = "https://github.com/example/project/issues/24?view=compact#comment"
+	for _, text := range []string{url, "[Title](" + url + ")", "Title\nSummary\n" + url, "🔎 Title\nSummary\n" + url} {
+		a := taskAnswer(text)
+		if a.Give != text || a.Result == nil || a.Result.Preview == nil {
+			t.Fatalf("missing card for %q", text)
+		}
+		p := a.Result.Preview
+		if p.Reference != "Issue #24" || p.Host != "github.com" || p.URL != url {
+			t.Fatal(p)
+		}
+	}
+	for _, text := range []string{"file:///tmp/f", "javascript:alert(1)", "https://user@example.org", "https://bad\\path", "[link](https://a@b.example)", url + "\n" + url, "https://example.org/\u202eabc"} {
+		if taskAnswer(text).Result != nil {
+			t.Errorf("unexpected preview for %q", text)
+		}
+	}
+	a, _, _ := newTestApp(t)
+	var copied string
+	a.copyText = func(s string) error { copied = s; return nil }
+	answer := taskAnswer("🔎 Test title\nSummary\n" + url)
+	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &answer, tok(c.Theme()).Text, nil) }, 310, 340)
+	frames(tt)
+	if len(tt.OpenedURLs()) != 0 {
+		t.Fatal("opened without click")
+	}
+	click(t, tt, "Test title")
+	openMenu(t, tt, "Summary")
+	choose(t, tt, "Copy")
+	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != url || copied != url {
 		t.Fatalf("opened %q copied %q", urls, copied)
 	}
 }

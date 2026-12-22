@@ -37,6 +37,7 @@ type tasksActions interface {
 	removeTask(id string)
 	collapseTaskDraft()
 	panelShowTask(id string)
+	openLink(services shortcutPromptServices, link string)
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
 	showTaskVersions(id string)

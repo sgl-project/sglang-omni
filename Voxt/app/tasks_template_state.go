@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,8 +9,9 @@ import (
 // A result is already useful as plain text on older clients and the clipboard.
 // Only enhance complete replies. Never drop unrecognized lines or invent fields.
 type taskResult struct {
-	Kind  string
-	Items []taskResultItem
+	Kind    string
+	Items   []taskResultItem
+	Preview *taskSourcePreview
 }
 
 type taskResultItem struct {
@@ -26,7 +26,7 @@ func parseTaskResult(text string) *taskResult {
 	symbol, _, ok := strings.Cut(text, " ")
 	kind := resultKind(symbol)
 	if !ok || kind == "" {
-		return nil
+		return singleTaskSource(text)
 	}
 	result := &taskResult{Kind: kind}
 	for line := range strings.SplitSeq(text, "\n") {
@@ -59,8 +59,7 @@ func parseTaskResult(text string) *taskResult {
 			return nil
 		}
 		if strings.Contains(line, "://") {
-			u, err := url.Parse(line)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.ContainsAny(line, "\\<>") || strings.IndexFunc(line, unicode.IsSpace) >= 0 {
+			if taskSourceURL(line) == nil {
 				return nil
 			}
 			item.Source = line
@@ -68,6 +67,12 @@ func parseTaskResult(text string) *taskResult {
 			item.Detail = line
 		} else {
 			return nil
+		}
+	}
+	if result.Kind == "search" && len(result.Items) == 1 {
+		item := result.Items[0]
+		if u := taskSourceURL(item.Source); u != nil {
+			result.Preview = taskPreview(u, item.Source, item.Title, item.Detail)
 		}
 	}
 	if result.Kind == "search" {
@@ -90,6 +95,8 @@ func resultKind(mark string) string {
 		return "number"
 	case "🔎":
 		return "search"
+	case "✅", "❌", "⏳":
+		return "check"
 	case "📅":
 		return "event"
 	}
@@ -109,9 +116,7 @@ func (item taskResultItem) valid(kind string) bool {
 	switch kind {
 	case "weather":
 		return strings.Contains(item.Value, "°") && strings.IndexFunc(item.Value, unicode.IsDigit) >= 0 && item.Extra != ""
-	case "number":
-		return strings.IndexFunc(item.Value, unicode.IsDigit) >= 0
-	case "place":
+	case "number", "place":
 		return strings.IndexFunc(item.Value, unicode.IsDigit) >= 0
 	}
 	return true

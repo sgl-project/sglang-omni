@@ -11,6 +11,10 @@ import (
 func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions tasksActions) {
 	k := tok(c.Theme())
 	ui.Column(c.Key("result")).Grow(1).MinWidth(0).Gap(10).Children(func() {
+		if result.Preview != nil {
+			taskSourceCard(c, result.Preview, actions, k)
+			return
+		}
 		for i, item := range result.Items {
 			if i > 0 {
 				ui.Box(c).Height(1).Background(k.Line)
@@ -52,6 +56,24 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 							}
 						})
 					})
+				case "check":
+					icon, ink := icons.CheckCircle.Bold, k.Success
+					switch item.Symbol {
+					case "❌":
+						icon, ink = icons.CloseCircle.Bold, k.Danger
+					case "⏳":
+						icon, ink = icons.Refresh.Linear, k.Warning
+					}
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icon).Size(16, 16).TextColor(ink).Shrink(0)
+						text(item.Title, 14, color).Grow(1).FontWeight(600)
+					})
+					ui.Row(c).Margin(0, 0, 0, 23).Gap(8).Wrap().Children(func() {
+						text(item.Value, 13, ink).FontWeight(600)
+						if item.Extra != "" {
+							text(item.Extra, 13, k.Text2)
+						}
+					})
 				case "search":
 					ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
 						text(strconv.Itoa(i+1), 14, k.Text2).Width(14).Shrink(0)
@@ -62,7 +84,9 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 					text(item.Extra, 14, color)
 				}
 				var inset float32
-				if result.Kind == "search" {
+				if result.Kind == "check" {
+					inset = 23
+				} else if result.Kind == "search" {
 					inset = 22
 				} else if result.Kind == "event" {
 					inset = 13
@@ -80,4 +104,39 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 			})
 		}
 	})
+}
+
+func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k *tokens) {
+	card := ui.ButtonBase(c.Key("web-preview")).Role(ui.RoleLink).Label(p.URL).Tooltip(p.URL).Cursor(ui.CursorPointer).
+		Radius(12).Border(1, k.Line).Padding(12, 14).Background(k.Subtle)
+	if card.Hovered() || card.Focused() {
+		card.Background(k.Hover).Border(1, k.Accent)
+	}
+	card.ContextMenu(func(m *ui.Menu) {
+		if m.Item(i18n.T("Copy")).Chosen() {
+			actions.copyFeatureText(p.URL)
+		}
+	})
+	card.Children(func() {
+		ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
+			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.Global.Linear).Size(15, 15).TextColor(k.Text2).Shrink(0)
+				ui.Text(c, p.Host).FontSize(12).TextColor(k.Text2).Grow(1).MinWidth(0)
+				ui.Icon(c, icons.SquareArrowRightUp.Linear).Size(15, 15).TextColor(k.Text2).Shrink(0)
+			})
+			if p.Reference != "" {
+				ui.Text(c, p.Reference).FontSize(13).FontWeight(600).TextColor(k.AccentInk)
+			}
+			ui.Text(c, p.Title).FontSize(16).FontWeight(600).TextColor(k.Text).MinWidth(0)
+			if p.Summary != "" {
+				ui.Text(c, p.Summary).FontSize(13).TextColor(k.Text2).MinWidth(0)
+			}
+			if p.Path != "" && p.Path != "/" {
+				ui.Text(c, p.Path).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
+			}
+		})
+	})
+	if card.Clicked() {
+		actions.openLink(c.Services(), p.URL)
+	}
 }
