@@ -705,6 +705,10 @@ public enum LocalInstall {
             try lock.withLock {
                 let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, is looked at
                 let asrPrint = LocalInstall.fingerprint(folder, [LocalInstall.asr])  // only the ASR's own files reload it
+                if let full = loaded?.models.asrFull {  // taking turns: no recognition any more, so load as after a failed load
+                    (loaded, rejected, cleanup) = (nil, nil, .out)
+                    failure = (print, full.error, now(), 1, full.free)
+                }
                 if loaded?.print == print { rejected = nil }  // the files in use are back
                 if let loaded, loaded.print == print || rejected?.print == print {
                     if wanted { startCleanup(loaded.models, folder: folder) }
