@@ -323,3 +323,63 @@ def test_enter_in_a_field_of_a_form_in_a_frame_asks_first(sandbox: str) -> None:
         assert not await runner.allowed({"action": "enter"}, None)
 
     run_on_page(frame('<form method="post"><input></form>', sandbox), check)
+
+
+ICON = "<svg width=20 height=20><rect width=20 height=20 /></svg>"
+# Ways to draw a button whose visible text does not say what it does, or that is not a button element.
+DRAWN = {
+    "title on an icon button": f'<button style="{PLACE}" title="LABEL">{ICON}</button>',
+    "title in the svg": f'<button style="{PLACE}"><svg width=20 height=20><title>LABEL</title><rect width=20 height=20 /></svg></button>',
+    "alt of an image": f'<button style="{PLACE}"><img alt="LABEL" width=20 height=20 src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></button>',
+    "aria-labelledby": f'<span id=l hidden>LABEL</span><button style="{PLACE}" aria-labelledby=l>{ICON}</button>',
+    "a cross with an aria-label": f'<button style="{PLACE}" aria-label="LABEL">\u00d7</button>',
+    "a cross with a title": f'<button style="{PLACE}" title="LABEL">\u00d7</button>',
+    "image input": f'<input type=image alt="LABEL" style="{PLACE}">',
+    "reset input": f'<input type=reset value="LABEL" style="{PLACE}">',
+    "menu item": f'<div role=menuitem tabindex=0 style="{PLACE}">LABEL</div>',
+    "role link": f'<span role=link tabindex=0 style="{PLACE}">LABEL</span>',
+    "role option": f'<div role=option tabindex=0 style="{PLACE}">LABEL</div>',
+    "role tab": f'<div role=tab tabindex=0 style="{PLACE}">LABEL</div>',
+    "role switch": f'<div role=switch tabindex=0 style="{PLACE}">LABEL</div>',
+    "summary": f'<details style="{PLACE}"><summary style="{PLACE}">LABEL</summary></details>',
+    "div with onclick": f'<div onclick="1" tabindex=0 style="{PLACE}">LABEL</div>',
+    "div that takes the focus": f'<div tabindex=0 style="{PLACE}">LABEL</div>',
+    "div with a pointer cursor": f'<div tabindex=0 style="{PLACE};cursor:pointer"><b>LABEL</b></div>',
+}
+
+
+@pytest.mark.parametrize("label,asks", [("Delete", True), ("Open", False)])
+@pytest.mark.parametrize(
+    "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
+)
+@pytest.mark.parametrize("drawn", DRAWN)
+def test_a_button_named_only_for_a_screen_reader_or_made_of_a_div_is_asked_about(
+    drawn: str, action: dict, label: str, asks: bool
+) -> None:
+    async def check(page) -> None:
+        if action["action"] == "enter":
+            await page.keyboard.press("Tab")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed(dict(action), None) != asks
+
+    run_on_page(DRAWN[drawn].replace("LABEL", label), check)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # What the user typed is not a label, whatever the field looks like.
+        f'<input tabindex=0 value="delete the old draft" style="{PLACE};cursor:pointer">',
+        f'<div contenteditable style="{PLACE};cursor:pointer">delete this</div>',
+        # A row of a list that opens on a click: its text is content, not a label.
+        f'<div style="{PLACE};cursor:pointer">Re: please send the invoice to the supplier</div>',
+    ],
+)
+def test_text_that_is_not_a_label_is_not_asked_about(content: str) -> None:
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+
+    run_on_page(content, check)

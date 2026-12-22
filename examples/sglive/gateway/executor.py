@@ -506,8 +506,18 @@ INNERMOST_JS = (
 # is in the page and only shown in its slot.
 PRESSED_JS = (
     "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)if(e.matches(s))return e;return null};"
-    "const t=e=>e?(e.innerText||e.value||e.getAttribute('aria-label')||[...e.querySelectorAll('slot')]"
-    ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent).join(' ')):'';"
+    # An icon button says what it does only to a screen reader: aria-label, aria-labelledby, title, alt, the svg's title.
+    "const said=e=>[e,...e.querySelectorAll('[aria-label],[aria-labelledby],[title],[alt],title')].flatMap(n=>["
+    "n.getAttribute('aria-label'),n.getAttribute('title'),n.getAttribute('alt'),n.localName==='title'?n.textContent:'',"
+    "...(n.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean).map(i=>n.getRootNode().getElementById(i)?.textContent)]);"
+    "const t=e=>e?[...new Set([e.innerText||e.value||[...e.querySelectorAll('slot')]"
+    ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent).join(' '),...said(e)]"
+    ".map(s=>(s||'').trim()).filter(Boolean))].join(' '):'';"
+    # A div made into a button by a script shows it by taking the focus or by a pointer cursor. Its text counts as a
+    # label only while it is as short as one; a field holds what the user typed.
+    "const made=e=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.hasAttribute('tabindex')||getComputedStyle(e).cursor==='pointer')"
+    "return e.matches('input,textarea,select')||e.isContentEditable||e.innerText.trim().length>30?null:e;return null};"
 )
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
@@ -625,7 +635,10 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
-BUTTONS = "button,a,input[type=submit],input[type=button],[role=button]"
+BUTTONS = (
+    "button,a,summary,input[type=submit],input[type=button],input[type=image],input[type=reset],"
+    "[role=button],[role=menuitem],[role=link],[role=option],[role=tab],[role=switch],[onclick]"
+)
 SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
@@ -1120,7 +1133,7 @@ class Executor:
                 pass
             targets = [
                 await self.read_pressed(
-                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}');return [t(b),false,!!b&&b.matches(':disabled')]}}",
+                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}')||made(e);return [t(b),false,!!b&&b.matches(':disabled')]}}",
                     *point,
                 )
                 for point in points
@@ -1136,7 +1149,7 @@ class Executor:
                 and action.get("key") != " "
             )
             return await self.read_pressed(
-                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}');"
+                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
                 f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
                 f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
                 "return [t(b)||t(s),!!f&&f.method.toLowerCase()==='post',!!(b||s)&&(b||s).matches(':disabled')]}",
