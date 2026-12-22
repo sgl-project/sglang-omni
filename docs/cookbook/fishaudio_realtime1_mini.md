@@ -82,6 +82,48 @@ CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 sgl-omni serve \
   --fish_atd.factory.trust_checkpoint_code true --enable-realtime --host 127.0.0.1 --port 8000
 ```
 
+### Option C — two Ascend NPUs (64 GiB each)
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install
+this checkout with `pyproject_npu.toml` so SGLang workers can discover the Fish
+backbone. Install the audio dependencies above and `hydra-core`. Expose only the
+two selected devices as logical IDs 0 and 1 in all three terminals.
+
+Start the Thinker **first** with both NPUs free. SGLang checks the free memory
+balance across tensor-parallel ranks at startup. Loading S2-Pro first can trip
+that check. The Thinker splits its BF16 backbone across both devices and keeps
+the audio encoder on device 0. On CANN 9.1.0, leave `PER_STREAM_QUEUE` unset for
+Thinker graph capture and use BF16 recurrent state to match the state update
+kernel. This changes the state precision from the FP32 default.
+
+```bash
+# Terminal 1. Wait for /v1/models on port 8003 to return HTTP 200.
+env -u PER_STREAM_QUEUE OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/thinker.yaml \
+  --thinker.factory.trust_checkpoint_code true \
+  --thinker.gpu 0 --thinker.runtime_gpu_ids '[0,1]' \
+  --thinker.engine.dtype bfloat16 --thinker.engine.mamba_ssm_dtype bfloat16 \
+  --thinker.engine.mem_fraction_static 0.92 \
+  --thinker.engine.log_level info --thinker.engine.decode_log_interval 5 \
+  --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
+
+# Terminal 2. Wait for /v1/models on port 8005 to return HTTP 200.
+PER_STREAM_QUEUE=1 OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/configs/s2pro_tts.yaml \
+  --model-path "$PWD/checkpoints/s2-pro" --model-name fishaudio/s2-pro \
+  --preprocessing.gpu 1 --tts_engine.gpu 1 --vocoder.gpu 1 \
+  --tts_engine.engine.mem_fraction_static 0.60 --tts_engine.engine.max_total_tokens 8192 \
+  --host 127.0.0.1 --port 8005
+
+# Terminal 3. Session with ATD on device 0.
+PER_STREAM_QUEUE=1 OMP_NUM_THREADS=4 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/session.yaml \
+  --model-path "$PWD/checkpoints/realtime1-mini-thinker" \
+  --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" \
+  --fish_atd.factory.trust_checkpoint_code true --fish_atd.gpu 0 \
+  --enable-realtime --host 127.0.0.1 --port 8000
+```
+
 ## Talk to the server
 
 ```bash
