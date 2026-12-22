@@ -929,3 +929,46 @@ def test_npu_chunk_graph_width_rejects_unsupported_limits(
             model_path="unused",
             speech={"chunk_npu_graph_max_streams": max_graph_streams},
         )
+
+
+@pytest.mark.parametrize(
+    "graphs,partial", [(False, False), (True, False), (True, True)]
+)
+def test_hift_overlap_requires_npu_graphs_and_complete_audio(
+    graphs: bool,
+    partial: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stub_stage_models: None,
+) -> None:
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    assert not manager.config.speech.enable_npu_hift_overlap
+    config = manager.merge_config(
+        manager.parse_extra_args(
+            [
+                "--speech.enable_npu_hift_overlap",
+                "true",
+                "--speech.enable_chunk_npu_graph",
+                str(graphs).lower(),
+                "--speech.stream_decode_chunks",
+                str(partial).lower(),
+            ]
+        )
+    )
+    monkeypatch.setattr(
+        native_stages, "resolve_concrete_device", lambda *_: Mock(type="npu")
+    )
+    monkeypatch.setattr(native_stages, "validate_npu_graph_environment", Mock())
+    monkeypatch.setattr(native_stages.torch, "npu", Mock(), raising=False)
+    reference = tmp_path / "reference.wav"
+    reference.write_bytes(b"voice")
+    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference)
+    kwargs = config.stage_factory_kwargs("speech")
+    if not graphs:
+        with pytest.raises(ValueError, match="enable_chunk_npu_graph"):
+            native_stages.create_speech_scheduler(config.model_path, **kwargs)
+        native_stages.MiniCPMOCode2Wav.assert_not_called()
+    else:
+        native_stages.create_speech_scheduler(config.model_path, **kwargs)
+        runtime = native_stages.MiniCPMOVocoderRuntime.return_value
+        assert runtime.enable_npu_hift_overlap.call_count == (0 if partial else 1)

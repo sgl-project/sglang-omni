@@ -489,6 +489,7 @@ class SpeechHooks(BatchedSessionHooks):
                     codec_token_ids=appends[index].payload.data["codec_tokens"],
                     is_turn_start=appends[index].payload.data["speech_turn_start"],
                     end_of_turn=is_turn_end[index],
+                    is_input_end=appends[index].chunk.eos,
                 )
                 for index in speaking_indices
             ],
@@ -655,10 +656,15 @@ def create_speech_scheduler(
     chunk_npu_graph_max_streams: int = DEFAULT_SPEECH_SETTINGS.chunk_npu_graph_max_streams,
     enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+    enable_npu_hift_overlap: bool = DEFAULT_SPEECH_SETTINGS.enable_npu_hift_overlap,
     stream_decode_chunks: bool = DEFAULT_SPEECH_SETTINGS.stream_decode_chunks,
 ) -> SessionScheduler:
     resolved_device = resolve_concrete_device(device, gpu_id)
     device = str(resolved_device)
+    if enable_npu_hift_overlap and not enable_chunk_npu_graph:
+        raise ValueError("HiFT overlap requires speech.enable_chunk_npu_graph")
+    else:
+        pass
     if enable_chunk_npu_graph:
         if resolved_device.type != "npu" or dtype != "float32":
             raise ValueError("Speech Flow NPU graphs require an NPU and float32")
@@ -711,6 +717,10 @@ def create_speech_scheduler(
     runtime.warm_up(
         reference_audio_bytes, chunk_graph_max_streams=chunk_graph_max_streams
     )
+    if enable_npu_hift_overlap and not stream_decode_chunks:
+        runtime.enable_npu_hift_overlap()
+    else:
+        pass
     return SessionScheduler(
         SpeechHooks(
             runtime,

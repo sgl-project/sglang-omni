@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -728,3 +730,76 @@ def test_sessions_decoded_together_match_each_session_alone() -> None:
         together.sessions["2"].caches[0]["estimator_attention_cache"].shape[4]
         == PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES
     )
+
+
+@pytest.mark.parametrize(
+    "mode", ["tail", "ragged", "turn", "start", "partial", "narrow", "empty"]
+)
+def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use the same deterministic Flow weights on both paths and record the stream fences."""
+    token2wav = tiny_token2wav()
+    runtime = MiniCPMOVocoderRuntime(
+        TinyCode2Wav(token2wav),
+        max_state_bytes_per_session=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+        max_open_sessions=2,
+    )
+    primary, side = Mock(), Mock()
+    npu = Mock()
+    npu.current_stream.return_value = primary
+    npu.stream.side_effect = lambda stream: nullcontext()
+    monkeypatch.setattr(torch, "npu", npu, raising=False)
+    render = Mock(wraps=token2wav.render_npu_tails)
+    monkeypatch.setattr(token2wav, "render_npu_tails", render)
+
+    def run() -> tuple[list[int], list[bytes]]:
+        sessions = range(2)
+        for i in sessions:
+            runtime.open_session(str(i), reference_audio=str(i).encode())
+        if mode != "empty":
+            list(
+                runtime.synthesize_batch(
+                    [unit(i, 0, 25, True, False) for i in sessions]
+                )
+            )
+        else:
+            pass
+        tails = [
+            replace(
+                unit(i, 1, 10 if mode == "ragged" and i else 60, mode == "start", True),
+                is_input_end=mode != "turn",
+            )
+            for i in sessions
+        ]
+        pieces: list[bytes] = []
+        result = list(
+            runtime.synthesize_batch(
+                tails,
+                emit_audio_chunk=(
+                    (lambda index, pcm: pieces.append(pcm))
+                    if mode == "partial"
+                    else None
+                ),
+            )
+        )
+        for i in sessions:
+            assert not runtime.sessions[str(i)].has_pending_turn
+            runtime.close_session(str(i))
+        return [index for index, _ in result], pieces + [
+            pcm.tobytes() for _, pcm in result
+        ]
+
+    expected = run()
+    assert not render.called
+    runtime.hift_stream = side
+    runtime.overlap_width = 1 if mode == "narrow" else 2
+    assert run() == expected
+    assert render.call_count == (1 if mode == "tail" else 0)
+    if mode == "tail":
+        assert primary.wait_stream.call_count == side.wait_stream.call_count == 3
+        primary.wait_stream.assert_called_with(side)
+        side.wait_stream.assert_called_with(primary)
+    else:
+        side.wait_stream.assert_not_called()
