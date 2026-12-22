@@ -855,6 +855,16 @@ class PipelineConfig(BaseModel):
         data["stages"] = [stage.model_dump(**kwargs) for stage in self.stages]
         return data
 
+    def dump_for_rebuild(self) -> dict[str, object]:
+        """Preserve which communication options were explicit across config edits."""
+        data = self.model_dump()
+        for stage, row in zip(self.stages, data["stages"], strict=True):
+            if stage.comm is not None:
+                row["comm"] = stage.comm.model_dump(exclude_unset=True)
+            else:
+                pass
+        return data
+
     @model_validator(mode="before")
     @classmethod
     def materialize_stage_types(cls, data: object) -> object:

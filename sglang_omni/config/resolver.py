@@ -54,7 +54,7 @@ class ConfigResolver:
     def resolve(self, patchset: ConfigPatchSet) -> ResolvedConfig:
         patchset.require_no_conflicts()
 
-        data = self.base.model_dump()
+        data = self.base.dump_for_rebuild()
         provenance = ProvenanceMap.from_patchset(patchset)
 
         ordered = patchset.ordered()

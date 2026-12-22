@@ -20,7 +20,7 @@ from sglang_omni.config.patch import (
 )
 from sglang_omni.config.path import ConfigPathError
 from sglang_omni.config.resolver import ConfigResolver, diff_configs
-from sglang_omni.config.schema import PipelineConfig
+from sglang_omni.config.schema import CommConfig, PipelineConfig
 
 MEM_FRACTION = "stages.thinker.engine.mem_fraction_static"
 
@@ -38,6 +38,13 @@ def make(config, path, value, source=CLI, **kwargs):
 
 
 class TestResolve:
+    @pytest.mark.parametrize("options", [{"credits": 2}, {"slot_size_mb": 512}])
+    def test_preserves_explicit_slot_limit(self, pipeline_config, options):
+        pipeline_config.stages[0].comm = CommConfig(**options)
+        resolved = ConfigResolver(pipeline_config).resolve(patchset())
+        comm = resolved.config.stages[0].comm
+        assert comm.model_dump(exclude_unset=True) == options
+
     def test_baseline_is_untouched(self, pipeline_config: PipelineConfig):
         ConfigResolver(pipeline_config).resolve(
             patchset(make(pipeline_config, MEM_FRACTION, "0.8"))
