@@ -278,6 +278,9 @@ class DesktopPage:
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
 
+    def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
+        return ax.in_place(control, *target.point(action["x"], action["y"]))
+
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         return ax.focus(target.pid)
 

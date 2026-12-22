@@ -33,7 +33,7 @@ from gateway.tool_calls import (
 from PIL import Image, ImageChops, ImageStat
 from playwright.async_api import BrowserContext, ElementHandle
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import JSHandle, Page, async_playwright
 
 DESKTOP = os.environ.get("DESKTOP") == "1"
 MACOS = DESKTOP and sys.platform == "darwin"
@@ -41,6 +41,8 @@ COMPUTER = "Mac" if MACOS else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
 VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
+# How many steps in a row may be skipped because the screen changed under them, before the request is given up.
+SKIPS_IN_A_ROW = 3
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
 if DUMP_DIR:
@@ -444,6 +446,7 @@ def no_effect(
         and previous.data
         and history
         and "   " not in history[-1]
+        and not history[-1].startswith("SKIPPED")
         and looks_same(sample, previous)
     ):
         return ""
@@ -509,6 +512,65 @@ SNAP_JS = (
     "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 SNAP_RADIUS_PX = 80
+# What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
+CONTROL_JS = (
+    "const ROWS='li,tr,[role=row],[role=listitem]',row=new Map(),lists=new Map(),own=e=>e.tagName+e.textContent;"
+    # Outside a marked row, the parent stands for the row, unless it is the page itself or holds controls of one name,
+    # as a list of rows does: text that changes anywhere in those says nothing about this control.
+    f"const list=p=>{{if(!lists.has(p)){{const names=[...p.querySelectorAll('{CONTROLS}')].map(own);"
+    "lists.set(p,p===document.body||new Set(names).size<names.length)}return lists.get(p)};"
+    "const around=e=>e.closest(ROWS)||(e.parentElement&&!list(e.parentElement)?e.parentElement:null);"
+    "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,r.textContent);return own(e)+'|'+(r?row.get(r):'')};"
+    "const open=(e,r,p)=>e.contains(document.elementFromPoint(...(p||[r.x+r.width/2,r.y+r.height/2])));"
+    # A video or a canvas is a control too: it is known by its place, as its picture changes all the time.
+    # It is one only where the click lands on it, not on something drawn over it.
+    f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable],video,canvas')];"
+    # An element that holds others is known by its row alone: its text is all of theirs. A dialog that was hidden and
+    # has opened is not what was there.
+    "const mark=e=>{const r=e.closest(ROWS);if(r&&!row.has(r))row.set(r,r.textContent);"
+    "return (e.childElementCount?'':own(e)+(e.currentSrc||e.src||''))+'|'+(r?row.get(r):'')+'|'"
+    "+e.checkVisibility({opacityProperty:true,visibilityProperty:true})};"
+)
+# seen: every element that was drawn, with its place and its text with its row's. What lies over a control, or is none
+# that is listed, is known by these.
+LAYOUT_JS = (
+    f"()=>{{{CONTROL_JS}const layout=all().map(c=>{{const r=c.getBoundingClientRect();"
+    "return [c,r,text(c),open(c,r),own(c)]});"
+    "layout.seen=new Map([...document.querySelectorAll('body,body *')].filter(e=>e.getClientRects().length)"
+    ".map(e=>[e,[e.getBoundingClientRect(),mark(e)]]));return layout}"
+)
+# Whether the control under each point is still there and can be clicked where the click lands: false if not, null if
+# there is no control to tell by. A point is where the model aimed and where the snap put it. A control drawn anew, or a
+# row reused for other text, is where its text appeared since. If it is gone for good, a click may land only where no
+# other control of the screenshot has taken its place. A control that stayed while its own text or its row's changed
+# is another row of a list updated in place. Once eased, right after a skip or after the reply's own actions, a change
+# of digits alone is a clock or a count. A parent that only stands for a row is taken less strictly: digits may always
+# change in it, and once eased any of its text.
+# A control a click could reach goes before one that only lies there, such as a row its list has cut off.
+# What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
+# click lands on the element that was there, with the same text but for digits.
+IN_PLACE_JS = (
+    f"([layout,points,eased])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
+    "const bare=t=>t.replace(/\\d+/g,'0');"
+    "const found=points.map(([aim,land])=>{const cover=document.elementFromPoint(...land),before=layout.seen.get(cover);"
+    # A frame or a shadow root is known by its place, as a video is: what it shows cannot be read from here.
+    "const still=!!before&&on(before[0],...land)&&bare(mark(cover))===bare(before[1]);"
+    "const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
+    "(!e.matches('video,canvas')||e===document.elementFromPoint(...land)))"
+    ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return still||null;"
+    "const rect=e=>e.getBoundingClientRect();const was=new Map(layout.map(([e,,t])=>[e,t]));"
+    "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
+    "const same=c.isConnected&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
+    "const digits=()=>bare(text(c))===bare(old),named=()=>own(c)===name||(eased&&bare(own(c))===bare(name));"
+    "const kept=()=>named()&&(c.closest(ROWS)?eased&&digits():eased||digits());"
+    "const now=same.length||!c.isConnected||!kept()?same:[c];"
+    "if(!now.length)return (c.isConnected&&[aim,land].some(p=>on(rect(c),...p)))||layout.some(([e,r,t])=>!on(r,...aim)&&"
+    "(e.isConnected||drawn.has(t))&&[aim,land].some(p=>on(rect(e.isConnected?e:drawn.get(t)),...p)))?false:null;"
+    "const there=now.filter(e=>[aim,land].some(p=>on(rect(e),...p)));"
+    "if(there.some(e=>!opened||open(e,rect(e),on(rect(e),...land)?land:null)))return true;"
+    "return still&&there.some(e=>on(rect(e),...land))});"
+    "return found.includes(false)?false:found.includes(null)?null:true}"
+)
 # The element at a point of a document, or the one with the focus, through its open shadow roots.
 INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
@@ -680,12 +742,36 @@ RISKY_KEY = re.compile(
 ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 
+def presses_focused(action: dict) -> bool:
+    return action["action"] == "enter" or bool(
+        action["action"] in ("key", "press_key")
+        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
+    )
+
+
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
 SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
 )
+# Actions that land on a point of the screenshot they were planned on.
+AIMED = ("click", "double_click", "drag", "select")
 SENT_NOTE = "   (it happened and cannot be undone)"
+
+
+def changed_under(
+    before: bytes, after: bytes, point: tuple[float, float], box_px: float = 96
+) -> bool:
+    """Whether 1% of a box around point differs: in 96 px, a relabelled button in small type changes 4%, a caret 0.4%."""
+    old, new = (Image.open(io.BytesIO(shot)).convert("L") for shot in (before, after))
+    if old.size != new.size:
+        return True
+    scale = old.width / VIEWPORT["width"]
+    x, y = point[0] * scale, point[1] * scale
+    half = box_px / 2
+    box = tuple(round(v) for v in (x - half, y - half, x + half, y + half))
+    diff = ImageChops.difference(old.crop(box), new.crop(box)).tobytes()
+    return sum(value > 24 for value in diff) >= 0.01 * len(diff)
 
 
 def same_target(a: dict, b: dict) -> bool:
@@ -836,6 +922,9 @@ class Executor:
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
+    # What the steps have read from the page and the page still keeps for them.
+    handles: list[JSHandle] = field(default_factory=list)
+    focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
@@ -1261,10 +1350,7 @@ class Executor:
             RISKY.search(str(action.get("element", "")))
             or RISKY_KEY.search(str(action.get("key", "")).replace(" ", ""))
         )
-        activates = action["action"] == "enter" or (
-            action["action"] in ("key", "press_key")
-            and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
-        )
+        activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
         # on Windows the focused control's name is all there is to judge by.
         if DESKTOP and (MACOS or not activates):
@@ -1411,6 +1497,138 @@ class Executor:
         if sensitive and not action.get("disabled"):
             self.irreversible.append(action)
         return True
+
+    async def answered(self, reading: Awaitable):
+        """A read of the page, given up after a second: a page that is opening a site that does not answer never returns."""
+        try:
+            return await asyncio.wait_for(reading, timeout=1)
+        except asyncio.TimeoutError:
+            raise PlaywrightError("The page did not answer") from None
+
+    async def held(self, script: str) -> JSHandle | None:
+        """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
+        try:
+            handle = await self.answered(self.page.evaluate_handle(script))
+        except PlaywrightError:
+            return None
+        self.handles.append(handle)
+        return handle
+
+    async def release(self) -> None:
+        if self.focus_read is not None:
+            self.focus_read.cancel()
+        handles, self.handles = self.handles, []
+        for handle in handles:
+            try:
+                await self.answered(handle.dispose())
+            except PlaywrightError:
+                pass
+
+    @asynccontextmanager
+    async def reading(self):
+        try:
+            yield
+        finally:
+            await self.release()
+
+    async def focused(self) -> JSHandle | None:
+        """The page's focused element, or None while the page cannot be read."""
+        return await self.held("document.activeElement")
+
+    def read_focus(self) -> asyncio.Task | None:
+        """Starts reading the focused element. Only typing waits for it: a page that a click is leaving answers late."""
+        if DESKTOP:
+            return None
+        if self.focus_read is not None:
+            self.focus_read.cancel()
+        self.focus_read = asyncio.create_task(self.focused())
+        return self.focus_read
+
+    async def left_field(self, focus_read: asyncio.Task | None) -> bool:
+        """Whether the text field that had the focus has lost it; focus moving into a first field is no harm."""
+        focused = await focus_read if focus_read is not None else None
+        if focused is None:
+            return False
+        try:
+            return not await self.answered(
+                self.page.evaluate(
+                    "e=>e===document.activeElement||!(e.isContentEditable||e.matches('input,textarea'))",
+                    focused,
+                )
+            )
+        except PlaywrightError:
+            # The element went away with its page.
+            return True
+
+    async def laid_out(self) -> JSHandle | None:
+        """The page's controls and their places, or None while the page cannot be read."""
+        return await self.held(LAYOUT_JS)
+
+    async def place(
+        self, layout: JSHandle | None, points: list, eased: bool
+    ) -> bool | None:
+        """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
+        of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
+        """
+        if layout is None:
+            return None
+        try:
+            return await self.answered(
+                self.page.evaluate(IN_PLACE_JS, [layout, points, eased])
+            )
+        except PlaywrightError:
+            # The layout went away with its page.
+            return None
+
+    def listed_place(self, action: dict, target) -> bool | None:
+        """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
+        x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
+        under = [
+            control
+            for control in self.table
+            for left, top, right, bottom in [control["rect"]]
+            if left <= x < right and top <= y < bottom
+        ]
+        if not under:
+            return None
+        control = min(
+            under,
+            key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
+        )
+        return bool(self.page.in_place(target, control, action))
+
+    async def moved_on(
+        self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
+    ) -> bool:
+        """Whether the page has changed where the action lands since shot, or since focused had the focus.
+        again: the step before was skipped. acted: the reply has done actions before this one.
+        """
+        points = [self.pixel(action)] if "x" in action else []
+        if action["action"] == "drag":
+            points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
+        # 96 points of the display: its screenshot is 1280 px wide whatever its size, so text on a large one is tiny.
+        box_px = 96 * self.image_size[0] / target.size[0] if MACOS else 96
+        while True:
+            if not points:
+                moved = await self.left_field(focused)
+            else:
+                fresh = await (
+                    self.page.screenshot(target=target) if MACOS else self.screenshot()
+                )
+                changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                if MACOS:
+                    place = self.listed_place(action, target)
+                else:
+                    place = await self.place(
+                        layout, list(zip([aim, *points[1:]], points)), again or acted
+                    )
+                # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
+                # that change around a control that is itself in place are its animation.
+                moved = place is False or (changed and not (again and place))
+            if self.may_act.is_set():
+                return moved
+            # The user began to speak during the check: hold the action, then look at the page as it is by now.
+            await self.may_act.wait()
 
     def pixel(self, action: dict) -> tuple[float, float]:
         return (
@@ -1622,8 +1840,9 @@ class Executor:
             client_context = nullcontext(self.http)
         else:
             client_context = httpx.AsyncClient(timeout=60)
-        async with client_context as client, self.prefilling(client):
+        async with client_context as client, self.prefilling(client), self.reading():
             needs_settle = False
+            skipped_step, skips = None, 0
             for step in range(MAX_STEPS):
                 if needs_settle:
                     await self.settle(task, history, previous_shot, clicked_at)
@@ -1691,6 +1910,9 @@ class Executor:
                         self.table = controls
                 else:
                     shot = await self.screenshot()
+                await self.release()
+                focused = self.read_focus()
+                layout = None if DESKTOP else await self.laid_out()
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
@@ -1824,12 +2046,20 @@ class Executor:
                                 {"type": "done", "answer": action.get("answer", "")}
                             )
                             return action.get("answer")
+                        # For the notes about a skipped action: without its coordinates, which a small model copies instead of
+                        # aiming on the new screenshot.
+                        planned = (
+                            f"{action['action']} {action.get('element', '')}".strip()
+                        )
+                        changed = (
+                            f"changed before {planned}, so it was not done; aim again on this screenshot, "
+                            "or write done and say so if it is not there any more"
+                        )
                         if DESKTOP and self.page.foreground() != fence:
-                            history.append(
-                                f"{line}   SKIPPED: the active window changed, look again"
-                            )
+                            history.append(f"SKIPPED: the active window {changed}")
                             results.append(history[-1])
                             break
+                        aim = self.pixel(action) if "x" in action else None
                         if (
                             not DESKTOP
                             and action["action"] in ("click", "double_click")
@@ -1838,8 +2068,66 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
-                        if not await self.allowed(action, fence, focus):
+                        # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
+                        # take before every later action of a reply.
+                        aimed = action["action"] in AIMED and "x" in action
+                        if MACOS:
+                            pressed = entry is not None and action["action"] != "drag"
+                            recheck = aimed and not pressed and not results
+                        else:
+                            typed = action["action"] in (
+                                "type",
+                                "append",
+                            ) or presses_focused(action)
+                            recheck = not DESKTOP and (aimed or typed)
+                        fresh_look = skipped_step == step - 1
+                        if recheck and aimed and results:
+                            # This reply's earlier actions have redrawn the page themselves.
+                            shot = await self.screenshot()
+                        try:
+                            if not await self.allowed(action, fence, focus):
+                                return None
+                        except PlaywrightError:
+                            # Nothing was done yet, so look once more before giving the request up.
+                            if skipped_step == step - 1:
+                                raise
+                            skipped_step = step
+                            history.append(
+                                f"SKIPPED: the window or the keyboard focus {changed}"
+                            )
+                            results.append(history[-1])
+                            break
+                        moved = recheck and await self.moved_on(
+                            shot,
+                            action,
+                            fence,
+                            focused,
+                            layout,
+                            aim,
+                            fresh_look,
+                            bool(results),
+                        )
+                        if MACOS and aimed and not pressed and not recheck:
+                            moved = self.listed_place(action, fence) is False
+                        else:
+                            pass
+                        if self.stopped.is_set():
                             return None
+                        if moved:
+                            # The step was planned on a screenshot the page no longer matches where it would click.
+                            if self.irreversible and self.irreversible[-1] is action:
+                                self.irreversible.pop()
+                            skips = skips + 1 if skipped_step == step - 1 else 1
+                            skipped_step = step
+                            if skips == SKIPS_IN_A_ROW:
+                                # Each new look was out of date in its turn, as on a list that keeps loading. Acting on
+                                # one of them anyway would press whatever is there by then.
+                                raise PlaywrightError(
+                                    f"The screen keeps changing where {planned} would land; it was not done"
+                                )
+                            history.append(f"SKIPPED: the screen {changed}")
+                            results.append(history[-1])
+                            break
                         started = time.perf_counter()
                         clicked_at = None
                         try:
@@ -1883,6 +2171,7 @@ class Executor:
                             )
                             results.append(history[-1])
                         exec_ms = (time.perf_counter() - started) * 1000
+                        focused = self.read_focus()
                         metric = StepMetric(
                             step,
                             model_ms,
