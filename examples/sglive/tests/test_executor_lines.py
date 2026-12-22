@@ -1,12 +1,14 @@
 """The screenshot executor's line commands, run against a local page with scripted model replies."""
 
 import asyncio
+import io
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
+from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
@@ -852,3 +854,56 @@ def test_reading_the_focus_does_not_wait_for_a_site_that_never_answers(
         assert await asyncio.wait_for(runner.laid_out(), timeout=5) is None
 
     run_script(monkeypatch, ["done"], check)
+
+
+# A canvas that is redrawn on every frame, and a video that plays what it draws.
+ANIMATED = """<body style="margin:0"><canvas width=1280 height=800 style="display:block"></canvas><script>
+const c = document.querySelector("canvas"), g = c.getContext("2d");
+(function draw() { for (let x = 0; x < 1280; x += 40) for (let y = 0; y < 800; y += 40) {
+g.fillStyle = Math.random() < .5 ? "#000" : "#fff"; g.fillRect(x, y, 40, 40) } requestAnimationFrame(draw) })();
+if (VIDEO) { const v = document.createElement("video"); v.muted = v.autoplay = true; v.srcObject = c.captureStream();
+v.style = "position:absolute;left:0;top:0;width:1280px;height:800px"; document.body.append(v) }
+for (const e of document.querySelectorAll("canvas,video"))
+e.onclick = () => window.clicks = (window.clicks || 0) + 1;</script></body>"""
+
+
+@pytest.mark.parametrize("video", ["false", "true"])
+def test_a_click_on_a_playing_video_or_an_animated_canvas_gets_through(
+    monkeypatch: pytest.MonkeyPatch, video: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+
+    gives_up(monkeypatch)
+    content = ANIMATED.replace("VIDEO", video)
+    script = ["click 500 500\n"] * 2 + ["done"]
+    run_script(monkeypatch, script, check, content, reply_s=0.1)
+
+
+def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:
+    original, reads = Executor.focused, 0
+
+    async def focused(self):
+        nonlocal reads
+        reads += 1
+        # The page that the click is leaving does not answer.
+        return await (asyncio.sleep(60) if reads == 2 else original(self))
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert len(texts) == 2 and runner.focus_read.done()
+
+    monkeypatch.setattr(Executor, "focused", focused)
+    run_script(
+        monkeypatch, ["click 500 500\n", "done"], check, BUTTON.format(label="Save")
+    )
+
+
+def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
+    data = io.BytesIO()
+    Image.new("RGB", (64, 40)).save(data, "PNG")
+    sample = executor.ScreenSample(data.getvalue())
+    assert "NO EFFECT" in executor.no_effect(sample, sample, ["click 1 1"])
+    skipped = "SKIPPED: the screen changed before click, so it was not done"
+    assert executor.no_effect(sample, sample, [skipped]) == ""

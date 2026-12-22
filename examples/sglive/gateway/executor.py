@@ -433,6 +433,7 @@ def no_effect(
         and previous.data
         and history
         and "   " not in history[-1]
+        and not history[-1].startswith("SKIPPED")
         and looks_same(sample, previous)
     ):
         return ""
@@ -508,7 +509,8 @@ CONTROL_JS = (
     "const around=e=>e.closest(ROWS)||(e.parentElement&&!list(e.parentElement)?e.parentElement:null);"
     "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,r.textContent);return own(e)+'|'+(r?row.get(r):'')};"
     "const open=(e,r,p)=>e.contains(document.elementFromPoint(...(p||[r.x+r.width/2,r.y+r.height/2])));"
-    f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable]')];"
+    # A video or a canvas is a control too: it is known by its place, as its picture changes all the time.
+    f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable],video,canvas')];"
 )
 LAYOUT_JS = (
     f"()=>{{{CONTROL_JS}return all().map(c=>{{const r=c.getBoundingClientRect();"
@@ -759,6 +761,7 @@ class Executor:
     table: list[dict] = field(default_factory=list)
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
+    focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
@@ -1241,6 +1244,8 @@ class Executor:
         return handle
 
     async def release(self) -> None:
+        if self.focus_read is not None:
+            self.focus_read.cancel()
         handles, self.handles = self.handles, []
         for handle in handles:
             try:
@@ -1259,8 +1264,18 @@ class Executor:
         """The page's focused element, or None while the page cannot be read."""
         return await self.held("document.activeElement")
 
-    async def left_field(self, focused: JSHandle | None) -> bool:
+    def read_focus(self) -> asyncio.Task | None:
+        """Starts reading the focused element. Only typing waits for it: a page that a click is leaving answers late."""
+        if DESKTOP:
+            return None
+        if self.focus_read is not None:
+            self.focus_read.cancel()
+        self.focus_read = asyncio.create_task(self.focused())
+        return self.focus_read
+
+    async def left_field(self, focus_read: asyncio.Task | None) -> bool:
         """Whether the text field that had the focus has lost it; focus moving into a first field is no harm."""
+        focused = await focus_read if focus_read is not None else None
         if focused is None:
             return False
         try:
@@ -1559,7 +1574,7 @@ class Executor:
                 else:
                     shot = await self.screenshot()
                 await self.release()
-                focused = None if DESKTOP else await self.focused()
+                focused = self.read_focus()
                 layout = None if DESKTOP else await self.laid_out()
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
@@ -1776,7 +1791,7 @@ class Executor:
                             )
                             results.append(history[-1])
                         exec_ms = (time.perf_counter() - started) * 1000
-                        focused = None if DESKTOP else await self.focused()
+                        focused = self.read_focus()
                         metric = StepMetric(
                             step,
                             model_ms,
