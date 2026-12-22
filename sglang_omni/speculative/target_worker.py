@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+from typing import Protocol
+
 import torch
 from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
@@ -20,6 +23,10 @@ from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.scheduling.types import SchedulerRequest
+
+
+class SamplingBarrier(Protocol):
+    def __call__(self) -> dict[Req, list[int]]: ...
 
 
 class SpeculativeTargetWorker:
@@ -43,6 +50,8 @@ class SpeculativeTargetWorker:
         self.omni_runner: ModelRunner | None = None
         # note (0xtoward): the step in flight, in verify-row order; set by the scheduler.
         self.verify_requests: list[SchedulerRequest] = []
+        # Returns the output ids the queued results have yet to append; set by a scheduler that launches before them.
+        self.sampling_barrier: SamplingBarrier | None = None
 
     def attach_runner(self, omni_runner: ModelRunner) -> None:
         if omni_runner.tp_worker is not self.model_worker:

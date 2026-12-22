@@ -8,6 +8,7 @@ from sglang.srt.model_executor.forward_context import (
     get_forward_context,
     has_forward_context,
 )
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner import sglang_execution
 from sglang_omni.model_runner.base import ModelRunner
@@ -511,6 +512,7 @@ def test_a_speech_thinker_without_prefill_graphs_binds_to_an_overlapped_schedule
     scheduler.plain_future_map = None
     scheduler.beam_coordinator = None
     scheduler.draft_worker = object()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
     scheduler.tp_worker = SimpleNamespace(
         speculative_target_worker=SimpleNamespace(attach_runner=attached.append)
     )

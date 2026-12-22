@@ -6091,6 +6091,49 @@ def construct_omni_scheduler_with_a_draft_on(
     )
 
 
+def test_an_overlapped_verify_gets_the_output_its_queued_results_still_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a barrier on the target worker a timestamp processor reads a history one round short."""
+    monkeypatch.setattr(
+        "sglang_omni.model_runner.sglang_execution.SGLangExecutionBridge",
+        lambda **kwargs: kwargs,
+    )
+    request = Req("processed", "", [1, 2], SamplingParams(max_new_tokens=8))
+    request.custom_logit_processor = "processor"
+    target_worker = SimpleNamespace(attach_runner=lambda model_runner: None)
+    scheduler = construct_omni_scheduler(monkeypatch)
+    scheduler.enable_overlap = True
+    scheduler.draft_worker = object()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
+    scheduler.tp_worker = SimpleNamespace(speculative_target_worker=target_worker)
+    move([request], scheduler.running_reqs)
+    scheduler.batch_result_processor = SimpleNamespace(
+        resolve_output_ids=lambda result, batch: [[5, 6]]
+    )
+    scheduler.inflight_steps.push(
+        InflightStep(
+            SimpleNamespace(
+                reqs=[request],
+                forward_mode=ForwardMode.DECODE,
+                is_prefill_only=False,
+                has_grammar=False,
+            ),
+            None,
+        )
+    )
+
+    scheduler.bind_model_runner(
+        SimpleNamespace(
+            blocking_completion=False,
+            supports_speculative_async_decode=True,
+            bind_execution_bridge=lambda bridge: None,
+        )
+    )
+
+    assert target_worker.sampling_barrier() == {request: [5, 6]}
+
+
 def test_an_xpu_draft_scheduler_asked_to_overlap_decodes_synchronously(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

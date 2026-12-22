@@ -1176,7 +1176,14 @@ class OmniScheduler(Generic[RequestDataT]):
         model_runner.bind_execution_bridge(bridge)
         model_runner.beam_coordinator = self.beam_coordinator
         if self.draft_worker is not None:
-            self.tp_worker.speculative_target_worker.attach_runner(model_runner)
+            target_worker = self.tp_worker.speculative_target_worker
+            target_worker.attach_runner(model_runner)
+            target_worker.sampling_barrier = (
+                self._sampling_barrier  # noqa: leading-underscore  # upstream scheduler contract
+                if self.enable_overlap
+                and self.draft_algorithm.supports_sampling_barrier()
+                else None
+            )
         else:
             pass
         # Keep the upstream attribute available to delegated scheduler methods,
