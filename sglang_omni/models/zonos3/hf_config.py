@@ -71,12 +71,14 @@ class Zonos3Config(Qwen3_5MoeTextConfig):
         has_split_linear_gates: bool = False,
         context_frames_per_row: int = 0,
         speech_reference_frames_per_row: int = 0,
+        input_audio_frames_per_row: int = 0,
         context_latent_size: int = 0,
         context_encoder_size: int = 0,
         context_encoder_layers: int = 0,
         context_encoder_head_dim: int = 0,
         context_encoder_intermediate_size: int = 0,
         context_dequantizer_file: str = "",
+        wave_encoder_file: str = "",
         chat_format: str | None = None,
         condition_bucket_counts: list[int] | None = None,
         condition_names: list[str] | None = None,
@@ -98,12 +100,18 @@ class Zonos3Config(Qwen3_5MoeTextConfig):
         self.has_split_linear_gates = has_split_linear_gates
         self.context_frames_per_row = context_frames_per_row
         self.speech_reference_frames_per_row = speech_reference_frames_per_row
+        # note (gabrielclark3330): transcription and chat input audio; the second decay trains it at 4 frames a row (refcomp_x_asr) while a row still holds up to context_frames_per_row, and a checkpoint without the field reads it at the row width.
+        self.input_audio_frames_per_row = (
+            input_audio_frames_per_row or context_frames_per_row
+        )
         self.context_latent_size = context_latent_size
         self.context_encoder_size = context_encoder_size
         self.context_encoder_layers = context_encoder_layers
         self.context_encoder_head_dim = context_encoder_head_dim
         self.context_encoder_intermediate_size = context_encoder_intermediate_size
         self.context_dequantizer_file = context_dequantizer_file
+        # A checkpoint trained with its own wave encoder reads every context clip as that encoder's latents; codes through the dequantizer are then not what it was trained on.
+        self.wave_encoder_file = wave_encoder_file
         self.chat_format = chat_format
         self.condition_bucket_counts = condition_bucket_counts or []
         self.condition_names = condition_names or []
@@ -180,6 +188,7 @@ def zonos3_config_from_params(params: dict[str, object]) -> Zonos3Config:
         speech_reference_frames_per_row=(
             int(model.get("refcomp_x_tts") or 0) or context_frames_per_row
         ),
+        input_audio_frames_per_row=int(model.get("refcomp_x_asr") or 0),
         context_latent_size=int(model.get("refcomp_latent_dim") or 0),
         context_encoder_size=context_encoder_size,
         context_encoder_layers=int(model.get("refcomp_enc_layers") or 0),
@@ -188,6 +197,7 @@ def zonos3_config_from_params(params: dict[str, object]) -> Zonos3Config:
         context_encoder_intermediate_size=int(model.get("refcomp_enc_ffn") or 0)
         or round_up(context_encoder_size * 2.75, 64),
         context_dequantizer_file=str(model.get("refcomp_dequantizer") or ""),
+        wave_encoder_file=str(model.get("wave_encoder") or ""),
         chat_format=model.get("chat_format"),
         condition_bucket_counts=[
             int(count) for count in model.get("condition_bucket_counts") or []

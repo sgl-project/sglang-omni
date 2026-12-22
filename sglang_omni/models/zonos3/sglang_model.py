@@ -861,9 +861,12 @@ class Zonos3SGLangModel(nn.Module):
         assert self.refcomp_projection is not None
         assert self.refcomp_transformer is not None
         model_dtype = self.refcomp_projection.weight.dtype
-        latents = self.context_dequantizer(
-            segment.codes.to(self.refcomp_projection.weight.device)
-        ).to(model_dtype)
+        device = self.refcomp_projection.weight.device
+        if segment.codes.is_floating_point():
+            # note (gabrielclark3330): latents of the checkpoint's trained wave encoder; the dequantizer is not on their path.
+            latents = segment.codes.to(device=device, dtype=model_dtype)
+        else:
+            latents = self.context_dequantizer(segment.codes.to(device)).to(model_dtype)
         return self.refcomp_projection(
             group_frames(
                 latents, segment.frames_per_row, self.config.context_frames_per_row

@@ -28,6 +28,7 @@ from sglang_omni.models.zonos3.hf_config import (
 from sglang_omni.models.zonos3.prompt import Zonos3SpeechPreprocessor
 from sglang_omni.models.zonos3.request_builders import Zonos3RequestData
 from sglang_omni.models.zonos3.streaming_vocoder import Zonos3StreamingVocoderScheduler
+from sglang_omni.models.zonos3.wave_encoder import load_wave_encoder
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -62,6 +63,18 @@ def create_preprocessing_executor(
         reference_encoder.capture_encode_graphs()
     else:
         pass
+    if config.wave_encoder_file and config.chat_format is None:
+        raise ValueError(
+            "a checkpoint with a wave encoder is served in the chat layout only"
+        )
+    elif config.wave_encoder_file:
+        # note (gabrielclark3330): the second decay trains the model on this encoder's latents; the codec encoder above stays for the audio spans of a request.
+        wave_encoder = load_wave_encoder(
+            os.path.join(model_directory, config.wave_encoder_file),
+            resolve_concrete_device(device, gpu_id),
+        )
+    else:
+        wave_encoder = None
     if config.chat_format is not None:
         return SimpleScheduler(
             Zonos3ChatPreprocessor(
@@ -71,6 +84,7 @@ def create_preprocessing_executor(
                 max_new_tokens=max_new_tokens,
                 max_reference_seconds=max_reference_seconds,
                 max_input_seconds=max_input_seconds,
+                wave_encoder=wave_encoder,
             ),
             max_concurrency=max_concurrency,
         )

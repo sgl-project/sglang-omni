@@ -21,7 +21,7 @@ DEQUANTIZER_NORM_EPSILON = 1e-6
 
 @dataclass(frozen=True, kw_only=True)
 class ContextSegment:
-    """Codes [frames, codebooks] of one clip that fill the prompt rows from first_row on, frames_per_row frames each."""
+    """One clip that fills the prompt rows from first_row on, frames_per_row frames each: int64 codec codes [frames, codebooks], or float32 latents [frames, latent] of the checkpoint's own wave encoder."""
 
     codes: torch.Tensor
     first_row: int

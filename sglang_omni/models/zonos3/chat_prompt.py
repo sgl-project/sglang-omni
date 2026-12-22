@@ -32,10 +32,12 @@ from sglang_omni.models.zonos3.prompt import (
     REFERENCE_AUDIO_FIELDS,
     REFERENCE_CODE_CACHE_MAX_ITEMS,
     Zonos3ReferenceCodeHook,
+    Zonos3ReferenceLatentHook,
     clip_codes,
     number_parameter,
 )
 from sglang_omni.models.zonos3.request_builders import REQUEST_ERROR_PREFIX
+from sglang_omni.models.zonos3.wave_encoder import WaveEncoder
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
@@ -56,6 +58,8 @@ ChatTask = Literal[
     "continue_text",
 ]
 PREPROCESSING_STAGE = "preprocessing"
+# A clip's latents are 4 KiB a frame in float32: ten minutes of input audio are 35 MiB.
+CLIP_LATENT_CACHE_BYTES = 512 * 1024 * 1024
 # Text is read greedily unless the request sets a temperature.
 DEFAULT_TEXT_TEMPERATURE = 0.0
 # Audio sampling of a chat-layout checkpoint (Gabriel 2026-12-05); the Mini keeps prompt.py's.
@@ -217,14 +221,26 @@ class Zonos3ChatPreprocessor:
         max_new_tokens: int,
         max_reference_seconds: float,
         max_input_seconds: float,
+        wave_encoder: WaveEncoder | None = None,
     ) -> None:
         self.vocabulary = vocabulary
         self.config = config
-        self.clip_service = ReferenceEncodeService(
+        # Codec codes: the audio spans a request brings (a history turn's speech, audio to continue), and the context clips of a checkpoint without a wave encoder.
+        self.code_service = ReferenceEncodeService(
             Zonos3ReferenceCodeHook(reference_encoder),
             max_items=REFERENCE_CODE_CACHE_MAX_ITEMS,
             log_prefix="Zonos3 clip code cache",
         )
+        # note (gabrielclark3330): context clips (voice references, transcription and chat input) of a checkpoint trained with its own wave encoder are that encoder's latents.
+        if wave_encoder is None:
+            self.clip_service = self.code_service
+        else:
+            self.clip_service = ReferenceEncodeService(
+                Zonos3ReferenceLatentHook(wave_encoder),
+                max_items=REFERENCE_CODE_CACHE_MAX_ITEMS,
+                max_bytes=CLIP_LATENT_CACHE_BYTES,
+                log_prefix="Zonos3 clip latent cache",
+            )
         # note (zhaochenyang20): The shared speaker cache can outlive an encoder or its reference frame limit.
         self.encoder_instance_id: str = uuid4().hex
         self.speaker_cache: SpeakerArtifactCache = get_speaker_artifact_cache()
@@ -239,8 +255,13 @@ class Zonos3ChatPreprocessor:
             REFERENCE_BUDGET_SECONDS * SAMPLE_RATE_HZ / EXTERNAL_SAMPLES_PER_FRAME
         )
 
-    def clip_frames(self, clip: object, *, max_frames: int) -> torch.Tensor:
-        """Codes [frames, codebooks] of a clip given as an object with audio or vq_codes, or as encoded audio bytes."""
+    def clip_frames(
+        self, clip: object, *, max_frames: int, is_span: bool = False
+    ) -> torch.Tensor:
+        """A clip given as an object with audio or vq_codes, or as encoded audio bytes, as the model reads it.
+
+        A context clip is codes [frames, codebooks], or latents [frames, latent] when the checkpoint has a wave encoder. A span (is_span) is always codes: its frames enter the prompt as audio rows.
+        """
         if isinstance(clip, bytes | bytearray | memoryview):
             clip = {"audio": bytes(clip)}
         elif not isinstance(clip, Mapping):
@@ -254,7 +275,7 @@ class Zonos3ChatPreprocessor:
             clip_codes(
                 clip,
                 config=self.config,
-                reference_service=self.clip_service,
+                reference_service=self.code_service if is_span else self.clip_service,
                 max_frames=max_frames,
             )
             .t()
@@ -376,12 +397,12 @@ class Zonos3ChatPreprocessor:
                 pass
             elif isinstance(clip, Mapping) and clip.get("vq_codes") is not None:
                 span_prefix_codes = self.clip_frames(
-                    clip, max_frames=self.max_input_frames
+                    clip, max_frames=self.max_input_frames, is_span=True
                 )
             else:
                 # note (Gabriel Clark): an encoded clip's last frame covers the padding after its final sample, which the model reads as the audio ending: end-of-audio probability 0.92-0.999 with that frame and at most 0.004 without it, on clips cut mid-word.
                 span_prefix_codes = self.clip_frames(
-                    clip, max_frames=self.max_input_frames
+                    clip, max_frames=self.max_input_frames, is_span=True
                 )[:-1]
             builder.add_audio_span_prefix(span_prefix_codes)
         elif task == "continue_text":
@@ -545,7 +566,9 @@ class Zonos3ChatPreprocessor:
                     + [vocabulary.control("assistant"), vocabulary.control("audio")]
                 )
                 builder.add_audio_span(
-                    self.clip_frames(turn, max_frames=self.max_input_frames)
+                    self.clip_frames(
+                        turn, max_frames=self.max_input_frames, is_span=True
+                    )
                 )
                 builder.add_text([vocabulary.control("end")])
         if chunks:
@@ -764,7 +787,7 @@ class Zonos3ChatPreprocessor:
         for item in instructions:
             system_ids += vocabulary.text(" " + item)
         builder.add_text(system_ids + [vocabulary.control("user")])
-        frames_per_row = self.config.context_frames_per_row
+        frames_per_row = self.config.input_audio_frames_per_row
         if not audio_chunks:
             builder.add_text([vocabulary.control("audio")])
             builder.add_context(
@@ -855,7 +878,7 @@ class Zonos3ChatPreprocessor:
                     builder.add_text([vocabulary.control("audio")])
                     builder.add_context(
                         self.clip_frames(part, max_frames=self.max_input_frames),
-                        self.config.context_frames_per_row,
+                        self.config.input_audio_frames_per_row,
                     )
             builder.add_text([vocabulary.control("assistant")])
 

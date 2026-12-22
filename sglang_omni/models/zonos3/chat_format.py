@@ -192,7 +192,7 @@ class ChatPromptBuilder:
         self.row_count += len(token_ids)
 
     def add_context(self, codes: torch.Tensor, frames_per_row: int) -> None:
-        """Placeholder rows of a clip's codes [frames, codebooks] at frames_per_row frames each."""
+        """Placeholder rows of a clip's codes [frames, codebooks], or of its wave-encoder latents [frames, latent], at frames_per_row frames each."""
         segment = ContextSegment(
             codes=codes, first_row=self.row_count, frames_per_row=frames_per_row
         )

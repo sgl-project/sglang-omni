@@ -21,6 +21,7 @@ from sglang_omni.models.zonos3.request_builders import (
     REQUEST_ERROR_PREFIX,
     Zonos3GenerationInput,
 )
+from sglang_omni.models.zonos3.wave_encoder import WaveEncoder
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.reference_encoder import (
@@ -175,6 +176,41 @@ class Zonos3ReferenceCodeHook(TensorReferenceEncodeHook[torch.Tensor]):
                     return self.encoder.encode_lanes(lanes).cpu()
 
 
+class Zonos3ReferenceLatentHook(TensorReferenceEncodeHook[torch.Tensor]):
+    """Encodes a (1, samples) 44.1 kHz clip, whole, with the checkpoint's wave encoder into latents [latent, frames], cached by its content."""
+
+    model_id = "zonos3"
+    model_revision = ""
+    encoder_id = "zonos3_wave_encoder"
+    encoder_config_hash = f"sr{SAMPLE_RATE_HZ}"
+    artifact_kind = "reference_latents"
+    storage_dtype = torch.float32
+    output_dtype = torch.float32
+
+    def __init__(self, encoder: WaveEncoder) -> None:
+        self.encoder = encoder
+        self.encode_stream: torch.cuda.Stream | None = None
+        self.encode_lock: threading.Lock = threading.Lock()
+
+    def input_key(self, waveform: torch.Tensor) -> str:
+        return hash_bytes(waveform.contiguous().numpy().tobytes())
+
+    def encode_one(self, waveform: torch.Tensor) -> torch.Tensor:
+        """Host latents; on CUDA the encoder runs on its own stream, one clip at a time, so the engine's stream is never synchronized."""
+        device = self.encoder.to_internal.kernel.device
+        if device.type != "cuda":
+            return self.encoder.encode(waveform.reshape(-1)).t().contiguous()
+        else:
+            with self.encode_lock:
+                if self.encode_stream is None:
+                    self.encode_stream = torch.cuda.Stream(device=device)
+                    self.encode_stream.wait_stream(torch.cuda.current_stream(device))
+                else:
+                    pass
+                with torch.cuda.stream(self.encode_stream):
+                    return self.encoder.encode(waveform.reshape(-1)).t().contiguous()
+
+
 def clip_codes(
     reference: Mapping[str, object],
     *,
@@ -182,9 +218,17 @@ def clip_codes(
     reference_service: ReferenceEncodeService,
     max_frames: int,
 ) -> torch.Tensor:
-    """Codes [codebooks, frames] of a clip: given vq_codes, or its audio encoded; longer audio keeps its first max_frames frames."""
+    """Codes [codebooks, frames] of a clip: given vq_codes, or its audio encoded; longer audio keeps its first max_frames frames.
+
+    With a latent hook behind reference_service the result is the clip's float32 latents [latent, frames] from the checkpoint's wave encoder, and vq_codes are refused: such a checkpoint was not trained on dequantized codes.
+    """
+    reads_latents = isinstance(reference_service.hook, Zonos3ReferenceLatentHook)
     vq_codes = reference.get("vq_codes")
-    if vq_codes is not None:
+    if vq_codes is not None and reads_latents:
+        raise ValueError(
+            f"{REQUEST_ERROR_PREFIX} this checkpoint reads clips through its own wave encoder, not codec codes: send the audio"
+        )
+    elif vq_codes is not None:
         codes = torch.tensor(vq_codes, dtype=torch.int64)
         if codes.dim() != 2 or codes.shape[0] != config.codebook_count:
             raise ValueError(
@@ -220,7 +264,8 @@ def clip_codes(
     else:
         pass
     peak = float(waveform.abs().amax())
-    if peak > 1.0:
+    # note (gabrielclark3330): the wave encoder was trained on audio at the level it was read at, so nothing is rescaled for it.
+    if peak > 1.0 and not reads_latents:
         waveform = waveform / peak
     else:
         pass
