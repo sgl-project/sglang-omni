@@ -764,9 +764,14 @@ def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize(
+    ("prompt", "previous_context"), [("", []), ("hi", [SOT_PREV, 1000, 1001])]
+)
 def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
     monkeypatch: pytest.MonkeyPatch,
     cached: bool,
+    prompt: str,
+    previous_context: list[int],
 ) -> None:
     monkeypatch.setattr(
         transcription,
@@ -811,7 +816,9 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
     )
     for requested in (False, True):
         data = build_request(
-            make_payload({"beam_width": 2, "return_word_timestamps": requested})
+            make_payload(
+                {"beam_width": 2, "return_word_timestamps": requested, "prompt": prompt}
+            )
         )
         data.output_ids = [1, 2]
         data.beam_hypotheses = [
@@ -845,7 +852,12 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
             assert all("words" not in entry for entry in result)
             assert [entry["score"] for entry in result] == [-0.2, -0.5]
             assert align.call_args.kwargs["encoder_states"] is encoder
-            assert align.call_args.kwargs["prompt_token_ids"] == PREFIX
+            assert (
+                align.call_args.kwargs["prompt_token_ids"] == previous_context + PREFIX
+            )
+            assert align.call_args.kwargs["start_of_transcript_position"] == len(
+                previous_context
+            )
             align.assert_called_once()
         else:
             assert data.alignment_encoder_states is None

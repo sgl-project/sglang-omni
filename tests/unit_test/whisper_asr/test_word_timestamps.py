@@ -55,10 +55,13 @@ def finish_words(
         ),
     ],
 )
+@pytest.mark.parametrize("previous_context", [[], [4, 11, 13]])
 def test_padded_beam_attention_matches_individual_reference_decodes(
     monkeypatch: pytest.MonkeyPatch,
     device: str,
+    previous_context: list[int],
 ) -> None:
+    """Including prompt rows in normalization shifts the alignment of later words."""
     torch.manual_seed(71)
     config = WhisperConfig(
         d_model=128,
@@ -84,7 +87,10 @@ def test_padded_beam_attention_matches_individual_reference_decodes(
     encoder = torch.randn(8, config.d_model)
     dtype = torch.float16 if device == "cuda" else torch.float32
     model.to(device=device, dtype=dtype)
-    sequences = [[3, 5, 7, 9, 2], [3, 5, 7, 15, 17, 19, 2]]
+    sequences = [
+        previous_context + [3, 5, 7, 9, 2],
+        previous_context + [3, 5, 7, 15, 17, 19, 2],
+    ]
     heads = [[0, 1], [1, 0]]
     matrices = word_timestamps.alignment_matrices(
         model.model.decoder,
@@ -93,6 +99,7 @@ def test_padded_beam_attention_matches_individual_reference_decodes(
         heads,
         frame_count=6,
         median_filter_width=3,
+        start_of_transcript_position=len(previous_context),
     )
     for matrix, tokens in zip(matrices, sequences, strict=True):
         attention = reference.model.decoder(
@@ -102,8 +109,12 @@ def test_padded_beam_attention_matches_individual_reference_decodes(
             output_attentions=True,
             return_dict=True,
         ).cross_attentions
+        start_of_transcript = tokens.index(config.decoder_start_token_id)
         weights = torch.stack(
-            [attention[layer][0, head, :, :6] for layer, head in heads]
+            [
+                attention[layer][0, head, start_of_transcript:, :6]
+                for layer, head in heads
+            ]
         )
         weights = weights / weights.sum(dim=-1, keepdim=True)
         deviation, mean = torch.std_mean(weights, dim=1, unbiased=False, keepdim=True)
@@ -145,7 +156,13 @@ def test_large_half_precision_products_keep_alignment_finite() -> None:
         embed_input_ids=lambda tokens, positions: torch.zeros_like(query),
     )
     (matrix,) = word_timestamps.alignment_matrices(
-        decoder, key, [[1, 2]], [[0, 0]], frame_count=2, median_filter_width=1
+        decoder,
+        key,
+        [[1, 2]],
+        [[0, 0]],
+        frame_count=2,
+        median_filter_width=1,
+        start_of_transcript_position=0,
     )
     torch.testing.assert_close(
         matrix, torch.tensor([[1.0, -1.0], [-1.0, 1.0]]), atol=2e-4, rtol=0
@@ -184,7 +201,9 @@ def hypothesis(tokens: list[int]) -> BeamHypothesis:
 
 def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -> None:
     """A blank transcript, including a newline-only beam, must have no word timings."""
-    prompt = [105, 6, 101, 102, 103, 104]
+    previous_context = [105, 6]
+    prefix = [101, 102, 103, 104]
+    prompt = previous_context + prefix
     beams = [
         hypothesis([1, 2, 3, 100]),
         hypothesis([1, 2, 4, 3]),
@@ -193,7 +212,7 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
     ]
     # note (zhumengzhiren): The diagonal starts at the final prompt row and advances one frame per token.
     diagonal = (
-        -(torch.arange(10)[:, None] - len(prompt) + 1 - torch.arange(5)).abs().float()
+        -(torch.arange(8)[:, None] - len(prefix) + 1 - torch.arange(5)).abs().float()
     )
     with patch.object(
         word_timestamps,
@@ -207,6 +226,7 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
             encoder_states=torch.zeros((8, 16)),
             tokenizer=WordTokenizer(),
             prompt_token_ids=prompt,
+            start_of_transcript_position=len(previous_context),
             hypotheses=beams,
             language="en",
             audio_duration_s=0.1,
@@ -243,6 +263,7 @@ def align_with_long_separator(language: str, tokens: list[int]) -> list[Transcri
             encoder_states=torch.zeros((20, 16)),
             tokenizer=WordTokenizer(),
             prompt_token_ids=[101],
+            start_of_transcript_position=0,
             hypotheses=[hypothesis(tokens)],
             language=language,
             audio_duration_s=0.4,
@@ -286,6 +307,7 @@ def test_newline_grouped_with_english_word_keeps_text_but_not_time() -> None:
             encoder_states=torch.zeros((19, 16)),
             tokenizer=WordTokenizer(),
             prompt_token_ids=[101],
+            start_of_transcript_position=0,
             hypotheses=[hypothesis([1, 2, 8, 10, 100])],
             language="en",
             audio_duration_s=0.38,
@@ -311,6 +333,7 @@ def test_sub_frame_audio_keeps_multibyte_words_intact() -> None:
             encoder_states=torch.zeros((8, 16)),
             tokenizer=WordTokenizer(),
             prompt_token_ids=[101],
+            start_of_transcript_position=0,
             hypotheses=[hypothesis([5, 6, 7, 100])],
             language="zh",
             audio_duration_s=0.01,
@@ -341,6 +364,7 @@ def test_control_tokens_keep_their_decoder_positions_but_get_no_word_times() -> 
             encoder_states=torch.zeros((6, 16)),
             tokenizer=WordTokenizer(),
             prompt_token_ids=[101],
+            start_of_transcript_position=0,
             hypotheses=[hypothesis([110, 1, 111, 4, 112, 100])],
             language="en",
             audio_duration_s=0.12,

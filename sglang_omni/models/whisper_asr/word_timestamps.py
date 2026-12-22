@@ -34,10 +34,11 @@ except (ImportError, OSError) as error:
     ) from error
 
 
-@numba.njit(nogil=True)
-def align_frames(costs: np.ndarray) -> np.ndarray:
-    """Release the interpreter lock while running Whisper's compiled DTW."""
-    return dtw_cpu(costs)
+# note (zhumengzhiren): Each DTW cell depends on its neighbors. Avoid starting a parallel thread pool for array initialization.
+if numba.config.DISABLE_JIT:
+    align_frames = dtw_cpu
+else:
+    align_frames = numba.njit(nogil=True)(dtw_cpu.py_func)
 
 
 @torch.inference_mode()
@@ -48,6 +49,7 @@ def alignment_matrices(
     alignment_heads: list[list[int]],
     frame_count: int,
     median_filter_width: int,
+    start_of_transcript_position: int,
 ) -> list[torch.Tensor]:
     """Teacher-force the final paths together without reading or writing the serving KV pool."""
     device = encoder_states.device
@@ -60,7 +62,11 @@ def alignment_matrices(
     positions = torch.arange(max_tokens, device=device)
     hidden_states = decoder.embed_input_ids(input_ids, positions).flatten(0, 1)
     matrices = [
-        torch.zeros((len(sequence), frame_count), device=device, dtype=torch.float32)
+        torch.zeros(
+            (len(sequence) - start_of_transcript_position, frame_count),
+            device=device,
+            dtype=torch.float32,
+        )
         for sequence in token_sequences
     ]
     last_layer = max(layer_index for layer_index, _ in alignment_heads)
@@ -94,10 +100,11 @@ def alignment_matrices(
             if selected_layer != layer_index:
                 continue
             else:
+                # note (zhumengzhiren): Previous context conditions the decoder but must not contribute to alignment statistics.
+                alignment_query = query[:, head_index, start_of_transcript_position:]
                 # note (zhumengzhiren): An unscaled dot product can overflow half precision before the softmax.
                 scores = (
-                    query[:, head_index].float()
-                    @ key[0, head_index, :frame_count].float().T
+                    alignment_query.float() @ key[0, head_index, :frame_count].float().T
                 )
                 for row, matrix in enumerate(matrices):
                     weights = (
@@ -238,6 +245,7 @@ def prepare_beam_alignment(
     encoder_states: torch.Tensor,
     tokenizer: WhisperTokenizer,
     prompt_token_ids: list[int],
+    start_of_transcript_position: int,
     hypotheses: list[BeamHypothesis],
     language: str,
     audio_duration_s: float,
@@ -250,7 +258,7 @@ def prepare_beam_alignment(
     token_sequences: list[list[int]] = []
     text_sequences: list[list[int]] = []
     prediction_rows: list[list[int]] = []
-    first_row = len(prompt_token_ids) - 1
+    first_row = len(prompt_token_ids) - start_of_transcript_position - 1
     for hypothesis in hypotheses:
         generated = hypothesis.token_ids
         visible = [i for i, token in enumerate(generated) if token < end_token_id]
@@ -279,6 +287,7 @@ def prepare_beam_alignment(
             alignment_heads,
             frame_count,
             median_filter_width,
+            start_of_transcript_position=start_of_transcript_position,
         )
         selected = []
         for matrix, rows in zip(matrices, prediction_rows, strict=True):

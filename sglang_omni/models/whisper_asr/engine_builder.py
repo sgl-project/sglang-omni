@@ -730,6 +730,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
                 data.prompt_token_ids is not None and data.beam_hypotheses is not None
             )
             assert data.alignment_encoder_states is not None and alignment_heads
+            assert data.start_of_transcript_prompt is not None
             assert prepare_beam_alignment is not None
             alignment = prepare_beam_alignment(
                 result=result,
@@ -738,6 +739,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
                 encoder_states=data.alignment_encoder_states,
                 tokenizer=self.tokenizer,
                 prompt_token_ids=data.prompt_token_ids,
+                start_of_transcript_position=data.start_of_transcript_prompt.decoder_position,
                 hypotheses=data.beam_hypotheses,
                 language=data.language,
                 audio_duration_s=data.audio_duration_s,
