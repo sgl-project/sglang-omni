@@ -23,7 +23,9 @@ from urllib.parse import unquote, urlparse
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from sglang.multimodal_gen.runtime.entrypoints.local_media import request_media_scope
 from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
+from sglang.srt.multimodal.media_budget import media_budget
 from starlette.types import Receive, Scope, Send
 
 from sglang_omni.native_generation import ROUTE_PREFIXES
@@ -372,7 +374,11 @@ class NativeMediaApp:
             started = started or message["type"] == "http.response.start"
             await send(message)
 
-        request = asyncio.ensure_future(self.app(scope, receive, send_tracked))
+        async def serve_in_media_scope() -> None:
+            with media_budget(), request_media_scope():
+                await self.app(scope, receive, send_tracked)
+
+        request = asyncio.ensure_future(serve_in_media_scope())
         unavailable = asyncio.ensure_future(self.unavailable.wait())
         try:
             await asyncio.wait(

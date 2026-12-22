@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import zmq
+from sglang.multimodal_gen.runtime.entrypoints.local_media import admit_media
 from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
+from sglang.srt.multimodal.media_budget import MAX_REQUEST_BYTES, charge_media_bytes
 
 from sglang_omni.native_generation import ROUTE_PREFIXES, media
 from sglang_omni.serve.stage_routes import (
@@ -206,6 +208,43 @@ def test_in_flight_native_request_fails_when_the_scheduler_is_lost(native):
     finally:
         scheduler.close(linger=0)
         context.term()
+
+
+def test_a_native_request_reads_its_own_copy_of_a_local_file(native, tmp_path):
+    """A route that opened the client's path after the check could read a file swapped in between."""
+    source = tmp_path / "frame.png"
+    source.write_text("frame")
+
+    async def admitted():
+        path = admit_media(str(source))
+        with open(path) as file:
+            return {"path": path, "content": file.read()}
+
+    async def check(client, app):
+        app.app.get("/v1/images/admitted")(admitted)
+        copy = (await client.get("/v1/images/admitted")).json()
+        assert copy["content"] == "frame"
+        assert copy["path"] != str(source)
+        assert not os.path.exists(copy["path"])
+
+    serve(native.build(), check)
+
+
+@pytest.mark.parametrize(
+    ("byte_count", "status_code"),
+    [(MAX_REQUEST_BYTES, 200), (MAX_REQUEST_BYTES + 1, 500)],
+)
+def test_a_native_request_reads_media_up_to_the_request_byte_budget(
+    native, byte_count, status_code
+):
+    async def charged():
+        charge_media_bytes(byte_count)
+
+    async def check(client, app):
+        app.app.get("/v1/images/charged")(charged)
+        assert (await client.get("/v1/images/charged")).status_code == status_code
+
+    serve(native.build(), check)
 
 
 @pytest.mark.parametrize("configured", [False, True])
