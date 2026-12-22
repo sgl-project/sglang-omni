@@ -179,6 +179,7 @@ def build_cuda_compatible_stage_process_env(
 
 
 class OmniPlatform(DeviceMixin):
+    mooncake_host_protocols: frozenset[str] = frozenset()
     _omni_platform_qualname: str | None = None
 
     @classmethod
