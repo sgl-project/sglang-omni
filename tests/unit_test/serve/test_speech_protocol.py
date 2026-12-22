@@ -498,11 +498,13 @@ def test_speech_service_accepts_pyav_compressed_encoder_without_pydub(
     assert request.response_format == "mp3"
 
 
-def test_speech_service_rejects_boolean_seed() -> None:
+@pytest.mark.parametrize("seed", [True, 2**64])
+def test_speech_service_rejects_invalid_seed(seed: int) -> None:
+    """Oversized seeds failed during serialization instead of returning a client error."""
     service = SpeechRequestValidator(default_model="tts")
 
     with pytest.raises(SpeechAPIError) as exc_info:
-        service.parse_request({"input": "hello", "seed": True})
+        service.parse_request({"input": "hello", "seed": seed})
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.param == "seed"
@@ -519,6 +521,11 @@ def test_speech_service_rejects_boolean_seed() -> None:
         ({"input": "hello", "max_new_tokens": 0}, "max_new_tokens"),
         ({"input": "hello", "token_count": 0}, "token_count"),
         ({"input": "hello", "duration_tokens": 0}, "duration_tokens"),
+        ({"input": "hello", "max_new_tokens": 2**64}, "max_new_tokens"),
+        ({"input": "hello", "inference_timesteps": 2**64}, "inference_timesteps"),
+        ({"input": "hello", "min_len": 2**64}, "min_len"),
+        ({"input": "hello", "streaming_prefix_len": 2**64}, "streaming_prefix_len"),
+        ({"input": "hello", "top_k": -(2**63) - 1}, "top_k"),
     ],
 )
 def test_speech_service_rejects_invalid_boundary_values(
