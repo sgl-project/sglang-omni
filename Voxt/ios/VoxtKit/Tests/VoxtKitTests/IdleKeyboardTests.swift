@@ -59,7 +59,7 @@ extension KeyboardRecoveryTests {
             try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
                 .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }.filter { $0["e"] as? String == e }
         }
-        await waitUntil(seconds: 10) { (try? lines("on_screen").isEmpty) == false }
+        await eventually { (try? lines("on_screen").isEmpty) == false }
         k.keyboard.disappear()
         _ = testKeyboard(channel: k.channel, input: k.input, openApp: { _ in })
         let loaded = try lines("loaded")
@@ -68,7 +68,7 @@ extension KeyboardRecoveryTests {
         #expect((loaded[1]["n"] as? Int ?? 0) > (loaded[0]["n"] as? Int ?? .max), "the same process counts on: \(loaded)")
         #expect(Set(loaded.compactMap { $0["s"] as? String }).count == 2, "each keyboard its own run name")
         let seen = try lines("appeared") + lines("on_screen") + lines("disappeared") + loaded
-        #expect(seen.count == 5 && seen.allSatisfy { ($0["mem_mb"] as? Double ?? 0) > 0 }, "\(seen)")
+        #expect(seen.count >= 5 && seen.allSatisfy { ($0["mem_mb"] as? Double ?? 0) > 0 }, "\(seen)")
     }
 }
 

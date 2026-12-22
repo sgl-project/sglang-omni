@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+@testable import VoxtKeyboard
 @testable import VoxtKit
 
 /// Serves a fixture's chunks under its own host, so that parallel tests never share a site.
@@ -129,6 +130,23 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
 }
 
 @Suite struct ModelDownloaderTests {
+    /// 12-21, a phone: adding the 4B hashed the installed recognition first and kept all of it, 1.6 GB, in memory, so iOS
+    /// warned and the loaded recognition was let go. Measured inside the queue's work, before its own pool is emptied.
+    @Test func hashingALargeFileKeepsNoneOfItInMemory() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(FileManager.default.createFile(atPath: file.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 2 << 30)  // sparse: no disk used
+        try handle.close()
+        let grown = try DispatchQueue(label: "hash").sync {
+            let before = try #require(memoryFootprintMB())
+            _ = try ModelDownloader.sha256(file)
+            return try #require(memoryFootprintMB()) - before
+        }
+        #expect(grown < 1000, "\(grown) MB")
+    }
+
     /// A new install: every file arrives whole, each chunk is fetched once however many files share it, the ASR part
     /// first, over Wi-Fi only, at <base>/<chunk>; manifest.json is today's Models format and the staging is cleaned.
     @Test func aFreshDownloadAssemblesEveryFileFromEachChunkOnce() async throws {

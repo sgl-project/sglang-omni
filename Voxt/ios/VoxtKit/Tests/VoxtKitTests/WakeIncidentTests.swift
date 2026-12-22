@@ -113,15 +113,21 @@ import Testing
     @Test func aWakeWithoutAPressHoldsTheMicrophoneForAWholeIdlePeriod() async throws {
         let k = await KeyboardAndHost()
         defer { k.host.end() }
+        final class Uptime { var now = ContinuousClock.now }
+        let uptime = Uptime()
+        k.host.uptime = { uptime.now }
         k.host.beat = .milliseconds(10)
-        k.host.idleTimeout = .milliseconds(1500)
+        k.host.idleTimeout = .seconds(300)
         k.host.end()
         await k.host.activate()
+        uptime.now += .seconds(301)
         await eventually { k.channel.state()?.phase == .idle }
         await k.host.activate()  // Voxt opened again: woke, no command
         #expect(k.channel.state()?.phase == .ready && k.recorder.isHeld)
+        uptime.now += .seconds(299)
         try await Task.sleep(for: .milliseconds(200))  // many beats
         #expect(k.channel.state()?.phase == .ready && k.recorder.isHeld, "let go again within the idle period")
+        uptime.now += .seconds(2)
         await eventually { k.channel.state()?.phase == .idle }  // a whole period later it rests again
         #expect(!k.recorder.isHeld)
     }
@@ -291,6 +297,7 @@ import Testing
         #expect(cancel.action == .cancel && cancel.request == start.request && k.keyboard.status == .off)
         k.host.handleCommand()
         #expect(k.recorder.started == 0 && k.channel.state()?.phase == .idle && k.channel.state()?.command == cancel.id)
+        k.host.idleTimeout = .seconds(300)  // a slow test machine does not idle it again before the press
         await k.host.activate()  // Voxt opened: woke
         k.keyboard.refresh()
         #expect(k.keyboard.status == .ready, "\(k.keyboard.status)")

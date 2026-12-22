@@ -511,7 +511,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         defer { try? reader.close() }
         var firstBad: Int?
         for (index, chunk) in file.chunks.enumerated() {
-            let data = try reader.read(upToCount: Int(catalog.chunkBytes)) ?? Data()
+            let data = try autoreleasepool { try reader.read(upToCount: Int(catalog.chunkBytes)) ?? Data() }
             guard ModelCatalog.hex(SHA256.hash(data: data)) == chunk else {
                 if firstBad == nil { firstBad = index }
                 continue
@@ -605,7 +605,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                 let writer = try FileHandle(forWritingTo: partial), reader = try FileHandle(forReadingFrom: chunkURL)
                 try writer.seek(toOffset: UInt64(Int64(appended) * catalog.chunkBytes))
                 var hasher = SHA256()
-                while let block = try reader.read(upToCount: Self.readBlockBytes), !block.isEmpty {
+                while let block = try autoreleasepool(invoking: { try reader.read(upToCount: Self.readBlockBytes) }), !block.isEmpty {
                     hasher.update(data: block)
                     try writer.write(contentsOf: block)
                 }
@@ -700,7 +700,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         let reader = try FileHandle(forReadingFrom: url)
         defer { try? reader.close() }
         var hasher = SHA256()
-        while let block = try reader.read(upToCount: readBlockBytes), !block.isEmpty { hasher.update(data: block) }
+        // each block is autoreleased: without a pool per read, every file hashed stays in memory until `queue`'s work ends
+        while let block = try autoreleasepool(invoking: { try reader.read(upToCount: readBlockBytes) }), !block.isEmpty { hasher.update(data: block) }
         return ModelCatalog.hex(hasher.finalize())
     }
 
