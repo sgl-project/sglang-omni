@@ -598,14 +598,16 @@ def parse_action(line: str) -> dict:
         return {"action": "scroll", "dy": int(rest)}
     elif kind == "tab":
         return {"action": "tab", "index": int(rest)}
-    elif kind in ("goto", "type", "append", "key", "done"):
+    elif kind == "key":
+        # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
+        return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+    elif kind in ("goto", "type", "append", "done"):
         return {
             "action": kind,
             {
                 "goto": "url",
                 "type": "text",
                 "append": "text",
-                "key": "key",
                 "done": "answer",
             }[kind]: rest,
         }

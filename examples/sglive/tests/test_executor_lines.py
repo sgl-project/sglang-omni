@@ -321,6 +321,22 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
     run_script(monkeypatch, [click, click, "done"], check)
 
 
+@pytest.mark.parametrize("key", ["ArrowUp.", "ArrowUp。"])
+def test_key_with_the_full_stop_of_a_sentence(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.keys") == ["ArrowUp"]
+
+    content = "<script>keys=[];onkeydown=e=>keys.push(e.key)</script>"
+    run_script(monkeypatch, [f"key {key}\n", "done"], check, content)
+
+
+@pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
+def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
+    assert executor.parse_action(f"key {key}") == {"action": "key", "key": key}
+
+
 @pytest.mark.parametrize(
     "line,expected",
     [
