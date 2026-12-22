@@ -7,7 +7,6 @@ import time
 
 import pytest
 
-from sglang_omni.models.magenta_rt3.session_hooks import MagentaRT3Hooks
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
@@ -145,12 +144,33 @@ class TimedWindowHooks(WindowHooks):
         return super().append_batch(appends)
 
 
-class StreamingHooks(TimedWindowHooks):
-    """The Magenta RT3 wait set and backlog choice, with a STREAM_WINDOW_MS window and HOOK_SECONDS per call."""
+class DueWindowHooks(TimedWindowHooks):
+    """Waits for peers whose next unit is due by the deadline, including after a busy step."""
 
     gather_window_ms = STREAM_WINDOW_MS
-    should_gather_when_backlogged = MagentaRT3Hooks.should_gather_when_backlogged
-    sessions_to_wait_for = MagentaRT3Hooks.sessions_to_wait_for
+    should_gather_when_backlogged = True
+
+    def sessions_to_wait_for(
+        self,
+        latest_arrivals: dict[SessionIdentity, AppendArrival | None],
+        now_seconds: float,
+        deadline_seconds: float,
+    ) -> set[SessionIdentity]:
+        awaited_sessions: set[SessionIdentity] = set()
+        for session_identity, latest_arrival in latest_arrivals.items():
+            if latest_arrival is None or latest_arrival.eos:
+                pass
+            else:
+                unit_seconds = latest_arrival.duration_ms / 1000.0
+                due_seconds = latest_arrival.arrival_seconds + unit_seconds
+                if (
+                    due_seconds <= deadline_seconds
+                    and now_seconds <= due_seconds + 0.5 * unit_seconds
+                ):
+                    awaited_sessions.add(session_identity)
+                else:
+                    pass
+        return awaited_sessions
 
 
 def scripted_message(request_id: str) -> IncomingMessage:
@@ -163,8 +183,10 @@ def scripted_message(request_id: str) -> IncomingMessage:
             stages=("speech",),
             chunk=TimedChunk("control", 0.0, 0.0, 0, b""),
         )
-    elif operation:
-        return message(request_id, operation, session_id)
+    elif operation == "open":
+        return message(request_id, "open", session_id)
+    elif operation == "close":
+        return message(request_id, "close", session_id)
     else:
         sequence = int(request_id[1:])
         session_operation = SessionOperation(
@@ -329,9 +351,9 @@ def test_idle_stage_gathers_appends_within_the_window(
 def test_streams_are_waited_for_when_their_next_unit_is_due_within_the_window(
     monkeypatch, session_ids, arrivals, batches, waits
 ):
-    """The Magenta RT3 wait set through the scheduler: due is a unit after the latest unit, judged on the scheduler's clock."""
+    """The due-window wait set through the scheduler: due is a unit after the latest unit, judged on the scheduler's clock."""
     inbox = ScriptedInbox()
-    scheduler = SessionScheduler(StreamingHooks(inbox))
+    scheduler = SessionScheduler(DueWindowHooks(inbox))
     assert run_batches(monkeypatch, scheduler, inbox, session_ids, arrivals) == batches
     assert len(inbox.timeouts) == waits
 
@@ -341,7 +363,7 @@ def test_a_unit_registered_before_the_inbox_hands_it_out_is_waited_for(
 ):
     """A peer's unit is registered, moving its due time a unit on, just before the inbox hands it out; the step used to run without it."""
     inbox = ScriptedInbox()
-    scheduler = SessionScheduler(StreamingHooks(inbox))
+    scheduler = SessionScheduler(DueWindowHooks(inbox))
     script_arrivals(
         monkeypatch, scheduler, inbox, "ab", [("a0", 0), ("b0", 0), ("a1", 0.04)]
     )

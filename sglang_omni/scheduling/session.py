@@ -293,7 +293,7 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
         )
         self.inbox = SessionInbox(self.register_operation)
         self.gather_window_seconds = gather_window_seconds
-        # note (Junnan Li): Operations that arrived while the previous call ran are batched as they are; only a call that starts from an idle stage waits.
+        # note (Junnan Li): Operations that arrived while the previous call ran are batched as they are unless the hooks set should_gather_when_backlogged.
         self.is_backlogged = False
         self.batch_gathers_peers = True
 

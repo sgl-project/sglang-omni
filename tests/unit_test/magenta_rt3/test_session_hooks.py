@@ -336,11 +336,17 @@ def test_the_gather_window_waits_only_for_streams_due_by_the_deadline(hooks):
     }
 
 
-def test_stereo_only_batch_emits_the_same_samples_as_a_mixed_batch():
+@pytest.mark.parametrize("output_channels", [1, 2])
+def test_single_format_batch_emits_the_same_samples_as_a_mixed_batch(
+    output_channels: int,
+) -> None:
     waveform = music_like_input(3, seed=1)
-    ingest_stereo = IngestHooks(StyleResolver(FakeMusicCoCa()))
-    generate_stereo = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
-    stereo_only = Session(ingest_stereo, generate_stereo, "s", {}, output_channels=2)
+    chunk_format = PCM16_STEREO if output_channels == 2 else PCM16
+    ingest_single = IngestHooks(StyleResolver(FakeMusicCoCa()))
+    generate_single = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
+    single_session = Session(
+        ingest_single, generate_single, "single", {}, output_channels=output_channels
+    )
 
     ingest_mixed = IngestHooks(StyleResolver(FakeMusicCoCa()))
     generate_mixed = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
@@ -348,18 +354,24 @@ def test_stereo_only_batch_emits_the_same_samples_as_a_mixed_batch():
     mixed_mono = Session(ingest_mixed, generate_mixed, "m", {}, output_channels=1)
 
     for frame in range(3):
-        unit = stereo_pcm16(waveform[frame : frame + 1])
-        generate_stereo.append_batch(
-            [stereo_only.ingest_unit(unit, chunk_format=PCM16_STEREO)]
+        stereo_unit = stereo_pcm16(waveform[frame : frame + 1])
+        mono_unit = pcm16(waveform[frame : frame + 1])
+        generate_single.append_batch(
+            [
+                single_session.ingest_unit(
+                    stereo_unit if output_channels == 2 else mono_unit,
+                    chunk_format=chunk_format,
+                )
+            ]
         )
         generate_mixed.append_batch(
             [
-                mixed_stereo.ingest_unit(unit, chunk_format=PCM16_STEREO),
-                mixed_mono.ingest_unit(pcm16(waveform[frame : frame + 1])),
+                mixed_stereo.ingest_unit(stereo_unit, chunk_format=PCM16_STEREO),
+                mixed_mono.ingest_unit(mono_unit),
             ]
         )
-    generate_stereo.append_batch(
-        [stereo_only.ingest_unit(b"", chunk_format=PCM16_STEREO, eos=True)]
+    generate_single.append_batch(
+        [single_session.ingest_unit(b"", chunk_format=chunk_format, eos=True)]
     )
     generate_mixed.append_batch(
         [
@@ -367,30 +379,32 @@ def test_stereo_only_batch_emits_the_same_samples_as_a_mixed_batch():
             mixed_mono.ingest_unit(b"", eos=True),
         ]
     )
-    for only_unit, mixed_unit in zip(
-        stereo_only.output(PCM16_STEREO),
-        mixed_stereo.output(PCM16_STEREO),
+    reference = mixed_stereo if output_channels == 2 else mixed_mono
+    for single_unit, mixed_unit in zip(
+        single_session.output(chunk_format),
+        reference.output(chunk_format),
         strict=True,
     ):
-        assert np.array_equal(only_unit, mixed_unit)
+        assert np.array_equal(single_unit, mixed_unit)
 
 
-def test_priming_only_batch_does_not_reuse_the_shared_input_slot(hooks, monkeypatch):
-    """A priming-only batch skips D2H sync, so it must not reuse frame_input_slots that the next batch overwrites."""
+def test_next_batch_does_not_overwrite_priming_batch_input_buffer(
+    hooks, monkeypatch
+) -> None:
+    """A priming-only batch skips D2H sync, so the next batch must not overwrite the input buffer handed to engine.step."""
     ingest, generate = hooks
     session = Session(ingest, generate, "a", {})
-    silence = bytes(FRAME_SAMPLES * 2)
+    waveform = music_like_input(2, seed=2)
     step = generate.engine.step
-    reused_shared_slot: list[bool] = []
-    shared_storage = generate.frame_input_slots.untyped_storage().data_ptr()
+    captured_inputs: list[torch.Tensor] = []
 
-    def record_step(rows: list[int], waveform: torch.Tensor) -> torch.Tensor:
-        reused_shared_slot.append(
-            waveform.untyped_storage().data_ptr() == shared_storage
-        )
-        return step(rows, waveform)
+    def record_step(rows: list[int], frame_input: torch.Tensor) -> torch.Tensor:
+        captured_inputs.append(frame_input)
+        return step(rows, frame_input)
 
     monkeypatch.setattr(generate.engine, "step", record_step)
-    generate.append_batch([session.ingest_unit(silence)])
-    generate.append_batch([session.ingest_unit(silence)])
-    assert reused_shared_slot == [False, True]
+    generate.append_batch([session.ingest_unit(pcm16(waveform[0:1]))])
+    priming_snapshot = captured_inputs[0].clone()
+    generate.append_batch([session.ingest_unit(pcm16(waveform[1:2]))])
+    assert not torch.equal(priming_snapshot, captured_inputs[1])
+    assert torch.equal(captured_inputs[0], priming_snapshot)

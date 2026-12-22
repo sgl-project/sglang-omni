@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 
@@ -106,34 +107,51 @@ class ControlRequest:
 class StyleResolver:
     """Encodes style prompts with MusicCoCa and mixes them into 12 style tokens."""
 
-    def __init__(self, musiccoca: MusicCoCa) -> None:
+    def __init__(
+        self,
+        musiccoca: MusicCoCa,
+        *,
+        device_stream: torch.Stream | None = None,
+    ) -> None:
         self.musiccoca = musiccoca
+        self.device_stream = device_stream
         self.text_embedding = lru_cache(maxsize=MAX_CACHED_TEXT_PROMPTS)(
             self.embed_text
         )
 
+    def stream_context(self) -> AbstractContextManager[None]:
+        if self.device_stream is None:
+            return nullcontext()
+        else:
+            return torch.get_device_module(self.device_stream.device).stream(
+                self.device_stream
+            )
+
     def embed_text(self, text: str) -> torch.Tensor:
-        return self.musiccoca.embed_text(
-            [text], use_mapper=USE_TEXT_MAPPER, seed=MAPPER_SEED
-        )[0]
+        with self.stream_context():
+            return self.musiccoca.embed_text(
+                [text], use_mapper=USE_TEXT_MAPPER, seed=MAPPER_SEED
+            )[0]
 
     def embed_audio(self, waveform: torch.Tensor) -> torch.Tensor:
         """A 16 kHz mono waveform → its style embedding."""
-        return self.musiccoca.embed_audio(waveform)
+        with self.stream_context():
+            return self.musiccoca.embed_audio(waveform)
 
     def mix(self, prompts: tuple[StylePrompt, ...]) -> tuple[int, ...]:
         """The weighted average of the prompts' embeddings, quantized to style tokens."""
         total_weight = sum(prompt.weight for prompt in prompts)
-        mixed = sum(
-            (prompt.weight / total_weight)
-            * (
-                self.text_embedding(prompt.text)
-                if prompt.embedding is None
-                else prompt.embedding
+        with self.stream_context():
+            mixed = sum(
+                (prompt.weight / total_weight)
+                * (
+                    self.text_embedding(prompt.text)
+                    if prompt.embedding is None
+                    else prompt.embedding
+                )
+                for prompt in prompts
             )
-            for prompt in prompts
-        )
-        return tuple(self.musiccoca.tokenize(mixed).tolist())
+            return tuple(self.musiccoca.tokenize(mixed).tolist())
 
 
 def parse_controls(

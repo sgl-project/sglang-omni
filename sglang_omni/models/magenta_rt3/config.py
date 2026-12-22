@@ -46,8 +46,11 @@ class MagentaRT3GenerateStageConfig(StageConfig):
 class MagentaRT3SessionGenerateFactoryArgs(FactoryArgs):
     """Open sessions stepped together, one unit of each per frame."""
 
-    gather_window_ms: float = Field(default=GATHER_WINDOW_MS, ge=0)
-    "How long the stage waits for the streaming sessions whose next unit is due within it, to step them together; 0 steps what is ready."
+    gather_window_ms: float = Field(
+        default=GATHER_WINDOW_MS,
+        ge=0,
+        description="How long the stage waits for the streaming sessions whose next unit is due within it, to step them together; 0 steps what is ready.",
+    )
 
 
 class MagentaRT3SessionGenerateStageConfig(StageConfig):
@@ -77,6 +80,7 @@ def magenta_rt3_stages_factory() -> list[StageConfig]:
 
 def magenta_rt3_session_stages_factory() -> list[StageConfig]:
     return [
+        # Note (Yucheng Hu): Colocating ingest with mrt3 passes 40 ms frames in-process instead of creating shared memory per frame and saves a second CUDA context on GPU 0.
         StageConfig(
             name=INGEST_STAGE,
             process=SESSION_GENERATE_STAGE,

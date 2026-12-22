@@ -441,7 +441,7 @@ class MagentaRT3LanguageModel(nn.Module):
         audio_codes: torch.Tensor,
         depth_cache: DepthCache,
     ) -> torch.Tensor:
-        """Generate one output frame for row_indices from audio_codes, updating only their live KV slots and scalars; no host sync."""
+        """Generate one output frame for row_indices from audio_codes, updating only their live KV slots and per-stream state; no host sync."""
         config = self.config
         batch_size = row_indices.shape[0]
         slot_count = self.window_slots.shape[0]

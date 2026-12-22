@@ -47,10 +47,17 @@ def load_style_resolver(
     """MusicCoCa on the stage's device, after one text and one audio encode."""
     device = resolve_concrete_device(device, gpu_id)
     use_reference_kernels(device)
+    # Note (Yucheng Hu): Running MusicCoCa on its own stream keeps style encoding and .tolist() syncs off the default stream that mrt3 replays graphs on.
+    device_stream = (
+        torch.get_device_module(device).Stream(device=device)
+        if device.type != "cpu"
+        else None
+    )
     style_resolver = StyleResolver(
         load_musiccoca(
             resolve_model_directory(model_path) / MUSICCOCA_DIRECTORY, device
-        )
+        ),
+        device_stream=device_stream,
     )
     style_resolver.embed_text("")
     style_resolver.embed_audio(torch.zeros(MUSICCOCA_SAMPLE_RATE_HZ))
@@ -103,7 +110,6 @@ def create_session_ingest_executor(
     return SessionScheduler(
         IngestHooks(load_style_resolver(model_path, device, gpu_id)),
         max_open_sessions=max_open_sessions,
-        max_concurrency=1,
     )
 
 

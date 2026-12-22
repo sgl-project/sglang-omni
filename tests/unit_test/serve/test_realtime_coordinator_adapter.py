@@ -17,8 +17,10 @@ from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
     ChunkPayload,
     OutputChunk,
+    SessionIdentity,
     SessionLimits,
     TimedChunk,
+    wire_size,
 )
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.output import (
@@ -341,36 +343,60 @@ async def test_audio_delta_budget_uses_wire_size_not_repr_escaping() -> None:
     """Binary PCM bytes count as base64 wire bytes plus envelope, not Python repr escaping."""
     pcm = b"\x00" * 7680
     expected = AudioDelta("resp", "item", pcm)
+    exact_budget = output_event_size_bytes(expected)
+    assert exact_budget < len(repr(expected).encode())
+
+    def convert_audio(output: OutputChunk) -> Iterable[OutputEvent]:
+        if isinstance(output.payload, bytes):
+            return [AudioDelta("resp", "item", output.payload)]
+        else:
+            return []
+
     coordinator = SessionCoordinator([pcm])
     sink = RecordingSink()
     adapter = CoordinatorAdapter(
-        coordinator,
-        request_builder=lambda config: OmniRequest(inputs=None, params={}),
-        output_converter=lambda output: (
-            [AudioDelta("resp", "item", output.payload)]
-            if isinstance(output.payload, bytes)
-            else []
-        ),
+        Client(coordinator),
+        request_builder=build_request,
+        output_converter=convert_audio,
         input_sample_rate_hz=SAMPLE_RATE,
         atomic_consumption=True,
-        limits=SessionLimits(max_output_bytes=output_event_size_bytes(expected)),
+        limits=SessionLimits(max_output_bytes=exact_budget),
     )
     await adapter.open("sess_1", SESSION_CONFIG, sink)
     unit = build_unit(0)
     await adapter.process(unit)
     await adapter.close()
-
     assert sink.published == [(expected, unit)]
+
+    tight_coordinator = SessionCoordinator([pcm])
+    tight_sink = RecordingSink()
+    tight_adapter = CoordinatorAdapter(
+        Client(tight_coordinator),
+        request_builder=build_request,
+        output_converter=convert_audio,
+        input_sample_rate_hz=SAMPLE_RATE,
+        atomic_consumption=True,
+        limits=SessionLimits(max_output_bytes=exact_budget - 1),
+    )
+    await tight_adapter.open("sess_2", SESSION_CONFIG, tight_sink)
+    with pytest.raises(OutputBudgetError, match="output budget"):
+        await tight_adapter.process(build_unit(0))
+    await tight_adapter.close()
+    assert tight_sink.published == []
 
 
 @pytest.mark.asyncio
 async def test_deferred_conversion_sizes_dict_payloads_with_wire_size() -> None:
-    """Deferred conversion accepts dict chunk payloads without a payload key and enforces max_output_bytes."""
-    pcm = b"\x01\x02" * 64
+    """Deferred conversion sizes chunk dicts with msgpack wire_size rather than repr escaping."""
+    pcm = b"\x00" * 1024
     voice_payload: dict[str, object] = {"pcm": pcm, "text": "", "end_of_turn": False}
     expected = AudioDelta("resp", "item", pcm)
+    pass_budget = output_event_size_bytes(expected)
+    assert pass_budget < len(repr(voice_payload).encode())
+    converted_chunks: list[OutputChunk] = []
 
     def convert_voice(output: OutputChunk) -> Iterable[OutputEvent]:
+        converted_chunks.append(output)
         assert isinstance(output.payload, dict)
         audio = output.payload["pcm"]
         assert isinstance(audio, bytes)
@@ -384,13 +410,17 @@ async def test_deferred_conversion_sizes_dict_payloads_with_wire_size() -> None:
         output_converter=convert_voice,
         atomic_consumption=True,
         defer_output_conversion=True,
+        limits=SessionLimits(max_output_bytes=pass_budget),
     )
     await adapter.open("sess_1", SESSION_CONFIG, sink)
     unit = build_unit(0)
     await adapter.process(unit)
     await adapter.close()
     assert sink.published == [(expected, unit)]
+    assert len(converted_chunks) == 1
 
+    deferred_wire_bytes = wire_size(converted_chunks[0].to_dict())
+    assert deferred_wire_bytes < pass_budget
     tight_coordinator = SessionCoordinator([voice_payload])
     tight_sink = RecordingSink()
     tight_adapter = CoordinatorAdapter(
@@ -399,10 +429,11 @@ async def test_deferred_conversion_sizes_dict_payloads_with_wire_size() -> None:
         output_converter=convert_voice,
         atomic_consumption=True,
         defer_output_conversion=True,
-        limits=SessionLimits(max_output_bytes=16),
+        limits=SessionLimits(max_output_bytes=deferred_wire_bytes - 1),
     )
     await tight_adapter.open("sess_2", SESSION_CONFIG, tight_sink)
     with pytest.raises(OutputBudgetError, match="output budget"):
         await tight_adapter.process(build_unit(0))
     await tight_adapter.close()
     assert tight_sink.published == []
+    assert len(converted_chunks) == 1

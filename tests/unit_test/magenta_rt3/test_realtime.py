@@ -95,10 +95,14 @@ def test_negotiation_takes_model_controls_and_rejects_other_rates():
         )
 
 
+def test_adapter_enables_partial_audio_delivery():
+    adapter = MagentaRT3RealtimeAdapter(RecordingClient())
+    assert adapter.deliver_partial_audio
+
+
 def test_update_sends_one_ordered_configure_to_ingest():
     client = RecordingClient()
     adapter = MagentaRT3RealtimeAdapter(client)
-    assert adapter.deliver_partial_audio
     adapter.session_identity = SessionIdentity("s")
     adapter.build_session_request(
         {"audio": MONO_AUDIO, "sglang": {"sampling": {"seed": 1}}}
