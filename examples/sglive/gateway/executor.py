@@ -22,6 +22,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
+from gateway.click_review import ClickReview
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -98,6 +99,7 @@ IGNORED = "ignored"
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
+REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 SETTLE_S = 0.4
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
@@ -285,8 +287,12 @@ def parse_tool_call(content: str) -> dict:
     return tool_action(name, arguments)
 
 
-def line_body(model: str, image: str, text: str) -> dict:
+LineImages = str | tuple[str, str, str]
+
+
+def line_body(model: str, image: LineImages, text: str) -> dict:
     """The request of one line-style step."""
+    images = [image] if isinstance(image, str) else image
     return {
         "model": model,
         "temperature": 0,
@@ -297,7 +303,10 @@ def line_body(model: str, image: str, text: str) -> dict:
             {
                 "role": "user",
                 "content": [
-                    {"type": "image_url", "image_url": {"url": image}},
+                    *[
+                        {"type": "image_url", "image_url": {"url": url}}
+                        for url in images
+                    ],
                     {"type": "text", "text": text},
                 ],
             },
@@ -874,6 +883,7 @@ class Executor:
         history: list[str],
         outcome: str,
         shot: bytes,
+        review: ClickReview | None = None,
     ):
         image = data_url(shot)
         if STYLE == "tools":
@@ -888,6 +898,21 @@ class Executor:
         held: list[str] = []
         fenced = False
         try:
+            if review is not None:
+                text += (
+                    f"\nProposed clicks {review.proposal} have NOT been executed. Reconsider them. "
+                    "Image 1 is the latest full screen. Images 2 and 3 show the last click location "
+                    "before and after the previous step. Use only image 1 for coordinates. "
+                    "Respect explicit repetitions. If the requested result is already visible, finish. "
+                    "Otherwise correct the action. A visual change alone does not prove success."
+                )
+                image = (
+                    image,
+                    data_url(review.crop(review.before)),
+                    data_url(review.crop(shot)),
+                )
+            else:
+                pass
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += delta
@@ -960,9 +985,15 @@ class Executor:
             self.model, data_url(shot), await self.step_text(task, history)
         )
 
-    async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
+    async def deltas(
+        self,
+        client: httpx.AsyncClient,
+        image: LineImages,
+        text: str,
+    ):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
         if self.model.startswith("claude-"):
+            assert isinstance(image, str)
             # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
             system = SYSTEM_PROMPT.replace(
                 GRID_COORDS,
@@ -1388,6 +1419,11 @@ class Executor:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
         previous_shot = None
+        review = None
+        review_context = None
+        review_enabled = (
+            REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
+        )
         clicked_at = None
         outcome = ""
         guessed = ""
@@ -1450,6 +1486,17 @@ class Executor:
                         self.table = controls
                 else:
                     shot = await self.screenshot()
+                if review_enabled and step <= 2:
+                    context = (self.page, fence if DESKTOP else self.page.url)
+                    if step == 0:
+                        review_context = context
+                    elif context != review_context:
+                        review_enabled = False
+                        review = None
+                    else:
+                        pass
+                else:
+                    pass
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
@@ -1466,6 +1513,37 @@ class Executor:
                         self.messages[-1]["content"] += "\n" + note
                     else:
                         outcome += "\n" + note
+                if (
+                    review_enabled
+                    and step == 1
+                    and previous_shot is not None
+                    and not self.irreversible
+                    and len(self.metrics) == len(history)
+                ):
+                    previous = [metric.action for metric in self.metrics]
+                    if previous and previous[-1]["action"] == "wait":
+                        previous.pop()
+                    else:
+                        pass
+                    if (
+                        previous
+                        and all(
+                            action["action"] == "click"
+                            and not action.get("disabled")
+                            and 0 <= action["x"] <= 1000
+                            and 0 <= action["y"] <= 1000
+                            for action in previous
+                        )
+                        and all("   FAILED:" not in line for line in history)
+                    ):
+                        review = ClickReview(
+                            previous_shot.data,
+                            [(action["x"], action["y"]) for action in previous],
+                        )
+                    else:
+                        pass
+                else:
+                    pass
                 previous_shot = sample
                 if (
                     len(history) >= 3
@@ -1485,14 +1563,23 @@ class Executor:
                     await self.prefill.claim(
                         await self.step_request(task, history, shot)
                     )
-                    if self.prefill
+                    if self.prefill and not (review and review.proposal)
                     else None
                 )
                 calls, results = [], []
                 self.usage = {}
-                async with aclosing(
-                    self.ask_model(client, task, history, outcome, shot)
-                ) as stream:
+                if review is not None and review.proposal:
+                    response = self.ask_model(
+                        client, task, history, outcome, shot, review=review
+                    )
+                    review = None
+                else:
+                    response = self.ask_model(client, task, history, outcome, shot)
+                    if review is not None:
+                        response = review.filter_proposal(response)
+                    else:
+                        pass
+                async with aclosing(response) as stream:
                     async for action, call in stream:
                         model_ms = (time.perf_counter() - started) * 1000
                         line = (
@@ -1650,6 +1737,17 @@ class Executor:
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or "FAILED" in history[-1]:
                             break
+                if review is not None and review.proposal:
+                    # The next step captures a fresh full frame and controls. The discarded plan never enters history.
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        return None
+                    else:
+                        clicked = False
+                        previous_shot = None
+                        continue
+                else:
+                    review = None
                 if DUMP_DIR:
                     with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
                         log.write(
