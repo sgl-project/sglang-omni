@@ -79,6 +79,7 @@ func (v *taskAskViewState) describeTool(translator *i18n.Translator, step harnes
 			}
 		}
 	case "send_email", "send_mail":
+		v.Confirm = translator.T("Allow this action")
 		v.Sentence = translator.T("It wants to send an email")
 		to, toOK := mailRecipients(args.To)
 		cc, ccOK := mailRecipients(args.CC)

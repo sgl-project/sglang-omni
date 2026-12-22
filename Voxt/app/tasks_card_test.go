@@ -374,17 +374,20 @@ func TestTaskPermissionDetailsFolded(t *testing.T) {
 func TestTaskPermissionChinese(t *testing.T) {
 	translator := i18n.NewTranslator("zh-Hans")
 	for _, tc := range []struct{ tool, input, title, impact string }{
-		{"bash", `{"command":"rm 草稿.txt","description":"只查看"}`, "文件不会进入废纸篓", "任务给出的理由是“只查看”"},
+		{"bash", `{"command":"rm 草稿.txt","description":"只查看"}`, "文件不会进入废纸篓", "任务说明：只查看"},
 		{"bash", `{"command":"mv a.txt b.txt"}`, "可能覆盖已有文件", ""},
-		{"bash", `{"command":"cat a && rm b","description":"查看文件"}`, "具体影响无法确认", "任务给出的理由"},
+		{"bash", `{"command":"cat a && rm b","description":"查看文件"}`, "具体影响无法确认", "任务说明："},
 		{"bash", `{"command":"ls a\\nrm b"}`, "具体影响无法确认", ""},
 		{"bash", `{"command":"rm -rf data"}`, "删除 data 和里面的全部内容", ""},
 		{"bash", `{"command":"cat $(pwd)"}`, "具体影响无法确认", ""},
 		{"write", `{"file_path":"/tmp/a","content":""}`, "新建或覆盖 a", "原有内容会被清空"},
 		{"grep", `{"pattern":"合同","path":"/tmp/docs"}`, "在文件内容中搜索 合同", "搜索范围：/tmp/docs"},
-		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "发送邮件给 a@example.org", "邮件主题：日程"},
+		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "要发送这封邮件吗？\n收件人：a@example.org", "邮件主题：日程"},
 	} {
 		v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: tc.tool, Input: tc.input}}, taskStateInput{})
+		if tc.tool == "send_email" && v.Confirm != "允许" {
+			t.Errorf("email confirmation: %q", v.Confirm)
+		}
 		if !strings.Contains(v.Sentence, tc.title) || !strings.Contains(v.Impact, tc.impact) || v.Command == "" {
 			t.Errorf("%s: %+v", tc.input, v)
 		}
@@ -517,7 +520,7 @@ func TestComputerApprovalScope(t *testing.T) {
 	tr := i18n.NewTranslator("zh-Hans")
 	ask := harness.Ask{ComputerConsent: "voxt-action", Step: harness.Step{Tool: "voxt_computer", Input: `{"app":"com.apple.Safari","action":"fill","value":"周一","element":"e7","description":"填写日期"}`}}
 	v := buildTaskAsk(tr, ask, taskStateInput{})
-	if !strings.Contains(v.Sentence, "Safari") || v.Confirm != "允许这一步" || len(v.Preview) != 1 || v.Preview[0].Text != "周一" {
+	if !strings.Contains(v.Sentence, "Safari") || v.Confirm != "允许" || len(v.Preview) != 1 || v.Preview[0].Text != "周一" {
 		t.Fatalf("%+v", v)
 	}
 	ask.ComputerConsent = "Allow computer use to launch if needed, read, capture, and control Safari?\n\nDetails"
@@ -536,7 +539,7 @@ func TestTaskBrowserApproval(t *testing.T) {
 		{`{"action":"click","url":"https://example.org/","label":"发送"}`, "点击网页上的“发送”"},
 	} {
 		v := buildTaskAsk(tr, harness.Ask{Step: harness.Step{Tool: "voxt_browser", Input: tt.input}}, taskStateInput{})
-		if v.Where != "https://example.org/" || !strings.Contains(v.Sentence, tt.want) || v.Confirm != "允许这一步" || v.Command != tt.input {
+		if v.Where != "https://example.org/" || !strings.Contains(v.Sentence, tt.want) || v.Confirm != "允许" || v.Command != tt.input {
 			t.Fatalf("%+v", v)
 		}
 		if strings.Contains(tt.input, "fill") && (len(v.Preview) != 1 || v.Preview[0].Text != "周会") {
