@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -677,6 +678,22 @@ class StepMetric:
     prefilled: bool | None = None
 
 
+@asynccontextmanager
+async def released_on_cancel(page: Page) -> AsyncIterator[None]:
+    """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        if not DESKTOP:
+            keys = ("Control", "Shift", "Alt", "Meta")
+            releases = asyncio.gather(
+                *(page.keyboard.up(key) for key in keys), return_exceptions=True
+            )
+            # A page busy in a script must not hold up the stop; the keys are released when it answers.
+            await asyncio.wait([releases], timeout=0.25)
+        raise
+
+
 @dataclass
 class Executor:
     base_url: str
@@ -1184,14 +1201,20 @@ class Executor:
                 step_x = 4 if end_x >= start_x else -4
                 step_y = 4 if end_y >= start_y else -4
                 await self.page.mouse.move(start_x, start_y)
-                await self.page.mouse.down()
                 try:
+                    await self.page.mouse.down()
                     await self.page.mouse.move(
                         start_x + step_x, start_y + step_y, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
-                finally:
+                except asyncio.CancelledError:
+                    # Sent but not waited for, as a page busy in a script must not hold up the stop.
+                    asyncio.gather(self.page.mouse.up(), return_exceptions=True)
+                    raise
+                except PlaywrightError:
                     await self.page.mouse.up()
+                    raise
+                await self.page.mouse.up()
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("Control+a")
@@ -1502,7 +1525,8 @@ class Executor:
                                     await asyncio.sleep(0.08)
                                     focus = self.page.focus(fence)
                             else:
-                                await self.execute(action)
+                                async with released_on_cancel(self.page):
+                                    await self.execute(action)
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.

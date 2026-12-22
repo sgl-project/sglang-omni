@@ -24,7 +24,15 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
-from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.executor import (
+    DESKTOP,
+    IGNORED,
+    MACOS,
+    VIEWPORT,
+    Executor,
+    Tabs,
+    released_on_cancel,
+)
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, instant, route_request
 from playwright.async_api import async_playwright
@@ -515,7 +523,8 @@ class Gateway:
         elif kind == "type_text":
             await page.keyboard.type(action["text"])
         elif kind == "press_key":
-            await page.keyboard.press(action["key"])
+            async with released_on_cancel(page):
+                await page.keyboard.press(action["key"])
         elif kind == "open_app":
             await page.open_app(action["name"])
         elif kind == "switch_tab":
