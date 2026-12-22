@@ -38,7 +38,7 @@ func taskReviewRecovery(translator *i18n.Translator, task *taskViewState, in tas
 		task.Result = &taskResult{Kind: "mail", Mail: &local.draft, edit: &local}
 		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Your edited draft is still here. The edits were not sent to the task model."))
 	}
-	if in.MissingSource {
+	if in.MissingSource && !taskNeedsReview(s) {
 		task.CanContinue = false
 		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Add the files or selected text again and repeat your request."))
 		if task.Problem != nil && task.Problem.Action == taskFixContinue {
@@ -51,6 +51,9 @@ func taskReviewRecovery(translator *i18n.Translator, task *taskViewState, in tas
 	}
 	task.CanContinue = false
 	note := translator.T("Check what already happened before trying again. Sending or submitting twice can create duplicates. Add instructions to continue.")
+	if in.MissingSource {
+		note += " " + translator.T("If you continue, add the files or selected text again.")
+	}
 	task.Note = strings.TrimSpace(task.Note + " " + note)
 	if task.Problem != nil && task.Problem.Action == taskFixContinue {
 		task.Problem.Button = translator.T("Review before retrying")

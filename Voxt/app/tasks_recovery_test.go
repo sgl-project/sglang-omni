@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -266,5 +267,13 @@ func TestTaskUnconfirmedDeliveryNeedsReview(t *testing.T) {
 		if len(*runs) != 1 || len((*runs)[0].said) != 1 || a.tasks.to != item.id || a.tasksUI.draft != "" {
 			t.Fatal("replayed instructions without a confirmed outcome", reason)
 		}
+	}
+}
+
+func TestTaskMissingSourceAfterUnconfirmedFollowUp(t *testing.T) {
+	s := harness.Snapshot{State: harness.Failed, Reason: harness.ReasonFollowUp, Words: []string{"send the file", "change the recipient"}}
+	view := buildTaskViewState(i18n.CurrentTranslator(), taskStateInput{ID: "t", Snapshot: s, MissingSource: true, Now: time.Now()})
+	if view.CanContinue || view.Problem == nil || view.Problem.Button != "Review before retrying" || !strings.Contains(view.Note, "If you continue") || strings.Contains(view.Note, "repeat your request") {
+		t.Fatalf("missing source hid an uncertain delivery: %q %+v", view.Note, view.Problem)
 	}
 }
