@@ -819,6 +819,8 @@ class TranscriptionResponse(BaseModel):
     usage: TranscriptionUsage | None = None
     finish_reason: str | None = None
     sglext: SglExt | None = None
+    # How many keyterms reached the model; absent when the request sent none.
+    applied_keyterms: int | None = None
 
 
 class TranscriptionSegment(BaseModel):
@@ -841,6 +843,7 @@ class TranscriptionVerboseResponse(BaseModel):
     usage: TranscriptionUsage | None = None
     finish_reason: str | None = None
     sglext: SglExt | None = None
+    applied_keyterms: int | None = None
 
 
 class TranscriptionTextDeltaEvent(BaseModel):

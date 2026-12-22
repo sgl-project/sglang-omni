@@ -47,6 +47,9 @@ type Config struct {
 	// Without it dsh may do whatever the user's account can, and asks for
 	// nothing.
 	Approve bool
+	// BaseURL and Model select a Chat Completions endpoint together.
+	// Leave both empty for the built-in DeepSeek route.
+	BaseURL, Model string
 	// Env is added to the program's environment.
 	Env []string
 	// Bare: of this program's own environment dsh gets only what it needs
