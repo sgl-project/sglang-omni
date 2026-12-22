@@ -137,6 +137,19 @@ def hit(x: float, y: float) -> AXUIElementRef | None:
     return element if error == AX.kAXErrorSuccess else None
 
 
+def in_place(control: Control, x: float, y: float) -> bool:
+    """Whether a listed control is still the one at a point; if it is gone, the next row may have taken its place."""
+    rect = bounds(control["element"])
+    if rect is None:
+        return False
+    left, top, right, bottom = rect
+    return (
+        left <= x < right
+        and top <= y < bottom
+        and label(control["element"]) == control["name"]
+    )
+
+
 def press_control(control: Control, x: float, y: float, double: bool) -> bool:
     """Only post a mouse click when the control does not provide a press action."""
     element = control["element"]

@@ -496,6 +496,33 @@ SNAP_JS = (
     "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 SNAP_RADIUS_PX = 80
+# What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
+CONTROL_JS = (
+    "const row=new Map();const text=e=>{const r=e.closest('li,tr,[role=row],[role=listitem]')||e.parentElement||e;"
+    "if(!row.has(r))row.set(r,r.textContent);return e.tagName+e.textContent+'|'+row.get(r)};"
+    "const open=(e,r)=>e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));"
+    f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable]')];"
+)
+LAYOUT_JS = (
+    f"()=>{{{CONTROL_JS}return all().map(c=>{{const r=c.getBoundingClientRect();"
+    "return [c,r,text(c),open(c,r)]})}"
+)
+# Whether the control under each point is still there and can be clicked. A point is where the model aimed and where the
+# snap put it. A control drawn anew, or a row reused for other text, is where its text appeared since. If it is gone for
+# good, a click may land only where no other control of the screenshot has taken its place.
+# A control a click could reach goes before one that only lies there, such as a row its list has cut off.
+IN_PLACE_JS = (
+    f"([layout,points])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
+    "return points.every(([aim,land])=>{const [c,,old,opened]=layout.filter(([,r])=>on(r,...aim))"
+    ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return true;"
+    "const rect=e=>e.getBoundingClientRect();const was=new Map(layout.map(([e,,t])=>[e,t]));"
+    "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
+    "const same=c.isConnected&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
+    "const now=same.length||!c.isConnected?same:[c];"
+    "if(!now.length)return !layout.some(([e,r,t])=>!on(r,...aim)&&"
+    "(e.isConnected||drawn.has(t))&&on(rect(e.isConnected?e:drawn.get(t)),...aim));"
+    "return now.some(e=>{const r=rect(e);return (on(r,...aim)||on(r,...land))&&(!opened||open(e,r))})})}"
+)
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
@@ -1202,7 +1229,43 @@ class Executor:
             # The element went away with its page.
             return True
 
-    async def moved_on(self, shot: bytes, action: dict, target, focused) -> bool:
+    async def laid_out(self) -> JSHandle | None:
+        """The page's controls and their places, or None while the page cannot be read."""
+        try:
+            return await self.page.evaluate_handle(LAYOUT_JS)
+        except PlaywrightError:
+            return None
+
+    async def left_place(self, layout: JSHandle | None, points: list) -> bool:
+        """Whether a control the model aimed at is elsewhere now; a row of a list looks the same when the rows move up."""
+        if layout is None:
+            return False
+        try:
+            return await self.page.evaluate(IN_PLACE_JS, [layout, points]) is False
+        except PlaywrightError:
+            # The layout went away with its page; the pixels decide.
+            return False
+
+    def listed_moved(self, action: dict, target) -> bool:
+        """Whether the listed control a macOS action was aimed at by coordinates is elsewhere now, or another one."""
+        x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
+        under = [
+            control
+            for control in self.table
+            for left, top, right, bottom in [control["rect"]]
+            if left <= x < right and top <= y < bottom
+        ]
+        if not under:
+            return False
+        control = min(
+            under,
+            key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
+        )
+        return not self.page.in_place(target, control, action)
+
+    async def moved_on(
+        self, shot: bytes, action: dict, target, focused, layout, aim
+    ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus."""
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
@@ -1216,7 +1279,11 @@ class Executor:
                 fresh = await (
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
-                moved = any(changed_under(shot, fresh, p, box_px) for p in points)
+                moved = any(
+                    changed_under(shot, fresh, p, box_px) for p in points
+                ) or await self.left_place(
+                    layout, list(zip([aim, *points[1:]], points))
+                )
             if self.may_act.is_set():
                 return moved
             # The user began to speak during the check: hold the action, then look at the page as it is by now.
@@ -1437,6 +1504,7 @@ class Executor:
                 else:
                     shot = await self.screenshot()
                 focused = None if DESKTOP else await self.focused()
+                layout = None if DESKTOP else await self.laid_out()
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
@@ -1551,6 +1619,7 @@ class Executor:
                             history.append(f"SKIPPED: the active window {changed}")
                             results.append(history[-1])
                             break
+                        aim = self.pixel(action) if "x" in action else None
                         if (
                             not DESKTOP
                             and action["action"] in ("click", "double_click")
@@ -1572,7 +1641,8 @@ class Executor:
                                 "append",
                             ) or presses_focused(action)
                             recheck = not DESKTOP and (aimed or typed)
-                        recheck = recheck and skipped_step != step - 1
+                        fresh_look = skipped_step == step - 1
+                        recheck = recheck and not fresh_look
                         if recheck and aimed and results:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
@@ -1590,8 +1660,10 @@ class Executor:
                             results.append(history[-1])
                             break
                         moved = recheck and await self.moved_on(
-                            shot, action, fence, focused
+                            shot, action, fence, focused, layout, aim
                         )
+                        if MACOS and aimed and not pressed and not fresh_look:
+                            moved = moved or self.listed_moved(action, fence)
                         if self.stopped.is_set():
                             return None
                         if moved:

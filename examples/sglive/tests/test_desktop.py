@@ -733,6 +733,11 @@ class ButtonDesktop(Desktop):
 
     label: str = "Save"
     captured: list[LargeDisplay | None] = field(default_factory=list)
+    moved: bool = False
+
+    def in_place(self, target: LargeDisplay, control: dict, action: dict) -> bool:
+        assert control["name"] == "Save"
+        return not self.moved
 
     def foreground(self) -> LargeDisplay:
         return LargeDisplay()
@@ -804,6 +809,66 @@ def test_an_action_in_a_window_whose_content_changed_is_skipped(
     assert ("changed" in texts[1]) == (not pressed)
     # Every capture is of the display the step was planned on.
     assert set(page.captured) == {LargeDisplay()}
+
+
+@dataclass
+class ListDesktop(ButtonDesktop):
+    """Each click moves the listed button away without changing a pixel under the click."""
+
+    async def act(
+        self, target: LargeDisplay, action: dict, control: dict | None = None
+    ) -> None:
+        await super().act(target, action, control)
+        self.moved = True
+
+
+@pytest.mark.parametrize(
+    "reply,pressed",
+    [
+        ("click 500 500 Save\nclick 500 500 Save", 1),
+        # No listed control there, so there is nothing to ask.
+        ("click 500 500 Save\nclick 100 100 blank", 2),
+    ],
+)
+def test_a_later_click_on_a_listed_control_that_moved_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, reply: str, pressed: int
+) -> None:
+    page = ListDesktop()
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        yield f"{reply}\n" if len(texts) == 1 else "done looked again"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("archive two")) == "looked again"
+    assert len(page.actions) == pressed
+    assert ("SKIPPED" in texts[1]) == (pressed == 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+@pytest.mark.parametrize(
+    "name,rect,expected",
+    [
+        ("Archive", (100, 200, 200, 230), True),
+        ("Archive", (100, 230, 200, 260), False),  # the row moved down
+        ("Delete", (100, 200, 200, 230), False),  # a reused row shows another control
+        ("", None, False),  # gone
+    ],
+)
+def test_a_listed_control_is_asked_where_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    rect: tuple[int, int, int, int] | None,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(ax, "label", lambda element: name)
+    monkeypatch.setattr(ax, "bounds", lambda element: rect)
+    assert ax.in_place({"name": "Archive", "element": "row"}, 150, 215) == expected
 
 
 @pytest.mark.parametrize("line", ["click 500 500 Save", "click #1"])
