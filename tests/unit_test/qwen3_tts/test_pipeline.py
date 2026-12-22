@@ -34,6 +34,7 @@ from sglang.srt.arg_groups.model_override_base import (
     resolved_view,
 )
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 from sglang.srt.model_executor.cuda_graph_config import (
     Backend,
@@ -9398,7 +9399,7 @@ def test_qwen3_tts_ar_scheduler_abort_cleans_prepared_state() -> None:
 
         scheduler = object.__new__(OmniScheduler)
         scheduler.enable_overlap = False
-        scheduler.result_queue = deque()
+        scheduler.inflight_steps = InflightSteps()
         scheduler.abort_callback = (
             qwen3_request_builders.cleanup_prepared_qwen3_tts_request
         )

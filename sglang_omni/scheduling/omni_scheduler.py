@@ -57,6 +57,10 @@ from sglang.srt.managers.scheduler_components.deferred_responses import (
     DeferredResponses,
 )
 from sglang.srt.managers.scheduler_components.gc_controller import GCController
+from sglang.srt.managers.scheduler_components.inflight_steps import (
+    InflightStep,
+    InflightSteps,
+)
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
@@ -817,7 +821,7 @@ class OmniScheduler(Generic[RequestDataT]):
         # can reach the in-flight step. See _event_loop_async_decode.
         self.async_pending: PendingDecode | None = None
         self.previous_pending_decode = None
-        self.result_queue: deque[tuple[ScheduleBatch, GenerationBatchResult]] = deque()
+        self.inflight_steps = InflightSteps()
         self.forward_ct = 0
         self.return_health_check_ct = 0
         self.num_retracted_reqs = 0
@@ -6018,28 +6022,28 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.last_batch
             )
             if process_last_batch_early:
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
+                step = self.inflight_steps.popleft()
+                self.process_batch_result(step.batch, step.result)
             else:
                 pass
             # note (Haoling Pu): when the decode set stays under the minimum, the pending prefill is processed before choosing, so its first tokens stream without waiting on a launch.
             # note (Zhenning Guo): the minimum for this drain is prefill_drain_below_batch_size, which defaults to async_decode_min_batch_size if not explicitly set.
             if (
                 self.prefill_drain_below_batch_size > 1
-                and self.result_queue
+                and self.inflight_steps
                 and self.last_batch is not None
                 and self.last_batch.forward_mode.is_extend()
                 and sum(not request.finished() for request in self.running_batch.reqs)
                 + len(self.last_batch.reqs)
                 < self.prefill_drain_below_batch_size
             ):
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
+                step = self.inflight_steps.popleft()
+                self.process_batch_result(step.batch, step.result)
             else:
                 pass
             batch = self.get_next_batch_to_run()
             self.cur_batch = batch
-            has_pending_result = bool(self.result_queue)
+            has_pending_result = bool(self.inflight_steps)
             # note (Haoling Pu): after an overlapped round a small batch still launches first, since processing that round can finish and detach a request the batch holds.
             is_synchronous_decode = (
                 batch is not None
@@ -6059,20 +6063,20 @@ class OmniScheduler(Generic[RequestDataT]):
                     self.schedule_stream.wait_event(shared_read_done_event)
                 else:
                     self.schedule_stream.wait_stream(self.forward_stream)
-                self.result_queue.append((batch.copy(), result))
+                self.inflight_steps.push(InflightStep(batch.copy(), result))
             else:
                 self._sched_idled = (
                     True  # noqa: leading-underscore  # native scheduler contract
                 )
 
             if has_pending_result:
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
+                step = self.inflight_steps.popleft()
+                self.process_batch_result(step.batch, step.result)
             else:
                 pass
             if is_synchronous_decode:
-                launched_batch, launched_result = self.result_queue.popleft()
-                self.process_batch_result(launched_batch, launched_result)
+                step = self.inflight_steps.popleft()
+                self.process_batch_result(step.batch, step.result)
             else:
                 pass
             self.last_batch = batch
@@ -6152,8 +6156,8 @@ class OmniScheduler(Generic[RequestDataT]):
                 yield pending_decode.batch
             else:
                 pass
-        for batch, _ in tuple(self.result_queue):
-            yield batch
+        for step in tuple(self.inflight_steps):
+            yield step.batch
 
     def synchronize_launched_decode(self) -> None:
         pending_decode = self.async_pending
@@ -6227,9 +6231,9 @@ class OmniScheduler(Generic[RequestDataT]):
     def resolve_pending_async(self) -> None:
         """Drain submitted steps in order."""
         if self.enable_overlap:
-            while self.result_queue:
-                batch, result = self.result_queue.popleft()
-                self.process_batch_result(batch, result)
+            while self.inflight_steps:
+                step = self.inflight_steps.popleft()
+                self.process_batch_result(step.batch, step.result)
         elif self.session_bridge is not None:
             # note (Junnan Li): Wait before clearing ownership; clear before reentrant callbacks.
             if self.previous_pending_decode is not None:

@@ -14,6 +14,7 @@ import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.prefill_admission import AddReqResult
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
@@ -119,7 +120,7 @@ def scheduler(
         model_scheduler.decode_batch_states = {}
         model_scheduler.previous_pending_decode = None
         model_scheduler.async_pending = None
-        model_scheduler.result_queue = deque()
+        model_scheduler.inflight_steps = InflightSteps()
         model_scheduler.max_queued_requests = None
         model_scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
         model_scheduler.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)

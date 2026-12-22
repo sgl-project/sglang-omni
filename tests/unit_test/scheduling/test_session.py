@@ -19,6 +19,7 @@ from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
 from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.managers.req_types import FINISH_ABORT, FINISH_LENGTH
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -742,7 +743,7 @@ def speculative_admission_scheduler(
     scheduler.decode_batch_states = {}
     scheduler.previous_pending_decode = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.request_finished_callback = None
     scheduler.abort_callback = None
     scheduler.prompt_cache_epoch = 0

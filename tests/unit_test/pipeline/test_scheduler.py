@@ -38,6 +38,10 @@ from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
+from sglang.srt.managers.scheduler_components.inflight_steps import (
+    InflightStep,
+    InflightSteps,
+)
 from sglang.srt.managers.scheduler_components.metrics_reporter import (
     SchedulerMetricsReporter,
 )
@@ -177,7 +181,7 @@ def cpu_pools() -> tuple[ReqToTokenPool, TokenToKVPoolAllocator, UnifiedRadixCac
 
 def init_sync_request_build_state(scheduler: OmniScheduler) -> None:
     scheduler.enable_overlap = False
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.request_admission_lock = threading.RLock()
     scheduler.request_build_executor = None
     scheduler.request_build_max_pending = 0
@@ -1202,7 +1206,7 @@ def retract_scheduler(
     bind_request_retirer(scheduler)
     scheduler.hisparse_coordinator = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.running_batch = RunningBatchStub(
         reqs=running_requests,
         req_to_token_pool=scheduler.req_to_token_pool,
@@ -1978,7 +1982,7 @@ def test_immediate_finish_keeps_async_snapshot_aligned_until_resolve() -> None:
     live_batch = SimpleNamespace(reqs=list(reqs))
     snapshot = SimpleNamespace(reqs=list(reqs))
     scheduler = object.__new__(OmniScheduler)
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.running_batch = live_batch
     scheduler.cur_batch = live_batch
     scheduler.last_batch = None
@@ -3735,7 +3739,7 @@ def plain_fallback_scheduler() -> tuple[OmniScheduler[SGLangARRequestData], Req,
         None  # noqa: leading-underscore  # upstream scheduler contract
     )
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.decode_batch_states = {
         "spec": omni_scheduler_module.DecodeBatchState(
             running_batch=scheduler.running_batch,
@@ -5233,7 +5237,7 @@ def test_pending_stream_requests_are_bounded(monkeypatch, caplog) -> None:
     monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_LIMIT", 3)
     monkeypatch.setattr(omni_scheduler_module, "_PENDING_STREAM_REQUEST_RETAINED", 2)
     scheduler = object.__new__(OmniScheduler)
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.running_batch = None
     scheduler.cur_batch = None
     scheduler.last_batch = None
@@ -6345,7 +6349,7 @@ def spec_overlap_scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
     scheduler.pause_state = PauseState()
     scheduler.require_mlp_sync = False
     scheduler.last_batch = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.process_admin_requests = lambda: None
     scheduler.recv_requests = lambda: []
     scheduler.take_deferred_request_payloads = lambda: []
@@ -6416,7 +6420,7 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
     else:
         expected = first + second + ["consume 0", "consume 1"]
     assert events == expected
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert shared_reader.shared_read_done_event is None
 
 
@@ -6515,7 +6519,7 @@ def test_spec_overlap_runs_decode_batches_below_the_minimum_synchronously(
     scheduler.resolve_pending_async()
 
     assert " ".join(events) == expected
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
 
 
 @pytest.mark.parametrize(
@@ -6579,7 +6583,7 @@ def test_spec_overlap_sets_the_prefill_drain_apart_from_the_decode_minimum(
     scheduler.event_loop_spec_overlap()
 
     assert " ".join(events) == expected_events
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
 
 
 @pytest.fixture
@@ -6705,7 +6709,7 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
     scheduler.run_batch = launch
     scheduler.event_loop_spec_overlap()
     scheduler.resolve_pending_async()
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert list(request.output_ids) == [7]
     assert list(complete_request.output_ids) == [7]
     assert request.omni_model_inputs is None
@@ -6734,8 +6738,10 @@ def test_spec_overlap_abort_finds_a_chunk_owned_only_by_the_pending_snapshot(
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
         chunked_req=request,
     )
-    scheduler.result_queue.append(
-        (batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7])))
+    scheduler.inflight_steps.push(
+        InflightStep(
+            batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7]))
+        )
     )
     batch.reqs.clear()
     scheduler.running_batch = batch
@@ -6748,7 +6754,7 @@ def test_spec_overlap_abort_finds_a_chunk_owned_only_by_the_pending_snapshot(
     assert request.to_finish.to_json()["type"] == "abort"
     scheduler.resolve_pending_async()
 
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert not request.output_ids
     assert request.to_finish.to_json()["type"] == "abort"
     scheduler.token_to_kv_pool_allocator.free.assert_not_called()
@@ -6767,13 +6773,15 @@ def test_spec_overlap_pause_consumes_a_middle_chunk_before_resuming(
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
         chunked_req=request,
     )
-    scheduler.result_queue.append(
-        (batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7])))
+    scheduler.inflight_steps.push(
+        InflightStep(
+            batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7]))
+        )
     )
 
     assert scheduler.admin_pause_generation({"mode": "in_place"})["success"]
     assert scheduler.pause_state.paused
-    assert not scheduler.result_queue
+    assert not scheduler.inflight_steps
     assert not request.output_ids
     assert request.omni_model_inputs is not None
 

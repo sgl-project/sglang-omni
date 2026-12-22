@@ -14,6 +14,7 @@ from sglang.srt.managers.req_types import FINISH_LENGTH
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
 from sglang.srt.managers.scheduler_components.dp_attn import SchedulerDPAttnAdapter
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.new_token_ratio_tracker import (
     NewTokenRatioTracker,
 )
@@ -238,7 +239,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             _get_num_pending_tokens=lambda chunk_deduct: 0
         )
         session_scheduler.previous_pending_decode = None
-        session_scheduler.result_queue = deque()
+        session_scheduler.inflight_steps = InflightSteps()
         session_scheduler.session_bridge = ARSessionBridge(
             session_scheduler, ARSessionAdapter()
         )

@@ -19,6 +19,7 @@ from sglang.srt.managers.scheduler_components.deferred_responses import (
     DeferredResponses,
 )
 from sglang.srt.managers.scheduler_components.gc_controller import GCController
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
@@ -591,7 +592,7 @@ def test_omni_scheduler_abort_pause_ends_each_dropped_request() -> None:
     scheduler.abort = lambda request_id, **_kwargs: aborted.append(request_id)
     scheduler.running_batch = scheduler.cur_batch = scheduler.last_batch = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.is_entry_rank = True
     scheduler.outbox = queue.Queue()
 
@@ -1663,7 +1664,7 @@ def build_bare_omni_cache_scheduler(
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.inbox = queue.Queue()
     scheduler.active_request_ids = lambda: []  # type: ignore[method-assign]
     scheduler.is_fully_idle = lambda: idle  # type: ignore[method-assign]

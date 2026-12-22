@@ -22,6 +22,7 @@ from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,
@@ -493,7 +494,7 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
     scheduler.decode_batch_states = {}
     scheduler.previous_pending_decode = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.pending_request_builds = {}
     scheduler.early_request_builds = False
     scheduler.pending_request_admissions = {}

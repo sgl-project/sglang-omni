@@ -16,6 +16,7 @@ import torch
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -1244,7 +1245,7 @@ def row_readiness_scheduler(
     scheduler.decode_batch_states = {}
     scheduler.previous_pending_decode = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.cur_batch = None
     scheduler.last_batch = None
 
