@@ -136,7 +136,8 @@ def is_invalid_audio_source(source: bytes | str) -> bool:
             (stream for stream in container.streams if stream.type == "audio"),
             None,
         )
-        if audio_stream is None:
+        # note: PyAV 16.1 segfaults when it decodes a stream without a codec context.
+        if audio_stream is None or audio_stream.codec_context is None:
             return True
         else:
             pass
