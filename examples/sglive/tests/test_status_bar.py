@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import io
 import json
+import os
 import queue
 import subprocess
 import sys
 import threading
 from array import array
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
+from gateway import bar as bar_module
 from gateway import server
 from gateway.bar import (
     BAR_HEIGHT,
@@ -209,6 +212,16 @@ def test_the_status_line_follows_the_agent(
 ) -> None:
     view = last_view(events)
     assert (view.phase, view.status) == (phase, status)
+
+
+def test_without_steps_a_screen_task_keeps_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bar_module, "SHOW_STEPS", False)
+    view = last_view([LOOK, CLICK, CLICK])
+    assert (view.phase, view.status) == (Phase.WORKING, "Looking at the screen…")
+    done = last_view([LOOK, CLICK, {"type": "done", "answer": "Sent"}])
+    assert (done.phase, done.status) == (Phase.IDLE, "✓ Sent")
 
 
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
@@ -504,3 +517,28 @@ def test_the_end_of_speech_is_announced() -> None:
         return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
 
     assert asyncio.run(run()) == ["speech_started", "speech_stopped"]
+
+
+def test_macos_bar_reads_its_hide_delay_and_opacity() -> None:
+    pytest.importorskip("AppKit")
+    from gateway import bar_macos
+
+    try:
+        with patch.dict(
+            os.environ, STATUS_BAR_HIDE_SECONDS="0", STATUS_BAR_OPACITY="0.3"
+        ):
+            importlib.reload(bar_macos)
+            assert (bar_macos.HIDE_AFTER_SECONDS, bar_macos.GLASS_OPACITY) == (0, 0.3)
+    finally:
+        importlib.reload(bar_macos)
+
+
+def test_macos_bar_measures_text_to_fit_it() -> None:
+    AppKit = pytest.importorskip("AppKit")
+    from gateway.bar_macos import text_width
+
+    font = AppKit.NSFont.systemFontOfSize_(13)
+    short, long = text_width("Clicking Send", font), text_width(
+        "Clicking Send" * 4, font
+    )
+    assert 0 < short < long
