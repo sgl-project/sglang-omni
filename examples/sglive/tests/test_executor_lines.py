@@ -22,13 +22,18 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run_script(
-    monkeypatch: pytest.MonkeyPatch, replies: list[str], check, content: str = PAGE
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[str],
+    check,
+    content: str = PAGE,
+    reply_s: float = 0,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
 
     async def deltas(self, client, image: str, text: str):
         texts.append(text)
+        await asyncio.sleep(reply_s)
         yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
@@ -294,3 +299,251 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
 
     click = "click 900 900 empty space\n"
     run_script(monkeypatch, [click, click, "done"], check)
+
+
+SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
+<script>setInterval(()=>clock.textContent=performance.now().toFixed(0),30)</script>
+<button id=b style="position:absolute;left:540px;top:360px;width:200px;height:80px" onclick="window.clicks=(window.clicks||0)+1">Save</button></body>"""
+OTHER = SAVE.replace("#fee", "#eef").replace(">Save<", ">Settings<")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_click_on_a_page_that_changed_under_it_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    texts: list[str] = []
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=executor.VIEWPORT)
+            await page.set_content(SAVE)
+
+            async def deltas(self, client, image: str, text: str):
+                texts.append(text)
+                if len(texts) == 1:
+                    if changed:
+                        # The page changes after the screenshot, while the model answers.
+                        await page.set_content(OTHER)
+                    yield "click 500 500 Save\n"
+                else:
+                    yield "done looked again"
+
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            runner = Executor(
+                "", "local", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+            )
+            runner.may_act.set()
+            try:
+                answer = await asyncio.wait_for(runner.run("save it"), timeout=30)
+                clicks = await page.evaluate("window.clicks || 0")
+            finally:
+                await browser.close()
+        assert answer == "looked again"
+        if changed:
+            assert clicks == 0
+            assert "changed" in texts[1]
+        else:
+            assert clicks == 1
+
+    asyncio.run(run())
+
+
+BUTTON = """<body style="margin:0"><button style="position:absolute;left:540px;top:360px;width:200px;height:80px"
+onclick="window.clicks=(window.clicks||0)+1">{label}</button></body>"""
+SPINNER = """<div style="width:30px;height:30px;margin:auto;border:4px solid #888;border-top-color:#000;border-radius:50%;
+animation:turn .6s linear infinite"></div><style>@keyframes turn{to{transform:rotate(360deg)}}</style>"""
+
+
+def test_a_click_on_a_control_that_never_stops_moving_gets_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") >= 1
+
+    content = BUTTON.format(label=SPINNER)
+    run_script(monkeypatch, ["click 500 500 Save\n"] * 4, check, content, reply_s=0.1)
+
+
+def test_one_reply_fills_a_dense_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each click and typed text redraws the page beside the next field, which is not a change under the click.
+    form = '<body style="margin:0">' + "".join(
+        f'<input style="position:absolute;left:0;top:{top}px;width:80px;height:24px">'
+        for top in (0, 28, 56)
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        values = "[...document.querySelectorAll('input')].map(e => e.value)"
+        assert await page.evaluate(values) == ["a", "b", "c"]
+        assert len(texts) == 2
+
+    reply = (
+        "click 30 15 one\ntype a\nclick 30 50 two\ntype b\nclick 30 85 three\ntype c\n"
+    )
+    monkeypatch.setattr(executor, "CALLS_PER_STEP", 6)
+    run_script(monkeypatch, [reply, "done"], check, form)
+
+
+@pytest.mark.parametrize(
+    "reply", ["click 500 500 Send\n", "key Escape\nclick 500 500 Send\n"]
+)
+def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    prompts: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks || 0") == 1
+        assert "changed" in texts[1]
+        # The first Send never happened, so the second one is not a repeat.
+        assert len(prompts) == 2 and "again" not in prompts[1]
+
+    async def allowed(self, action: dict, target, focus=None) -> bool:
+        async def confirm(prompt: dict) -> bool:
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                await self.page.evaluate(
+                    "document.querySelector('button').style.background = '#036'"
+                )
+            return True
+
+        self.confirm = confirm
+        return await original(self, action, target, focus)
+
+    original = Executor.allowed
+    monkeypatch.setattr(Executor, "allowed", allowed)
+    content = BUTTON.format(label="Send")
+    run_script(monkeypatch, [reply, "click 500 500 Send\n"], check, content)
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_speech_during_the_recheck_holds_the_click(
+    monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    shots = 0
+    original = Executor.screenshot
+
+    async def screenshot(self) -> bytes:
+        nonlocal shots
+        shots += 1
+        shot = await original(self)
+        if shots == 2:
+            # The user starts to speak while the page is captured again before the click.
+            self.may_act.clear()
+
+            async def route() -> None:
+                await asyncio.sleep(0.2)
+                assert await self.page.evaluate("window.clicks || 0") == 0
+                if stopped:
+                    self.stopped.set()
+                self.may_act.set()
+
+            self.route = asyncio.create_task(route())
+        return shot
+
+    async def check(page, runner, answer, texts) -> None:
+        await runner.route
+        assert await page.evaluate("window.clicks || 0") == (0 if stopped else 1)
+
+    monkeypatch.setattr(Executor, "screenshot", screenshot)
+    content = BUTTON.format(label="Save")
+    run_script(monkeypatch, ["click 500 500 Save\n", "done"], check, content)
+
+
+DOTS = """<body style="margin:0"><script>window.pressed = 0; onmousedown = () => pressed++</script>
+<div id=start style="position:absolute;left:300px;top:380px;width:40px;height:40px;background:#036"></div>
+<div id=end style="position:absolute;left:940px;top:380px;width:40px;height:40px;background:#036"></div></body>"""
+SELECT = """<body style="margin:0"><label style="position:absolute;left:540px;top:360px"><span id=name>Billing plan</span><br>
+<select id=plan><option>Free</option><option>Pro</option></select></label></body>"""
+FIELDS = """<body style="margin:0"><input id=first autofocus><input id=second></body>"""
+SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="left = 1">Unsubscribe</button></body>"""
+
+
+@pytest.mark.parametrize(
+    "content,change,reply,effect,untouched",
+    [
+        (DOTS, "start.remove()", "drag 250 500 750 500 dot", "pressed", 0),
+        (DOTS, "end.remove()", "drag 250 500 750 500 dot", "pressed", 0),
+        (
+            SELECT,
+            "document.getElementById('name').textContent = 'Shipping'",
+            "select 440 480 Pro",
+            "plan.value",
+            "Free",
+        ),
+        (FIELDS, "second.focus()", "type Ada", "second.value", ""),
+        (FIELDS, "second.focus()", "append Ada", "second.value", ""),
+        (SEARCH, "leave.focus()", "enter", "window.left || 0", 0),
+        (SEARCH, "leave.focus()", "key Enter", "window.left || 0", 0),
+    ],
+)
+@pytest.mark.parametrize("changed", [False, True])
+def test_other_actions_on_a_page_that_changed_under_them_are_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+    change: str,
+    reply: str,
+    effect: str,
+    untouched: int | str,
+    changed: bool,
+) -> None:
+    original = Executor.step_text
+
+    async def check(page, runner, answer, texts) -> None:
+        if changed:
+            assert await page.evaluate(effect) == untouched
+            assert f"changed before {reply.split()[0]}" in texts[1]
+            assert "write done" in texts[1]  # the way out when the target is gone
+            # A small model copies an old line from the history, so its old place must not be there.
+            assert reply == "enter" or reply not in texts[1]
+        else:
+            assert "SKIPPED" not in texts[1] and "FAILED" not in texts[1]
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if changed and not history:
+            # The page changes after the screenshot, while the model answers.
+            await self.page.evaluate(change)
+        return text
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, [reply + "\n", "done"], check, content)
+
+
+def test_a_field_focused_late_by_the_same_reply_is_typed_into(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The button has the focus until its handler moves it into the field, while the model writes the next line.
+    content = """<button onclick="setTimeout(() => to.focus(), 20)">Compose</button><input id=to>"""
+    original = Executor.focused
+
+    async def focused(self):
+        handle = await original(self)
+        await asyncio.sleep(0.05)
+        return handle
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("to.value") == "Ada"
+        assert len(texts) == 2
+
+    monkeypatch.setattr(Executor, "focused", focused)
+    run_script(monkeypatch, ["click 30 25 Compose\ntype Ada\n", "done"], check, content)
+
+
+def test_reading_the_focus_does_not_wait_for_a_site_that_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        async def never(route) -> None:
+            await asyncio.Event().wait()
+
+        await page.route("**/hung", never)
+        await page.evaluate("() => { location.href = 'http://127.0.0.1/hung' }")
+        await asyncio.sleep(0.3)
+        assert await asyncio.wait_for(runner.focused(), timeout=5) is None
+
+    run_script(monkeypatch, ["done"], check)

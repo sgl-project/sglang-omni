@@ -31,7 +31,7 @@ from gateway.tool_calls import (
 )
 from PIL import Image, ImageChops, ImageStat
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import JSHandle, Page, async_playwright
 
 DESKTOP = os.environ.get("DESKTOP") == "1"
 MACOS = DESKTOP and sys.platform == "darwin"
@@ -610,6 +610,13 @@ RISKY_KEY = re.compile(
 ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 
+def presses_focused(action: dict) -> bool:
+    return action["action"] == "enter" or bool(
+        action["action"] in ("key", "press_key")
+        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
+    )
+
+
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],[role=button]"
@@ -617,7 +624,24 @@ SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
 )
+# Actions that land on a point of the screenshot they were planned on.
+AIMED = ("click", "double_click", "drag", "select")
 SENT_NOTE = "   (it happened and cannot be undone)"
+
+
+def changed_under(
+    before: bytes, after: bytes, point: tuple[float, float], box_px: float = 96
+) -> bool:
+    """Whether 1% of a box around point differs: in 96 px, a relabelled button in small type changes 4%, a caret 0.4%."""
+    old, new = (Image.open(io.BytesIO(shot)).convert("L") for shot in (before, after))
+    if old.size != new.size:
+        return True
+    scale = old.width / VIEWPORT["width"]
+    x, y = point[0] * scale, point[1] * scale
+    half = box_px / 2
+    box = tuple(round(v) for v in (x - half, y - half, x + half, y + half))
+    diff = ImageChops.difference(old.crop(box), new.crop(box)).tobytes()
+    return sum(value > 24 for value in diff) >= 0.01 * len(diff)
 
 
 def same_target(a: dict, b: dict) -> bool:
@@ -1036,10 +1060,7 @@ class Executor:
             RISKY.search(str(action.get("element", "")))
             or RISKY_KEY.search(str(action.get("key", "")).replace(" ", ""))
         )
-        activates = action["action"] == "enter" or (
-            action["action"] in ("key", "press_key")
-            and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
-        )
+        activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
         # on Windows the focused control's name is all there is to judge by.
         if DESKTOP and (MACOS or not activates):
@@ -1157,6 +1178,49 @@ class Executor:
         if sensitive and not action.get("disabled"):
             self.irreversible.append(action)
         return True
+
+    async def focused(self) -> JSHandle | None:
+        """The page's focused element, or None while the page cannot be read."""
+        try:
+            # A page that is opening a site that does not answer never returns from an evaluate.
+            return await asyncio.wait_for(
+                self.page.evaluate_handle("document.activeElement"), timeout=1
+            )
+        except (PlaywrightError, asyncio.TimeoutError):
+            return None
+
+    async def left_field(self, focused: JSHandle | None) -> bool:
+        """Whether the text field that had the focus has lost it; focus moving into a first field is no harm."""
+        if focused is None:
+            return False
+        try:
+            return not await self.page.evaluate(
+                "e=>e===document.activeElement||!(e.isContentEditable||e.matches('input,textarea'))",
+                focused,
+            )
+        except PlaywrightError:
+            # The element went away with its page.
+            return True
+
+    async def moved_on(self, shot: bytes, action: dict, target, focused) -> bool:
+        """Whether the page has changed where the action lands since shot, or since focused had the focus."""
+        points = [self.pixel(action)] if "x" in action else []
+        if action["action"] == "drag":
+            points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
+        # 96 points of the display: its screenshot is 1280 px wide whatever its size, so text on a large one is tiny.
+        box_px = 96 * self.image_size[0] / target.size[0] if MACOS else 96
+        while True:
+            if not points:
+                moved = await self.left_field(focused)
+            else:
+                fresh = await (
+                    self.page.screenshot(target=target) if MACOS else self.screenshot()
+                )
+                moved = any(changed_under(shot, fresh, p, box_px) for p in points)
+            if self.may_act.is_set():
+                return moved
+            # The user began to speak during the check: hold the action, then look at the page as it is by now.
+            await self.may_act.wait()
 
     def pixel(self, action: dict) -> tuple[float, float]:
         return (
@@ -1318,6 +1382,7 @@ class Executor:
             client_context = httpx.AsyncClient(timeout=60)
         async with client_context as client, self.prefilling(client):
             clicked = False
+            skipped_step = None
             for step in range(MAX_STEPS):
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
@@ -1371,6 +1436,7 @@ class Executor:
                         self.table = controls
                 else:
                     shot = await self.screenshot()
+                focused = None if DESKTOP else await self.focused()
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
@@ -1472,10 +1538,17 @@ class Executor:
                                 {"type": "done", "answer": action.get("answer", "")}
                             )
                             return action.get("answer")
+                        # For the notes about a skipped action: without its coordinates, which a small model copies instead of
+                        # aiming on the new screenshot.
+                        planned = (
+                            f"{action['action']} {action.get('element', '')}".strip()
+                        )
+                        changed = (
+                            f"changed before {planned}, so it was not done; aim again on this screenshot, "
+                            "or write done and say so if it is not there any more"
+                        )
                         if DESKTOP and self.page.foreground() != fence:
-                            history.append(
-                                f"{line}   SKIPPED: the active window changed, look again"
-                            )
+                            history.append(f"SKIPPED: the active window {changed}")
                             results.append(history[-1])
                             break
                         if (
@@ -1486,8 +1559,49 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
-                        if not await self.allowed(action, fence, focus):
+                        # A control that never stops moving would be skipped forever, so no two steps in a row are.
+                        # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
+                        # take before every later action of a reply.
+                        aimed = action["action"] in AIMED and "x" in action
+                        if MACOS:
+                            pressed = entry is not None and action["action"] != "drag"
+                            recheck = aimed and not pressed and not results
+                        else:
+                            typed = action["action"] in (
+                                "type",
+                                "append",
+                            ) or presses_focused(action)
+                            recheck = not DESKTOP and (aimed or typed)
+                        recheck = recheck and skipped_step != step - 1
+                        if recheck and aimed and results:
+                            # This reply's earlier actions have redrawn the page themselves.
+                            shot = await self.screenshot()
+                        try:
+                            if not await self.allowed(action, fence, focus):
+                                return None
+                        except PlaywrightError:
+                            # Nothing was done yet, so look once more before giving the request up.
+                            if skipped_step == step - 1:
+                                raise
+                            skipped_step = step
+                            history.append(
+                                f"SKIPPED: the window or the keyboard focus {changed}"
+                            )
+                            results.append(history[-1])
+                            break
+                        moved = recheck and await self.moved_on(
+                            shot, action, fence, focused
+                        )
+                        if self.stopped.is_set():
                             return None
+                        if moved:
+                            # The step was planned on a screenshot the page no longer matches where it would click.
+                            skipped_step = step
+                            if self.irreversible and self.irreversible[-1] is action:
+                                self.irreversible.pop()
+                            history.append(f"SKIPPED: the screen {changed}")
+                            results.append(history[-1])
+                            break
                         started = time.perf_counter()
                         clicked_at = None
                         try:
@@ -1520,6 +1634,7 @@ class Executor:
                             )
                             results.append(history[-1])
                         exec_ms = (time.perf_counter() - started) * 1000
+                        focused = None if DESKTOP else await self.focused()
                         metric = StepMetric(
                             step,
                             model_ms,
