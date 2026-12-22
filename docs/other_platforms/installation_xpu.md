@@ -1112,6 +1112,8 @@ ZE_AFFINITY_MASK=0 python examples/run_personaplex.py \
 
 **Expected result:** Play `reply.wav` to hear the model’s spoken reply.
 
+The backbone's decode step and the Depformer replay XPU graphs, captured in about 4 s at startup. With the `kyutai/moshiko-pytorch-bf16` backbone a 10 s recording took 5.9 to 6.1 s, against 8.8 to 10.6 s with `--lm.engine.disable_cuda_graph true`, and a seeded reply transcribed the same either way.
+
 ### MIBURI (speech-to-speech with body motion, single XPU)
 
 Follow the [MIBURI prerequisites](../cookbook/miburi.md#prerequisites) to accept the checkpoint licenses and download `m-hamza-mughal/miburi-release-checkpoints` and the `kyutai/moshiko-pytorch-bf16` speech backbone. MIBURI needs no XPU-specific configuration beyond the speech stage's memory budget, and its gesture frame captures an XPU graph on the stock defaults. Speech and gesture share one card, as on CUDA.
@@ -1137,7 +1139,17 @@ curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
 
 **Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplx_motion","params":{"fps":25}}]`, and the realtime playground in the [cookbook](../cookbook/miburi.md#talk-to-miburi) draws the body. At 0.70 the card held the 14.57 GiB of weights and a 4437-token KV cache (K and V 1.08 GB each), and the gesture stage added 0.86 GiB of weights, 0.91 GiB reserved once its frame graph is captured; the server was ready 37 to 45 s after launch over three starts.
 
-Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not yet keep up with its own clock on this card: the speech LM decodes eagerly, because PersonaPlex captures its decode graph on CUDA only, and the longest gap between consecutive reply frames was 382 to 408 ms over those starts against the 80 ms the frame clock allows, so the client's units were refused and resent until the session caught up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation until that decode graph lands.
+Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not keep up with its 80 ms frame clock on this card. Mimi encode, the speech LM and gesture run as three processes that time-slice the card: the gesture frame, 12 ms on an idle card, took 272 to 280 ms beside the other two, and consecutive reply frames arrived a median 390 to 451 ms apart over six sessions. Running Mimi encode and gesture in the speech LM's process brought the median to 134 to 147 ms (p95 144 to 161 ms) over four sessions, with a motion chunk on every reply frame and a 4203-token KV cache:
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path m-hamza-mughal/miburi-release-checkpoints \
+  --enable-realtime --port 8000 \
+  --lm.engine.mem_fraction_static 0.70 \
+  --mimi_encode.process lm --gesture.process lm
+```
+
+That is still slower than the frame clock, so the client's units are refused and resent until the session catches up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation.
 
 ### ELLSA 2 (body and face motion stage, single XPU)
 
