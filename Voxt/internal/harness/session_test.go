@@ -369,7 +369,7 @@ func TestStopBackgroundCommand(t *testing.T) {
 }
 
 func TestGoesOnAfterAnAnswer(t *testing.T) {
-	for words, want := range map[string]string{"how far?": "the rest is done", "wait a moment": "half way"} {
+	for words, want := range map[string]string{"how far?": "the rest is done", "wait a moment": "half way", "status without a tool result": "outcome unknown"} {
 		s := fake(t)
 		say(t, s, "work")
 		until(t, s, "working", working)
