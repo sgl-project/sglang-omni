@@ -84,7 +84,6 @@ SPEED_OUTPUT_DIRS: dict[str, dict[int, str]] = {"non_stream": {}, "stream": {}}
 MODEL_NAME, TTS_CI_PRESET = select_tts_ci_preset()
 PRESET = TTS_CI_PRESET.model
 THRESHOLDS = TTS_CI_PRESET.thresholds
-assert not PRESET.gate_thresholds or THRESHOLDS is not None
 TTS_MODEL_PATH = PRESET.model_path
 
 SEEDTTS_50_DATASET_LABEL = format_benchmark_dataset_label(
@@ -739,7 +738,7 @@ def router_server(tmp_path_factory: pytest.TempPathFactory):
     """Start two TTS workers behind the router and wait until healthy."""
     with launch_managed_router(
         tmp_path_factory=tmp_path_factory,
-        model_path=PRESET.resolved_model_path(),
+        model_path=TTS_MODEL_PATH,
         model_name=TTS_MODEL_PATH,
         worker_extra_args=f"{TTS_WORKER_EXTRA_ARGS} {PRESET.worker_extra_args}".strip(),
         router_topology=CiRouterTopology.TTS,

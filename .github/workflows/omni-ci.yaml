@@ -245,7 +245,6 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           OMNI_CI_MODEL: ${{ needs.preflight.outputs.omni_ci_model }}
           ASR_CI_MODEL: ${{ needs.preflight.outputs.asr_seedtts_ci_model }}
-          TTS_CI_MODEL: ${{ needs.preflight.outputs.tts_ci_model }}
           RUN_OMNI: ${{ needs.preflight.outputs.run_omni }}
           RUN_FULL_DUPLEX: ${{ needs.preflight.outputs.run_full_duplex }}
           RUN_TURN_BASED: ${{ needs.preflight.outputs.run_turn_based }}
@@ -268,16 +267,6 @@ jobs:
             "${FUN_ASR_MODEL_PATH}" \
             wilsonzheng0327/Fun-ASR-Nano-dflash@b3cb091f554c88274378d549d7e7d3c5a13052e6 \
             "${WHISPER_ASR_MODEL_PATH}"
-
-          case "${TTS_CI_MODEL}" in
-            voxcpm1) voxcpm_checkpoint=openbmb/VoxCPM-0.5B@c4cc061e4d3cbde5b33ea7ee65608eb5ba6f2b10 ;;
-            voxcpm1-5) voxcpm_checkpoint=OpenBMB/VoxCPM1.5@cdaae72f8ca2d51971c93f0a02430c4209016f6b ;;
-            voxcpm2) voxcpm_checkpoint=openbmb/VoxCPM2@7936080b41163874f38610f46f438e2c0757f9fd ;;
-            *) voxcpm_checkpoint= ;;
-          esac
-          if [[ -n "${voxcpm_checkpoint}" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 "${voxcpm_checkpoint}"
-          fi
 
           if [[ "${ASR_CI_MODEL}" == "ark" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 \

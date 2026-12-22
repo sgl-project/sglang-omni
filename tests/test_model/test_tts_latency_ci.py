@@ -61,7 +61,7 @@ def single_worker_router_server(tmp_path_factory: pytest.TempPathFactory):
     """
     with launch_managed_router(
         tmp_path_factory=tmp_path_factory,
-        model_path=PRESET.resolved_model_path(),
+        model_path=TTS_MODEL_PATH,
         model_name=TTS_MODEL_PATH,
         worker_extra_args=f"{TTS_WORKER_EXTRA_ARGS} {PRESET.worker_extra_args}".strip(),
         router_topology=CiRouterTopology.TTS,
