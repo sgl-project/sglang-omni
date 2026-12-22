@@ -12,6 +12,14 @@ open --env VOXTNEW_SGLIVE=ws://127.0.0.1:8900/ws build/darwin-arm64/Voxt.app
 
 Every task then goes to that gateway instead of DeepSeek Harness. Turn on Tasks in Settings, press the task shortcut, say what to do, and select **Send**. The card shows each action, asks before the gateway sends, submits, deletes, or pays, and has the **Stop** button. Selected text stays in Voxt: the gateway sees the screen itself, and a stop word in the text would stop it. All tasks share one connection, so the words of a second task stop the first one.
 
+To hear the answers, also set `VOXTNEW_SGLIVE_SPEAK` to `1`:
+
+```sh
+open --env VOXTNEW_SGLIVE=ws://127.0.0.1:8900/ws --env VOXTNEW_SGLIVE_SPEAK=1 build/darwin-arm64/Voxt.app
+```
+
+macOS then reads each answer aloud with `say`, in the system voice, or in the voice Tingting if the answer contains Chinese. Voxt stops reading when you start a recording, send new words, close the card, or quit. It does not read an answer that arrives while Voxt records you or a meeting. It reads only the answer, not the actions or the question before a confirmation. A gateway with its own microphone can hear the voice, so use headphones there.
+
 The tests in `app/tasks_sglive_test.go` go from a spoken sentence to the finished card. They play the recordings below. To run them against a real gateway, set `VOXTNEW_SGLIVE` for `go test`. The gateway then needs the scripted model replies that the recordings were made with.
 
 ## Try it in a terminal

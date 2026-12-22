@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
@@ -111,7 +113,7 @@ func TestSGLiveSecondTask(t *testing.T) {
 // The events of an earlier task can arrive after the next one was sent, before
 // or after the gateway's client noticed the new request.
 func TestSGLiveLateEvents(t *testing.T) {
-	l := &sgliveLink{request: 2}
+	l := &sgliveLink{request: 2, turned: func(harness.Snapshot) {}}
 	l.run = &sgliveRun{link: l, changes: make(chan struct{}, 1), snap: harness.Snapshot{State: harness.Working}}
 	l.take(nil, sglive.Update{Event: sglive.Event{Type: "done", Answer: "old"}, State: sglive.State{Request: 1}, Ended: true})
 	l.take(nil, sglive.Update{Event: sglive.Event{Type: "action"}, State: sglive.State{Request: 2, Phase: sglive.Routing}})
@@ -151,4 +153,117 @@ func TestSGLiveProblems(t *testing.T) {
 			t.Fatalf("problem %+v", problem)
 		}
 	})
+}
+
+// spoken replaces the voice: it keeps what was read aloud, and each reading
+// lasts until it is silenced.
+type spoken struct{ said, ended chan string }
+
+func speakAnswers(a *app) spoken {
+	s := spoken{make(chan string, 4), make(chan string, 4)}
+	a.sayAnswer = func(ctx context.Context, text string) error {
+		s.said <- text
+		<-ctx.Done()
+		s.ended <- text
+		return ctx.Err()
+	}
+	return s
+}
+
+func hear(t *testing.T, what string, from chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-from:
+		if got != want {
+			t.Fatalf("%s: %q, want %q", what, got, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: nothing, want %q", what, want)
+	}
+}
+
+// The answer is read aloud, and the next recording silences it: the microphone
+// would hear it.
+func TestSGLiveSpeaksTheAnswer(t *testing.T) {
+	a, item := speakToSGLive(t, sgliveEndpoint(t, "confirmed"), "send the form")
+	voice := speakAnswers(a.app)
+	a.pump("the confirmation", func() bool { return item.snap.State == harness.Asking })
+	a.replyTask(item.id, item.snap.Asks[0].ID, true)
+	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	hear(t, "read aloud", voice.said, "Sent.")
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	a.pump("the next recording", func() bool { return a.sess.State == session.Recording })
+	hear(t, "silenced", voice.ended, "Sent.")
+}
+
+func TestSGLiveSilence(t *testing.T) {
+	answer := harness.Snapshot{State: harness.Waiting, Result: "Done."}
+	for name, tc := range map[string]struct {
+		end     harness.Snapshot
+		prepare func(*sessionApp)
+	}{
+		"stopped":   {harness.Snapshot{State: harness.Stopped, Result: "Done."}, nil},
+		"no answer": {harness.Snapshot{State: harness.Waiting}, nil},
+		"recording": {answer, func(a *sessionApp) { a.sess.State = session.Recording }},
+		"meeting": {answer, func(a *sessionApp) {
+			a.meetMgr, a.meetSnap.State = &meeting.Manager{}, meeting.StateRecording
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newSessionApp(t, "", func(*settings.Settings) {}, nil)
+			a.useSGLive("ws://127.0.0.1:1/ws")
+			voice := speakAnswers(a.app)
+			sess, mgr, meet := a.sess, a.meetMgr, a.meetSnap
+			if tc.prepare != nil {
+				tc.prepare(a)
+			}
+			a.speakAnswer(tc.end)
+			a.sess, a.meetMgr, a.meetSnap = sess, mgr, meet
+			select {
+			case got := <-voice.said:
+				t.Fatalf("read aloud %q", got)
+			case <-time.After(100 * time.Millisecond):
+			}
+		})
+	}
+	for name, silence := range map[string]func(*sessionApp, *taskItem){
+		"new words": func(a *sessionApp, _ *taskItem) { a.speakAnswer(harness.Snapshot{State: harness.Working}) },
+		"closed":    func(a *sessionApp, item *taskItem) { a.panelDrop(item.id) },
+		"quit":      func(a *sessionApp, _ *taskItem) { a.quit() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newSessionApp(t, "", func(*settings.Settings) {}, nil)
+			a.useSGLive("ws://127.0.0.1:1/ws")
+			voice := speakAnswers(a.app)
+			item := &taskItem{id: "one", private: true}
+			a.speakAnswer(answer)
+			hear(t, "read aloud", voice.said, "Done.")
+			silence(a, item)
+			hear(t, "silenced", voice.ended, "Done.")
+		})
+	}
+}
+
+// Off by default, also with a gateway.
+func TestSGLiveSpeaksOnlyWhenAsked(t *testing.T) {
+	a := newSessionApp(t, "", func(*settings.Settings) {}, nil)
+	a.useSGLive("ws://127.0.0.1:1/ws")
+	if a.sayAnswer != nil {
+		t.Fatal("a voice without " + sgliveSpeakEnv)
+	}
+	a.speakAnswer(harness.Snapshot{State: harness.Waiting, Result: "Done."})
+	if a.hush != nil {
+		t.Fatal("read aloud without a voice")
+	}
+}
+
+func TestSayArguments(t *testing.T) {
+	for text, want := range map[string][]string{
+		"-v is text": {"-f", "-"},
+		"已提交 Ada":    {"-f", "-", "-v", "Tingting"},
+	} {
+		if got := sayArgs(text); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
 }

@@ -130,6 +130,9 @@ func main() {
 	a.connectHelper()                             // helperlink.go
 	if endpoint := os.Getenv(sgliveEnv); endpoint != "" {
 		a.useSGLive(endpoint) // tasks_sglive.go
+		if os.Getenv(sgliveSpeakEnv) == "1" {
+			a.sayAnswer = sayAloud // tasks_sglive_speak.go
+		}
 	}
 	mygo.BindAs("TranscriptPreview", transcriptPreviewBridge{a})
 	// A release without an update feed (2.0.x) checks GitHub's releases

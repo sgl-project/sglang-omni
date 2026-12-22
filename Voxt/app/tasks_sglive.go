@@ -30,7 +30,10 @@ const (
 )
 
 func (a *app) useSGLive(endpoint string) {
-	link := &sgliveLink{endpoint: endpoint}
+	link := &sgliveLink{endpoint: endpoint, turned: func(snap harness.Snapshot) {
+		a.post(func() { a.speakAnswer(snap) })
+	}}
+	a.onSession = append(a.onSession, a.silenceForRecording)
 	a.tasks.sglive = true
 	a.findHarness = func() (string, error) { return "sglive", nil }
 	a.newTaskRun = func(cfg harness.Config) taskRun {
@@ -43,7 +46,8 @@ func (a *app) useSGLive(endpoint string) {
 // when the client leaves.
 type sgliveLink struct {
 	endpoint string
-	wire     sync.Mutex // keeps dialing and messages in order; taken before mu
+	turned   func(harness.Snapshot) // a task took words, or ended; called with mu held
+	wire     sync.Mutex             // keeps dialing and messages in order; taken before mu
 
 	mu      sync.Mutex // guards the rest, and every run
 	client  *sglive.Client
@@ -94,6 +98,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 	}
 	r.turn++
 	l.run, l.request = r, 0
+	l.turned(r.snap)
 	r.touch()
 	go l.send(r, r.turn, words)
 	return nil
@@ -296,6 +301,7 @@ func (r *sgliveRun) fail(reason harness.Reason, err error) {
 
 func (r *sgliveRun) finish(state harness.State) {
 	r.snap.State, r.snap.Asks, r.snap.Ended = state, nil, time.Now()
+	r.link.turned(r.snap)
 	r.touch()
 }
 
