@@ -119,7 +119,7 @@ test('detect on demand, offer setup once, and retry on a new turn without granti
     finish();
 });
 
-test('Safari only opens the approved URL in front and never attaches for further actions', async () => {
+test('Safari requests background opening for the approved URL and never attaches for further actions', async () => {
     const calls = [];
     let tool, allow = false;
     registerBrowser(
@@ -135,7 +135,7 @@ test('Safari only opens the approved URL in front and never attaches for further
         (x) => x,
         async () => assert.fail('cannot start a private browser'),
         async () => ({ safari: true }),
-        async (url) => calls.push(url),
+        async (...call) => calls.push(call),
     );
     const exec = { agent: { session: { header: {} } }, callId: 'one', signal: new AbortController().signal };
     const args = { action: 'open', url: 'https://example.invalid/path?q=demo#part' };
@@ -143,7 +143,9 @@ test('Safari only opens the approved URL in front and never attaches for further
     assert.deepEqual(calls, []);
     allow = true;
     await assert.rejects(tool.execute({ ...args, url: 'file:///tmp/example' }, exec), /HTTP/);
-    assert.match(await tool.execute(args, exec), /foreground Safari/);
+    assert.match(await tool.execute(args, exec), /Safari.*in the background/);
     await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
-    assert.deepEqual(calls, [args.url]);
+    assert.deepEqual(calls, [
+        ['/usr/bin/open', ['-g', '-a', '/Applications/Safari.app', args.url], { signal: exec.signal, timeout: 10000 }],
+    ]);
 });

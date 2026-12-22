@@ -44,7 +44,7 @@ func TestTaskSafariBrowser(t *testing.T) {
 			run.did = nil
 			ask := harness.Ask{ID: "safari", SafariOpen: true, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"open","url":"https://example.org/"}`}}
 			r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
-			if !r.has("Open this page in Safari?") || !r.has("https://example.org/") || !r.has("signed-in accounts") {
+			if !r.has("Open this page in Safari?") || !r.has("https://example.org/") || !r.has("in the background") || !r.has("signed-in accounts") {
 				t.Fatal(r.tt.Texts())
 			}
 			r.a.panelTaskKey()

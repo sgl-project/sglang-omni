@@ -134,7 +134,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		if ask.SafariOpen {
 			view.SafariOpen = true
 			view.Sentence = translator.T("Open this page in Safari?")
-			view.Impact = translator.T("Safari will come to the front and may use your signed-in accounts. This only opens the page. For isolated background tasks, install Chrome or Edge.")
+			view.Impact = translator.T("Voxt will ask Safari to open the page in the background. Safari may use your signed-in accounts. This only opens the page.")
 			view.Confirm = translator.T("Open in Safari")
 			return view
 		}

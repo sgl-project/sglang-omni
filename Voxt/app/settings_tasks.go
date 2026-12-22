@@ -74,7 +74,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 
 	computer := i18n.T("Control Mac apps and browsers")
-	settingRowNote(c, "tasks-computer", computer, i18n.T("Background browsing uses Chrome or, if unavailable, Edge in a separate muted session. Without either, you can confirm opening the page in foreground Safari. Opening a public HTTPS link you specify may skip confirmation. Reading, clicking, typing and controlling Mac apps still require approval. Page or app contents may go to your task model."), func() {
+	settingRowNote(c, "tasks-computer", computer, i18n.T("Background browsing uses Chrome or, if unavailable, Edge in a separate muted session. These browsers may open a public HTTPS link you specify without asking again. If neither is available, Safari can open the page in the background after confirmation. Reading, clicking, typing and controlling Mac apps still require approval. Page or app contents may go to your task model."), func() {
 		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskComputer(state.Computer)
 		}

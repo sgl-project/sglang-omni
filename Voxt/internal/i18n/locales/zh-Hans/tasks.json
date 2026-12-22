@@ -1,6 +1,6 @@
 {
   "Open this page in Safari?": "用 Safari 打开这个网页？",
-  "Safari will come to the front and may use your signed-in accounts. This only opens the page. For isolated background tasks, install Chrome or Edge.": "Safari 会切到前台，可能使用你已登录的账号。本次只打开网页。如需独立的后台浏览，请安装 Chrome 或 Edge。",
+  "Voxt will ask Safari to open the page in the background. Safari may use your signed-in accounts. This only opens the page.": "Voxt 会请求 Safari 在后台打开网页，可能使用你已登录的账号。本次只打开网页。",
   "Open in Safari": "用 Safari 打开",
   "A background browser is needed": "需要后台浏览器",
   "Install Chrome or Edge in Applications, then retry.": "请将 Chrome 或 Edge 安装到「应用程序」后重试。",

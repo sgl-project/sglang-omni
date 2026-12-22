@@ -666,7 +666,7 @@
   "Subtitles (captions with their translation)": "字幕（字幕条，原文和译文）",
   "Subtitles show each phrase edited and translated by the meeting language model, each at most about this long.": "字幕模式下，会议语言模型会逐句润色并翻译后显示，每句大约不超过该时长。",
   "Control Mac apps and browsers": "操作 Mac 上的 App 和浏览器",
-  "Background browsing uses Chrome or, if unavailable, Edge in a separate muted session. Without either, you can confirm opening the page in foreground Safari. Opening a public HTTPS link you specify may skip confirmation. Reading, clicking, typing and controlling Mac apps still require approval. Page or app contents may go to your task model.": "后台浏览优先使用 Chrome，其次是 Edge，均使用独立的静音会话。两者都没有时，可确认用 Safari 在前台打开网页。打开你指定的公开 HTTPS 链接可能无需确认。读取、点击、填写和操作 Mac App 前仍会询问。网页或 App 内容可能发给任务模型。",
+  "Background browsing uses Chrome or, if unavailable, Edge in a separate muted session. These browsers may open a public HTTPS link you specify without asking again. If neither is available, Safari can open the page in the background after confirmation. Reading, clicking, typing and controlling Mac apps still require approval. Page or app contents may go to your task model.": "后台浏览优先使用 Chrome，其次是 Edge，均使用独立的静音会话。这两款浏览器打开你指定的公开 HTTPS 链接时可能无需确认。两者都没有时，可确认用 Safari 在后台打开网页。读取、点击、填写和操作 Mac App 前仍会询问。网页或 App 内容可能发给任务模型。",
   "Open Accessibility": "打开辅助功能设置",
   "Could not verify the DeepSeek Harness helper. Check that the desktop app is installed.": "无法验证 DeepSeek Harness 的电脑操作助手，请检查桌面版是否安装完整。",
   "The DeepSeek Harness helper has Accessibility and Screen Recording access.": "DeepSeek Harness 的电脑操作助手已获辅助功能和屏幕录制权限。",
