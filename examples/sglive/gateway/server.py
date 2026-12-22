@@ -399,8 +399,9 @@ class Gateway:
                     self.ask_confirm,
                     http=self.http,
                 )
-                run = asyncio.create_task(executor.run(self.look_task(text)))
+                # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
+                run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
                 route = await route_request(
                     self.http,

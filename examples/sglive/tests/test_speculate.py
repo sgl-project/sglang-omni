@@ -172,6 +172,34 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.events("error"), [])
         self.assert_no_leak()
 
+    async def test_a_front_window_that_cannot_be_read_leaves_no_run_behind(
+        self,
+    ) -> None:
+        desktop = Desktop()
+        self.gateway.tabs = Tabs([desktop])
+        read, reads = desktop.foreground, []
+
+        def foreground() -> Target:
+            reads.append(len(self.calls))
+            if len(reads) == 2:
+                # The read for the speculative run, as while a display goes away.
+                raise RuntimeError("No active display")
+            return read()
+
+        desktop.foreground = foreground
+        with (
+            patch.object(server, "DESKTOP", True),
+            patch.object(executor, "DESKTOP", True),
+            patch.object(executor, "MACOS", True),
+            patch.object(executor, "STYLE", "line"),
+        ):
+            self.utterance("保存草稿")
+            self.route_gate.set()
+            await asyncio.gather(self.gateway.pending, return_exceptions=True)
+            await asyncio.sleep(0.15)
+        self.assertGreaterEqual(len(reads), 2)
+        self.assert_no_leak()
+
     async def test_adopted_run_is_the_only_run(self) -> None:
         self.utterance("把名字填成 Ada")
         await asyncio.wait_for(self.model_called.wait(), timeout=2)
