@@ -45,6 +45,7 @@ from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.comm import KVPageTransfer
+from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling import pd_utils
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import NoOpGrammarManager, OmniScheduler
@@ -479,7 +480,9 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
         lifecycle_lock=scheduler.pd_lifecycle_lock,
     )
     scheduler.session_bridge = None
-    scheduler.scheduler_thread_id = None
+    scheduler.tp_size = 1
+    scheduler.is_entry_rank = True
+    scheduler.scheduler_thread_id = threading.get_ident()
     scheduler.enable_overlap = False
     scheduler.request_admission_lock = threading.RLock()
     scheduler.aborted_request_id_order = deque()
@@ -559,14 +562,28 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
     assert [req.rid for req in scheduler.waiting_queue] == ["request-1"]
     assert scheduler.outbox.get_nowait().type == "admitted"
     assert scheduler.is_fully_idle() is False
+    request = next(iter(scheduler.waiting_queue))
 
     with ThreadPoolExecutor(1) as threads:
         threads.submit(scheduler.abort, "request-1").result(timeout=5)
         threads.submit(scheduler.abort, "request-1").result(timeout=5)
+    assert list(scheduler.waiting_queue) == [request]
+    assert request.to_finish is None
+    assert request.finished_reason is None
+    assert scheduler.aborted_request_ids == set()
+    assert scheduler.pd_due_releases.empty()
+    assert scheduler.pd_outstanding_releases == set()
     assert released == []
     assert allocator.available_size() == free_slots - 3
+    assert request_pool.available_size() == 1
     assert scheduler.is_fully_idle() is False
 
+    assert scheduler.recv_requests() == []
+    assert isinstance(request.finished_reason, omni_scheduler_module.FINISH_ABORT)
+    assert released == []
+    assert allocator.available_size() == free_slots - 3
+    assert request_pool.available_size() == 1
+    scheduler.drain_due_releases()
     assert scheduler.get_next_batch_to_run() is None
     assert released == [("request-1", threading.get_ident())]
     assert allocator.available_size() == free_slots

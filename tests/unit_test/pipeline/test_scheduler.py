@@ -2171,7 +2171,10 @@ def test_omni_scheduler_abort_marks_running_request_for_finish(monkeypatch) -> N
     assert model_path_ends == [("req-run", "aborted")]
 
 
-def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> None:
+@pytest.mark.parametrize("on_scheduler_thread", [False, True])
+def test_omni_scheduler_abort_cleans_queued_request_immediately(
+    monkeypatch: pytest.MonkeyPatch, on_scheduler_thread: bool
+) -> None:
     """Queued aborts have no KV allocation, so callback cleanup can run now."""
     cleaned: list[str] = []
     model_path_ends: list[tuple[str, str]] = []
@@ -2204,11 +2207,15 @@ def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> 
     scheduler.cur_batch = None
     scheduler.last_batch = None
     init_sync_request_build_state(scheduler)
+    scheduler.scheduler_thread_id = (
+        threading.get_ident() if on_scheduler_thread else None
+    )
 
     scheduler.abort("req-wait")
 
     assert list(scheduler.waiting_queue) == []
     assert cleaned == ["req-wait"]
+    assert scheduler.inbox.empty()
     assert req.omni_data is None
     assert request_data.req is req
 
@@ -5037,6 +5044,8 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
     ranks = [tp_rank_scheduler(rank, tp_size, placement) for rank in range(tp_size)]
     for scheduler in ranks:
         scheduler.scheduler_thread_id = threading.get_ident()
+        for request in [*scheduler.waiting_queue, *scheduler.running_batch.reqs]:
+            request.omni_data = SimpleNamespace(request_id=request.rid)
         if has_session_bridge:
             scheduler.session_bridge = SimpleNamespace(
                 sessions={}, cancelling_request_id=None, units_by_request_id={}
@@ -5050,6 +5059,12 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
         assert follower.inbox.empty()
     abort_from_stage_thread(ranks[0], "req-expired")
     assert schedulable_request_ids(ranks[0]) == ["req-expired", "req-fresh"]
+    for scheduler in ranks:
+        assert scheduler.aborted_request_ids == set()
+        for request in [*scheduler.waiting_queue, *scheduler.running_batch.reqs]:
+            assert request.to_finish is None
+            assert request.finished_reason is None
+            assert request.omni_data.request_id == request.rid
     for scheduler in ranks:
         assert scheduler.recv_requests() == []
     assert [schedulable_request_ids(scheduler) for scheduler in ranks] == [
@@ -5121,18 +5136,42 @@ def test_repeated_stage_abort_during_inbox_drain(monkeypatch) -> None:
     assert not entry.queued_result_aborts
 
 
-def test_off_thread_abort_finishes_a_request_held_by_batch_selection() -> None:
-    """A stage thread abort between waiting-queue removal and batch publication lands."""
+@pytest.mark.parametrize("abort_after_move", [False, True])
+def test_off_thread_abort_during_batch_selection(abort_after_move: bool) -> None:
+    """An abort during batch formation leaves selected request data intact."""
     scheduler = tp_rank_scheduler(0, 1, "waiting")
     scheduler.scheduler_thread_id = threading.get_ident()
-    selected = scheduler.waiting_queue[:1]
-    scheduler.waiting_queue = scheduler.waiting_queue[1:]
+    selected = list(scheduler.waiting_queue)
+    request_data = [SimpleNamespace(request_id=request.rid) for request in selected]
+    for request, data in zip(selected, request_data):
+        request.omni_data = data
 
+    selected_owner = IndexedReqList(ListKind.PREFILL_LAUNCHED)
+    if abort_after_move:
+        move(selected, selected_owner)
+    else:
+        pass
     abort_from_stage_thread(scheduler, "req-expired")
-    scheduler.running_batch.reqs = selected
+    if not abort_after_move:
+        move(selected, selected_owner)
+    else:
+        pass
 
+    batch = SimpleNamespace(reqs=list(selected_owner))
+    sched_output = scheduler.build_sched_output(batch)
+    assert [request.data for request in sched_output.requests] == request_data
+    assert all(
+        request.omni_data is data for request, data in zip(selected, request_data)
+    )
+    assert scheduler.aborted_request_ids == set()
+
+    scheduler.running_batch = batch
     assert scheduler.recv_requests() == []
-    assert schedulable_request_ids(scheduler) == ["req-fresh"]
+    assert isinstance(selected[0].to_finish, omni_scheduler_module.FINISH_ABORT)
+    assert selected[1].to_finish is None
+    assert selected[1].finished_reason is None
+    assert selected[1].omni_data is request_data[1]
+    assert scheduler.inbox.empty()
 
 
 @pytest.mark.parametrize("late_follower", [False, True])
