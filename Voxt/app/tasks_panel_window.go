@@ -1,10 +1,8 @@
 package main
 
-// The task panel's window: a panel (mygo.WindowOptions.Panel), as the
-// windows of launchers are, so it floats over every app and full screen,
-// takes the keyboard without bringing Voxt in front, and gives it back to
-// the app in front when it lets go. It sits where Voxt's overlay shows,
-// moved as far as the user dragged the answer card or the panel, and keeps the size the user chose.
+// Show the floating card without activating Voxt. On the desktop an
+// ordinary window takes the keyboard on click. Like the Rewrite card,
+// use a panel only over another application's full-screen Space.
 
 import (
 	"time"
@@ -26,6 +24,7 @@ const (
 type taskPanelWindow struct {
 	w                  *mygo.Window
 	shown, key         bool
+	fullscreenPanel    bool
 	frame, area        mygo.Rectangle
 	resize             cardResize
 	drag               *taskPanelDrag
@@ -40,6 +39,35 @@ func (a *app) panelVisible() bool {
 	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
 }
 
+func taskPanelWindowOptions(content mygo.Content, fullscreen bool) mygo.WindowOptions {
+	options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
+	options.Panel = fullscreen
+	options.Vibrancy = mygo.VibrancyHUD
+	return options
+}
+
+func (a *app) newTaskPanelWindow(fullscreen bool) {
+	pw := &a.panel.win
+	content := taskPanelContent(func() taskPanelViewState { return a.taskPanelModel(time.Now()) }, a, &a.tasksUI, a.taskPanelLook)
+	w := mygo.NewWindow(taskPanelWindowOptions(content, fullscreen))
+	pw.w, pw.fullscreenPanel = w, fullscreen
+	w.SetVisibleOnAllWorkspaces(true)
+	w.OnMove(func() { a.post(a.panelMoved) })
+	// AppKit may have switched windows again before the callback runs.
+	// Read the current key window instead of replaying stale focus events.
+	changed := func() {
+		a.post(func() {
+			if pw.w != w || !pw.shown {
+				return
+			}
+			pw.key = w.IsFocused()
+			a.panelFocused(pw.key)
+		})
+	}
+	w.OnFocus(changed)
+	w.OnBlur(changed)
+}
+
 // syncTaskPanel shows, hides, places and focuses the panel's window. Main thread.
 func (a *app) syncTaskPanel() {
 	pw := &a.panel.win
@@ -51,6 +79,9 @@ func (a *app) syncTaskPanel() {
 		if pw.w != nil && pw.shown {
 			pw.w.Hide()
 		}
+		if pw.fullscreenPanel && pw.w != nil {
+			a.closeTaskPanel()
+		}
 		pw.shown, pw.key = false, false
 		if a.panel.keyed && !a.panel.draft {
 			a.panel.keyed = false
@@ -61,16 +92,9 @@ func (a *app) syncTaskPanel() {
 	if !a.overlayNative() {
 		return // tests: the state is enough
 	}
-	if pw.w == nil {
-		content := taskPanelContent(func() taskPanelViewState { return a.taskPanelModel(time.Now()) }, a, &a.tasksUI, a.taskPanelLook)
-		options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
-		options.Panel = true
-		options.Vibrancy = mygo.VibrancyHUD
-		pw.w = mygo.NewWindow(options)
-		pw.w.SetVisibleOnAllWorkspaces(true)
-		pw.w.OnMove(func() { a.post(a.panelMoved) })
-		pw.w.OnFocus(func() { a.post(func() { a.panelFocused(true) }) })
-		pw.w.OnBlur(func() { a.post(func() { a.panelFocused(false) }) })
+	fresh := pw.w == nil
+	if fresh {
+		a.newTaskPanelWindow(false)
 	}
 	if !pw.shown {
 		pw.area = a.overlayArea()
@@ -80,27 +104,34 @@ func (a *app) syncTaskPanel() {
 	if !a.panel.open {
 		radius = panelCapsuleH / 2
 	}
-	if style := floatingVibrancyStyle(radius, a.prefs.Overlay.Dark); style != pw.style {
+	if style := floatingVibrancyStyle(radius, a.prefs.Overlay.Dark); fresh || style != pw.style {
 		pw.style = style
 		pw.w.SetVibrancyStyle(style)
 	}
 	// SetContentBounds can draw synchronously with the new corner radius.
-	if frame != pw.frame {
+	if fresh || frame != pw.frame {
 		pw.frame = frame
 		pw.w.SetContentBounds(frame)
 	}
 	pw.w.Invalidate()
 	if !pw.shown {
 		showFloating(pw.w, pw.frame.X, pw.frame.Y)
+		if !pw.fullscreenPanel && !pw.w.IsOnActiveSpace() {
+			pw.w.Destroy()
+			a.newTaskPanelWindow(true)
+			pw.w.SetVibrancyStyle(pw.style)
+			pw.w.SetContentBounds(frame)
+			showFloating(pw.w, frame.X, frame.Y)
+		}
 		pw.shown = true
 	}
 	switch {
 	case a.panel.keyed && !pw.key:
-		pw.w.Focus() // a panel: the keyboard, and the app in front stays in front
+		pw.w.Focus()
 		pw.key = true
 	case !a.panel.keyed && pw.key:
-		// The keyboard goes back to the app in front: a panel that hides
-		// gives it back; shown again, it does not take it.
+		// Explicit release after folding or answering. A native blur
+		// already released the keyboard and needs no hide/show cycle.
 		pw.w.Hide()
 		pw.w.ShowInactive()
 		pw.key = false
