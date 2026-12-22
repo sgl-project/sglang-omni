@@ -43,8 +43,8 @@ SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
 # input, so Return opens nothing; a paste goes through its own editing path.
 # How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
 PASTE_GRACE_S = 0.5
-# Letters stay out: outside a text field an app takes them as shortcuts.
-ARITHMETIC = re.compile(r"[0-9+\-*/.=() ]+")
+# Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
+ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
 PASTE_ONLY_PREFIXES = (
     "com.google.Chrome",
     "com.microsoft.edgemac",

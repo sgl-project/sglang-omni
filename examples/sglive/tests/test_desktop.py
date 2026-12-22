@@ -1096,6 +1096,7 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     [
         ("12*34=", None, "12*34="),
         ("archive", None, None),  # letters are shortcuts outside a text field
+        ("555 1234", None, None),  # a space presses the focused button
         ("12*34=", (0, 0), None),  # a text field takes a paste
     ],
 )
