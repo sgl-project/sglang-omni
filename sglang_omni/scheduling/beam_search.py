@@ -739,8 +739,13 @@ class OmniBeamCoordinator(BeamCoordinator):
         )
         if is_final:
             # A one-token budget spawns no members; the relay slot still needs a token.
+            rows = async_h2d(
+                [req.kv.req_pool_idx],
+                dtype=torch.int64,
+                device=self.req_to_token_pool.device,
+            )
             self._stash_next_tokens(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
-                [req.kv.req_pool_idx], next_token_ids[:1]
+                rows, next_token_ids[:1]
             )
         else:
             self._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator helper

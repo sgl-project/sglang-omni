@@ -856,6 +856,9 @@ def test_beam_logits_capture_matches_sglang_and_survives_sampling(
                 SimpleNamespace(beam_group=None),
                 SimpleNamespace(beam_group=groups[1]),
             ],
+            forward_mode=SimpleNamespace(
+                is_extend=lambda: not is_decode, is_mixed=lambda: False
+            ),
         )
         forward_batch = SimpleNamespace(
             positions=torch.arange(num_rows),
@@ -916,9 +919,8 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
     )
     group.prompt_len = 4
     group.all_rows = torch.tensor([0, 5, 6])
-    group.leader = SimpleNamespace(
-        kv=SimpleNamespace(kv_committed_len=7), output_ids=[]
-    )
+    leader = RunningRequest(kv=SimpleNamespace(kv_committed_len=7), output_ids=[])
+    group.leader = leader
     expected: list[list[int]] = []
     for tick, parent_rows in enumerate(([0, 0, 1], [2, 2, 2])):
         coordinator._apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
@@ -928,7 +930,7 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
         expected.append(
             collect_orphan_slots(remap.old_mapping, remap.new_mapping).tolist()
         )
-        group.leader.kv.kv_committed_len += 1
+        leader.kv.kv_committed_len += 1
 
     coordinator._reclaim_orphans(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
         group, 0
@@ -941,12 +943,12 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
     assert group.slots_freed == sum(len(slots) for slots in expected)
 
 
-def make_leader() -> SimpleNamespace:
+def make_leader() -> RunningRequest:
     sampling_params = SamplingParams(
         max_new_tokens=20, temperature=0.0, stop_token_ids=[EOS_TOKEN_ID]
     )
     sampling_params.normalize(tokenizer=None)
-    return SimpleNamespace(
+    return RunningRequest(
         sampling_params=sampling_params,
         origin_input_ids=list(range(10)),
         session_id=None,
