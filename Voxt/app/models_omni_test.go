@@ -236,7 +236,8 @@ func TestOmniSharedDraftOldProviderDoesNotUseDeletedDraft(t *testing.T) {
 	if !ok {
 		t.Fatal("provider does not transcribe files")
 	}
-	result, err := transcriber.Transcribe(context.Background(), asr.FileRequest{Audio: make([]byte, asr.SampleRate), Format: "pcm", SampleRate: asr.SampleRate})
+	// A tone: with Silero installed, audio without speech is not recognised.
+	result, err := transcriber.Transcribe(context.Background(), asr.FileRequest{Audio: tone(0.5), Format: "pcm", SampleRate: asr.SampleRate})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -336,7 +337,8 @@ func pcmRMS(pcm []byte) float64 {
 }
 
 // timestamps finds the 512-sample chunks over speechRMS, joined into
-// ranges.
+// ranges; one shorter than the request's min_speech_duration_ms is left
+// out, as the server leaves it out.
 func timestamps(o Opts, w http.ResponseWriter, r *http.Request) {
 	if o.Mode == ModeVADError {
 		http.Error(w, `{"detail":"Voice activity detection failed."}`, http.StatusInternalServerError)
@@ -376,6 +378,8 @@ func timestamps(o Opts, w http.ResponseWriter, r *http.Request) {
 			out = append(out, ts{i * 512, (i + 1) * 512})
 		}
 	}
+	shortest, _ := strconv.Atoi(fields["min_speech_duration_ms"])
+	out = slices.DeleteFunc(out, func(t ts) bool { return (t.End-t.Start)*1000 < shortest*16000 })
 	_ = json.NewEncoder(w).Encode(map[string]any{"sample_rate": 16000, "timestamps": out})
 }
 
