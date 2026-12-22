@@ -1320,7 +1320,8 @@ def test_enter_settles_before_the_next_screenshot(
         return await screenshot(self)
 
     async def check(page, runner, answer, texts) -> None:
-        assert frames == [(0, 0), (1, 1)]
+        # The later lines of a reply take a screenshot of their own before they act.
+        assert [frame for frame in frames if frame[0]] == [(1, 1)]
         assert settle.await_args.args[-1] is None
 
     monkeypatch.setattr(Executor, "settle", settle)
