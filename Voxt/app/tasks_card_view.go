@@ -98,7 +98,7 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 		if ask := &task.Asks[0]; len(ask.Questions) > 0 {
 			taskQuestionsBlock(c, task.ID, ask, actions, local, current, keys)
 		} else {
-			taskPermissionBlock(c, ask, local)
+			taskPermissionBlock(c, ask, local, actions)
 		}
 	}
 	if task.Note != "" {
@@ -371,14 +371,20 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 
 // taskPermissionBlock is a request for a permission: what it would do,
 // where, and the proposed changes. Keep warnings above long previews.
-func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI) {
+func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI, actions tasksActions) {
 	k := tok(c.Theme())
 	line := k.Accent
-	if ask.Warning != "" {
+	if ask.Mail != nil {
+		line = k.Line
+	} else if ask.Warning != "" {
 		line = k.Danger
 	}
 	ui.Column(c.Key("ask-"+ask.ID)).Padding(12).Gap(8).Radius(10).Border(1, line.Alpha(0.7)).Background(line.Alpha(0.06)).Children(func() {
-		ui.Text(c, ask.Sentence).FontWeight(600).Selectable()
+		if ask.Mail != nil {
+			taskMailContent(c.Key("mail"), ask.Mail, k.Text, actions, i18n.T("Send this email?"))
+		} else {
+			ui.Text(c, ask.Sentence).FontWeight(600).Selectable()
+		}
 		ui.Row(c.Key("where")).Gap(6).AlignItems(ui.Center).Children(func() {
 			icon := icons.InfoCircle
 			if ask.File {
@@ -387,20 +393,29 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 			ui.Icon(c, icon.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
 			ui.Text(c, ask.Where).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).Selectable()
 		})
-		if ask.Impact != "" {
+		if ask.Impact != "" && ask.Mail == nil {
 			ui.Text(c.Key("impact"), ask.Impact).FontSize(12.5).TextColor(k.Text).Selectable()
 		}
 		if ask.Warning != "" {
-			ui.Text(c, ask.Warning).FontSize(12.5).TextColor(k.Danger)
-		}
-		for i, field := range ask.Preview {
-			key := "preview/" + ask.ID + "/" + strconv.Itoa(i)
-			ui.Text(c.Key(key+"-label"), field.Label).FontSize(12).FontWeight(600).TextColor(k.Text2)
-			text := field.Text
-			if field.Short != "" && !disclosure(c.Key(key+"-expand"), i18n.T("Show full text"), local, key) {
-				text = field.Short
+			ink := k.Danger
+			if ask.Mail != nil {
+				ink = k.Text2
 			}
-			ui.Text(c.Key(key), text).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
+			ui.Text(c, ask.Warning).FontSize(12.5).TextColor(ink)
+		}
+		if ask.Mail == nil {
+			for i, field := range ask.Preview {
+				key := "preview/" + ask.ID + "/" + strconv.Itoa(i)
+				ui.Text(c.Key(key+"-label"), field.Label).FontSize(12).FontWeight(600).TextColor(k.Text2)
+				text := field.Text
+				if field.Short != "" && !disclosure(c.Key(key+"-expand"), i18n.T("Show full text"), local, key) {
+					text = field.Short
+				}
+				ui.Text(c.Key(key), text).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
+			}
+		}
+		if ask.MailLogin {
+			return
 		}
 		show := i18n.T("Show the command")
 		if ask.ToolDetails {
@@ -422,16 +437,24 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 // slip of the hand allows nothing.
 func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
 	ui.Row(c.Key("buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Spacer(c)
+		if ask.Mail != nil {
+			ui.Text(c, i18n.T("Allowing sends immediately.")).FontSize(12).TextColor(tok(c.Theme()).Danger).MinWidth(0).Grow(1)
+		} else {
+			ui.Spacer(c)
+		}
 		strong := primaryButton
-		if ask.Warning != "" {
+		if ask.Warning != "" && ask.Mail == nil {
 			strong = recordButton // with no limits: the colour of what cannot be undone
 		}
 		label := cmp.Or(ask.Confirm, i18n.T("Allow once"))
 		allow := strong(c.Key("allow"), "").Label(label).Disabled(ask.Checking)
 		allow.Children(func() { keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "") })
-		deny := ui.Button(c.Key("deny"), "").Label(i18n.T("Don't allow"))
-		deny.Children(func() { keyedLabel(c, i18n.T("Don't allow"), "Esc", keys) })
+		no := i18n.T("Don't allow")
+		if ask.MailLogin {
+			no = i18n.T("Cancel")
+		}
+		deny := ui.Button(c.Key("deny"), "").Label(no)
+		deny.Children(func() { keyedLabel(c, no, "Esc", keys) })
 		switch {
 		case deny.Clicked() || keys && c.Shortcut(0, ui.KeyEscape):
 			actions.replyTask(task, ask.ID, false)

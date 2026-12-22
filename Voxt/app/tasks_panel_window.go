@@ -117,6 +117,11 @@ func (a *app) panelFace() (int, int) {
 			frame.W, frame.H = panelCardW, panelCardH
 			if a.panel.current == "" {
 				frame.H = panelDraftH
+			} else if item := a.task(a.panel.current); item != nil && len(item.snap.Asks) > 0 {
+				ask := item.snap.Asks[0]
+				if ask.Mail != nil || ask.Step.Tool == "send_mail" || ask.Step.Tool == "send_email" {
+					frame.H = 540 // Leave room for the recipient list and message before the fixed send controls.
+				}
 			}
 		}
 		minW, minH := card.minFace()

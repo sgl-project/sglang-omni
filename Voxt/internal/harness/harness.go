@@ -167,7 +167,10 @@ type Ask struct {
 	ID string
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
-	ComputerConsent string `json:",omitempty"`
+	Mail            *MailReview `json:"-"`
+	MailProvider    string      `json:"-"`
+	MailResume      bool        `json:"-"`
+	ComputerConsent string      `json:",omitempty"`
 	Step            Step
 	Questions       []Question
 }

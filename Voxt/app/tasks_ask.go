@@ -16,7 +16,9 @@ import (
 )
 
 type taskAskViewState struct {
-	ID string `json:"id"`
+	Mail      *taskMailDraft `json:"-"`
+	MailLogin bool           `json:"-"`
+	ID        string         `json:"id"`
 	// Questions are what it asks, Answered how many have an answer.
 	Questions []taskQuestionViewState `json:"questions"`
 	Answered  int                     `json:"answered"`
@@ -121,6 +123,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	switch {
 	case step.Tool == "voxt_browser":
 		view.describeBrowser(translator, step, args)
+		view.describeMailBrowser(translator, ask)
 	case step.Tool == "voxt_computer":
 		view.describeComputer(translator, ask, args)
 	case file && args.FilePath != "":

@@ -93,13 +93,14 @@ func (v *taskAskViewState) describeTool(translator *i18n.Translator, step harnes
 		if bcc != "" {
 			v.Sentence = translator.T("%s · Bcc: %s", v.Sentence, bcc)
 		}
-		v.Where = translator.T("Allowing sends the message immediately. Check all recipients and the content.")
+		v.Where = translator.T("Check the recipients and message before sending.")
 		if args.Subject != "" {
 			v.Impact = translator.T("Subject: %s", plainText(strings.ReplaceAll(args.Subject, "\n", `\n`)))
 		}
 		if to == "" || !toOK || !ccOK || !bccOK {
 			v.Where = translator.T("Sending is immediate. Voxt could not verify the recipient list. Check the request details first.")
 		}
+		v.Mail = &taskMailDraft{To: to, CC: cc, BCC: bcc, Subject: plainText(args.Subject), Body: plainText(args.Body)}
 		if strings.TrimSpace(args.Body) != "" {
 			v.addPreview(translator.T("Email body"), plainText(args.Body))
 		} else {
@@ -347,5 +348,24 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 	case "click":
 		v.Sentence = translator.T("Click “%s” on this page?", label)
 		v.Warning = translator.T("This could send or submit information immediately. Check the target in the app before allowing.")
+	}
+}
+
+func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask harness.Ask) {
+	if ask.MailProvider != "" {
+		v.MailLogin = true
+		v.Sentence = translator.T("Sign in to %s", ask.MailProvider)
+		v.Where = translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
+		v.Impact = ""
+		v.Confirm = translator.T("Sign in")
+		if ask.MailResume {
+			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
+			v.Confirm = translator.T("I’ve signed in")
+		}
+	} else if m := ask.Mail; m != nil {
+		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
+		v.Sentence = translator.T("Send this email?")
+		v.Warning = translator.T("Check the recipients and message before sending.")
+		v.Impact = ""
 	}
 }
