@@ -1073,6 +1073,24 @@ Talk to the session as the cookbook describes; `semantic_vad`, `server_vad` and 
 
 **Expected result:** `curl -fsS http://127.0.0.1:8000/v1/realtime/capabilities` reports `"interaction":"turn_based"`. On Arc Pro B60 a warm session played its first reply audio 4.2-5.5 s after the last speech sample: ATD ended the turn after 1.1-1.5 s, and the first audio followed 3.0-4.3 s later, about 1.1 s of it for the Thinker's reply and the rest for S2-Pro, whose graphs are off on XPU. The reply then streamed in 40 ms deltas. Each 320 ms ATD step took about 140 ms. The first Thinker request took about two minutes while Triton compiled its kernels, and about 25 s after a restart with the kernel cache warm.
 
+### Streaming Cascade (turn-based voice agent, three XPUs)
+
+The profile `qwen3-asr-qwen3-tts-base-clone-xpu` is [`qwen3-asr-qwen3-tts-base-clone`](../developer_reference/full_duplex_guide.md#streaming-cascade) with each service on a 24 GB card of its own: `chat` (Qwen3-4B-Instruct-2507) on the first card, `asr` (Qwen3-ASR-1.7B) on the second and `tts` (Qwen3-TTS-12Hz-1.7B-Base) on the third, each with `--mem-fraction-static 0.60`, the placement the [ELLSA 2 section](#ellsa-2-body-and-face-motion-stage-single-xpu) measured. The source profile's 0.30 would leave Qwen3-4B 7.2 GiB of a 23.91 GiB Arc Pro B60, under its 7.5 GiB of weights. Download the checkpoints and build the aligner venv as the [Streaming Cascade steps](../developer_reference/full_duplex_guide.md#streaming-cascade) show; the recognizer serves with its DFlash draft on XPU as on CUDA, so also download `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` at the revision `sglang_omni/speculative/draft_registry.py` pins.
+
+The profile pins a service with `env: {ZE_AFFINITY_MASK: ...}`, where CUDA profiles use `CUDA_VISIBLE_DEVICES`. Each index counts among the cards the caller's `ZE_AFFINITY_MASK` lists, in ascending order, since Level Zero lists the cards of a mask in ascending order whatever order the mask names them in. With no caller mask, an index reaches the service as written, with no bounds check. An empty or malformed value, which Level Zero would read as every card or crash on, and an index past the cards the caller's mask lists stop the launch before that service starts. The services start in the profile's order: the `gpu_aware` startup policy places services by `CUDA_VISIBLE_DEVICES` only.
+
+**Launch**
+
+```bash
+PYTHONPATH=. aligner-venv/bin/python examples/streaming_cascade/alignment_worker.py \
+  --model Qwen/Qwen3-ForcedAligner-0.6B --device cpu --language English --port 8010
+
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone-xpu/launch.yaml \
+  --enable-realtime --port 8765
+```
+
+The forced-alignment worker has no XPU path of its own and runs on the CPU.
+
 ### PersonaPlex (speech-to-speech, single XPU)
 
 Follow the [PersonaPlex prerequisites](../cookbook/personaplex.md#prerequisites)
