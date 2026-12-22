@@ -234,6 +234,32 @@ func TestSpeechFreeParts(t *testing.T) {
 		}
 	})
 
+	t.Run("a short tail", func(t *testing.T) {
+		f := newFake(t, omnitest.Opts{}, nil)
+		v, err := NewVAD(f.rt, f.model(VADSilero))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cohere, qwen := f.asr(t, ASRCohere).WithVAD(v), f.asr(t, ASRAccurate).WithVAD(v)
+		word := slices.Concat(silence(100*time.Millisecond), tone(150*time.Millisecond, 0.3), silence(600*time.Millisecond))
+		for _, tc := range []struct {
+			name string
+			a    *ASR
+			tail []byte
+			want bool
+		}{
+			{"silence", cohere, silence(800 * time.Millisecond), true},
+			{"a short word", cohere, word, false},
+			{"over a second", cohere, silence(1500 * time.Millisecond), false},
+			{"Qwen3-ASR keeping silence", qwen.keepingSilence(), silence(800 * time.Millisecond), true},
+			{"Qwen3-ASR, whose Final asks", qwen, silence(800 * time.Millisecond), false},
+		} {
+			if got := (&live{a: tc.a, ctx: ctx}).silentTail(tc.tail); got != tc.want {
+				t.Errorf("%s: left out %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	})
+
 	t.Run("a dictation the preview heard", func(t *testing.T) {
 		f := newFake(t, omnitest.Opts{Text: "p{n}"}, nil)
 		st, err := qwenWithVAD(t, f).Open(ctx, stream)
