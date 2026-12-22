@@ -66,6 +66,27 @@ def partition_whole_files(
     }
 
 
+def group_duration_estimates(
+    relative_path: str,
+    item_durations: dict[str, float],
+    class_keys: set[str] | None = None,
+) -> dict[str, float]:
+    """Sum pinned timings by function or class independently of worker parameter IDs."""
+    prefix = f"{relative_path}::"
+    group_durations: dict[str, float] = defaultdict(float)
+    for nodeid, duration in item_durations.items():
+        if nodeid.startswith(prefix):
+            function_key = nodeid.partition("[")[0]
+            parent_key = function_key.rpartition("::")[0]
+            group_key = (
+                parent_key if class_keys and parent_key in class_keys else function_key
+            )
+            group_durations[group_key] += duration
+        else:
+            pass
+    return group_durations
+
+
 def plan_normal_and_oversized_files(
     all_relative_paths: set[str],
     file_durations: dict[str, float],
@@ -96,13 +117,7 @@ def plan_normal_and_oversized_files(
     normal_relative_paths = all_relative_paths - oversized_relative_paths
     provisional_oversized_units: list[tuple[str, float]] = []
     for path in sorted(oversized_relative_paths):
-        prefix = f"{path}::"
-        function_durations: dict[str, float] = defaultdict(float)
-        for nodeid, duration in item_durations.items():
-            if nodeid.startswith(prefix):
-                function_durations[nodeid.split("[", 1)[0]] += duration
-            else:
-                pass
+        function_durations = group_duration_estimates(path, item_durations)
         if function_durations:
             provisional_oversized_units.extend(sorted(function_durations.items()))
         else:
@@ -243,23 +258,23 @@ def classify_file_split_mode(file_items: Sequence[pytest.Item], rootpath: Path) 
                 continue
             else:
                 seen_fixtures.add(fixture_name)
-            fixture_definitions = fixture_definitions_by_name.get(fixture_name)
-            if not fixture_definitions:
-                continue
-            else:
-                fixture_definition = fixture_definitions[-1]
-            if is_repo_fixture(fixture_definition, rootpath):
-                if fixture_definition.scope in SHARED_FIXTURE_SCOPES:
-                    return "file"
-                elif fixture_definition.scope == "class":
-                    has_class_scope = True
+            # note (onedaydayy): a fixture requesting its own name delegates to the next outer definition.
+            definitions = fixture_definitions_by_name.get(fixture_name) or ()
+            for definition in reversed(definitions):
+                if definition.scope != "function" and is_repo_fixture(
+                    definition, rootpath
+                ):
+                    if definition.scope in SHARED_FIXTURE_SCOPES:
+                        return "file"
+                    elif definition.scope == "class":
+                        has_class_scope = True
+                    else:
+                        pass
                 else:
                     pass
-            else:
-                pass
-            for dependency_name in fixture_definition.argnames:
-                if dependency_name not in seen_fixtures:
-                    pending.append(dependency_name)
+                pending.extend(definition.argnames)
+                if fixture_name not in definition.argnames:
+                    break
                 else:
                     pass
     if has_class_scope:
@@ -279,7 +294,6 @@ def build_oversized_units(
     for relative_path in sorted(oversized_items_by_file):
         file_items = oversized_items_by_file[relative_path]
         file_estimated = file_durations.get(relative_path, 1.0)
-        fallback_estimated = max(1.0, file_estimated / len(file_items))
         split_mode = classify_file_split_mode(file_items, rootpath)
         if split_mode == "file":
             units.append((relative_path, file_estimated, file_items))
@@ -296,12 +310,15 @@ def build_oversized_units(
                     else f"{item.parent.nodeid}::{item.originalname}"
                 )
                 grouped[group_key].append(item)
+            group_durations = group_duration_estimates(
+                relative_path,
+                item_durations,
+                set(grouped) if split_mode == "class" else None,
+            )
+            fallback_seconds = max(1.0, file_estimated / len(grouped))
             for group_key in sorted(grouped):
                 group_items = grouped[group_key]
-                group_weight = sum(
-                    item_durations.get(item.nodeid, fallback_estimated)
-                    for item in group_items
-                )
+                group_weight = group_durations.get(group_key, fallback_seconds)
                 units.append((group_key, group_weight, group_items))
     return units
 

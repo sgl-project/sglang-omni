@@ -355,6 +355,43 @@ def test_oversized_file_with_transitive_session_fixture_stays_atomic(
     }
 
 
+def test_same_name_fixture_override_preserves_shared_state(tmp_path: Path) -> None:
+    """Splitting a module behind a same-name fixture override hid the second test's failure."""
+    workspace, stub_root, durations_file = setup_split_workspace(
+        tmp_path,
+        {
+            "tests/conftest.py": (
+                "import pytest\n@pytest.fixture(scope='module')\n"
+                "def cache(): return []\n"
+            ),
+            "tests/test_large.py": (
+                "import pytest\n@pytest.fixture\n"
+                "def cache(cache): return cache\n"
+                "def test_a(cache):\n    assert not cache\n    cache.append(1)\n"
+                "def test_b(cache):\n    assert not cache\n"
+            ),
+        },
+        {"tests/test_large.py": 120.0},
+    )
+
+    shards = run_two_shards(
+        workspace,
+        stub_root,
+        durations_file,
+        tmp_path,
+        "override",
+        allow_empty_partition=True,
+    )
+
+    assert sorted(shard.returncode for shard in shards) == [0, 1]
+    failing = next(shard for shard in shards if shard.returncode == 1)
+    assert failing.executed_cases == [
+        ("tests.test_large", "test_a"),
+        ("tests.test_large", "test_b"),
+    ]
+    assert "assert not [1]" in failing.stdout
+
+
 def test_oversized_file_with_class_scoped_fixture_splits_at_class_granularity(
     tmp_path: Path,
 ) -> None:
@@ -474,6 +511,50 @@ def test_parametrized_failure_survives_parameter_order_that_differs_between_shar
 
     assert sorted(shard.returncode for shard in shards) == [0, 1]
     assert all(shard.executed_cases for shard in shards)
+
+
+@pytest.mark.parametrize("group_by_class", [False, True])
+def test_item_weights_ignore_worker_parameter_order(
+    tmp_path: Path, group_by_class: bool
+) -> None:
+    """Worker-specific parameter IDs once made both shards skip a failing tuple."""
+    test_file = "tests/test_large.py"
+    prefix = f"{test_file}::TestValues"
+    setup = "    def setup_class(cls): pass\n" if group_by_class else ""
+    workspace, stub_root, durations_file = setup_split_workspace(
+        tmp_path,
+        {
+            test_file: (
+                "from pathlib import Path\nimport pytest\n"
+                "marker = Path('reverse')\n"
+                "values = [('b',), 'a'] if marker.exists() else ['a', ('b',)]\n"
+                "marker.touch()\n"
+                "class TestValues:\n"
+                f"{setup}"
+                "    @pytest.mark.parametrize('value', values)\n"
+                "    def test_value(self, value): assert value != ('b',)\n"
+                "def test_other(): pass\n"
+            ),
+        },
+        {
+            test_file: 120.0,
+            f"{prefix}::test_value[a]": 40.0,
+            f"{prefix}::test_value[value1]": 10.0,
+            f"{test_file}::test_other": 70.0,
+        },
+    )
+
+    first, second = run_two_shards(
+        workspace, stub_root, durations_file, tmp_path, "item_weights"
+    )
+
+    assert first.returncode == 0
+    assert first.executed_cases == [("tests.test_large", "test_other")]
+    assert second.returncode == 1
+    assert second.executed_cases == [
+        ("tests.test_large.TestValues", "test_value[value0]"),
+        ("tests.test_large.TestValues", "test_value[a]"),
+    ]
 
 
 def test_normal_files_avoid_the_shard_that_gets_a_long_parametrized_function(
