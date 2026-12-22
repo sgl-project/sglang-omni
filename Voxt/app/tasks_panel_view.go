@@ -82,11 +82,11 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 				if state.Ticking || state.Draft.Sending {
 					return
 				}
-				closeButton := ui.ButtonBase(c.Key("dismiss-capsule")).Size(22, 22).Shrink(0).Radius(11).Center().Label(i18n.T("Close")).Tooltip(i18n.T("Close"))
+				closeButton := ui.ButtonBase(c.Key("dismiss-capsule")).Margin(0, -3, 0, 3).Size(22, 22).Shrink(0).Radius(11).Center().Label(i18n.T("Close")).Tooltip(i18n.T("Close"))
 				if closeButton.Hovered() {
 					closeButton.Background(ovInk(c, 0.10))
 				}
-				closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(14, 14).TextColor(ovText2(c)) })
+				closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(ovText2(c)) })
 				if handle(closeButton) {
 					actions.dismissTaskCapsule()
 				}
