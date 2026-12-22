@@ -6,7 +6,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from sglang.srt.configs.model_config_parser_registry import (
     ModelConfigParserBase,
@@ -28,7 +28,10 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
     TtsEngineBuilder,
 )
-from sglang_omni.scheduling.generation_batch_policy import get_decode_cuda_graph_bs
+from sglang_omni.scheduling.generation_batch_policy import (
+    get_decode_cuda_graph_bs,
+    normalize_positive_int,
+)
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
@@ -93,15 +96,16 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
             "sampling_backend": "pytorch",
         }
 
-    def adjust_overrides(self, overrides: dict[str, Any]) -> None:
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if (
             self.uses_cpu()
             and overrides.get("max_total_tokens") is None
             and peek_stage_kv_cache_bytes() is None
         ):
-            overrides["max_total_tokens"] = (
-                overrides["max_running_requests"] * self.context_length
+            max_running_requests = normalize_positive_int(
+                "max_running_requests", overrides["max_running_requests"]
             )
+            overrides["max_total_tokens"] = max_running_requests * self.context_length
         else:
             pass
 
