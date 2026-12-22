@@ -634,6 +634,81 @@ class CFGCudaGraphRunner(DecodeCudaGraphRunner):
             backend.cfg_replay_batch = None
 
 
+def register_omni_model() -> None:
+    """Register sglang_omni model classes directly in SGLang's model registry."""
+    import importlib
+
+    from sglang.srt.models.registry import ModelRegistry
+
+    sglang_omni_models = {
+        "S2ProSGLangTextModel": "sglang_omni.models.fishaudio_s2_pro.sglang_model:S2ProSGLangTextModel",
+        "Qwen3OmniTalker": "sglang_omni.models.qwen3_omni.components.talker:Qwen3OmniTalker",
+        "Qwen3OmniThinkerForCausalLM": "sglang_omni.models.qwen3_omni.components.sglang_thinker:Qwen3OmniThinkerForCausalLM",
+        "HiggsMultimodalQwen3ForConditionalGeneration": "sglang_omni.models.higgs_tts.model:HiggsTTSModel",
+        "Qwen3TTSTalker": "sglang_omni.models.qwen3_tts.sglang_model:Qwen3TTSTalker",
+        "MiniCPMOTalkerForCausalLM": "sglang_omni.models.minicpm_o.components.sglang_talker:MiniCPMOTalkerForCausalLM",
+        "MiniCPMOTalkerDSparkDraftModel": "sglang_omni.models.minicpm_o.talker_dspark:MiniCPMOTalkerDSparkDraftModel",
+        "MingTTSSGLangModel": "sglang_omni.models.ming_tts.sglang_model:MingTTSSGLangModel",
+        "MossTTSDelaySGLangModel": "sglang_omni.models.moss_tts.sglang_model:MossTTSDelaySGLangModel",
+        "MossTTSLocalSGLangModel": "sglang_omni.models.moss_tts_local.sglang_model:MossTTSLocalSGLangModel",
+        "MossTranscribeDiarizeForConditionalGeneration": "sglang_omni.models.moss_transcribe_diarize.sglang_model:MossTranscribeDiarizeForConditionalGeneration",
+        "VoxtralSGLangTTSModel": "sglang_omni.models.voxtral_tts.sglang_model:VoxtralSGLangTTSModel",
+        "VoxCPMSGLangModel": "sglang_omni.models.voxcpm.sglang_model:VoxCPMSGLangModel",
+        "VoxCPM2SGLangModel": "sglang_omni.models.voxcpm2.sglang_model:VoxCPM2SGLangModel",
+        "Zonos2SGLangModel": "sglang_omni.models.zonos2.sglang_model:Zonos2SGLangModel",
+        "LLaDA2MoeModelLM": "sglang_omni.models.llada2_uni.components.thinker:LLaDA2MoeModelLM",
+        "WhisperForConditionalGeneration": "sglang_omni.models.whisper_asr.sglang_model:WhisperForConditionalGeneration",
+        "WhisperDraftForCausalLM": "sglang_omni.models.whisper_asr.speculative:WhisperDraftForCausalLM",
+        "Qwen3ASRForConditionalGeneration": "sglang_omni.models.qwen3_asr.sglang_model:Qwen3ASRForConditionalGeneration",
+        "DuplexJevForConditionalGeneration": "sglang_omni.models.sophon_realtime.thinker:DuplexJevForConditionalGeneration",
+        "DuplexJevHybridForConditionalGeneration": "sglang_omni.models.sophon_realtime.thinker:DuplexJevHybridForConditionalGeneration",
+        "FunAsrNanoForConditionalGeneration": "sglang_omni.models.fun_asr.sglang_model:FunAsrNanoForConditionalGeneration",
+        "ArkasrForConditionalGeneration": "sglang_omni.models.arkasr.sglang_model:ArkasrForConditionalGeneration",
+        "CohereAsrV2ForConditionalGeneration": "sglang_omni.models.cohere_asr_v2.sglang_model:CohereAsrV2ForConditionalGeneration",
+        "HYV3SpeechForCausalLM": "sglang_omni.models.hy_simulmt.sglang_model:HYV3SpeechForCausalLM",
+        "NemotronTranscribeForConditionalGeneration": "sglang_omni.models.nemotron_transcribe.sglang_model:NemotronTranscribeForConditionalGeneration",
+        "DotsTTSForConditionalGeneration": "sglang_omni.models.dots_tts.sglang_model:DotsTTSSGLangModel",
+        "YuE2ForCausalLM": "sglang_omni.models.yue2.sglang_model:Yue2ARForCausalLM",
+        "FunCosyVoice3SGLangModel": "sglang_omni.models.fun_cosyvoice3.sglang_model:FunCosyVoice3SGLangModel",
+        "FunCosyVoice3DSparkDraftModel": "sglang_omni.models.fun_cosyvoice3.dspark_draft:FunCosyVoice3DSparkDraftModel",
+        "GPTSoVITSTextToSemanticModel": "sglang_omni.models.gpt_sovits.sglang_model:GPTSoVITSTextToSemanticModel",
+        "NemotronVoiceChatForCausalLM": "sglang_omni.models.nemotron_voicechat.thinker:NemotronVoiceChatForCausalLM",
+        "NemotronVoiceChatTalker": "sglang_omni.models.nemotron_voicechat.talker:NemotronVoiceChatTalker",
+        "PersonaPlexForCausalLM": "sglang_omni.models.personaplex.sglang_model:PersonaPlexForCausalLM",
+        "MiniCPMO": "sglang_omni.models.minicpm_o.components.sglang_thinker:MiniCPMOThinkerForCausalLM",
+        "LlamaForCausalLMEagle3": "sglang_omni.speculative.eagle3_draft:OmniLlamaForCausalLMEagle3",
+        "ReducedVocabularyDFlashDraftModel": "sglang_omni.speculative.dflash_draft:ReducedVocabularyDFlashDraftModel",
+        "ReducedVocabularyDSparkDraftModel": "sglang_omni.speculative.dspark_draft:ReducedVocabularyDSparkDraftModel",
+    }
+    for arch, path in sglang_omni_models.items():
+        module_path, _, attr = path.partition(":")
+        try:
+            ModelRegistry.models[arch] = getattr(
+                importlib.import_module(module_path), attr
+            )
+        except ImportError as exc:
+            # note (ratish): a model whose optional package is absent is skipped;
+            # a failed import of the serving stack itself must stop the boot.
+            if is_serving_stack_import_error(exc):
+                raise
+            else:
+                logger.warning(f"sglang-omni: skipping model {arch} ({exc})")
+
+    try:
+        from sglang_omni.models.ming_omni.registration import (
+            register_ming_hf_config,
+            register_ming_model_registry,
+        )
+
+        register_ming_hf_config()
+        register_ming_model_registry()
+    except ImportError as exc:
+        if is_serving_stack_import_error(exc):
+            raise
+        else:
+            logger.warning(f"sglang-omni: skipping Ming-Omni registration ({exc})")
+
+
 class SGLModelRunner(ModelRunner):
     """Thin wrapper to bootstrap SGLang ModelRunner from backend args."""
 
@@ -718,7 +793,6 @@ class SGLModelRunner(ModelRunner):
         self.weight_ipc_leader_monitor = None
         self.extra_prefill_graph_attention_layers: list[RadixAttention] = []
         self.prefill_graph_runner_class: type[PrefillCudaGraphRunner] | None = None
-        self.register_omni_model()
         # note (ratish): engine builders turn enable_torch_compile off after the capture flags
         # were seeded; seed them again.
         get_flags().capture.enable_torch_compile = get_exec().graph.enable_torch_compile
@@ -1066,80 +1140,6 @@ class SGLModelRunner(ModelRunner):
 
     def destroy_weights_update_group(self, *args, **kwargs):
         return self.weight_updater.destroy_weights_update_group(*args, **kwargs)
-
-    def register_omni_model(self):
-        # Register sglang_omni model classes directly in SGLang's model registry.
-        import importlib
-
-        from sglang.srt.models.registry import ModelRegistry
-
-        sglang_omni_models = {
-            "S2ProSGLangTextModel": "sglang_omni.models.fishaudio_s2_pro.sglang_model:S2ProSGLangTextModel",
-            "Qwen3OmniTalker": "sglang_omni.models.qwen3_omni.components.talker:Qwen3OmniTalker",
-            "Qwen3OmniThinkerForCausalLM": "sglang_omni.models.qwen3_omni.components.sglang_thinker:Qwen3OmniThinkerForCausalLM",
-            "HiggsMultimodalQwen3ForConditionalGeneration": "sglang_omni.models.higgs_tts.model:HiggsTTSModel",
-            "Qwen3TTSTalker": "sglang_omni.models.qwen3_tts.sglang_model:Qwen3TTSTalker",
-            "MiniCPMOTalkerForCausalLM": "sglang_omni.models.minicpm_o.components.sglang_talker:MiniCPMOTalkerForCausalLM",
-            "MiniCPMOTalkerDSparkDraftModel": "sglang_omni.models.minicpm_o.talker_dspark:MiniCPMOTalkerDSparkDraftModel",
-            "MingTTSSGLangModel": "sglang_omni.models.ming_tts.sglang_model:MingTTSSGLangModel",
-            "MossTTSDelaySGLangModel": "sglang_omni.models.moss_tts.sglang_model:MossTTSDelaySGLangModel",
-            "MossTTSLocalSGLangModel": "sglang_omni.models.moss_tts_local.sglang_model:MossTTSLocalSGLangModel",
-            "MossTranscribeDiarizeForConditionalGeneration": "sglang_omni.models.moss_transcribe_diarize.sglang_model:MossTranscribeDiarizeForConditionalGeneration",
-            "VoxtralSGLangTTSModel": "sglang_omni.models.voxtral_tts.sglang_model:VoxtralSGLangTTSModel",
-            "VoxCPMSGLangModel": "sglang_omni.models.voxcpm.sglang_model:VoxCPMSGLangModel",
-            "VoxCPM2SGLangModel": "sglang_omni.models.voxcpm2.sglang_model:VoxCPM2SGLangModel",
-            "Zonos2SGLangModel": "sglang_omni.models.zonos2.sglang_model:Zonos2SGLangModel",
-            "LLaDA2MoeModelLM": "sglang_omni.models.llada2_uni.components.thinker:LLaDA2MoeModelLM",
-            "WhisperForConditionalGeneration": "sglang_omni.models.whisper_asr.sglang_model:WhisperForConditionalGeneration",
-            "WhisperDraftForCausalLM": "sglang_omni.models.whisper_asr.speculative:WhisperDraftForCausalLM",
-            "Qwen3ASRForConditionalGeneration": "sglang_omni.models.qwen3_asr.sglang_model:Qwen3ASRForConditionalGeneration",
-            "DuplexJevForConditionalGeneration": "sglang_omni.models.sophon_realtime.thinker:DuplexJevForConditionalGeneration",
-            "DuplexJevHybridForConditionalGeneration": "sglang_omni.models.sophon_realtime.thinker:DuplexJevHybridForConditionalGeneration",
-            "FunAsrNanoForConditionalGeneration": "sglang_omni.models.fun_asr.sglang_model:FunAsrNanoForConditionalGeneration",
-            "ArkasrForConditionalGeneration": "sglang_omni.models.arkasr.sglang_model:ArkasrForConditionalGeneration",
-            "CohereAsrV2ForConditionalGeneration": "sglang_omni.models.cohere_asr_v2.sglang_model:CohereAsrV2ForConditionalGeneration",
-            "HYV3SpeechForCausalLM": "sglang_omni.models.hy_simulmt.sglang_model:HYV3SpeechForCausalLM",
-            "NemotronTranscribeForConditionalGeneration": "sglang_omni.models.nemotron_transcribe.sglang_model:NemotronTranscribeForConditionalGeneration",
-            "DotsTTSForConditionalGeneration": "sglang_omni.models.dots_tts.sglang_model:DotsTTSSGLangModel",
-            "YuE2ForCausalLM": "sglang_omni.models.yue2.sglang_model:Yue2ARForCausalLM",
-            "FunCosyVoice3SGLangModel": "sglang_omni.models.fun_cosyvoice3.sglang_model:FunCosyVoice3SGLangModel",
-            "FunCosyVoice3DSparkDraftModel": "sglang_omni.models.fun_cosyvoice3.dspark_draft:FunCosyVoice3DSparkDraftModel",
-            "GPTSoVITSTextToSemanticModel": "sglang_omni.models.gpt_sovits.sglang_model:GPTSoVITSTextToSemanticModel",
-            "NemotronVoiceChatForCausalLM": "sglang_omni.models.nemotron_voicechat.thinker:NemotronVoiceChatForCausalLM",
-            "NemotronVoiceChatTalker": "sglang_omni.models.nemotron_voicechat.talker:NemotronVoiceChatTalker",
-            "PersonaPlexForCausalLM": "sglang_omni.models.personaplex.sglang_model:PersonaPlexForCausalLM",
-            "MiniCPMO": "sglang_omni.models.minicpm_o.components.sglang_thinker:MiniCPMOThinkerForCausalLM",
-            "LlamaForCausalLMEagle3": "sglang_omni.speculative.eagle3_draft:OmniLlamaForCausalLMEagle3",
-            "ReducedVocabularyDFlashDraftModel": "sglang_omni.speculative.dflash_draft:ReducedVocabularyDFlashDraftModel",
-            "ReducedVocabularyDSparkDraftModel": "sglang_omni.speculative.dspark_draft:ReducedVocabularyDSparkDraftModel",
-        }
-        for arch, path in sglang_omni_models.items():
-            module_path, _, attr = path.partition(":")
-            try:
-                ModelRegistry.models[arch] = getattr(
-                    importlib.import_module(module_path), attr
-                )
-            except ImportError as exc:
-                # note (ratish): a model whose optional package is absent is skipped;
-                # a failed import of the serving stack itself must stop the boot.
-                if is_serving_stack_import_error(exc):
-                    raise
-                else:
-                    logger.warning(f"sglang-omni: skipping model {arch} ({exc})")
-
-        try:
-            from sglang_omni.models.ming_omni.registration import (
-                register_ming_hf_config,
-                register_ming_model_registry,
-            )
-
-            register_ming_hf_config()
-            register_ming_model_registry()
-        except ImportError as exc:
-            if is_serving_stack_import_error(exc):
-                raise
-            else:
-                logger.warning(f"sglang-omni: skipping Ming-Omni registration ({exc})")
 
     def init_kv_cache_configurator(
         self, draft_parallel_layout: DraftParallelLayout | None = None

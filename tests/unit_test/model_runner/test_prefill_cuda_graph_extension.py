@@ -53,7 +53,6 @@ def extra_attention_layers() -> list[RadixAttention]:
 
 
 def build_runner(monkeypatch: pytest.MonkeyPatch) -> SGLModelRunner:
-    monkeypatch.setattr(SGLModelRunner, "register_omni_model", lambda self: None)
     monkeypatch.setattr(
         sglang_model_runner,
         "get_schedule",

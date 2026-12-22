@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypedDict
 
+from sglang_omni.model_runner.sglang_model_runner import (
+    SGLModelRunner,
+    register_omni_model,
+)
 from sglang_omni.model_runner.weight_checker import WeightCheckResult
 from sglang_omni.platforms import current_platform
 from sglang_omni.quantization import (
@@ -137,6 +141,7 @@ class ModelWorker:
         initialize_model_worker_backend_globals(
             self.model_config, effective_quantization
         )
+        register_omni_model()
         self.init_model_runner()
         self.init_dllm_algorithm()
         self.prefill_cuda_graph_usage = PrefillCudaGraphUsage()
@@ -357,8 +362,6 @@ class ModelWorker:
         return getattr(self.model_runner.model, "pad_input_ids", None)
 
     def init_model_runner(self):
-        from .sglang_model_runner import SGLModelRunner
-
         self.model_runner = SGLModelRunner(
             model_config=self.model_config,
             server_args=self.server_args,
