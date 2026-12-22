@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Sequence
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -427,7 +428,7 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
 def sequence_feedback(
     previous: ScreenSample | None,
     current: ScreenSample,
-    batch: list[tuple[int, int]],
+    batch: Sequence[tuple[int, int]],
     repetitions: int,
 ) -> str:
     """Report observed repetitions without deciding whether the user requested them."""
@@ -1290,7 +1291,7 @@ class Executor:
         previous: ScreenSample | None,
         history: list[str],
         clicked_at: tuple[int, int] | None,
-        last_batch: list[tuple[int, int]],
+        last_batch: Sequence[tuple[int, int]],
         repetitions: int,
     ) -> str:
         """Use the same action feedback for prefilling and the actual decision."""
@@ -1312,8 +1313,8 @@ class Executor:
         history: list[str],
         previous_shot: ScreenSample | None,
         clicked_at: tuple[int, int] | None,
-        last_batch: list[tuple[int, int]],
-        repetitions: int,
+        last_batch: Sequence[tuple[int, int]] = (),
+        repetitions: int = 0,
     ) -> None:
         """Waits SETTLE_S for the page to react to a click, prefilling the frames it shows meanwhile."""
         deadline = time.perf_counter() + SETTLE_S

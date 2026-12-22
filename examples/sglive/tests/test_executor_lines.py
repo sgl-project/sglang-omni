@@ -486,3 +486,10 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     assert page.act.await_count == 10
     assert ("BATCH COUNT: 3" in prompts[3]) == (not switch_window)
     assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
+
+
+def test_settle_without_click_history(monkeypatch):
+    """The listen-ahead path settles a click before the executor starts its own run."""
+    actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    asyncio.run(actor.settle("", [], None, None))
