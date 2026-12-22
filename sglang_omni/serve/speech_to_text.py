@@ -78,6 +78,7 @@ class SpeechToTextForm:
     beam_search_diversity_mode: str | None = None
     beam_search_length_penalty: float | None = None
     beam_search_early_stopping: str | None = None
+    return_word_timestamps: bool = False
 
 
 async def parse_speech_to_text_form(
@@ -96,6 +97,7 @@ async def parse_speech_to_text_form(
     return_spec_tokens_details: bool = Form(default=False),
     return_no_speech_prob: bool = Form(default=False),
     return_language_probability: bool = Form(default=False),
+    return_word_timestamps: bool = Form(default=False),
     # The upper bound is the endpoints' 400, not a form 422.
     beam_width: int | None = Form(default=None, ge=1),
     beam_search_diversity_rate: float | None = Form(default=None, allow_inf_nan=False),
@@ -160,6 +162,7 @@ async def parse_speech_to_text_form(
         return_spec_tokens_details=return_spec_tokens_details,
         return_no_speech_prob=return_no_speech_prob,
         return_language_probability=return_language_probability,
+        return_word_timestamps=return_word_timestamps,
         beam_width=beam_width,
         beam_search_diversity_rate=beam_search_diversity_rate,
         beam_search_diversity_mode=beam_search_diversity_mode,
@@ -232,6 +235,7 @@ def build_speech_to_text_generate_request(
     task: str = "transcribe",
     detect_language: bool = False,
     segment_timestamps: bool = False,
+    return_word_timestamps: bool = False,
     beam_width: int | None = None,
     beam_search_diversity_rate: float | None = None,
     beam_search_diversity_mode: str | None = None,
@@ -259,6 +263,10 @@ def build_speech_to_text_generate_request(
         pass
     if segment_timestamps:
         params["segment_timestamps"] = True
+    else:
+        pass
+    if return_word_timestamps:
+        params["return_word_timestamps"] = True
     else:
         pass
     if beam_width is not None:

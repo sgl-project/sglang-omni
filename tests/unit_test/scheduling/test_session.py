@@ -662,6 +662,7 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.deferred_request_payloads = {}
     scheduler.pending_request_builds = {}
     scheduler.pending_request_admissions = {}
+    scheduler.pending_results = None
     scheduler.pending_stream_ingress = {}
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
