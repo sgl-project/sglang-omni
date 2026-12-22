@@ -50,6 +50,7 @@ final class CoreAIDecoder: CleanDecoder {
             return try Self.load(models.appendingPathComponent(name))
         }
         let head = try Self.load(models.appendingPathComponent("head.aimodel"))
+        Self.keepCacheOutOfBackups()
         loaded(1)
         func sizes(_ f: [String: InferenceFunction]) -> [Int] { f.keys.compactMap { $0.hasPrefix("t") ? Int($0.dropFirst()) : nil }.sorted() }
         let all = sizes(chunks[0])
@@ -116,6 +117,14 @@ final class CoreAIDecoder: CleanDecoder {
             try AIModelCache.default.deleteEntries(for: url)
             return try functions()
         }
+    }
+
+    /// Core AI keeps a full copy of the weights in Application Support, which iOS backs up; it can be compiled again.
+    private static func keepCacheOutOfBackups() {
+        guard var cache = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("coreai-cache") else { return }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? cache.setResourceValues(values)
     }
 
     /// The rows each call takes: large calls while more than q rows are left, then one that returns tokens.
