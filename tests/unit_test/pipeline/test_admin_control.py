@@ -18,7 +18,7 @@ import torch
 from sglang.srt.managers.scheduler_components.deferred_responses import (
     DeferredResponses,
 )
-from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
+from sglang.srt.managers.scheduler_components.gc_controller import GCController
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
@@ -561,7 +561,7 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
     )
     scheduler.draft_worker = None
     scheduler.invariant_checker = mock.Mock(spec=SchedulerInvariantChecker)
-    scheduler.gc_freezer = GCFreezer(freeze_on_idle_secs=0)
+    scheduler.gc_controller = GCController(freeze_on_idle_secs=0)
 
     with get_context().override_server_args():
         assert OmniScheduler.flush_cache_after_update(scheduler) is True

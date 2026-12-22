@@ -56,7 +56,7 @@ from sglang.srt.managers.scheduler import validate_input_length
 from sglang.srt.managers.scheduler_components.deferred_responses import (
     DeferredResponses,
 )
-from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
+from sglang.srt.managers.scheduler_components.gc_controller import GCController
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
@@ -1366,7 +1366,7 @@ class OmniScheduler(Generic[RequestDataT]):
             ),
             scheduler_stage_metrics=self.scheduler_stage_metrics,
         )
-        self.gc_freezer = GCFreezer(
+        self.gc_controller = GCController(
             freeze_on_idle_secs=get_device().gc_freeze_on_idle_secs
         )
         self.total_prefill_uncached_tokens = 0
