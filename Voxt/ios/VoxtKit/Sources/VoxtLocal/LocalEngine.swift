@@ -66,6 +66,7 @@ public final class LocalModels: @unchecked Sendable {
     /// 16 draft tokens per verify and a tail draft of 2.
     static func cleanup(_ clean: URL, vocab: String) throws -> CoreMLClean {
         let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: 16)
+        try c.selfCheck(once: clean)
         c.tailDraft = 2
         return c
     }
