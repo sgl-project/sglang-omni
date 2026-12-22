@@ -4,7 +4,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from sglang.srt.layers.attention.base_attn_backend import SharedReadEnds
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.model_executor.cuda_graph_config import CudaGraphConfig, PhaseConfig
 from sglang.srt.model_executor.model_runner import ModelRunner
@@ -15,13 +14,13 @@ from sglang.srt.model_executor.model_runner_components.cuda_graph_setup import (
 from sglang.srt.model_executor.model_runner_components.layer_setup import (
     compute_attention_and_moe_layers,
 )
+from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
+    PrefillCudaGraphRunner,
+)
 from sglang.srt.runtime_context import get_context
 from torch import nn
 
 import sglang_omni.model_runner.sglang_model_runner as sglang_model_runner
-from sglang_omni.model_runner.request_id_prefill_cuda_graph_runner import (
-    RequestIdPrefillCudaGraphRunner,
-)
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 
 BACKBONE_LAYER_COUNT = 2
@@ -133,7 +132,7 @@ def test_registrations_apply_only_to_breakable_prefill_graphs(
     runner = build_runner(monkeypatch)
     layer_model = backbone_layer_model()
     runner.extra_prefill_graph_attention_layers = extra_attention_layers()
-    runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
+    runner.prefill_graph_runner_class = PrefillCudaGraphRunner
 
     with get_context().override_server_args(cuda_graph_config=prefill_backend(backend)):
         assert runner.get_cuda_graph_layers(
@@ -147,12 +146,12 @@ def test_registered_runner_class_takes_precedence_over_whisper(
 ) -> None:
     runner = build_runner(monkeypatch)
     runner.model_arch_override = "WhisperForConditionalGeneration"
-    runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
+    runner.prefill_graph_runner_class = PrefillCudaGraphRunner
 
     with get_context().override_server_args(
         cuda_graph_config=prefill_backend("breakable")
     ):
-        assert runner.prefill_cuda_graph_runner_cls() is RequestIdPrefillCudaGraphRunner
+        assert runner.prefill_cuda_graph_runner_cls() is PrefillCudaGraphRunner
 
 
 def test_runners_do_not_share_prefill_graph_registrations(
@@ -162,27 +161,7 @@ def test_runners_do_not_share_prefill_graph_registrations(
     second_runner = build_runner(monkeypatch)
 
     first_runner.extra_prefill_graph_attention_layers.extend(extra_attention_layers())
-    first_runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
+    first_runner.prefill_graph_runner_class = PrefillCudaGraphRunner
 
     assert second_runner.extra_prefill_graph_attention_layers == []
     assert second_runner.prefill_graph_runner_class is None
-
-
-def test_request_id_prefill_runner_carries_request_ids(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runner = object.__new__(RequestIdPrefillCudaGraphRunner)
-    static_batch = SimpleNamespace(rids=None, extend_num_tokens=5)
-    live_batch = SimpleNamespace(rids=["first", "second"], extend_num_tokens=5)
-    monkeypatch.setattr(
-        RequestIdPrefillCudaGraphRunner.__mro__[1],
-        "load_batch",
-        lambda self, forward_batch, **kwargs: (static_batch, SharedReadEnds.UNKNOWN),
-    )
-
-    replay_batch, shared_read_ends = runner.load_batch(live_batch)
-
-    assert replay_batch is static_batch
-    assert shared_read_ends is SharedReadEnds.UNKNOWN
-    assert replay_batch.rids is live_batch.rids
-    assert replay_batch.extend_num_tokens == 5
