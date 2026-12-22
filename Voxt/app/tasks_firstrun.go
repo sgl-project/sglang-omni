@@ -49,16 +49,16 @@ func (a *app) fixTask(id, action string) {
 		if a.tasks.setup.cancel != nil {
 			a.tasks.setup.cancel()
 		}
-	case taskFixKey:
+	case taskFixModel:
+		a.panelOpenMain()
+		a.navigate(tasksSettingsPath)
+	case taskFixService:
 		a.panelOpenMain()
 		a.navigate(remotePath)
+	case taskFixKey:
+		a.panelOpenMain()
 		a.openProviderDialog(local.LLM, taskKeyProvider)
-		a.provDlg.onKeySaved = func() {
-			a.tasks.checkID++
-			a.tasks.noKey = false
-			a.tasksUI.focusDraft = true
-			a.navigate(tasksPath)
-		}
+		a.provDlg.taskKeyOnly = true
 	case taskFixTold:
 		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
 	case taskFixFolder:

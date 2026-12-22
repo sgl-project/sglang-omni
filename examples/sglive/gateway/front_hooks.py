@@ -5,7 +5,7 @@ A front with hooks can hear and decide for the user (hears_user: the gateway the
 what the executor does, and hold the executor until it has decided. gateway/sophon.py is one.
 
 Hooks may use these members of the gateway: front, front_send, broadcast, stop, release, begin_task, executor, task,
-task_text, pending, pending_confirm, speech, silence_s, memory and session_lines.
+task_text, pending, pending_confirm, speech, silence_s, memory and record.
 """
 
 from __future__ import annotations

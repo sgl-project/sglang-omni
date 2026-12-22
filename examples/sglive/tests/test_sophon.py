@@ -26,7 +26,7 @@ class FakeExecutor:
         None  # set: the step after a confirmation waits for it
     )
 
-    def __init__(self, url, model, tabs, emit, confirm) -> None:
+    def __init__(self, url, model, tabs, emit, confirm, http=None) -> None:
         self.emit, self.confirm = emit, confirm
         self.stopped, self.may_act = asyncio.Event(), asyncio.Event()
 

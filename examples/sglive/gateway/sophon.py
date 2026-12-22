@@ -687,7 +687,9 @@ class SophonFront(FrontHooks):
                     "已经交给执行器，正在屏幕上操作；进度和结果会由系统播报，不要自己说结果。",
                 )
             )
-            session = "\n".join(gateway.session_lines()) or "(nothing yet)"
+            session = "\n".join(gateway.memory.lines())
+            gateway.record("context_characters", len(session))
+            session = session or "(nothing yet)"
             gateway.memory.record(EventKind.INSTRUCTION, instruction)
             # A screen task like the router's "look": the status bar shows its steps.
             await gateway.broadcast(
