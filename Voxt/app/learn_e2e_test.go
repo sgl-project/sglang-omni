@@ -302,7 +302,7 @@ func TestLearnSwitch(t *testing.T) {
 				if _, ok := tt.Find(name); !ok {
 					t.Fatalf("no switch: %q", tt.AccessLabels())
 				}
-				want := i18n.T("For %d seconds after inserting, Voxt reads the text around it. If you correct a word, it suggests your spelling. Nothing it reads is saved or sent.", learn.WatchSeconds)
+				want := i18n.T("For %d seconds after inserting, Voxt checks nearby text for corrections locally. By default it suggests your spelling for review.", learn.WatchSeconds)
 				r, ok := tt.Find(want)
 				if !ok || !strings.Contains(want, fmt.Sprintf("For %d seconds", learn.WatchSeconds)) {
 					t.Fatalf("no ⓘ %q in %q", want, tt.AccessLabels())
@@ -313,6 +313,10 @@ func TestLearnSwitch(t *testing.T) {
 				frames(tt)
 				if !hasExact(tt, want) {
 					t.Fatalf("no tip %q in %q", want, firstTexts(tt))
+				}
+				clickControl(t, tt, "Auto-add clear corrections")
+				if !a.settings.Get().Dictionary.AutoAdd {
+					t.Fatal("auto-add not saved")
 				}
 				clickControl(t, tt, name)
 			}
@@ -351,5 +355,16 @@ func TestLearnFinishOnNextSession(t *testing.T) {
 	a.pump("the judged edit", func() bool { return len(a.suggestions) == 1 })
 	if a.suggestions[0].Term != "Ghostty" {
 		t.Fatalf("suggestion %+v", a.suggestions[0])
+	}
+}
+
+func TestLearnAutomaticAlias(t *testing.T) {
+	a, _ := learnApp(t, true, func(s *settings.Settings) { s.Dictionary.AutoAdd = true }, learnField(learnSpoken), learnField("open GoHost now"))
+	a.learner.Sleep = runWatch
+	sessionDone(a)
+	a.pump("automatic dictionary refresh", func() bool { return len(a.dv.list) == 1 })
+	term := a.dv.list[0]
+	if term.Term != "GoHost" || !slices.Equal(term.Aliases, []string{"Go Host"}) || !term.Enabled || term.Note == "" || len(a.suggestions) != 0 {
+		t.Fatalf("unexpected automatic term %+v", term)
 	}
 }

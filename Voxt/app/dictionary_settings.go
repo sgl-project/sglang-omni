@@ -39,10 +39,17 @@ func dictSettingsDialog(c *ui.Context, state *dictionaryViewState, actions dicti
 			})
 		dictSettingsRule(c)
 		formRow(c, "dict-learn-row", i18n.T("Learn from my corrections"),
-			i18n.T("For %d seconds after inserting, Voxt reads the text around it. If you correct a word, it suggests your spelling. Nothing it reads is saved or sent.", state.LearnWatchSeconds), func() {
+			i18n.T("For %d seconds after inserting, Voxt checks nearby text for corrections locally. By default it suggests your spelling for review.", state.LearnWatchSeconds), func() {
 				learnOn := state.Learn
 				if ui.Switch(c.Key("dict-learn"), &learnOn).Label(i18n.T("Learn from my corrections")).Disabled(off).Changed() {
 					actions.setDictionaryLearn(learnOn)
+				}
+			})
+		formRow(c, "dict-auto-add-row", i18n.T("Auto-add clear corrections"),
+			i18n.T("Save close spelling matches as terms with aliases. Delete a learned term to undo. Other corrections still need review."), func() {
+				auto := state.AutoAdd
+				if ui.Switch(c.Key("dict-auto-add"), &auto).Label(i18n.T("Auto-add clear corrections")).Disabled(off || !state.Learn).Changed() {
+					actions.setDictionaryAutoAdd(auto)
 				}
 			})
 		ui.Row(c.Key("dict-scan-row")).Wrap().GapX(px(t, sp4)).GapY(px(t, 6)).AlignItems(ui.Center).MinHeight(px(t, 32)).Children(func() {

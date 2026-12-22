@@ -81,6 +81,7 @@ Dictionary and hot words	L	TestTranscribeDictionaryHighlights	none
 Dictionary and hot words	E	TestEvalDictASR	none
 Dictionary profiles	L	TestDictionaryProfileControls	none
 Dictionary profiles	L	TestDictionaryProfileExternalSwitch	none
+Opt-in dictionary aliases from corrections	L	TestLearnAutomaticAlias	none
 Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrection	Reading a real text field is checked by hand only
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none

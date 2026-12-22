@@ -359,6 +359,7 @@ to Pat. The saved name stays in the meeting.
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
 | `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my corrections (suggest terms) |
+| `dictionary.autoAdd` | bool | `false` | Auto-add clear corrections when learning is on. Save the original spelling as an alias. Delete the learned term to undo and keep future matches for review in this profile. |
 
 ### App enhancement (App enhancement page)
 
