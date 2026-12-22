@@ -28,6 +28,7 @@ CUSTOM_COLLECTOR_HOOK_NAMES = frozenset(
         "pytest_pycollect_makemodule",
     }
 )
+ITEM_LOCAL_DECLARATION = "PYTEST_PARTITION_ITEM_LOCAL"
 MODULE_PLUGIN_NAMES = frozenset({"pytest_plugins", "__getattr__"})
 DYNAMIC_BIND_CALLS = frozenset(
     {
@@ -178,6 +179,35 @@ def hook_may_register_plugins(
         return False
 
 
+def declares_item_local_selection(tree: ast.Module) -> bool:
+    """Accept one module-level PYTEST_PARTITION_ITEM_LOCAL = True that nothing else rebinds."""
+    # note (onedaydayy): the registered hook is judged by the module's final value, so a declaration that is reassigned, deleted or set conditionally must not count here either.
+    declarations = 0
+    for statement in tree.body:
+        match statement:
+            case ast.Assign(
+                targets=[ast.Name(id=name)], value=ast.Constant(value=True)
+            ) | ast.AnnAssign(
+                target=ast.Name(id=name), value=ast.Constant(value=True)
+            ) if name == ITEM_LOCAL_DECLARATION:
+                declarations += 1
+            case _:
+                pass
+    bindings = sum(
+        (
+            isinstance(node, ast.Name)
+            and node.id == ITEM_LOCAL_DECLARATION
+            and not isinstance(node.ctx, ast.Load)
+        )
+        or (
+            isinstance(node, ast.alias)
+            and (node.asname or node.name) == ITEM_LOCAL_DECLARATION
+        )
+        for node in ast.walk(tree)
+    )
+    return declarations == 1 and bindings == 1
+
+
 def module_exposes_hook(
     module_path: Path,
     symbol_name: str | None,
@@ -221,15 +251,10 @@ def module_exposes_hook(
     def resolve_local(module_name: str, level: int = 0) -> Path | None:
         return resolve_module_path(module_name, local_roots, module_path, level)
 
-    function_hooks = target_hooks
-    for statement in tree.body:
-        match statement:
-            case ast.Assign(
-                targets=[ast.Name(id="PYTEST_PARTITION_ITEM_LOCAL")],
-                value=ast.Constant(value=True),
-            ) if target_hooks is not None:
-                function_hooks = target_hooks - {"pytest_collection_modifyitems"}
-                break
+    if target_hooks is not None and declares_item_local_selection(tree):
+        function_hooks = target_hooks - {"pytest_collection_modifyitems"}
+    else:
+        function_hooks = target_hooks
 
     for statement in module_scope_statements(tree.body):
         if isinstance(
@@ -352,8 +377,7 @@ def has_active_custom_collector_hooks(config: pytest.Config) -> bool:
             and not (
                 hook_name == "pytest_collection_modifyitems"
                 and isinstance(hook_implementation.plugin, ModuleType)
-                and vars(hook_implementation.plugin).get("PYTEST_PARTITION_ITEM_LOCAL")
-                is True
+                and vars(hook_implementation.plugin).get(ITEM_LOCAL_DECLARATION) is True
                 and vars(hook_implementation.plugin).get(hook_name)
                 is hook_implementation.function
             )
