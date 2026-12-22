@@ -9,9 +9,9 @@ import (
 // A result is already useful as plain text on older clients and the clipboard.
 // Only enhance complete replies. Never drop unrecognized lines or invent fields.
 type taskResult struct {
-	Kind    string
-	Items   []taskResultItem
-	Preview *taskSourcePreview
+	Kind     string
+	Items    []taskResultItem
+	Previews []*taskSourcePreview
 }
 
 type taskResultItem struct {
@@ -20,14 +20,24 @@ type taskResultItem struct {
 }
 
 func parseTaskResult(text string) *taskResult {
-	// Keep link lists in the ordinary reply, even when each item has a template marker.
-	if len(text) > 4096 || strings.Contains(text, "```") || strings.Count(text, "://") > 1 {
+	if len(text) > 4096 || strings.Contains(text, "```") {
 		return nil
 	}
 	symbol, _, ok := strings.Cut(text, " ")
 	kind := resultKind(symbol)
+	links := strings.Count(text, "://")
+	if links > 5 {
+		return nil
+	}
 	if !ok || kind == "" {
+		if links == 2 {
+			return taskSourcePair(text)
+		}
 		return singleTaskSource(text)
+	}
+	// Keep other multi-source answers (logs, status reports, etc.) intact.
+	if links > 1 && kind != "search" {
+		return nil
 	}
 	result := &taskResult{Kind: kind}
 	for line := range strings.SplitSeq(text, "\n") {
@@ -71,15 +81,16 @@ func parseTaskResult(text string) *taskResult {
 		}
 	}
 	if result.Kind == "search" {
-		if len(result.Items) != 1 {
+		if links != len(result.Items) {
 			return nil
 		}
-		item := result.Items[0]
-		u := taskSourceURL(item.Source)
-		if u == nil {
-			return nil
+		for _, item := range result.Items {
+			u := taskSourceURL(item.Source)
+			if u == nil {
+				return nil
+			}
+			result.Previews = append(result.Previews, taskPreview(u, item.Source, item.Title, item.Detail))
 		}
-		result.Preview = taskPreview(u, item.Source, item.Title, item.Detail)
 	}
 	return result
 }

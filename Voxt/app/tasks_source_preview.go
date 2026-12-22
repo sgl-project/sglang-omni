@@ -77,5 +77,24 @@ func singleTaskSource(text string) *taskResult {
 	if u == nil {
 		return nil
 	}
-	return &taskResult{Kind: "link", Preview: taskPreview(u, raw, title, summary)}
+	return &taskResult{Kind: "link", Previews: []*taskSourcePreview{taskPreview(u, raw, title, summary)}}
+}
+
+// Two standalone links are often a PR and its checks. Longer lists require
+// explicit search results, so a log or a list of references stays plain.
+func taskSourcePair(text string) *taskResult {
+	first, second, ok := strings.Cut(text, "\n")
+	if !ok {
+		return nil
+	}
+	second = strings.TrimSpace(second)
+	if strings.Contains(second, "\n") {
+		return nil
+	}
+	a, b := singleTaskSource(strings.TrimSpace(first)), singleTaskSource(second)
+	if a == nil || b == nil || a.Previews[0].URL == b.Previews[0].URL {
+		return nil
+	}
+	a.Previews = append(a.Previews, b.Previews[0])
+	return a
 }

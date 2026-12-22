@@ -65,10 +65,10 @@ func TestTaskSourcePreview(t *testing.T) {
 	const url = "https://github.com/example/project/issues/24?view=compact#comment"
 	for _, text := range []string{url, "[Title](" + url + ")", "Title\nSummary\n" + url, "🔎 Title\nSummary\n" + url} {
 		a := taskAnswer(text)
-		if a.Give != text || a.Result == nil || a.Result.Preview == nil {
+		if a.Give != text || a.Result == nil || len(a.Result.Previews) != 1 {
 			t.Fatalf("missing card for %q", text)
 		}
-		p := a.Result.Preview
+		p := a.Result.Previews[0]
 		if p.Reference != "Issue #24" || p.Host != "github.com" || p.URL != url {
 			t.Fatal(p)
 		}
@@ -95,17 +95,70 @@ func TestTaskSourcePreview(t *testing.T) {
 	}
 }
 
-func TestTaskLinkListsStayPlain(t *testing.T) {
-	for _, count := range []int{2, 5, 10} {
+func TestTaskLinkListLimits(t *testing.T) {
+	for _, count := range []int{2, 3, 5, 6, 10} {
 		for _, prefix := range []string{"", "🔎 Result\n", "📍 Library · 1 km\n"} {
+			wantStrip := prefix == "" && count == 2 || prefix == "🔎 Result\n" && count <= 5
 			lines := make([]string, count)
 			for i := range lines {
 				lines[i] = prefix + "https://example.org/" + itoa(i+1)
 			}
 			text := strings.Join(lines, "\n")
-			if answer := taskAnswer(text); answer.Result != nil || answer.Give != text {
-				t.Fatalf("%d links with %q should stay intact without a template: %+v", count, prefix, answer)
+			answer := taskAnswer(text)
+			if answer.Give != text || (answer.Result != nil) != wantStrip || wantStrip && len(answer.Result.Previews) != count {
+				t.Fatalf("%d links with %q: want strip=%v, got %+v", count, prefix, wantStrip, answer)
 			}
+		}
+	}
+}
+
+func TestTaskDeveloperLinks(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	const pr = "https://github.com/example/engine/pull/37"
+	const run = "https://github.com/example/engine/actions/runs/78"
+	const docs = "https://pkg.go.dev/net/http"
+	const summary = "The failing Linux check needs a newer compiler. Keep the pinned toolchain for other platforms and rerun all integration tests after upgrading."
+	for _, text := range []string{pr + "\n" + run, "[Fix](" + pr + ")\n[Build](" + run + ")"} {
+		if r := taskAnswer(text); r.Result == nil || len(r.Result.Previews) != 2 || r.Give != text {
+			t.Fatalf("pair %q", text)
+		}
+	}
+	text := "🔎 Fix\n" + pr + "\n🔎 Build\n" + summary + "\n" + run + "\n🔎 Documentation\n" + docs
+	r := taskAnswer(text)
+	if r.Result == nil || len(r.Result.Previews) != 3 || r.Give != text {
+		t.Fatal("incomplete results")
+	}
+	for _, width := range []int{268, 460} {
+		tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &r, tok(c.Theme()).Text, nil) }, width, 480)
+		frames(tt)
+		pos := func(label string) ui.Rect {
+			b, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("missing %s %v", label, tt.Texts())
+			}
+			return b
+		}
+
+		if pos(pr).Y != pos(run).Y || pos(pr).Y != pos(docs).Y {
+			t.Fatal("links stacked")
+		}
+		click(t, tt, "Next link")
+		frames(tt)
+		b := pos(run)
+		if b.W < 200 || b.X < -1 || b.X+b.W > float32(width)+1 || pos(summary).Y+pos(summary).H > b.Y+b.H {
+			t.Fatalf("build card %v, summary %v", b, pos(summary))
+		}
+		click(t, tt, "Build")
+		tt.Scroll(b.X+20, b.Y+20, 1000, 0)
+		frames(tt)
+		click(t, tt, "Documentation")
+		if urls := tt.OpenedURLs(); len(urls) != 2 || urls[0] != run || urls[1] != docs {
+			t.Fatalf("opened %q", urls)
+		}
+		tt.Scroll(45, b.Y+20, -1000, 0)
+		frames(tt)
+		if pos(pr).X < -1 {
+			t.Fatal("could not return to first result")
 		}
 	}
 }

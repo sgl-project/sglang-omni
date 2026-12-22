@@ -9,8 +9,12 @@ import (
 func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions tasksActions) {
 	k := tok(c.Theme())
 	ui.Column(c.Key("result")).Grow(1).MinWidth(0).Gap(10).Children(func() {
-		if result.Preview != nil {
-			taskSourceCard(c, result.Preview, actions, k)
+		if len(result.Previews) == 1 {
+			taskSourceCard(c.Key("web-preview"), result.Previews[0], actions, k, 0)
+			return
+		}
+		if len(result.Previews) > 1 {
+			taskSourceStrip(c, result.Previews, actions, k)
 			return
 		}
 		for i, item := range result.Items {
@@ -97,9 +101,12 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 	})
 }
 
-func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k *tokens) {
-	card := ui.ButtonBase(c.Key("web-preview")).Role(ui.RoleLink).Label(p.URL).Tooltip(p.URL).Cursor(ui.CursorPointer).
+func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k *tokens, width float32) {
+	card := ui.ButtonBase(c).Role(ui.RoleLink).Label(p.URL).Tooltip(p.URL).Cursor(ui.CursorPointer).
 		Radius(12).Border(1, k.Line).Padding(12, 14).Background(k.Subtle)
+	if width > 0 {
+		card.Width(width).AlignItems(ui.Start)
+	}
 	if card.Hovered() || card.Focused() {
 		card.Background(k.Hover).Border(1, k.Accent)
 	}
@@ -112,17 +119,22 @@ func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k
 		ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.Global.Linear).Size(15, 15).TextColor(k.Text2).Shrink(0)
-				ui.Text(c, p.Host).FontSize(12).TextColor(k.Text2).Grow(1).MinWidth(0)
+				ui.Text(c, p.Host).FontSize(12).TextColor(k.Text2).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 				ui.Icon(c, icons.SquareArrowRightUp.Linear).Size(15, 15).TextColor(k.Text2).Shrink(0)
 			})
-			if p.Reference != "" {
+			if p.Reference != "" && width == 0 {
 				ui.Text(c, p.Reference).FontSize(13).FontWeight(600).TextColor(k.AccentInk)
 			}
-			ui.Text(c, p.Title).FontSize(16).FontWeight(600).TextColor(k.Text).MinWidth(0)
+			title := ui.Text(c, p.Title).FontSize(16).FontWeight(600).TextColor(k.Text).MinWidth(0)
+			if width > 0 {
+				title.FontSize(15)
+			}
 			if p.Summary != "" {
 				ui.Text(c, p.Summary).FontSize(13).TextColor(k.Text2).MinWidth(0)
 			}
-			if p.Path != "" && p.Path != "/" {
+			if width > 0 && p.Reference != "" {
+				ui.Text(c, p.Reference).FontSize(13).FontWeight(600).TextColor(k.AccentInk)
+			} else if p.Path != "" && p.Path != "/" {
 				ui.Text(c, p.Path).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
 			}
 		})
@@ -130,4 +142,38 @@ func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k
 	if card.Clicked() {
 		actions.openLink(c.Services(), p.URL)
 	}
+}
+
+func taskSourceStrip(c *ui.Context, links []*taskSourcePreview, actions tasksActions, k *tokens) {
+	const gap = 10
+	group := ui.Column(c.Key(links[0].URL)).MinWidth(0).Gap(5)
+	scroll := ui.Local(group, "offset", func() ui.ScrollState { return ui.ScrollState{} })
+	available := group.Bounds().W
+	width := max(float32(168), available-32)
+	if available >= 420 {
+		width = (available - gap) / 2
+	}
+	width = min(width, 320)
+	step := width + gap
+	group.Children(func() {
+		if scroll.MaxX > 0 {
+			ui.Row(c.Key("controls")).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(c, i18n.T("%d links", len(links))).FontSize(12).TextColor(k.Text2)
+				ui.Spacer(c)
+				if iconButtonSized(c.Key("back"), icons.AltArrowLeft, i18n.T("Previous link"), 24, 15).Disabled(scroll.X <= 0).Clicked() {
+					scroll.X = max(float32(0), scroll.X-step)
+					c.Invalidate()
+				}
+				if iconButtonSized(c.Key("next"), icons.AltArrowRight, i18n.T("Next link"), 24, 15).Disabled(scroll.X >= scroll.MaxX).Clicked() {
+					scroll.X = min(scroll.MaxX, scroll.X+step)
+					c.Invalidate()
+				}
+			})
+		}
+		ui.ScrollHorizontal(c.Key("sources")).MinWidth(0).Padding(0, 0, 8, 0).Shrink(0).TrackScroll(scroll).Gap(gap).AlignItems(ui.Stretch).Children(func() {
+			for i, p := range links {
+				taskSourceCard(c.Key(i), p, actions, k, width)
+			}
+		})
+	})
 }
