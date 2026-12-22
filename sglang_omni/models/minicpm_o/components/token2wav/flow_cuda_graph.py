@@ -33,6 +33,12 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
     CapturedPackedDiTGraph,
     PackedDiTCudaGraphRunner,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import (
+    DeviceGraphPool,
+    ReplayableGraph,
+    batch_capture,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,15 +58,15 @@ class FlowEulerStep(Protocol):
 
 @dataclass(kw_only=True)
 class CapturedFlowGraph:
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     inputs: tuple[torch.Tensor, ...]
     output: torch.Tensor
 
 
 @dataclass(kw_only=True)
 class CapturedPackedFlowGraph:
-    pre_graph: torch.cuda.CUDAGraph
-    post_graph: torch.cuda.CUDAGraph
+    pre_graph: ReplayableGraph
+    post_graph: ReplayableGraph
     inputs: tuple[torch.Tensor, ...]
     output: torch.Tensor
     positions: torch.Tensor
@@ -90,7 +96,7 @@ class FlowCudaGraphRunner:
         self.graphs: dict[
             tuple[int, int], CapturedFlowGraph | CapturedPackedFlowGraph
         ] = {}
-        self.pool: tuple[int, int] | None = None
+        self.pool: DeviceGraphPool | None = None
         self.lock: Lock = Lock()
         self.graph_replays: int = 0
         self.graph_misses: int = 0
@@ -131,13 +137,26 @@ class FlowCudaGraphRunner:
             )
         else:
             pass
-        current_stream = torch.cuda.current_stream(self.device)
-        stream = torch.cuda.Stream(device=self.device)
-        stream.wait_stream(current_stream)
+        backend = current_platform.get_device_graph_backend(self.device)
+        if backend is None:
+            return
+        else:
+            pass
+        mem_get_info = (
+            getattr(torch.get_device_module(self.device), "mem_get_info", None)
+            if self.device.type != "cpu"
+            else None
+        )
         graphs: dict[tuple[int, int], CapturedFlowGraph | CapturedPackedFlowGraph] = {}
         packed_runner = self.estimator.packed_graph_runner
-        with torch.cuda.device(self.device), torch.cuda.stream(stream):
-            self.pool = torch.cuda.graph_pool_handle()
+        with batch_capture(
+            backend, device=self.device, thread_local_errors=True
+        ) as capture_batch:
+            self.pool = capture_batch.pool
+            warmed_packed = False
+            warmed_dense = False
+            flushed_packed = False
+            flushed_dense = False
             for batch_size, frames in sorted(
                 shapes, key=lambda value: value[0] * value[1], reverse=True
             ):
@@ -152,14 +171,17 @@ class FlowCudaGraphRunner:
                 else:
                     pass
                 shape = (batch_size, frames)
-                free_bytes, _ = torch.cuda.mem_get_info(self.device)
-                if free_bytes < self.minimum_free_bytes:
-                    logger.warning(
-                        f"MiniCPM-o Flow CUDA graph skipped batch={batch_size} "
-                        f"frames={frames}: free VRAM {free_bytes / 1024**3:.1f} GB "
-                        f"is below {self.minimum_free_bytes / 1024**3:.1f} GB headroom"
-                    )
-                    continue
+                if mem_get_info is not None:
+                    free_bytes, _ = mem_get_info(self.device)
+                    if free_bytes < self.minimum_free_bytes:
+                        logger.warning(
+                            f"MiniCPM-o Flow CUDA graph skipped batch={batch_size} "
+                            f"frames={frames}: free VRAM {free_bytes / 1024**3:.1f} GB "
+                            f"is below {self.minimum_free_bytes / 1024**3:.1f} GB headroom"
+                        )
+                        continue
+                    else:
+                        pass
                 else:
                     pass
                 try:
@@ -189,7 +211,7 @@ class FlowCudaGraphRunner:
 
                         def run_pre() -> None:
                             with torch.autocast(
-                                "cuda",
+                                self.device.type,
                                 dtype=self.dtype,
                                 enabled=self.dtype != torch.float32,
                             ):
@@ -200,7 +222,7 @@ class FlowCudaGraphRunner:
                                     paired_speaker_embeddings,
                                     paired_mel_conditioning,
                                 )
-                            with torch.autocast("cuda", dtype=torch.bfloat16):
+                            with torch.autocast(self.device.type, dtype=torch.bfloat16):
                                 projected = self.estimator.in_proj(projected).to(
                                     torch.bfloat16
                                 )
@@ -224,17 +246,21 @@ class FlowCudaGraphRunner:
                             )
                             x.copy_(x + dt * velocity)
 
-                        for _ in range(3):
+                        warmup_passes = 1 if warmed_packed else 3
+                        for _ in range(warmup_passes):
                             run_pre()
                             run_post()
+                        warmed_packed = True
                     else:
                         with torch.autocast(
-                            "cuda",
+                            self.device.type,
                             dtype=self.dtype,
                             enabled=self.dtype != torch.float32,
                         ):
-                            for _ in range(3):
+                            warmup_passes = 1 if warmed_dense else 3
+                            for _ in range(warmup_passes):
                                 self.euler_step(*inputs)
+                        warmed_dense = True
                 except torch.cuda.OutOfMemoryError as exc:
                     logger.warning(
                         f"MiniCPM-o Flow graph preparation failed for "
@@ -244,21 +270,14 @@ class FlowCudaGraphRunner:
 
                 try:
                     if is_packed:
-                        pre_graph = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(
-                            pre_graph,
-                            pool=self.pool,
-                            stream=stream,
-                            capture_error_mode="thread_local",
-                        ):
+                        if not flushed_packed and not capture_batch.reclaim_memory:
+                            capture_batch.flush_allocator()
+                            flushed_packed = True
+                        else:
+                            pass
+                        with capture_batch.capture() as pre_graph:
                             run_pre()
-                        post_graph = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(
-                            post_graph,
-                            pool=self.pool,
-                            stream=stream,
-                            capture_error_mode="thread_local",
-                        ):
+                        with capture_batch.capture() as post_graph:
                             run_post()
                         graphs[shape] = CapturedPackedFlowGraph(
                             pre_graph=pre_graph,
@@ -269,18 +288,17 @@ class FlowCudaGraphRunner:
                             padding_mask=padding_mask,
                         )
                     else:
+                        if not flushed_dense and not capture_batch.reclaim_memory:
+                            capture_batch.flush_allocator()
+                            flushed_dense = True
+                        else:
+                            pass
                         with torch.autocast(
-                            "cuda",
+                            self.device.type,
                             dtype=self.dtype,
                             enabled=self.dtype != torch.float32,
                         ):
-                            graph = torch.cuda.CUDAGraph()
-                            with torch.cuda.graph(
-                                cuda_graph=graph,
-                                pool=self.pool,
-                                stream=stream,
-                                capture_error_mode="thread_local",
-                            ):
+                            with capture_batch.capture() as graph:
                                 x.copy_(self.euler_step(*inputs))
                         graphs[shape] = CapturedFlowGraph(
                             graph=graph, inputs=inputs, output=x
@@ -292,7 +310,6 @@ class FlowCudaGraphRunner:
                         f"MiniCPM-o Flow CUDA graph capture failed for "
                         f"batch={batch_size} frames={frames}: {exc}; using eager"
                     )
-        current_stream.wait_stream(stream)
         self.graphs = graphs
         packed_graph_count = sum(
             isinstance(captured, CapturedPackedFlowGraph)

@@ -40,6 +40,9 @@ func (a *app) pageShown(path string) {
 	if path != "/meetings" {
 		a.stopMeetingAudioWatch(a.mv.detail)
 	}
+	if path != tasksPath {
+		a.tasksLeft() // tasks_firstrun.go
+	}
 	switch path {
 	case "/home":
 		a.loadHome() // home_controller.go
@@ -53,6 +56,8 @@ func (a *app) pageShown(path string) {
 		a.loadSnippets() // snippets_controller.go
 	case "/notes":
 		a.loadNotes() // notes_page.go
+	case tasksPath:
+		a.tasksShown() // tasks_runtime.go
 	case "/meetings":
 		a.loadMeetings() // meetings_page.go
 	}
@@ -117,6 +122,10 @@ func (a *app) page(c *uiContext, p navPage) {
 		model := a.notesPageModel(time.Now())
 		notesPage(c, &model, a, &a.nvUI)
 		return
+	case tasksPath:
+		model := a.tasksPageModel(time.Now())
+		tasksPage(c, &model, a, &a.tasksUI)
+		return
 	}
 	pageHeader(c, pageTitle(p.path), nil)
 	emptyState(c, p.icon, pageTitle(p.path), "", nil)
@@ -144,7 +153,8 @@ func (a *app) tryCard(c *uiContext, options tryOpts) {
 func (a *app) recordFeatureKeys(row *keyRow, event uiInputEvent, save func(string)) {
 	keys, ok := pressedKeys(event)
 	row.unknown = !ok
-	if ok {
+	row.refused = false
+	if ok && !refuseKeys(row, keys) {
 		row.text, row.edited = keys, false
 		save(keys)
 	}

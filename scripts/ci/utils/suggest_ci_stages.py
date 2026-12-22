@@ -32,6 +32,14 @@ COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
 COMMENT_HEADER = f"{COMMENT_MARKER}\n### CI label recommendations"
 DOCS_PREVIEW_MARKER = "<!-- docs-preview -->"
 DOCS_PATH_PREFIX = "docs/"
+WORKFLOWS_PATH_PREFIX = ".github/workflows/"
+WORKFLOWS_POLICY_HINT = (
+    "This pull request modifies `.github/workflows/`. If it adds a new workflow "
+    "file or trigger event (`pull_request`, `pull_request_target`, `workflow_run`, "
+    "`merge_group`), confirm it is allowlisted in repository Actions Policies before "
+    "merging. Note that `pull_request_target` workflows execute the default branch copy "
+    "during pull request runs."
+)
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
@@ -217,7 +225,7 @@ def build_comment_body(
         (
             bool(omni_paths)
             and not selected_workflows.isdisjoint(
-                {OMNI_CI_WORKFLOW, "CPU CI", "XPU CI"}
+                {OMNI_CI_WORKFLOW, "CPU CI", "XPU CI", "NPU CI"}
             )
         )
         or mac_selected
@@ -309,7 +317,7 @@ def build_comment_body(
         lines.extend(
             [
                 "",
-                f"**Approval pending.** After reviewing the PR, a maintainer can use `/approve-ci` for the currently selected CI labels. This grants `{APPROVAL_LABEL}` for this PR and future commits.",
+                f"**Approval pending.** After reviewing the PR, a maintainer can use `/approve-ci` for the currently selected CI labels, or `/tag-and-rerun-ci <targets>` to select targets and grant `{APPROVAL_LABEL}` for this PR and future commits.",
             ]
         )
     elif has_hardware_recommendations:
@@ -407,10 +415,17 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         if comment["login"] == APPROVAL_CREATOR
         and comment["body"].startswith(COMMENT_MARKER)
     ]
-    if body is None and not own_comments:
+    changes_workflows = any(
+        path.startswith(WORKFLOWS_PATH_PREFIX) for path in changed_paths
+    )
+    if body is None and not own_comments and not changes_workflows:
         return
     elif body is None:
         body = f"{COMMENT_HEADER}\n\nAll set. No additional CI labels suggested."
+    else:
+        pass
+    if changes_workflows:
+        body += f"\n\n{WORKFLOWS_POLICY_HINT}"
     else:
         pass
     if any(path.startswith(DOCS_PATH_PREFIX) for path in changed_paths) and not any(

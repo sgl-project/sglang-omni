@@ -26,7 +26,7 @@ class HiggsTtsPipelineConfig(PipelineConfig):
 
     Preprocessing normalizes text/reference inputs; audio_encoder codec-encodes
     raw reference audio and builds the prompt; tts_engine composes the delayed
-    reference-code embeddings at ``-100`` placeholder positions and drives the
+    reference-code embeddings at -100 placeholder positions and drives the
     SGLang AR loop; vocoder reverses the delay pattern and decodes the waveform.
     """
 

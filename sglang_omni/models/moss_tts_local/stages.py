@@ -57,7 +57,7 @@ _MOSS_TTS_LOCAL_INSTALL_HINT = (
 _MAX_PIPELINE_INTRAOP_THREADS = 8
 
 # NOTE: preprocessing and vocoder stages each load their own codec instance:
-# `model.streaming()` flips codec state, so a decode on a shared instance would
+# model.streaming() flips codec state, so a decode on a shared instance would
 # corrupt a concurrent reference encode (see streaming_vocoder.py).
 
 

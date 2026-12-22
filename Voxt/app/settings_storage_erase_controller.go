@@ -128,6 +128,9 @@ func (a *app) claimedModels() []string {
 // files from the family directory, then restarts VoxtNew: the start
 // erases the data and the logs (internal/datadir).
 func (a *app) eraseAll() {
+	if !a.canChangeLibrary("") {
+		return
+	}
 	home, logs := a.home(), a.logDir
 	ids, fam := a.claimedModels(), a.fam
 	del := a.models.Delete

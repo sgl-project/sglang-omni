@@ -148,7 +148,10 @@ jobs:
         if: matrix.shard == 'rest'
         run: |
           set -o pipefail
-          CGO_ENABLED=0 go test -timeout=15m -count=1 -cover $(go list ./... | grep -vx "$(go list ./app)") | tee "$RUNNER_TEMP/go-test.txt"
+          app_package="$(go list ./app)"
+          packages_list="$(go list ./... | grep -Fxv -- "$app_package")"
+          mapfile -t packages <<< "$packages_list"
+          CGO_ENABLED=0 go test -timeout=15m -count=1 -cover "${packages[@]}" | tee "$RUNNER_TEMP/go-test.txt"
           {
             echo "### Coverage by package"
             echo '```'

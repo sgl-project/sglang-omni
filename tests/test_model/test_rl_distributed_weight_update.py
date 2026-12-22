@@ -2,18 +2,18 @@
 """End-to-end distributed weight-update (refit) test for the RL admin control plane.
 
 Boots a Higgs TTS-4B *instruct* omni server and refits it to the *base* checkpoint
-over the admin control plane (``/init_weights_update_group`` +
-``/update_weights_from_distributed``), with a rank-0 trainer broadcasting the base
-``body.*`` weights over NCCL. Asserts that every refit-changed parameter bit-matches
+over the admin control plane (/init_weights_update_group +
+/update_weights_from_distributed), with a rank-0 trainer broadcasting the base
+body.* weights over NCCL. Asserts that every refit-changed parameter bit-matches
 (SHA256) a server loaded directly from base, and that the server still serves audio.
 
 Parity is checked inference-vs-inference (a base-loaded reference server vs the
 refitted server) rather than against the raw checkpoint, because the model renames
-and fuses params during ``load_weights`` (397 checkpoint ``body.*`` tensors collapse
+and fuses params during load_weights (397 checkpoint body.* tensors collapse
 to ~226 fused parameters) -- the checkpoint and the served model use different keys.
 
 Requires 2 GPUs + the Higgs 4B base and instruct checkpoints in the HF cache; skipped
-otherwise. Run: ``pytest tests/test_model/test_rl_distributed_weight_update.py -s``
+otherwise. Run: pytest tests/test_model/test_rl_distributed_weight_update.py -s
 """
 
 from __future__ import annotations
