@@ -599,13 +599,15 @@ def test_changed_group_drops_the_count(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "finished"
+        assert runner.click_count is None
         assert not runner.expected_clicks
         assert len(runner.metrics) == 5
 
     run_script(
         monkeypatch,
         [
-            "click 150 500 A\nclick 500 500 B",
+            "click 150 500 A",
+            "click 500 500 B",
             "click 150 500 A\n" + last,
             "click 150 500 A",
             "done finished",
