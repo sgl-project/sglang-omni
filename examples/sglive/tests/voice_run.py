@@ -24,7 +24,7 @@ def pcm(path: str) -> bytes:
         return wav.readframes(wav.getnframes())
 
 
-async def judge(scenario: str, answers: str) -> tuple[bool, str]:
+async def judge(scenario: str, answer: str) -> tuple[bool, str]:
     """Whether the run did what the scenario asked: the form's fields, or the paragraph the agent read out."""
     from playwright.async_api import async_playwright
 
@@ -40,12 +40,12 @@ async def judge(scenario: str, answers: str) -> tuple[bool, str]:
         )
         if scenario.startswith("wiki"):
             want = "vLLM" if scenario == "wiki_interrupt" else "SGLang"
-            ok = want in page.url and (
-                "open-source" in answers
-                or "PagedAttention" in answers
-                or "开源" in answers
+            # The search page carries the wanted name in its query, so only the article's own address counts.
+            ok = page.url.endswith(f"/wiki/{want}.html") and want in answer
+            ok = ok and any(
+                word in answer for word in ("open-source", "PagedAttention", "开源")
             )
-            return ok, f"page={page.url.rsplit('/', 1)[-1]} answer={answers[:100]!r}"
+            return ok, f"page={page.url.rsplit('/', 1)[-1]} answer={answer[:100]!r}"
         fields = {
             name: await page.eval_on_selector(
                 f"#{name}", "e => e.type === 'checkbox' ? e.checked : e.value"
@@ -105,7 +105,9 @@ async def main(url: str, wavs: str, scenario: str) -> None:
             time.perf_counter() + 150,
         )
         stopped_at, late, speaking, during_speech = None, 0, False, 0
-        summary, answers = {}, ""
+        # The change was played but not taken up yet: a "done" now belongs to the request it replaces.
+        change_pending = False
+        summary, answer = {}, ""
         while time.perf_counter() < deadline:
             try:
                 event = json.loads(await asyncio.wait_for(ws.recv(), 1))
@@ -130,6 +132,8 @@ async def main(url: str, wavs: str, scenario: str) -> None:
                 f"{time.perf_counter():.3f} {json.dumps({k: v for k, v in event.items() if k != 'summary'}, ensure_ascii=False)[:300]}",
                 flush=True,
             )
+            if kind == "task":
+                change_pending, answer = False, ""
             if kind == "action":
                 actions += 1
                 if stopped_at:
@@ -141,6 +145,7 @@ async def main(url: str, wavs: str, scenario: str) -> None:
                     in ("form_interrupt_stop", "wiki_interrupt", "realwiki_interrupt")
                 ):
                     phase = "changed"
+                    change_pending = True
                     say("change_wiki" if "wiki" in scenario else "change_form")
                 elif (
                     phase == "changed"
@@ -161,10 +166,10 @@ async def main(url: str, wavs: str, scenario: str) -> None:
                 phase = "changed"
                 await asyncio.sleep(1.5)
                 say("change_wiki")
-            elif kind == "done" or kind == "declined":
+            elif kind == "declined" or (kind == "done" and not change_pending):
                 deadline = time.perf_counter() + 2
             if kind == "done":
-                answers += " " + event.get("answer", "")
+                answer = event.get("answer", "")
             if "summary" in event:
                 summary = event["summary"]
         sender.cancel()
@@ -180,7 +185,7 @@ async def main(url: str, wavs: str, scenario: str) -> None:
             json.dumps(summary.get("speech_end_to_first_action_ms")),
         )
         if os.environ.get("CDP_PORT") and scenario in JUDGED:
-            ok, found = await judge(scenario, answers)
+            ok, found = await judge(scenario, answer)
             print("RESULT", "PASS" if ok else "FAIL", found)
 
 
