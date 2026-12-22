@@ -18,7 +18,7 @@ from typing import Protocol
 
 import torch
 from safetensors import safe_open
-from sglang.srt.layers.moe.utils import draft_model_build_scope
+from sglang.srt.configs.model_execution import draft_model_scope, in_draft_model_scope
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.tp_worker import TpModelWorker
@@ -574,7 +574,7 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
             )
         else:
             pass
-        with draft_pp_context(), draft_model_build_scope():
+        with draft_pp_context(), draft_model_scope():
             draft_tp_worker = TpModelWorker(
                 server_args=server_args,
                 gpu_id=gpu_id,
@@ -632,6 +632,7 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
             device=self.device,
         )
 
+    @in_draft_model_scope
     def init_cuda_graphs(self) -> None:
         self.draft_worker.init_cuda_graphs()
         # note (Haoling Pu): the draft graphs follow the draft's decode graphs, so disable_cuda_graph turns them off too, and their attention reads the KV cache without scales, so it needs the model's dtype there.
