@@ -9,7 +9,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from sglang_omni.models.irodori_tts.codec import FRAMES_PER_SECOND
 from sglang_omni.models.irodori_tts.request import (
+    CODEC_SAMPLE_RATE,
     CONTINUATION_MARGIN_FRAMES,
     STYLE_CAPTION_PREFIX,
     IrodoriPreprocessor,
@@ -143,7 +145,7 @@ def test_slower_speech_and_fixed_seconds_change_the_chunking() -> None:
         len(preprocess(text, max_chunk_characters=12, tts_params={"speed": 0.5}).chunks)
         == 3
     )
-    fixed = {"stage_params": {"generation": {"seconds": 5.0}}}
+    fixed = {"stage_params": {"generation": {"seconds": 2.0}}}
     assert len(preprocess(text, max_chunk_characters=12, **fixed).chunks) == 1
     assert len(preprocess(text, max_chunk_characters=0).chunks) == 1
 
@@ -212,6 +214,38 @@ def test_a_continuation_needs_its_audio_and_transcript(
 ) -> None:
     with pytest.raises(ValueError, match="Irodori-TTS request:.*continuation"):
         preprocess("テスト", stage_params={"generation": generation})
+
+
+@pytest.mark.parametrize("continued", [False, True])
+def test_seconds_beyond_one_generation_fail_instead_of_being_cut_to_it(
+    monkeypatch: pytest.MonkeyPatch, continued: bool
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.models.irodori_tts.request.load_audio",
+        lambda source, **kwargs: np.full(48000, 0.1, dtype=np.float32),
+    )
+    config = tiny_parsed_config()
+    longest = (
+        config.max_clip_frames - (config.min_frames if continued else 0)
+    ) / FRAMES_PER_SECOND
+    generation = (
+        {"original_text": "昨日は曇り。", "continuation_audio": "/before.wav"}
+        if continued
+        else {}
+    )
+    utterance = preprocess(
+        "テスト", stage_params={"generation": {**generation, "seconds": longest}}
+    )
+    assert utterance.chunks[0].parameters.seconds == longest
+    for seconds in (longest + 1 / CODEC_SAMPLE_RATE, 1e9):
+        with pytest.raises(
+            ValueError,
+            match=f"Irodori-TTS request: seconds must be at most {longest:g}",
+        ):
+            preprocess(
+                "テスト",
+                stage_params={"generation": {**generation, "seconds": seconds}},
+            )
 
 
 @pytest.mark.parametrize(

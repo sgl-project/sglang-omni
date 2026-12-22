@@ -21,7 +21,9 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
 
 
-def run_script(monkeypatch: pytest.MonkeyPatch, replies: list[str], check) -> None:
+def run_script(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str], check, content: str = PAGE
+) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
 
@@ -39,7 +41,7 @@ def run_script(monkeypatch: pytest.MonkeyPatch, replies: list[str], check) -> No
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=executor.VIEWPORT)
-            await page.set_content(PAGE)
+            await page.set_content(content)
             events: list[dict] = []
 
             async def emit(event: dict) -> None:
@@ -264,3 +266,31 @@ def test_role_words_name_a_kind() -> None:
     assert executor.name_kind("Pricing link") == executor.KINDS["link"]
     assert executor.name_kind("Call mom") == ""
     assert executor.name_words("Dark mode radio") == ["dark", "mode"]
+
+
+def test_no_effect_click_on_a_focused_field_points_at_submitting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A search box that already holds the query: clicking it again changes nothing, and Qwen kept clicking it.
+    form = (
+        '<form style="margin:0"><input value="vLLM" style="position:absolute;left:0;top:0;width:400px;height:40px">'
+        '<button style="position:absolute;left:420px;top:0">Search</button></form>'
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[2]
+        assert "write enter" in texts[2]
+
+    click = "click 156 25 Search box\n"
+    run_script(monkeypatch, [click, click, "done"], check, form)
+
+
+def test_no_effect_click_elsewhere_keeps_the_plain_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[2]
+        assert "write enter" not in texts[2]
+
+    click = "click 900 900 empty space\n"
+    run_script(monkeypatch, [click, click, "done"], check)
