@@ -182,6 +182,18 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			return nil, err
 		}
 		return Process(ctx, req, c.httpClient())
+	case MethodPrepare:
+		var req ProcessRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return Prepare(ctx, req)
+	case MethodFinalize:
+		var req FinalizeRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return Finalize(ctx, req)
 	case MethodTestProvider:
 		var p Provider
 		if err := decode(params, &p); err != nil {
