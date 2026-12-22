@@ -21,9 +21,6 @@ type ASR struct {
 	dir   string
 	draft string // the speculative draft's folder, "" none (WithDraft)
 	vad   *VAD   // the voice activity model beside it, nil for none
-	// keepsSilence: the caller turned voice activity gating off
-	// (keepingSilence), so audio without speech is recognised too.
-	keepsSilence bool
 }
 
 var (
@@ -163,14 +160,14 @@ func (a *ASR) Caps() asr.Caps {
 }
 
 // keepingSilence is a copy for a caller that explicitly disabled voice
-// activity gating (KeepSilence): Whisper's SpeechOnly gate is off, and
-// Qwen3-ASR recognises audio without speech too (speechFree). MOSS keeps
-// its built-in SpeechOnly gate regardless, matching main.
+// activity gating (KeepSilence): Whisper's SpeechOnly and Qwen3-ASR's
+// SkipSpeechFree are off. MOSS keeps its built-in SpeechOnly gate
+// regardless, matching main.
 func (a *ASR) keepingSilence() *ASR {
 	c := *a
-	c.keepsSilence = true
-	if a.spec.Kind == kindWhisper && a.spec.ASR.SpeechOnly {
-		c.spec = a.spec.clone()
+	c.spec = a.spec.clone()
+	c.spec.ASR.SkipSpeechFree = false
+	if a.spec.Kind == kindWhisper {
 		c.spec.ASR.SpeechOnly = false
 	}
 	return &c
@@ -336,8 +333,7 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		chunks = chunks[1:]
 		start := known
 		known = prior{}
-		// Audio without speech has no text: Qwen3-ASR is not asked for one.
-		if !start.heard && a.speechFree(ctx, c.pcm) {
+		if t.SkipSpeechFree && !start.heard && a.speechFree(ctx, c.pcm) {
 			continue
 		}
 		requestID := nextOfflineRequestID()

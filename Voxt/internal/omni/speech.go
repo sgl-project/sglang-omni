@@ -65,15 +65,14 @@ func anySpeech(t VADTuning) VADTuning {
 	return t
 }
 
-// speechFree says whether pcm, the audio of one Qwen3-ASR request, has no
-// speech, so that there is nothing in it to recognise. Told the language,
-// Qwen3-ASR writes words for such audio: its context when it has one,
-// else words of its own ("Okay."); it does not once the request has
-// speech (#5224). False without Silero, when it fails or has not answered
-// within the runtime's StallTimeout (recognition does not wait for a
-// Silero that hangs), and when the caller keeps silence (keepingSilence).
+// speechFree says whether pcm, the audio of one request, has no speech, so
+// that there is nothing in it to recognise. Told the language, Qwen3-ASR
+// writes words for such audio: its context when it has one, else words of
+// its own ("Okay."); it does not once the request has speech (#5224).
+// False without Silero, when it fails, and when it has not answered within
+// the runtime's StallTimeout.
 func (a *ASR) speechFree(ctx context.Context, pcm []byte) bool {
-	if a.spec.Kind != kindQwen3ASR || a.vad == nil || a.keepsSilence {
+	if a.vad == nil {
 		return false
 	}
 	vadContext, cancel := context.WithTimeout(ctx, a.rt.cfg.StallTimeout)

@@ -105,7 +105,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		begin := time.Now()
 		var r finalResult
 		var err error
-		if s.a.speechFree(s.ctx, piece) {
+		if t.SkipSpeechFree && s.a.speechFree(s.ctx, piece) {
 			if sessionPiece {
 				// The session moves its Final's start to a piece's end when it
 				// decodes the piece: one token of it, whose text is not kept.
