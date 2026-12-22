@@ -10,7 +10,7 @@ import (
 
 // A single source can accompany a longer answer. Keep its original position
 // for inline plain URLs. For Markdown, retain the label in the sentence and
-// put the full destination on a separate line when pasted as plain text.
+// keep the destination on the preview for the separate Copy link action.
 var taskSummaryAddress = regexp.MustCompile(`https?://[^\s，。；！？、（）【】《》“”‘’]+`)
 
 func taskSummarySource(text string) *taskResult {

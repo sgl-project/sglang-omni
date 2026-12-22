@@ -22,7 +22,7 @@ function fixture(start, approve) {
         (x) => x,
         (x) => x,
         start,
-        async () => ({ path: 'mock' }),
+        async () => ({ path: 'mock-edge', privateFlag: '--inprivate' }),
     );
     return {
         close,
@@ -43,7 +43,8 @@ test('login requires an explicit window and resumes without a second decision', 
         const log = [];
         const url = 'https://mail.google.com/';
         const f = fixture(
-            async (visible) => {
+            async (visible, selected) => {
+                assert.deepEqual(selected, { path: 'mock-edge', privateFlag: '--inprivate' });
                 log.push(visible ? 'visible' : 'hidden');
                 return {
                     run: async (args) => (args.action === 'read' ? { login: url } : 'Opened'),

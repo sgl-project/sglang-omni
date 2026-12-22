@@ -382,7 +382,7 @@
   "Reading %s…": "正在读取 %s…",
   "Send extracted text only: %s": "仅发送提取的文字 · %s",
   "Remove files": "移除附件",
-  "Sign in and complete verification in the separate Chrome window. Never share passwords or codes in chat. Once your inbox is ready, the window minimizes and the task continues. Reading and sending still require approval.": "请在独立 Chrome 窗口登录并完成验证。不要在聊天里提供密码或验证码。进入收件箱后，窗口会自动最小化，任务继续。读取和发信仍需你确认。",
+  "Sign in and complete verification in the separate browser window. Never share passwords or codes in chat. Once your inbox is ready, the window minimizes and the task continues. Reading and sending still require approval.": "请在独立浏览器窗口登录并完成验证。不要在聊天里提供密码或验证码。进入收件箱后，窗口会自动最小化，任务继续。读取和发信仍需你确认。",
   "Your edited draft is still here. The edits were not sent to the task model.": "已保留你编辑的草稿。修改内容没有发给任务模型。",
   "Check what already happened before trying again. Sending or submitting twice can create duplicates. Add instructions to continue.": "请先核对已完成的操作，避免重复发送或提交。补充下一步指令后再继续。",
   "Review before retrying": "先核对再继续",
