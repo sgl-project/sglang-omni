@@ -181,7 +181,6 @@ class ListenAhead:
 
     async def plan(self, draft: Draft) -> None:
         """The executor's first step for the words so far, with the same prompt as the real request; nothing runs."""
-
         gateway = self.gateway
         planner = gateway.make_executor(True, no_events, never)
         started = time.perf_counter()
@@ -235,8 +234,6 @@ class ListenAhead:
             return None
         ok, why = await self.verify(draft, text)
         if ok:
-            pass
-
             checker = self.gateway.make_executor(True, no_events, never)
             why = await self.recheck(checker, draft)
             ok = not why
