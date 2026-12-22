@@ -12,7 +12,7 @@ from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.runtime_context import get_context, get_parallel
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 from sglang.srt.sampling.sampling_params import TOP_K_ALL, SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
@@ -231,7 +231,7 @@ def build_batch_sampling_info(
         has_custom_logit_processor=False,
         custom_params=None,
         custom_logit_processor=None,
-        sampling_seed=None,
+        sampling_seeds=None,
         device=device.type,
         logit_bias=None,
     )
@@ -261,7 +261,8 @@ def test_device_history_matches_host_penalty_and_min_new_tokens() -> None:
     assert runner.slot_state is not None, "the step samples on the device"
     assert runner.sample_graphs is None, "no decode graphs to share"
     sampling_info = SimpleNamespace(
-        sampling_seed=None,
+        sampling_seeds=None,
+        facts=SamplingFacts(),
         need_min_p_sampling=False,
         need_top_p_sampling=False,
         need_top_k_sampling=False,
@@ -300,7 +301,7 @@ def test_device_history_matches_host_penalty_and_min_new_tokens() -> None:
         torch.testing.assert_close(logits, expected, rtol=0, atol=0)
         for row, scheduler_request in enumerate(requests):
             scheduler_request.data.req.output_ids.append(int(next_token_ids[row]))
-    assert sampling_info.sampling_seed.tolist() == [
+    assert sampling_info.sampling_seeds.tolist() == [
         SEED if row % 3 else rank_shared_unseeded_sampling_seed(requests[row], row)
         for row in range(4)
     ]
@@ -401,11 +402,11 @@ def test_npu_sampling_skips_capture_with_decode_graphs_enabled(
     capture.assert_not_called()
 
 
-@pytest.mark.parametrize("is_builder_filled", [False, True])
+@pytest.mark.parametrize("is_deterministic", [False, True])
 def test_reset_keeps_only_the_seeds_of_deterministic_inference(
-    is_builder_filled: bool,
+    is_deterministic: bool,
 ) -> None:
-    """A user seed in the batch makes the talker sample from raw and per-process seeds."""
+    """The batch seeds an unseeded row with 0, so every unseeded talker would draw the same tokens."""
     state = TalkerSlotState.allocate(
         SLOT_COUNT, VOCAB_SIZE, CODEC_EOS_ID, torch.device("cpu")
     )
@@ -413,36 +414,36 @@ def test_reset_keeps_only_the_seeds_of_deterministic_inference(
         make_talker_request(
             row,
             1.0,
-            SamplingParams(
-                sampling_seed=SEED if is_builder_filled and row == 0 else None
-            ),
+            SamplingParams(sampling_seed=SEED if row == 0 else None),
         )
         for row in range(2)
     ]
     rows = torch.tensor([3, 8])
     sampling_info = SimpleNamespace(
-        sampling_seed=torch.tensor([42, 42]),
-        rows_with_seed=[True, False] if is_builder_filled else None,
+        sampling_seeds=torch.tensor([SEED, 0]),
         temperatures=torch.ones(len(requests), 1),
         top_ps=torch.ones(len(requests)),
         top_ks=torch.full((len(requests),), VOCAB_SIZE),
         min_ps=torch.zeros(len(requests)),
     )
 
-    state.reset(
-        rows,
-        requests,
-        sampling_info,
-        torch.zeros(len(requests), VOCAB_SIZE, dtype=torch.bool),
-    )
+    with get_context().override_server_args(
+        enable_deterministic_inference=is_deterministic
+    ):
+        state.reset(
+            rows,
+            requests,
+            sampling_info,
+            torch.zeros(len(requests), VOCAB_SIZE, dtype=torch.bool),
+        )
 
-    if is_builder_filled:
+    if is_deterministic:
+        assert state.seeds[rows].tolist() == [SEED, 0]
+    else:
         assert state.seeds[rows].tolist() == [
             SEED,
             rank_shared_unseeded_sampling_seed(requests[1], 1),
         ]
-    else:
-        assert state.seeds[rows].tolist() == [42, 42]
 
 
 def test_a_reused_slot_penalizes_only_its_own_request_window() -> None:
@@ -451,7 +452,7 @@ def test_a_reused_slot_penalizes_only_its_own_request_window() -> None:
     )
     rows = torch.tensor([7])
     sampling_info = SimpleNamespace(
-        sampling_seed=None,
+        sampling_seeds=None,
         temperatures=torch.ones(1, 1),
         top_ps=torch.ones(1),
         top_ks=torch.full((1,), VOCAB_SIZE),

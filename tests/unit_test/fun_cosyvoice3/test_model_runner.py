@@ -122,7 +122,7 @@ def test_cosyvoice3_torch_mps_seed_avoids_float64_sampler(
 ) -> None:
     from contextlib import nullcontext
 
-    sampling_info = SimpleNamespace(sampling_seed=None, is_all_greedy=True)
+    sampling_info = SimpleNamespace(sampling_seeds=None, is_all_greedy=True)
     sampled_with = []
 
     class Runner(FunCosyVoice3ModelRunner):
@@ -134,14 +134,14 @@ def test_cosyvoice3_torch_mps_seed_avoids_float64_sampler(
 
         def install_sampling_seeds(self, forward_batch, requests):
             del requests
-            forward_batch.sampling_info.sampling_seed = torch.tensor([7])
+            forward_batch.sampling_info.sampling_seeds = torch.tensor([7])
 
     runner = object.__new__(Runner)
     runner.cosyvoice3_recent_tokens = {}
     runner.tp_worker = SimpleNamespace(
         model_runner=SimpleNamespace(
             sample=lambda logits_output, forward_batch: sampled_with.append(
-                forward_batch.sampling_info.sampling_seed
+                forward_batch.sampling_info.sampling_seeds
             )
             or torch.tensor([13])
         )
@@ -193,7 +193,7 @@ def test_cosyvoice3_torch_mps_seed_avoids_float64_sampler(
 
     assert token_ids.tolist() == [13]
     assert sampled_with == [None]
-    assert sampling_info.sampling_seed.tolist() == [7]
+    assert sampling_info.sampling_seeds.tolist() == [7]
     assert manual_seeds == [(7 + 4 * 0x9E3779B1) & SAMPLING_SEED_MASK]
     assert compiler_stances == ["force_eager"]
     assert forked_devices == [([0], "mps")]
@@ -306,7 +306,7 @@ def test_cosyvoice3_ras_masks_and_redraws_repeated_speech_tokens(
     )
     forward_batch = SimpleNamespace(
         forward_mode=SimpleNamespace(is_decode=lambda: True),
-        sampling_info=SimpleNamespace(sampling_seed=None),
+        sampling_info=SimpleNamespace(sampling_seeds=None),
         positions=torch.arange(6),
     )
 
@@ -335,7 +335,7 @@ def test_cosyvoice3_seeded_ras_redraw_of_a_row_subset_matches_the_full_draw() ->
     forward_batch = SimpleNamespace(
         forward_mode=SimpleNamespace(is_decode=lambda: True),
         sampling_info=SimpleNamespace(
-            sampling_seed=torch.arange(1, rows + 1, device="cuda")
+            sampling_seeds=torch.arange(1, rows + 1, device="cuda")
         ),
         positions=torch.arange(rows, device="cuda"),
     )

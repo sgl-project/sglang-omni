@@ -43,6 +43,7 @@ from sglang.srt.model_executor.cuda_graph_config import (
 )
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.runtime_context import get_context, override_platform
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni import platforms
@@ -9567,8 +9568,8 @@ def test_qwen3_tts_sampling_installs_semantic_seeds_for_a_seeded_batch(
 
     def sample(logits_output, forward_batch):
         del logits_output
-        sampling_seed = forward_batch.sampling_info.sampling_seed
-        sample_calls.append(None if sampling_seed is None else sampling_seed.tolist())
+        sampling_seeds = forward_batch.sampling_info.sampling_seeds
+        sample_calls.append(None if sampling_seeds is None else sampling_seeds.tolist())
         return torch.tensor([2, 3], dtype=torch.long)
 
     runner = Qwen3TTSModelRunner.__new__(Qwen3TTSModelRunner)
@@ -9579,10 +9580,7 @@ def test_qwen3_tts_sampling_installs_semantic_seeds_for_a_seeded_batch(
     runner.tp_worker = SimpleNamespace(model_runner=SimpleNamespace(sample=sample))
     forward_batch = SimpleNamespace(
         sampling_info=SimpleNamespace(
-            sampling_seed=preset_seeds,
-            need_min_p_sampling=False,
-            need_top_p_sampling=False,
-            need_top_k_sampling=True,
+            sampling_seeds=preset_seeds, facts=SamplingFacts(need_top_k=True)
         )
     )
     logits_output = SimpleNamespace(next_token_logits=torch.zeros((2, 4)))

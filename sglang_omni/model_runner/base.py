@@ -12,7 +12,10 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
+import msgspec
 import torch
+from sglang.srt.runtime_context import get_exec
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.utils import async_h2d, is_pin_memory_available
 
@@ -80,11 +83,17 @@ class CompletionEvent(Protocol):
 
 def current_sglang_sampling_backend() -> str | None:
     try:
-        from sglang.srt.runtime_context import get_exec
-
         return get_exec().kernel.sampling_backend
     except ValueError:
         return None
+
+
+def install_row_seeds(
+    sampling_info: SamplingBatchInfo, sampling_seeds: torch.Tensor
+) -> None:
+    """Make the sampler draw each row with its own seed."""
+    sampling_info.sampling_seeds = sampling_seeds
+    sampling_info.facts = msgspec.structs.replace(sampling_info.facts, seeded=True)
 
 
 def rank_shared_unseeded_sampling_seed(request: SchedulerRequest, row_idx: int) -> int:
@@ -1144,8 +1153,8 @@ class ModelRunner(Generic[RequestDataInput]):
         self, forward_batch: ForwardBatch, requests: list[SchedulerRequest]
     ) -> None:
         """Install per-row seeds onto sampling_info so SGLang routes to
-        multinomial_with_seed. No-op when no request set a seed, or when a
-        subclass already installed its own.
+        multinomial_with_seed. No-op when no request set a seed, or under
+        deterministic inference, which seeds every row itself.
 
         Runs once per decode step. User-provided seeds are resolved once and
         cached back onto sampling_params.sampling_seed. In a mixed
@@ -1154,18 +1163,15 @@ class ModelRunner(Generic[RequestDataInput]):
         seed; this keeps TP ranks in sync without mutating the public request seed.
         """
         sampling_info = forward_batch.sampling_info
-        if sampling_info.rows_with_seed is not None:
-            # note (ratish): these fill an unseeded row by the order rows were filled in this process and leave user seeds unmasked; replaced with seeds that depend on the request alone.
-            sampling_info.sampling_seed = None
-        elif sampling_info.sampling_seed is not None:
-            return
-        else:
-            pass
         sampling_params = [sr.data.req.sampling_params for sr in requests]
-        if all(sp.sampling_seed is None for sp in sampling_params):
+        if (
+            all(sp.sampling_seed is None for sp in sampling_params)
+            or get_exec().deterministic.enable_deterministic_inference
+        ):
             return
         else:
             pass
+        # note (ratish): the batch's own seeds are 0 on every unseeded row and unmasked user seeds; replaced with seeds that depend on the request alone.
         for sp in sampling_params:
             if sp.sampling_seed is not None and not (
                 0 <= sp.sampling_seed <= SAMPLING_SEED_MASK
@@ -1182,7 +1188,7 @@ class ModelRunner(Generic[RequestDataInput]):
             for sp, request in zip(sampling_params, requests)
         )
         if batch_key == self.sampling_seed_batch_key:
-            sampling_info.sampling_seed = self.sampling_seed_batch_tensor
+            install_row_seeds(sampling_info, self.sampling_seed_batch_tensor)
             return
         else:
             pass
@@ -1194,13 +1200,13 @@ class ModelRunner(Generic[RequestDataInput]):
             else:
                 pass
             row_seeds.append(seed)
-        sampling_info.sampling_seed = torch.tensor(
+        self.sampling_seed_batch_key = batch_key
+        self.sampling_seed_batch_tensor = torch.tensor(
             row_seeds,
             dtype=torch.long,
             pin_memory=is_pin_memory_available(sampling_info.device),
         ).to(sampling_info.device, non_blocking=True)
-        self.sampling_seed_batch_key = batch_key
-        self.sampling_seed_batch_tensor = sampling_info.sampling_seed
+        install_row_seeds(sampling_info, self.sampling_seed_batch_tensor)
 
     @staticmethod
     def enable_sampler_logprobs(forward_batch: ForwardBatch, batch_size: int) -> None:

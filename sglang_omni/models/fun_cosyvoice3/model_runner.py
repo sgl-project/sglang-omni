@@ -170,7 +170,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         self.apply_codec_suppress_tokens(logits_output, requests)
         self.install_sampling_seeds(forward_batch, requests)
         sampling_info = forward_batch.sampling_info
-        installed_seeds = sampling_info.sampling_seed
+        installed_seeds = sampling_info.sampling_seeds
         rng_context: AbstractContextManager[None] = nullcontext()
         if installed_seeds is not None:
             # Note (yexiaodong): MPS cannot represent the sampler's float64
@@ -190,7 +190,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                 devices=[device_index],
                 device_type="mps",
             )
-            sampling_info.sampling_seed = None
+            sampling_info.sampling_seeds = None
         else:
             pass
 
@@ -219,7 +219,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                     requests,
                 )
         finally:
-            sampling_info.sampling_seed = installed_seeds
+            sampling_info.sampling_seeds = installed_seeds
         if wants_rollout_logprob:
             next_token_logprobs = logits_output.next_token_logprobs
             if next_token_logprobs is None:
@@ -432,7 +432,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
             probs = result.logits_output.next_token_logits
         sampled_ids = result.next_token_ids.reshape(-1)
         row_index = torch.tensor(rows, device=probs.device)
-        sampling_seeds = forward_batch.sampling_info.sampling_seed
+        sampling_seeds = forward_batch.sampling_info.sampling_seeds
         # note (ratish): float64, as the first seeded draw feeds the compiled
         # multinomial_with_seed, so a seeded redraw reuses that graph, not a new one.
         row_probs = probs[row_index].to(torch.float64)

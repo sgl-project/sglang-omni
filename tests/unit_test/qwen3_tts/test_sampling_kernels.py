@@ -16,6 +16,7 @@ from sglang.srt.layers.sampler import (
 )
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.penalties import apply_scaling_penalties
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 
@@ -917,7 +918,9 @@ def test_talker_precompile_leaves_the_first_prefill_samples_nothing_to_compile()
                 mrope_positions=None,
                 forward_mode=SimpleNamespace(is_extend=lambda: True),
                 extend_seq_lens=torch.full((rows,), 2, device="cuda"),
-                sampling_info=SimpleNamespace(sampling_seed=None),
+                sampling_info=SimpleNamespace(
+                    sampling_seeds=None, facts=SamplingFacts()
+                ),
             )
             runner.install_sampling_seeds(forward_batch, [seeded_request] * rows)
             hidden_states = torch.randn(
@@ -935,7 +938,7 @@ def test_talker_precompile_leaves_the_first_prefill_samples_nothing_to_compile()
                 torch.ones(rows, device="cuda"),
                 torch.zeros(rows, device="cuda"),
                 False,
-                forward_batch.sampling_info.sampling_seed,
+                forward_batch.sampling_info.sampling_seeds,
                 torch.full((rows,), 7, device="cuda"),
             )
     assert counters["stats"]["unique_graphs"] == compiled_graphs

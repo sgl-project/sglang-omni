@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 import torch
 
-from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.base import ModelRunner, install_row_seeds
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
@@ -214,16 +214,16 @@ class Qwen3TTSModelRunner(ModelRunner):
         """Install the staged semantic seeds when a request in the batch carries a
         seed, or deterministic inference has already seeded every row."""
         sampling_info = forward_batch.sampling_info
-        if sampling_info.sampling_seed is None and all(
+        if sampling_info.sampling_seeds is None and all(
             scheduled_request.data.req.sampling_params.sampling_seed is None
             for scheduled_request in requests
         ):
             return
         else:
             pass
-        sampling_info.sampling_seed = self.model.semantic_sampling_seed_tensor[
-            : len(requests)
-        ]
+        install_row_seeds(
+            sampling_info, self.model.semantic_sampling_seed_tensor[: len(requests)]
+        )
 
     def collect_codes(
         self,

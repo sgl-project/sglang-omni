@@ -10,11 +10,13 @@ from typing import TYPE_CHECKING
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
+from sglang.srt.runtime_context import get_exec
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 
 from sglang_omni.model_runner.base import (
     ModelRunner,
     current_sglang_sampling_backend,
+    install_row_seeds,
     rank_shared_unseeded_sampling_seed,
 )
 from sglang_omni.model_runner.prefill_inputs import (
@@ -128,15 +130,15 @@ class TalkerSlotState:
         self.min_new_tokens[rows] = min_new_tokens.to(device)
         self.penalties[rows] = penalties.to(device)
         self.boundary_eos[rows] = boundary_eos.to(device)
-        # note (ratish): with rows_with_seed set the batch builder filled the seeds from raw user seeds and per-process fillers; the talker's own are masked and equal across ranks.
+        # note (ratish): the batch's own seeds are 0 on every unseeded row and unmasked user seeds; the talker's are masked and depend on the request alone.
         if (
-            sampling_info.sampling_seed is None
-            or sampling_info.rows_with_seed is not None
+            sampling_info.sampling_seeds is None
+            or not get_exec().deterministic.enable_deterministic_inference
         ):
             self.seeds[rows] = seeds.to(device)
         else:
             # note (0xtoward): deterministic inference has already seeded every row.
-            self.seeds[rows] = sampling_info.sampling_seed[:count]
+            self.seeds[rows] = sampling_info.sampling_seeds[:count]
         self.temperatures[rows] = sampling_info.temperatures[:count].view(count, 1)
         self.top_ps[rows] = sampling_info.top_ps[:count].to(torch.float32)
         raw_top_ks = sampling_info.top_ks[:count].to(torch.int32)
@@ -479,7 +481,7 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
             sched_req.data.req.sampling_params.sampling_seed is not None
             for sched_req in requests
         ):
-            sampling_info.sampling_seed = self.slot_state.seeds[rows]
+            install_row_seeds(sampling_info, self.slot_state.seeds[rows])
         else:
             pass
         next_token_ids = self.tp_worker.model_runner.sample(
