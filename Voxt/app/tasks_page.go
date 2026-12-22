@@ -33,6 +33,7 @@ type tasksActions interface {
 	declineTask(id, ask string)
 	insertTaskAnswer(id string)
 	copyTaskAnswer(id string)
+	copyFeatureText(text string)
 	removeTask(id string)
 	collapseTaskDraft()
 	panelShowTask(id string)
@@ -165,7 +166,7 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 				actions.collapseTaskDraft()
 			}
 		})
-		taskTurns(c, task)
+		taskTurns(c, task, actions)
 		for _, said := range task.Words {
 			panelRequest(c, said, tok(t))
 		}

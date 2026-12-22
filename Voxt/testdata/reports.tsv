@@ -132,6 +132,7 @@ report	fix	symptom	level	check
 #5532	#5532	The task panel flashes when a click resizes it during drawing	L	TestTaskPanelResizeAfterClickFrame
 #5532	#5532	Task tabs omit the numbers shown on the session strip	L	TestTaskTabNumbers
 #5532	#5532	Double-clicking a task tab cannot rename it without changing the request	L	TestTaskPanelRename
+#5532	#5532	Open and copy a single web address in a multi-link task reply	L	TestTaskReplyLinks
 #5532	#5532	Saving a custom task shortcut leaves the recorder listening for the next chord	L	TestTaskTypedShortcut
 #5532	#5532	Dismiss a folded task panel without losing history or follow-ups	L	TestTaskPanelDismissCapsule
 #5532	#5532	Hide the folded capsule without disabling voice follow-ups	L	TestTaskCapsuleSetting

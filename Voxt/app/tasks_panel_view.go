@@ -191,7 +191,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			// The turn of now is in sight as it begins, asks and ends, for
 			// Insert to take what the user sees; from there they scroll.
 			uiTitle := panelRequest(c, task.Title, k)
-			now := taskTurns(c, task)
+			now := taskTurns(c, task, actions)
 			if len(task.Turns) > 0 {
 				now += uiTitle.Bounds().H + taskCardGap
 			}
