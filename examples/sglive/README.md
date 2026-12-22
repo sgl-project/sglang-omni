@@ -156,7 +156,6 @@ Validated on Linux with six 24 GB Intel Arc Pro B60 cards (compute runtime 26.27
 Troubleshooting:
 
 * `serve_models.sh: card N is not among the M visible XPU cards`: set `LLM_BASE_GPU`, `FRONT_GPU` and `SHARED_GPU` to cards that exist.
-* `Process speech died during startup (exit code -11)`: the front's speech stage is on card 0. Keep `SHARED_GPU` off it.
 * A service stops at startup for lack of memory: another process holds memory on its card.
 * The gateway reports `front: ConnectionRefusedError` every second: the front is not up yet, or the `ssh` tunnel lacks port 28900.
 * The voice pill reads `Refused`: the front rejected the recording. The note under the subtitles gives its reason, and the previous voice stays.
