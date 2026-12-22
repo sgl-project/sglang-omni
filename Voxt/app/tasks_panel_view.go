@@ -208,7 +208,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	})
 	if inline {
 		taskServicesBlock(c, task, actions)
-		ui.Box(c).Height(1).Background(ovCardRule(c)).Shrink(0)
+		panelDraftDivider(c, local, body.Bounds().H)
 		taskDraftField(c, &state.Draft, i18n.T("Say or type it"), actions, local, func() {
 			taskFollowUpControls(c, &state.Draft, actions, local.draft)
 		})
@@ -242,6 +242,11 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		field = ui.TextAreaBase(c.Key("draft"), &local.draft).FontSize(17).TextColor(ovCardText(c)).Lines(2, 3)
 		if draft.To == "" {
 			field.Grow(1).MinHeight(0)
+		} else {
+			local.panelDraftMeasured = field.Bounds().H
+			if local.panelDraftHeight > 0 {
+				field.Height(local.panelDraftHeight).MinHeight(26).Shrink(0)
+			}
 		}
 	} else {
 		field = ui.TextArea(c.Key("draft"), &local.draft).Lines(2, 8)
@@ -528,5 +533,38 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		if i+1 < len(state.Tabs) && c.Shortcut(0, ui.KeyRight) {
 			actions.panelShowTask(state.Tabs[i+1].ID)
 		}
+	}
+}
+
+// Keep the rule thin and let the surrounding gap take the drag.
+func panelDraftDivider(c *ui.Context, local *tasksLocalUI, replyHeight float32) {
+	edge := ui.Box(c.Key("draft-divider")).Height(13).Margin(-6, 0, -6, 0).Shrink(0).Center().
+		Cursor(ui.CursorResizeNS).Role(ui.RoleSplitter).Label(i18n.T("Resize follow-up input"))
+	_, dy, held := edge.Dragged()
+	ink := ovCardRule(c)
+	if held || edge.Hovered() {
+		ink = c.Theme().Accent
+	}
+	edge.Children(func() { ui.Box(c).Height(1).FillWidth().Background(ink) })
+	h := local.panelDraftHeight
+	if h == 0 {
+		h = local.panelDraftMeasured
+	}
+	if h <= 0 {
+		return
+	}
+	// Leave part of the reply visible even after the window shrinks.
+	limit := max(float32(26), h+replyHeight-72)
+	next := local.panelDraftHeight
+	if held && dy != 0 {
+		next = max(float32(26), h-dy)
+	}
+	if edge.DoubleClicked() {
+		next = 0
+	}
+	next = min(next, limit)
+	if next != local.panelDraftHeight {
+		local.panelDraftHeight = next
+		c.Invalidate()
 	}
 }

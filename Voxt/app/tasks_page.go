@@ -72,11 +72,12 @@ type tasksLocalUI struct {
 	copied string // the task whose answer was just copied
 	// panelScroll is the panel's card's, and panelAt what it was last
 	// brought to the turn of now for.
-	sessions    answerCardUI
-	reveal      string
-	resizing    bool
-	panelScroll ui.ScrollState
-	panelAt     taskPanelAt
+	sessions                             answerCardUI
+	reveal                               string
+	resizing                             bool
+	panelDraftHeight, panelDraftMeasured float32
+	panelScroll                          ui.ScrollState
+	panelAt                              taskPanelAt
 }
 
 // typedFor is the text typed as the answer of key, to bind a field to.

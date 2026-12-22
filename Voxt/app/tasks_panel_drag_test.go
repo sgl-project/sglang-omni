@@ -80,3 +80,50 @@ func TestTaskPanelLockedTabDrag(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskPanelDraftDivider(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	item := r.begin("report")
+	answer(a, item, "Ready.")
+	a.panelShowTask(item.id)
+	frames(r.tt)
+	before := a.panelFrame()
+	pos := func() float32 {
+		b, ok := r.tt.Find("Resize follow-up input")
+		if !ok {
+			t.Fatalf("missing divider in %v", r.tt.Texts())
+		}
+		return b.Y + b.H/2
+	}
+	drag := func(dy float32) {
+		y := pos()
+		r.tt.Press(190, y)
+		frames(r.tt)
+		r.tt.Move(190, y+dy)
+		frames(r.tt)
+		r.tt.Release(190, y+dy)
+		frames(r.tt)
+		if a.panelFrame() != before || a.panel.win.drag != nil {
+			t.Fatal("divider moved the window")
+		}
+	}
+	start := pos()
+	drag(-36)
+	if got := pos(); got != start-36 {
+		t.Fatalf("up from %v to %v draft %v measured %v", start, got, a.tasksUI.panelDraftHeight, a.tasksUI.panelDraftMeasured)
+	}
+	drag(18)
+	if got := pos(); got != start-18 {
+		t.Fatalf("down from %v to %v", start-36, got)
+	}
+	drag(-500)
+	top := pos()
+	if top >= start-36 || top < 72 {
+		t.Fatalf("unexpected upper limit %v", top)
+	}
+	drag(500)
+	if pos() <= start || a.tasksUI.panelDraftMeasured < 26 {
+		t.Fatal("input collapsed")
+	}
+}
