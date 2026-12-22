@@ -786,8 +786,9 @@ class Executor:
             try:
                 # By now the next request may be opening a page, and the stop would cancel that.
                 if not late:
-                    await session.send("Page.stopLoading")
+                    # The reply may come after the wait below has ended.
                     sent = True
+                    await session.send("Page.stopLoading")
                 else:
                     pass
             finally:
@@ -1376,7 +1377,6 @@ class Executor:
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
-            self.load_stopped = False
             return STOPPED_NOTE
         note = no_effect(sample, previous, history)
         if (
@@ -1498,6 +1498,7 @@ class Executor:
                         self.messages[-1]["content"] += "\n" + note
                     else:
                         outcome += "\n" + note
+                self.load_stopped = False
                 previous_shot = sample
                 if (
                     len(history) >= 3

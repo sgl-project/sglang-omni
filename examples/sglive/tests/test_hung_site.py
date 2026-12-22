@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from gateway import executor, server
-from gateway.executor import Executor, Tabs
+from gateway.executor import Executor, FramePrefill, Tabs
+from playwright.async_api import CDPSession
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -126,8 +127,9 @@ def test_a_hung_link_leaves_the_old_page_usable(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("prefill", [False, True])
 def test_a_link_that_hangs_every_time_ends_the_request(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, prefill: bool
 ) -> None:
     screenshot, looks = Page.screenshot, 0
 
@@ -143,10 +145,36 @@ def test_a_link_that_hangs_every_time_ends_the_request(
         async with browsing(monkeypatch) as (_, page, gateway, start):
             monkeypatch.setattr(Page, "screenshot", quick)
             monkeypatch.setattr(Executor, "deltas", deltas)
+            if prefill:
+                monkeypatch.setattr(executor, "PREFILL", True)
+                monkeypatch.setattr(executor, "SETTLE_S", 0.4)
+                monkeypatch.setattr(FramePrefill, "warm", lambda self, request: None)
             await asyncio.wait_for(start(), timeout=20)
             assert looks == 3
             answer = gateway.broadcast.await_args.args[0]["answer"]
             assert "Stuck" in answer and "no effect" not in answer
+
+    asyncio.run(run())
+
+
+def test_a_stop_that_is_confirmed_late_still_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    send = CDPSession.send
+
+    async def slow(self, method: str, params=None):
+        reply = await send(self, method, params)
+        await asyncio.sleep(0.5)
+        return reply
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (_, page, gateway, start):
+            await start("done ok")
+            monkeypatch.setattr(CDPSession, "send", slow)
+            await page.evaluate("()=>{setTimeout(()=>location.href='/hung',0)}")
+            await asyncio.sleep(0.2)
+            assert await gateway.executor.stop_loading()
+            await asyncio.sleep(0.6)
 
     asyncio.run(run())
 
