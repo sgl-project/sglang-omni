@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "cohere2/cohere2_model.h"
@@ -25,8 +26,7 @@ struct Cohere2Options {
   // context, so audio of any length is transcribed to its end.
   int max_new_tokens = 0;
   float temperature = 0.0f;
-  // Longer audio is cut into chunks of at most this, at the quietest 100 ms in
-  // the 5 s before each limit, as the reference does at 35 s.
+  // Longer audio is cut into chunks of at most this, as CutChunks cuts them.
   float chunk_duration_seconds = kModelWindowSeconds;
   // Note (khazic): of several chunks, one shorter than this is padded with
   // silence.
@@ -43,6 +43,12 @@ struct Cohere2Options {
 // for "" and "auto", which let the model detect the language; throws
 // std::invalid_argument for any other language.
 std::string LanguageCode(const std::string &language);
+
+// The chunks audio longer than max_chunk_samples is decoded in: each cut at
+// the quietest 100 ms of the 5 s before its limit, the last at least 4 s long.
+// For a shorter limit each is at most a quarter of it.
+std::vector<std::pair<size_t, size_t>>
+CutChunks(const std::vector<float> &samples, size_t max_chunk_samples);
 
 class Cohere2Transcriber {
 public:

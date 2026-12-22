@@ -185,6 +185,30 @@ struct Harness {
   }
 };
 
+void ChunksEndAtQuietPoints() {
+  std::vector<float> audio = Tone(38);
+  const auto quiet = [&](double start_seconds, float gain) {
+    for (int i = 0; i < 2 * kTenth; ++i) {
+      audio[static_cast<size_t>(start_seconds * kSecond) + i] *= gain;
+    }
+  };
+  quiet(31.0, 0.01f);
+  // The quietest point before 35 s, but only 3.4 s from the end.
+  quiet(34.5, 0.0f);
+  auto chunks = cohere2_transcribe::CutChunks(audio, 35 * kSecond);
+  Require(chunks.size() == 2 && chunks[0].second > 31 * kSecond &&
+              chunks[0].second < 31 * kSecond + 2 * kTenth,
+          "the cut is at the quiet point that leaves a 4 s chunk");
+  Require(chunks[1].first == chunks[0].second &&
+              chunks[1].second == audio.size(),
+          "the chunks cover the audio");
+  for (const auto &[start, end] :
+       cohere2_transcribe::CutChunks(audio, 2 * kSecond)) {
+    Require(end - start >= kSecond / 2 && end - start <= 2 * kSecond,
+            "short chunks are a quarter of the limit to all of it");
+  }
+}
+
 void PreviewCadence() {
   Harness h(Tone(40));
   Require(h.Last().value("type", "") == "transcription_session.updated",
@@ -355,6 +379,7 @@ void RefusedEvents() {
 
 int main() {
   const std::vector<std::pair<const char *, void (*)()>> scenarios = {
+      {"chunks end at quiet points", ChunksEndAtQuietPoints},
       {"preview cadence", PreviewCadence},
       {"no preview before audible audio", NoPreviewBeforeAudibleAudio},
       {"final at the longest segment", FinalAtTheLongestSegment},

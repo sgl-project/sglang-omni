@@ -22,8 +22,10 @@ namespace mx = mlx::core;
 namespace {
 
 // The quiet-cut search before a chunk's limit and its window.
-constexpr float kChunkSearchSeconds = 5.0f;
-constexpr float kChunkEnergyWindowSeconds = 0.1f;
+constexpr size_t kChunkSearchSamples = 5 * omni_common::kSampleRate;
+constexpr size_t kChunkEnergyWindowSamples = omni_common::kSampleRate / 10;
+// The model card reports worse language detection on shorter clips.
+constexpr size_t kMinTailSamples = 4 * omni_common::kSampleRate;
 // SentencePiece's word boundary, U+2581.
 constexpr std::string_view kWordBoundary = "\xE2\x96\x81";
 } // namespace
@@ -95,6 +97,15 @@ std::string LanguageCode(const std::string &language) {
   } else {
   }
   return *code;
+}
+
+std::vector<std::pair<size_t, size_t>>
+CutChunks(const std::vector<float> &samples, size_t max_chunk_samples) {
+  return omni_common::BoundedEnergyCutChunks(
+      samples, max_chunk_samples,
+      std::min(max_chunk_samples / 4, kChunkSearchSamples),
+      kChunkEnergyWindowSamples,
+      std::min(max_chunk_samples / 4, kMinTailSamples));
 }
 
 std::vector<int>
@@ -175,16 +186,9 @@ Cohere2Transcriber::Transcribe(const std::vector<float> &samples,
   } else {
   }
   const float sample_rate = static_cast<float>(omni_common::kSampleRate);
-  const size_t max_chunk =
-      static_cast<size_t>(options.chunk_duration_seconds * sample_rate);
-  const size_t search = std::min(
-      max_chunk, static_cast<size_t>(kChunkSearchSeconds * sample_rate));
   const std::vector<std::pair<size_t, size_t>> chunks =
-      omni_common::BoundedEnergyCutChunks(
-          samples, max_chunk, search,
-          static_cast<size_t>(kChunkEnergyWindowSeconds * sample_rate),
-          std::min(max_chunk / 2,
-                   static_cast<size_t>(omni_common::kSampleRate)));
+      CutChunks(samples, static_cast<size_t>(options.chunk_duration_seconds *
+                                             sample_rate));
   const size_t min_chunk_samples = static_cast<size_t>(
       std::max(0.0f, options.min_chunk_duration_seconds) * sample_rate);
   // Note (luwux): a chunk with no sample above the silence peak is not
