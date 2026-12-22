@@ -272,6 +272,20 @@ def pytest_collection_modifyitems(
     partition_size = config.getoption("--auto-partition-size")
     state = config.stash.get(PARTITION_STATE_KEY, None)
     plan = None if state is None else state.plan
+    if (
+        state is not None
+        and plan is not None
+        and not state.disable_ignore_collect
+        and not plan.disable_ignore_collect
+        and inspection.has_active_custom_collector_hooks(config)
+    ):
+        # note (onedaydayy): files owned by other shards were skipped before import, so a selection hook that only shows up once collection has loaded its conftest saw a partial list; stop instead of passing with tests missing.
+        raise pytest.UsageError(
+            "A hook that needs the full collection was registered during collection, after files owned by other shards "
+            "had been skipped before import. Check the PYTEST_PARTITION_ITEM_LOCAL declaration of the module that defines it."
+        )
+    else:
+        pass
     item_paths = [
         discovery.in_tree_relative_path(item.path, config.rootpath)
         or discovery.normalized_path(item.path.resolve()).as_posix()

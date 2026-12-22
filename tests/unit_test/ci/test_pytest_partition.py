@@ -741,6 +741,81 @@ def test_pytest_partition_preserves_full_collection_selection(
     assert sorted(shard.returncode for shard in shards) == [0, 1]
 
 
+POSITIONAL_SELECTION_CONFTEST = (
+    "PYTEST_PARTITION_ITEM_LOCAL = True\n"
+    "def pytest_collection_modifyitems(config, items):\n"
+    "    config.hook.pytest_deselected(items=items[1::2])\n"
+    "    items[:] = items[::2]\n"
+)
+
+
+@pytest.mark.parametrize(
+    "withdrawal",
+    [
+        "PYTEST_PARTITION_ITEM_LOCAL = False\n",
+        "if True:\n    PYTEST_PARTITION_ITEM_LOCAL = False\n",
+        "del PYTEST_PARTITION_ITEM_LOCAL\n",
+    ],
+    ids=["reassigned", "conditional", "deleted"],
+)
+def test_pytest_partition_ignores_withdrawn_item_local_declaration(
+    tmp_path: Path, withdrawal: str
+) -> None:
+    """A declaration the conftest later withdrew still skipped files before import and hid a failure."""
+    workspace, stub_root, durations_file = setup_workspace(
+        tmp_path,
+        {
+            "tests/sub/conftest.py": POSITIONAL_SELECTION_CONFTEST + withdrawal,
+            "tests/sub/test_a.py": "def test_a(): pass\n",
+            "tests/sub/test_b.py": "def test_b(): pass\ndef test_c(): assert False\n",
+        },
+    )
+    baseline = run_pytest_subprocess(
+        workspace, stub_root, ["tests/"], tmp_path / "baseline.xml"
+    )
+    shards = run_partition_shards(
+        workspace, stub_root, durations_file, 2, tmp_path, "withdrawn"
+    )
+
+    assert baseline.returncode == pytest.ExitCode.TESTS_FAILED
+    assert Counter(
+        case for shard in shards for case in shard.executed_cases
+    ) == Counter(baseline.executed_cases)
+    assert sorted(shard.returncode for shard in shards) == [0, 1]
+
+
+def test_pytest_partition_stops_when_a_late_hook_needs_full_collection(
+    tmp_path: Path,
+) -> None:
+    """A helper cleared the declaration unseen by the static scan and both shards passed without the failing test."""
+    workspace, stub_root, durations_file = setup_workspace(
+        tmp_path,
+        {
+            "tests/sub/conftest.py": "import late_values\n"
+            + POSITIONAL_SELECTION_CONFTEST
+            + "late_values.withdraw(__name__)\n",
+            "tests/sub/late_values.py": (
+                "import sys\ndef withdraw(name):\n"
+                "    sys.modules[name].PYTEST_PARTITION_ITEM_LOCAL = False\n"
+            ),
+            "tests/sub/test_a.py": "def test_a(): pass\n",
+            "tests/sub/test_b.py": "def test_b(): pass\ndef test_c(): assert False\n",
+        },
+    )
+    baseline = run_pytest_subprocess(
+        workspace, stub_root, ["tests/"], tmp_path / "baseline.xml"
+    )
+    shards = run_partition_shards(
+        workspace, stub_root, durations_file, 2, tmp_path, "late"
+    )
+
+    assert baseline.returncode == pytest.ExitCode.TESTS_FAILED
+    for shard in shards:
+        assert shard.returncode == INVALID_USAGE_EXIT_CODE, shard.stdout
+        assert "PYTEST_PARTITION_ITEM_LOCAL" in shard.stderr
+        assert shard.executed_cases == []
+
+
 def test_pytest_partition_surfaces_import_error_in_assigned_shard(
     tmp_path: Path,
 ) -> None:
