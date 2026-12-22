@@ -61,7 +61,7 @@ class MiniMaxMusic3SGLangRequestData(SGLangARRequestData):
 def build_sglang_minimax_request(
     payload: StagePayload, tokenizer: PreTrainedTokenizerBase
 ) -> MiniMaxMusic3SGLangRequestData:
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     # The twin's id is derived, so the scheduler can pair and abort by id alone.

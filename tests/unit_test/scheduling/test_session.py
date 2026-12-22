@@ -17,12 +17,8 @@ import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
-from sglang.srt.managers.schedule_batch import (
-    FINISH_ABORT,
-    FINISH_LENGTH,
-    Req,
-    ReqKvInfo,
-)
+from sglang.srt.managers.req import Req, ReqKvInfo
+from sglang.srt.managers.req_types import FINISH_ABORT, FINISH_LENGTH
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,

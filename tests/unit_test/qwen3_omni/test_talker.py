@@ -13,7 +13,9 @@ from unittest.mock import Mock
 import pytest
 import sglang.srt.managers.schedule_batch as schedule_batch_module
 import torch
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,

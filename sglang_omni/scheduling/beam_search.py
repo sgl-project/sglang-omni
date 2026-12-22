@@ -25,7 +25,8 @@ from sglang.srt.beam_search.logits_capture import BeamLogitsCapture
 from sglang.srt.layers.dp_attention import is_dp_attention_enabled
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import schedule_batch as schedule_batch_module
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams

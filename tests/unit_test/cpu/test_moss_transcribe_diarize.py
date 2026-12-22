@@ -17,7 +17,8 @@ from sglang.srt.distributed.parallel_state import (
     initialize_model_parallel,
     model_parallel_is_initialized,
 )
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.runtime_context import get_context, get_parallel
 from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 from transformers.models.whisper.configuration_whisper import WhisperConfig

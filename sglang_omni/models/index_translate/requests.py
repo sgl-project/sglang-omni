@@ -8,7 +8,8 @@ from pathlib import Path
 
 import torch
 from sglang.srt.hf_transformers import get_tokenizer
-from sglang.srt.managers.schedule_batch import MultimodalInputs, Req
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalInputs
 from sglang.srt.multimodal.mrope_rope_index import get_rope_index
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import AutoConfig, AutoImageProcessor, WhisperFeatureExtractor

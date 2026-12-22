@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.dots_tts.flow_head import DotsFlowState

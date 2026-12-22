@@ -87,7 +87,7 @@ def build_sglang_tts_request(
     im_end_token_id: int | None = None,
     vocab_size: int | None = None,
 ) -> S2ProSGLangRequestData:
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     # note (Mei Li): SamplingParams.verify refuses top_k=0 and -2 with a message the 400 matcher misses.

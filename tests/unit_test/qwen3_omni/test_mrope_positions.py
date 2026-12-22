@@ -518,7 +518,7 @@ def test_build_talker_request_keeps_mm_mrope_for_image_prompt(monkeypatch) -> No
     fake_req.output_ids = []
     fake_sampling = MagicMock()
     monkeypatch.setattr(
-        "sglang.srt.managers.schedule_batch.Req",
+        "sglang.srt.managers.req.Req",
         lambda **kwargs: fake_req,
     )
     monkeypatch.setattr(
@@ -583,7 +583,7 @@ def test_build_talker_request_attaches_no_mrope_without_mm_markers(
     fake_req.multimodal_inputs = None
     fake_sampling = MagicMock()
     monkeypatch.setattr(
-        "sglang.srt.managers.schedule_batch.Req",
+        "sglang.srt.managers.req.Req",
         lambda **kwargs: fake_req,
     )
     monkeypatch.setattr(

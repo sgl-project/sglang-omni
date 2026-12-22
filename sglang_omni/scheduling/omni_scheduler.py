@@ -42,14 +42,9 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
 from sglang.srt.managers.io_struct import AbortReq
 from sglang.srt.managers.overlap_utils import resolve_forward_inputs
-from sglang.srt.managers.schedule_batch import (
-    FINISH_ABORT,
-    NextBatchPlan,
-    Req,
-    ScheduleBatch,
-    retract_all,
-)
-from sglang.srt.managers.schedule_policy import PrefillAdder
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch, retract_all
 from sglang.srt.managers.scheduler import (
     TEST_RETRACT,
     TEST_RETRACT_NO_PREFILL_BS,
@@ -69,6 +64,7 @@ from sglang.srt.managers.scheduler_components.metrics_reporter import (
     SchedulerMetricsReporter,
 )
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
+from sglang.srt.managers.scheduler_components.prefill_admission import PrefillAdder
 from sglang.srt.managers.scheduler_components.profiler_manager import (
     SchedulerProfilerManager,
 )
@@ -872,7 +868,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.processed_tokens_counter = 0
 
         # Schedule policy
-        from sglang.srt.managers.schedule_policy import SchedulePolicy
+        from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
 
         self.schedule_policy = server_args.schedule_policy
         self.policy = SchedulePolicy(

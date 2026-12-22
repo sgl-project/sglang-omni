@@ -10,11 +10,12 @@ from unittest.mock import Mock
 import pytest
 import tiktoken
 import torch
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import (
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
+from sglang.srt.managers.scheduler_components.prefill_admission import (
     AddReqResult,
     PrefillAdder,
-    SchedulePolicy,
 )
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,

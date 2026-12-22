@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.pool_host.common import (  # noqa: leading-underscore  # the allocator's own unregister
     ALLOC_MEMORY_FUNCS,

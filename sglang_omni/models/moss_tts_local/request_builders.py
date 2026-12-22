@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from transformers import PretrainedConfig
 
 from sglang_omni.models.moss_tts.audio_tokenizer import (

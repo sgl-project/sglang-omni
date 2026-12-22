@@ -31,13 +31,9 @@ import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.managers.io_struct import AbortReq
-from sglang.srt.managers.schedule_batch import (
-    FINISH_LENGTH,
-    NextBatchPlan,
-    Req,
-    ReqKvInfo,
-    ScheduleBatch,
-)
+from sglang.srt.managers.req import Req, ReqKvInfo
+from sglang.srt.managers.req_types import FINISH_LENGTH
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,

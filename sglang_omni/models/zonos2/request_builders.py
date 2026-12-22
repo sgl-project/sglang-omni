@@ -170,7 +170,7 @@ def marker_row(cfg, tok: int) -> torch.Tensor:
 def build_sglang_zonos2_request(
     payload: StagePayload, *, model: "Zonos2SGLangModel"
 ) -> Zonos2SGLangRequestData:
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     cfg = model.config

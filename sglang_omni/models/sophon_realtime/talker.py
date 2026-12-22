@@ -20,7 +20,7 @@ import numpy as np
 import soundfile
 import torch
 from scipy.signal import resample_poly
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.qwen3_tts.prompt_frontend import Qwen3TTSPromptFrontend

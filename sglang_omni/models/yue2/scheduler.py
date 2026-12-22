@@ -7,17 +7,14 @@ from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from sglang.srt.managers.schedule_batch import (
-    FINISH_ABORT,
-    NextBatchPlan,
-    Req,
-    ScheduleBatch,
-)
-from sglang.srt.managers.schedule_policy import (
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
+from sglang.srt.managers.scheduler_components.prefill_admission import (
     CLIP_MAX_NEW_TOKENS,
     AddReqResult,
     PrefillAdder,
-    SchedulePolicy,
 )
 from sglang.srt.managers.scheduler_components.request_list import move
 from sglang.srt.runtime_context import get_schedule

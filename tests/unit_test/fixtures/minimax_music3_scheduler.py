@@ -12,8 +12,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import AddReqResult, SchedulePolicy
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
+from sglang.srt.managers.scheduler_components.prefill_admission import AddReqResult
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,

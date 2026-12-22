@@ -121,7 +121,7 @@ def build_sglang_talker_request(
     request_id: str | None = None,
 ) -> SGLangARRequestData:
     """Build a codec request carrying speech-condition embeddings."""
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData

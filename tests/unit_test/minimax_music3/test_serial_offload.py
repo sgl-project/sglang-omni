@@ -17,7 +17,8 @@ from typing import Literal
 import pytest
 import torch
 from sglang.srt.arg_groups.overrides import resolution_result
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.mem_cache.prefill_budget import PrefillBudget
 from sglang.srt.model_executor.cuda_graph_config import Backend
 from sglang.srt.runtime_context import get_context

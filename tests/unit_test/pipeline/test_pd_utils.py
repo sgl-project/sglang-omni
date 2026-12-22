@@ -9,8 +9,9 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import CaptureHiddenMode, Req
+from sglang.srt.managers.req import Req
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
+from sglang.srt.model_executor.forward_mode import CaptureHiddenMode
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.proto import (

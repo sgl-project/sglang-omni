@@ -10,7 +10,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
-from sglang.srt.managers.schedule_batch import ReqKvInfo
+from sglang.srt.managers.req import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     NoOpMHATokenToKVPool,

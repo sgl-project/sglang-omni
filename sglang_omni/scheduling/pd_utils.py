@@ -17,7 +17,7 @@ from typing import Literal, ParamSpec, TypeVar
 
 import msgspec
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import KVCache, ReqToTokenPool
 from sglang.srt.sampling.sampling_params import SamplingParams

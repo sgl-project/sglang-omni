@@ -60,7 +60,7 @@ def make_ming_tts_scheduler_adapters(
     """Build StagePayload <-> SGLang request adapters for Ming-Omni-TTS."""
 
     def request_builder(payload: StagePayload) -> MingTTSSGLangRequestData:
-        from sglang.srt.managers.schedule_batch import Req
+        from sglang.srt.managers.req import Req
         from sglang.srt.sampling.sampling_params import SamplingParams
 
         state = load_ming_tts_state(payload)

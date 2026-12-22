@@ -1970,7 +1970,7 @@ def build_sglang_qwen3_tts_request(
 ) -> Qwen3TTSSGLangRequestData:
     del wrapper
 
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
 
     prepared = pop_prepared_qwen3_tts_request(payload)
     if prepared is None:

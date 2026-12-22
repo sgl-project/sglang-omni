@@ -7,12 +7,9 @@ from typing import Literal
 
 import torch
 from pydantic import TypeAdapter
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, WhisperFeatureExtractor
 

@@ -590,7 +590,7 @@ def real_radix_pools(size=64):
 
 
 def decoding_req(allocator, req_to_token_pool, rid, prompt, outputs):
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     req = Req(rid, "", list(prompt), SamplingParams(max_new_tokens=8))
@@ -619,7 +619,7 @@ def commit_step_slot(allocator, req_to_token_pool, req):
 
 
 def test_prompt_only_radix_reuses_prompt_without_caching_tail():
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.mem_cache.common import checkpoint_kv_cache, release_kv_cache
     from sglang.srt.mem_cache.radix_cache import MatchPrefixParams, RadixKey
     from sglang.srt.runtime_context import get_context
@@ -676,7 +676,7 @@ class StaleDecodeBatch:
 
 
 def test_drop_stale_overrun_leaves_drained_rows_single_owned():
-    from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN
+    from sglang.srt.managers.req_types import FINISH_MATCHED_TOKEN
     from sglang.srt.mem_cache.common import release_kv_cache
     from sglang.srt.mem_cache.radix_cache import MatchPrefixParams, RadixKey
     from sglang.srt.runtime_context import get_context

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig

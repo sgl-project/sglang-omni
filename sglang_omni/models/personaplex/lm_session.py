@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import torch
 from sentencepiece import SentencePieceProcessor
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.personaplex.architecture import TEXT_MARKER_IDS

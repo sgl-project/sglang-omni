@@ -9,12 +9,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import (
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.schedule_policies.policy import SchedulePolicy
+from sglang.srt.managers.schedule_policy import CacheAgnosticPolicy
+from sglang.srt.managers.scheduler_components.prefill_admission import (
     AddReqResult,
-    CacheAgnosticPolicy,
     PrefillAdder,
-    SchedulePolicy,
 )
 from sglang.srt.mem_cache.prefill_budget import PrefillBudget
 from sglang.srt.runtime_context import get_schedule

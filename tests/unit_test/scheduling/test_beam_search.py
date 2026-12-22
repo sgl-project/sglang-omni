@@ -14,8 +14,8 @@ from sglang.srt.beam_search.fork import collect_orphan_slots
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.managers import schedule_policy
 from sglang.srt.managers import scheduler as upstream_scheduler
-from sglang.srt.managers.schedule_batch import ReqKvInfo
-from sglang.srt.managers.schedule_policy import PrefillAdder
+from sglang.srt.managers.req import ReqKvInfo
+from sglang.srt.managers.scheduler_components.prefill_admission import PrefillAdder
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import (

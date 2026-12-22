@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import FINISH_ABORT
+from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.runtime_context import get_context
 
 from sglang_omni.scheduling.message import OutgoingMessage

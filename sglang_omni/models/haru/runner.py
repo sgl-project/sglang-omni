@@ -14,7 +14,8 @@ from haru.models.loaders import load_tokenizer
 from haru.models.vibevoice_codec import open_stream
 from haru.prompt import Prompt, build_prompt
 from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,

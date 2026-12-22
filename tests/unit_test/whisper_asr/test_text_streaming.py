@@ -5,7 +5,8 @@ from array import array
 from typing import Literal
 
 import pytest
-from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_LENGTH
 from sglang.srt.sampling.sampling_params import SamplingParams
 from tokenizers.pre_tokenizers import ByteLevel
 from transformers import WhisperTokenizer

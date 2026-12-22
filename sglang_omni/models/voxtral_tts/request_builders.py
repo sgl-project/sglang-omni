@@ -52,7 +52,7 @@ def build_sglang_voxtral_request(
     model: "VoxtralSGLangTTSModel",
     voice_embeddings: dict[str, torch.Tensor],
 ) -> VoxtralSGLangRequestData:
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     state = VoxtralTTSState.from_dict(payload.data)

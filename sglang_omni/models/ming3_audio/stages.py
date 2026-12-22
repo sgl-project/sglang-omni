@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import torch
 from pydantic import JsonValue
 from sglang.srt.hf_transformers import get_tokenizer
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker

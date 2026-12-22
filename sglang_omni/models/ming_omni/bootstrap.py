@@ -141,7 +141,7 @@ def make_thinker_scheduler_adapters(
     """Build StagePayload <-> SGLang request adapters."""
 
     def request_builder(payload: StagePayload) -> "SGLangARRequestData":
-        from sglang.srt.managers.schedule_batch import Req
+        from sglang.srt.managers.req import Req
 
         from sglang_omni.models.ming_omni.io import MingOmniPipelineState
         from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
